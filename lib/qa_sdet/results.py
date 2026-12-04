@@ -294,10 +294,11 @@ def impact_warnings(plan: JsonObj, run_dir: str | Path | None = None) -> list[st
 
 def plain_words_warnings(plan: JsonObj) -> list[str]:
     """The plan lint's words check, warnings only: the fields a report shows people (each ticket's `overview`, each
-    affected location's `area`, `component` and `expected`) holding a code name (md.code_names), and a ticket of an
-    analysis, plan or ticket run with no overview. The technical fields (`relationship`, `files`, `source_analysis`)
-    are the plan's own record, never read here. Kept out of impact_warnings, which the report's validation repeats
-    into the handoff: the plan hook says these once, as the plan is written."""
+    affected location's `area`, `component` and `expected`, each ruled-out route's `reason`, the trace's
+    `inaccessible_areas` and `uncertain_areas`) holding a code name (md.code_names), and a ticket of an analysis, plan
+    or ticket run with no overview. The technical fields (`relationship`, `files`, the rest of `source_analysis`) are
+    the plan's own record, never read here. Kept out of impact_warnings, which the report's validation repeats into
+    the handoff: the plan hook says these once, as the plan is written."""
     if not isinstance(plan, dict):
         return []
     rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
@@ -315,6 +316,19 @@ def plain_words_warnings(plan: JsonObj) -> list[str]:
         for field in ("area", "component", "expected"):
             if names := md.code_names(core.as_text(x.get(field))):
                 out.append(f"{x['id']} {field} names code ({', '.join(names)}): {rule}")
+    for x in ruled_out(plan):
+        if names := md.code_names(x["reason"]):
+            out.append(f"ruled-out {x['route']} reason names code ({', '.join(names)}): {rule}")
+    sa = plan.get("source_analysis")
+    sa = sa if isinstance(sa, dict) else {}
+    for key in ("inaccessible_areas", "uncertain_areas"):
+        v = sa.get(key)
+        said = v if isinstance(v, list) else [v]  # one text or a list, as the report reads it
+        for n, x in enumerate(said, 1):
+            if isinstance(x, str) and (names := md.code_names(x)):
+                out.append(
+                    f"{key.replace('_areas', '').replace('_', ' ')} area {n} names code ({', '.join(names)}): {rule}"
+                )
     return out
 
 

@@ -224,7 +224,7 @@ class Case(RunFileBase):
                 self.assertNotIn("BUG-1.png", out)  # no bug image is this case's to give
 
     def test_a_fail_citing_its_bugs_image_renders_one_evidence_entry(self):
-        """The case and its bug share evidence/BUG-1.png: REPORT.md lists the file once and keeps its structure."""
+        """The case and its bug share evidence/BUG-1.png: REPORT.md links the file once and keeps its structure."""
         self.given("TC-1")
         (self.d / "evidence/BUG-1.png").write_bytes(b"png")
         (self.d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
@@ -238,10 +238,9 @@ class Case(RunFileBase):
         text = (self.d / "REPORT.md").read_text()
         rep = report._gather(self.d, core.config(), results.load_run(self.d))
         self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [])
-        self.assertEqual(text.count("[evidence/BUG-1.png](evidence/BUG-1.png)"), 1, text)
-        self.assertIn("| TC-1 |", text)
-        self.assertIn("| [screenshot](evidence/BUG-1.png), BUG-1 |", text)  # the case's row
-        self.assertIn("- **Evidence:** [screenshot](evidence/BUG-1.png), ", text)  # its finding cites the same file
+        self.assertEqual(text.count("](evidence/BUG-1.png)"), 1, text)
+        self.assertIn("| [screenshot](evidence/BUG-1.png), BUG-1 |", text)  # the case's row: its defect does not again
+        self.assertIn("Evidence: [bug draft](bugs/BUG-1.md)\n", text)
 
     def test_a_plain_screenshot_is_said_unannotated(self):
         """references/*-tips.md "Evidence image": when qa-mem evidence exits 1 the explorer takes a plain screenshot and

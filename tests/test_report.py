@@ -31,13 +31,18 @@ from support import (
 from qa_sdet import cards, core, inbox, ingest, report, report_blocks, report_sections
 
 RUN1_FAIL = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
-MANDATORY = ["Overview", "Scope and Methodology", "Results", "Coverage and Limitations"]
 
 
 def row(text, first):
     """The table row of `text` whose first cell is `first`, as its cells."""
     line = next(x for x in text.splitlines() if x.startswith(f"| {first} |"))
     return [c.strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+
+
+def confidence(text):
+    """The status line's confidence level, or None when it gives none (nothing ran)."""
+    m = re.search(r"(?m)^\*\*[^*\n]+\*\* · Confidence: (\w+) ", text)
+    return m.group(1) if m else None
 
 
 class Report(Base):
@@ -51,54 +56,43 @@ class Report(Base):
         code, out, _ = cli("report", str(d))
         self.assertEqual((code, out.strip()), (0, str(d / "REPORT.md")))
         r = (d / "REPORT.md").read_text()
-        self.assertTrue(r.startswith("# QA Report — PROJ-1, PROJ-2\n\n## 1. Overview\n\n"), r)
+        self.assertTrue(r.startswith("# PROJ-1, PROJ-2\n\n**Failed** · "), r)  # the worst ticket's
         self.assertEqual(
-            [t for _, t in sections(r)],
+            sections(r),
             [
-                "Overview",
-                "Scope and Methodology",
-                "Acceptance Criteria Traceability",
-                "Results",
-                "Findings",
-                "Coverage and Limitations",
-                "Risks and Open Questions",
-                "Supporting Evidence",
+                "Summary",
+                "The ticket: PROJ-1",
+                "Test cases: PROJ-1",
+                "The ticket: PROJ-2",
+                "Test cases: PROJ-2",
+                "Defects",
+                "Questions",
+                "Not covered",
             ],
         )
-        self.assertEqual([n for n, _ in sections(r)], list(range(1, 9)))  # numbered without a gap
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Failed"])  # the worst ticket's
-        summary = section(r, "Executive Summary")
-        self.assertIn(  # one line per ticket: its outcome, its Jira comment's counts and why, in display ids
-            "- PROJ-1: **Failed** (1/2 test cases passed) — TC-2 failed (AC-2); BUG-1 HIGH.\n"
-            "- PROJ-2: **Inconclusive** (1/2 test cases passed) — TC-4 open question; BUG-2 LOW.\n",
+        summary = section(r, "Summary")
+        self.assertIn(  # one line per ticket: its outcome and its counts
+            "- PROJ-1 Speed limit form: **Failed**, 1 of 2 cases passed and 1 failed.\n"
+            "- PROJ-2 Incident list: **Inconclusive**, 1 of 2 cases passed and 1 inconclusive.\n",
             summary,
         )
-        acs = section(r, "Acceptance Criteria Traceability")
-        self.assertEqual(row(acs, "PROJ-1 / AC-1")[2:4], ["TC-1", "Met"])
-        self.assertEqual(row(acs, "PROJ-1 / AC-2")[2:4], ["TC-2", "Not Met"])
-        self.assertEqual(row(acs, "PROJ-2 / AC-1")[2:4], ["TC-3, TC-4", "Requires Clarification"])
-        res = section(r, "Results")
-        self.assertEqual(
-            row(res, "TC-2"),
-            ["TC-2", "[PROJ-1 / AC-2] Reject 131", "PROJ-1 / AC-2", "Error shown", "131 saved", "FAIL", "BUG-1"],
-        )
-        self.assertEqual(row(res, "TC-4")[4:6], ["Order of ties unspecified", "INCONCLUSIVE"])
-        self.assertEqual([row(res, s)[1] for s in ("Passed", "Failed", "Inconclusive", "Total")], ["2", "1", "1", "4"])
-        self.assertIn("\n1. Open form\n2. Type 130 \\| save\n", res)  # its steps, in the fold
-        findings = section(r, "Findings")
-        self.assertIn("### BUG-1 — Speed accepts 131\n\n- **Classification:** Confirmed defect\n", findings)
-        self.assertIn("### BUG-2 — Header misaligned\n", findings)
-        self.assertIn("- **Evidence:** [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png)\n", findings)
-        cov = section(r, "Coverage and Limitations")
-        self.assertIn("<details><summary>Other (1)</summary>\n\n- Keyboard only: out of time", cov)
+        self.assertIn("- Fix BUG-1 (Speed accepts 131), then retest TC-2.\n", summary)
+        one, two = r.split("## The ticket: PROJ-1")[1].split("## The ticket: PROJ-2")
+        self.assertEqual(row(one, "AC-1")[2:4], ["TC-1", "Met"])
+        self.assertEqual(row(one, "AC-2")[2:4], ["TC-2", "Not met: TC-2 failed (BUG-1)"])
+        self.assertEqual(row(two, "AC-1")[2:4], ["TC-3, TC-4", "Requires clarification: TC-4 inconclusive"])
+        self.assertEqual(row(one, "TC-2"), ["TC-2", "Reject 131", "AC-2", "**FAIL**", "BUG-1"])
+        self.assertEqual(row(two, "TC-4")[3], "INCONCLUSIVE")
+        self.assertIn("\n1. Open form\n2. Type 130 \\| save\n", one)  # its steps, in its block
+        defects = section(r, "Defects")
         self.assertIn(
-            "<details><summary>/form (COMPLETED, build 1.42) — boundary ❌, happy-path ✅</summary>\n\n"
-            "Explored the speed field.",
-            cov,
+            "### BUG-1 Speed accepts 131 · HIGH · confirmed · PROJ-1\n\nOn /form, found by TC-2 (AC-2).\n", defects
         )
-        self.assertIn("- PROJ-1: Risk: rounding.", section(r, "Risks and Open Questions"))
-        self.assertIn("- mobile\n", section(r, "Scope and Methodology"))  # the plan's out of scope
-        for absent in ("acli", "qa-mem", "## What to do", "possible duplicate", "History", "run-form.json"):
+        self.assertIn("### BUG-2 Header misaligned · LOW · confirmed · PROJ-2\n", defects)
+        self.assertIn("Evidence: [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png)\n", defects)
+        self.assertIn("- Not tested: Keyboard only: out of time\n", section(r, "Not covered"))
+        self.assertIn("- Out of scope: PROJ-1: mobile\n", section(r, "Not covered"))  # the plan's out of scope
+        for absent in ("acli", "qa-mem", "## What to do", "possible duplicate", "History", "run-form.json", "rounding"):
             self.assertNotIn(absent, r)
         h = report.render_handoff(d)
         blocks = h.split("\n\n")
@@ -121,7 +115,9 @@ class Report(Base):
             h,
         )
         self.assertIn(
-            "3. Answer: Is 0 a valid speed? _(from /form)_\n4. Answer the question TC-4 raised: see Results.", h
+            "3. Answer: Is 0 a valid speed? _(from /form)_\n4. Answer the question TC-4 raised: see Questions in "
+            "REPORT.md.",
+            h,
         )
         order = [h.index(x) for x in ("## What to do", "## PROJ-1", "### Bugs", "## PROJ-2")]
         self.assertEqual(order, sorted(order))
@@ -196,8 +192,8 @@ class Report(Base):
             name="2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "run_id": "r-1", "bugs": [resight]})]
         )
         r = report.render_report(d)
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Failed"])
-        self.assertIn(f"- **Classification:** Confirmed defect (known bug {h}, seen again)\n", r)
+        self.assertIn("\n**Failed** · ", r)
+        self.assertIn(f"### Speed accepts 131 · HIGH · confirmed\n\nOn /form, known bug {h}, seen again.\n", r)
         handoff = report.render_handoff(d)
         self.assertIn("\n\n❌ FAIL · build 1.42 · ", handoff)
         self.assertIn("\n\nknown bug Speed accepts 131 HIGH\n\n", handoff)  # the reason, under the status line
@@ -206,29 +202,34 @@ class Report(Base):
         d = self.rundir(plan=PLAN)
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertEqual(r.count("| NOT EXECUTED |"), 4)  # every case
-        self.assertEqual(row(section(r, "Results"), "Not Executed"), ["Not Executed", "4"])
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Inconclusive"])
-        self.assertEqual(row(r, "Build / Version"), ["Build / Version", "Not run yet"])
-        self.assertIn("| Confidence | Low |\n| Recommended Disposition | Further Investigation |\n", r)
+        self.assertEqual(
+            r.split("\n\n")[1:3],
+            ["**Not tested yet** · test plan ready, 4 cases", "https://qa.example · Chrome · 2026-11-23"],
+        )
+        self.assertEqual(r.count("\n**Expected:** "), 4)  # every case, with no result
+        for absent in ("NOT EXECUTED", "Actual", "Confidence", "Recommended", "Build", "| Result |", "Defects"):
+            self.assertNotIn(absent, r)
+        self.assertIn("The plan's 4 cases cover 3 of 3 acceptance criteria. Nothing has run yet.", r)
         h = report.render_handoff(d)
         self.assertIn("- PROJ-1: ⏳ NOT STARTED — testing hasn't started yet\n", h)
         self.assertIn("⏳ NOT STARTED · build not run yet · 0 of 2 cases passed · no bugs", h)
         self.assertEqual(list(d.glob("jira-comment*")), [])  # nothing to say yet: no comment
-        for absent in ("Findings", "Test Sessions", "Questions for the Team"):
-            self.assertNotIn(absent, r)
 
     def test_empty_folder_and_broken_files(self):
         d = self.rundir("2026-11-20-x")
         r = report.render_report(d)
         self.assertIn("Nothing recorded yet", r)
-        self.assertEqual([t for _, t in sections(r)], MANDATORY)  # an empty folder: the mandatory sections only
+        self.assertEqual(sections(r), ["Summary"])  # an empty folder: the mandatory section only
         (d / ".data/plan.json").write_text("{nope")
         (d / ".data/run-a.json").write_text("[1]")
         r = report.render_report(d)
+        self.assertIn(
+            "- run-a.json could not be read: its results are not counted.\n"
+            "- Problem reading this folder: plan.json unreadable (JSONDecodeError).\n",
+            section(r, "Not covered"),
+        )
+        self.assertIn("\n**Blocked** · Confidence: Low (a run file could not be read) · ", r)
         problems = "- plan.json unreadable (JSONDecodeError)\n- run-a.json is not an object"
-        self.assertIn(f"### Problems Reading This Folder\n\n{problems}", section(r, "Coverage and Limitations"))
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Blocked"])  # a run file that can't be read
         self.assertIn(f"## Problems reading this folder\n\n{problems}", report.render_handoff(d))
         self.assertEqual(cli("report", str(self.proj))[0], 2)  # not a qa-out/<run-folder> folder
 
@@ -240,14 +241,12 @@ class Report(Base):
             runs=[("form", run)],
         )
         r = report.render_report(d)
-        self.assertTrue(r.startswith("# QA Report — /form\n\n"), r)
-        self.assertEqual(row(r, "Ticket"), ["Ticket", "N/A (Exploratory)"])
-        self.assertEqual(row(r, "Activity"), ["Activity", "Exploratory Testing"])
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Failed"])  # a confirmed HIGH bug
-        self.assertIn("| Recommended Disposition | Further Investigation |\n", r)
-        self.assertIsNone(section(r, "Acceptance Criteria Traceability"))  # no ACs
-        self.assertIn("### BUG-1 — Speed accepts 131\n", section(r, "Findings"))
-        self.assertIn("### Test Sessions", r)
+        self.assertTrue(r.startswith("# /form\n\n**Failed** · "), r)  # a confirmed HIGH bug
+        self.assertIn(" · Recommended: further investigation\n", r)
+        self.assertEqual(sections(r), ["Summary", "What was explored", "Defects", "Questions", "Not covered"])
+        self.assertIn("Explored /form on build 1.42: 1 defect found.", section(r, "Summary"))
+        self.assertEqual(section(r, "What was explored"), "\n- /form (completed): s.\n\n")
+        self.assertIn("### BUG-1 Speed accepts 131 · HIGH · confirmed\n", section(r, "Defects"))
         h = report.render_handoff(d)
         self.assertEqual(h.split("\n\n")[1], "explore · 2026-11-23 · build 1.42 · /form COMPLETED · 1 bug")
         self.assertIn("1. Check the bug: BUG-1 Speed accepts 131 (HIGH)\n", h)  # no draft: nothing to file, no link
@@ -259,13 +258,11 @@ class Report(Base):
     def test_plan_kind(self):
         d = self.rundir("2026-11-23-plan-PROJ-1", plan={**PLAN, "kind": "plan"})
         r = report.render_report(d)
-        self.assertTrue(r.startswith("# QA Report — PROJ-1, PROJ-2\n\n"), r)
-        self.assertEqual(row(r, "Activity"), ["Activity", "Test Planning (Not Executed)"])
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Inconclusive"])
-        self.assertEqual(row(section(r, "Results"), "TC-1")[4:6], ["Not executed yet", "NOT EXECUTED"])
-        self.assertEqual(row(r, "PROJ-1 / AC-1")[3:], ["Not Verified", "not executed yet"])
-        self.assertIn("| Medium | Run the test plan (Stage 3). |", r)
-        for absent in ("| PASS |", "What to do", "jira-comment", "Test Sessions"):
+        self.assertTrue(r.startswith("# PROJ-1, PROJ-2\n\n**Not tested yet** · test plan ready, 4 cases\n"), r)
+        self.assertNotIn("| Case |", r)  # no results table before a run
+        self.assertEqual(row(section(r, "The ticket"), "AC-1"), ["AC-1", "Saves 0-130", "TC-1"])  # no Result column
+        self.assertTrue(section(r, "Not covered").startswith("\n- Nothing has run yet.\n"))
+        for absent in ("PASS", "What to do", "jira-comment", "Confidence", "NOT EXECUTED"):
             self.assertNotIn(absent, r)
         h = report.render_handoff(d)
         self.assertEqual(
@@ -276,7 +273,7 @@ class Report(Base):
             ],
         )
         one = self.rundir("2026-11-23-plan-1", plan={**PLAN1, "kind": "plan", "questions": []})
-        self.assertTrue(report.render_report(one).startswith("# QA Report — PROJ-1: Speed limit form\n\n"))
+        self.assertTrue(report.render_report(one).startswith("# PROJ-1 — Speed limit form\n\n"))
         self.assertEqual(
             report.render_handoff(one).rstrip("\n").split("\n\n"),
             ["# QA handoff — PROJ-1: Speed limit form", "plan · 2026-11-23 · not run yet · 2 cases"],
@@ -289,20 +286,17 @@ class Report(Base):
         d = self.rundir("PROJ-1", plan=analysis)
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertTrue(r.startswith("# QA Report — PROJ-1: Speed limit form\n\n"), r)
-        self.assertEqual(row(r, "Activity"), ["Activity", "Ticket Analysis (Not Planned)"])
-        self.assertIn(
-            "#### Q1\n\n- **Question:** Is 0 a valid speed? (raised in test plan)\n- **Status:** Open (Blocking)\n",
-            section(r, "Questions for the Team"),
+        self.assertTrue(
+            r.startswith(
+                "# PROJ-1 — Speed limit form\n\n**Not planned yet** · ticket analysis, 2 acceptance criteria\n"
+            ),
+            r,
         )
-        self.assertIn("- Risk: Rounding at 130.5.", section(r, "Risks and Open Questions"))
-        res = section(r, "Results")
-        self.assertIn("No test cases yet", res)
-        self.assertIn("<details open><summary>Acceptance Criteria and Test Steps</summary>", res)  # open: the analysis
-        self.assertIn("- AC-1 Saves 0-130 (page: /form)\n- AC-2 Rejects 131\n", res)
-        self.assertEqual(row(r, "AC-2")[3:], ["Not Verified", "no test case yet"])
-        self.assertIn("| Medium | Plan the test cases (Stage 2: the test plan). |", r)
-        for absent in ("| PASS |", "What to do", "jira-comment"):
+        self.assertEqual(section(r, "Questions"), "\n- **Q1 (Blocking)** Is 0 a valid speed?\n\n")
+        self.assertIn("The analysis found 2 acceptance criteria. No cases are planned yet.", section(r, "Summary"))
+        self.assertIn("Needed before testing:\n\n- Answer Q1 (Questions, below).\n", section(r, "Summary"))
+        self.assertEqual(row(r, "AC-2"), ["AC-2", "Rejects 131"])  # no cases and no result yet
+        for absent in ("PASS", "What to do", "jira-comment", "Test cases", "Confidence"):
             self.assertNotIn(absent, r)
         h = report.render_handoff(d)
         self.assertEqual(h.split("\n\n")[1], "analysis · 2026-11-23 · not planned yet · 2 ACs")
@@ -328,10 +322,9 @@ class Report(Base):
         self.assertNotIn("Answer: Is 0 a valid speed?", h)
         self.assertIn("Answer: Q2 [LOW] Units? _(from test plan)_", h)
         r = report.render_report(d)
-        qs = section(r, "Questions for the Team")
-        self.assertIn("#### Q1\n\n- **Question:** Is 0 a valid speed? (raised in test plan, /form)", qs)
-        self.assertIn("#### Q2\n\n- **Question:** Units? (raised in test plan)\n- **Status:** Open (Low)", qs)
-        self.assertIn("Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be checked", r)
+        qs = section(r, "Questions")
+        self.assertIn("- **Q1 (Blocking)** Is 0 a valid speed? Raised on /form.\n", qs)
+        self.assertIn("- **Q2 (Low)** Units?\n", qs)
 
     def test_odd_field_types_never_crash(self):
         t = [{"key": "PROJ-1", "summary": "A", "acs": [{"id": "AC-1", "text": "x"}]}]
@@ -406,13 +399,12 @@ class Report(Base):
             ],
         )
         text = report.render_report(d)
-        self.assertEqual(row(text, "PROJ-1 / 2")[1:4], ["a number", "TC-2", "Met"])
+        self.assertEqual(row(text, "2")[1:4], ["a number", "TC-2", "Met"])
         self.assertEqual(
-            row(text, "PROJ-1 / (no id)")[1:],
-            ["a list for an id", "—", "Not Verified", "no id: no test case can cover it"],
+            row(text, "(no id)")[1:], ["a list for an id", "—", "Not verified: no id, so no case can cover it"]
         )
-        self.assertIn("PROJ-1: 1 acceptance criterion with no id: no test case can cover it.", text)
-        self.assertNotIn("2 has no test case", text)
+        self.assertIn("- PROJ-1: 1 acceptance criterion with no id, so no case can cover it.\n", text)
+        self.assertNotIn("2 has no case", text)
 
     def test_wrong_typed_run_fields_are_named_not_hidden(self):
         plan = {
@@ -423,7 +415,7 @@ class Report(Base):
         d = self.rundir("2026-11-23-types", plan=plan, runs=[("f", {"cases": "TC-1 PASS", "questions": "why?"})])
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertIn("### Problems Reading This Folder", section(r, "Coverage and Limitations"))
+        self.assertIn("- Problem reading this folder: ", section(r, "Not covered"))
         self.assertIn("`cases` should be a list", r)
         self.assertIn("## Problems reading this folder", report.render_handoff(d))
 
@@ -534,9 +526,9 @@ class Report(Base):
         self.assertEqual((listed.count("Speed accepts 131"), listed.count("List sorts wrong")), (1, 1))
         self.assertEqual(listed.count("### BUG-1 "), 2)
         self.assertIn("BUG-1 is also the id of another bug", h.split("## Problems reading this folder")[1])
-        findings = section(report.render_report(d), "Findings")
-        self.assertIn("### BUG-1 — Speed accepts 131\n", findings)  # the same draft number: named above
-        self.assertIn("### BUG-1 — List sorts wrong\n", findings)
+        defects = section(report.render_report(d), "Defects")
+        self.assertIn("### BUG-1 Speed accepts 131 · LOW · suspected\n", defects)  # the same draft number
+        self.assertIn("### BUG-1 List sorts wrong · LOW · suspected\n", defects)
 
     def test_ac_ids_match_whatever_their_case_and_unknown_ones_are_named(self):
         plan = {
@@ -545,10 +537,10 @@ class Report(Base):
         }
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)])
         r = report.render_report(d)
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
-        self.assertNotIn("not covered", r)
-        self.assertEqual(row(section(r, "Results"), "TC-2")[1], "[AC-2, AC-9] Reject 131")
-        self.assertIn("TC-2 names AC-9, which PROJ-1 doesn't have", section(r, "Coverage and Limitations"))
+        self.assertIn("\n**Passed** · ", r)
+        self.assertNotIn("has no case", r)
+        self.assertEqual(row(section(r, "Test cases"), "TC-2")[2], "AC-2, AC-9")
+        self.assertIn("TC-2 names AC-9, which PROJ-1 doesn't have", section(r, "Not covered"))
         h = report.render_handoff(d)
         self.assertIn("\n\n✅ PASS · ", h)
         self.assertIn("TC-2 names AC-9, which PROJ-1 doesn't have", h.split("## Problems reading this folder")[1])
@@ -560,12 +552,12 @@ class Report(Base):
             "cases": [{**PLAN1["cases"][0], "route": "/a"}, {**PLAN1["cases"][1], "route": "/b", "priority": None}],
         }
         r = report.render_report(self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)]))
-        res = section(r, "Results")
+        cases = section(r, "Test cases")
         self.assertIn(
-            "\n**TC-1** — Save 130 · Page: /a · Priority: P1\n\n1. Open form\n2. Type 130\n\nExpected: Saved\n", res
+            "\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n2. Type 130\n\n**Expected:** Saved. **Actual:** Saved.\n",
+            cases,
         )
-        self.assertIn("\n**TC-2** — Reject 131 · Page: /b\n", res)
-        self.assertIn("<details><summary>Acceptance Criteria and Test Steps</summary>", res)  # closed after a run
+        self.assertIn("\n### TC-2 Reject 131 · AC-2\n", cases)  # no priority: none said
 
     def test_the_steps_fold_renders_optional_prerequisites_and_rationale(self):
         plan = {
@@ -593,21 +585,23 @@ class Report(Base):
             ],
         }
         r = report.render_report(self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)]))
-        res = section(r, "Results")
+        cases = section(r, "Test cases")
         self.assertIn(
-            "\n**TC-1** — Save 130 · Page: /a · Priority: P1\n\n"
-            "Prerequisites: Admin role\n\n"
-            "Rationale: Shared dropdown labels feed /reports filter\n\n"
-            "1. Open form\n2. Type 130\n\nExpected: Saved\n",
-            res,
+            "\n### TC-1 Save 130 · P1 · AC-1\n\n"
+            "*Why:* Shared dropdown labels feed /reports filter\n\n"
+            "*Preconditions:* Admin role\n\n"
+            "1. Open form\n2. Type 130\n\n**Expected:** Saved. **Actual:** Saved.\n",
+            cases,
         )
         self.assertIn(
-            "\n**TC-2** — Reject 131 · Page: /b · Priority: P1\n\n"
-            "Prerequisites: Role: editor; Zone qa-sdet-1 exists\n\n"
-            "1. Type 131\n\nExpected: Error shown\n",
-            res,
+            "\n### TC-2 Reject 131 · P1 · AC-2\n\n"
+            "*Preconditions:* Role: editor; Zone qa-sdet-1 exists\n\n"
+            "1. Type 131\n\n**Expected:** Error shown. ",
+            cases,
         )
-        self.assertIn("\n**TC-3** — Plain check · Page: /c\n\n1. Open\n\nExpected: OK\n", res)
+        self.assertIn(
+            "\n### TC-3 Plain check\n\n1. Open\n\n**Expected:** OK. **Actual:** not run, no reason recorded.\n", cases
+        )
 
     def test_the_environment_comes_from_the_runs(self):
         plan = {"kind": "ticket", "env": {"url": "https://qa", "browser": "chrome"}}
@@ -648,12 +642,9 @@ class Report(Base):
         )
         d = self.rundir("2026-11-23-T", plan=PLAN1, runs=[(n[4:-5], {**RUN1, **r}) for n, r in runs])
         r = report.render_report(d)
-        env = next(x for x in r.splitlines() if x.startswith("| Environment |"))
-        self.assertEqual(
-            env,
-            "| Environment | https://qa.example · browser chrome · as site North; role editor / site South; role viewer |",
+        self.assertIn(
+            "\nBuild 1.42 · https://qa.example · Chrome · as site North; role editor / site South; role viewer · ", r
         )
-        self.assertEqual(row(r, "User Role")[1], "site North; role editor / site South; role viewer")
         self.assertIn(" · as site North; role editor / site South; role viewer\n", report.render_handoff(d))
 
     def test_the_index_lists_tickets_and_plans_only(self):
@@ -701,9 +692,17 @@ class Layout(Rendering):
         (d / "evidence/TC-2.png").write_bytes(b"png")
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
-        self.assertIn("| Outcome | Passed |\n| Confidence | High |\n| Recommended Disposition | Close |\n", r)
-        self.assertIn("Outcome: **Passed** (2/2 test cases passed) — all 2 cases passed.", r)
+        self.assertEqual(
+            r.split("\n\n")[1:3],
+            [
+                "**Passed** · Confidence: High (every case ran on a known build, with its evidence) · Recommended: close",
+                "Build 1.42 (Release-A-3.5.0, Release-B-3.5.0) · https://qa.example · Chrome · 2026-11-23",
+            ],
+        )
+        self.assertIn(
+            "2 of 2 cases passed on build 1.42 (Release-A-3.5.0, Release-B-3.5.0). 2 of 2 acceptance criteria met.", r
+        )
+        self.assertNotIn("Needed before", r)  # nothing stands before sign-off
         self.assertNotIn("What to do", r)
         h = self.handoff(d)
         self.assertIn(
@@ -721,7 +720,6 @@ class Layout(Rendering):
             "### Additional Notes\n\n"
             "- **Fixed:** Speed no longer accepts 131.\n",
         )
-        self.assertEqual(row(r, "Build / Version"), ["Build / Version", "1.42 (Release-A-3.5.0, Release-B-3.5.0)"])
 
     def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):
         """A multi-line item put a blank line between every item: What to do read as a loose list. A fence or a fold
@@ -760,9 +758,8 @@ class Layout(Rendering):
         self.assertTrue(
             self.handoff(d).endswith("\n\n## Bugs\n\n### bare (LOW, SUSPECTED)\n")
         )  # no empty list or block
-        self.assertIn("### bare\n\n- **Classification:** Suspected defect\n", r)  # no draft: its title alone
-        self.assertIn("- **Confidence:** Low\n", section(r, "Findings"))
-        self.assertIn("- **Evidence:** None attached\n", r)
+        self.assertIn("\n## Defects\n\n### bare · LOW · suspected\n\n## ", r)  # no draft and no page: its heading alone
+        self.assertIn("- Confirm or rule out bare (suspected).\n", section(r, "Summary"))
 
     def test_history_table_reads_odd_lines_and_leaves_out_this_runs_line_alone(self):
         d = self.rundir("PROJ-1")
@@ -801,26 +798,18 @@ class Layout(Rendering):
         todo = h.split("## What to do\n\n")[1].split("\n## ")[0]
         self.assertIn("1. Answer: Q1 [BLOCKING] Is 0 a valid speed? _(from test plan)_\n", todo)
         self.assertIn("\n\nTC-2 failed (AC-2)\n\n", h)  # the failure: named once under the status line
-        self.assertEqual(r.count("131 saved"), 1)  # what it saw: once, in its Results row
-        self.assertEqual(
-            row(section(r, "Results"), "TC-2"),
-            ["TC-2", "[AC-2] Reject 131", "AC-2", "Error shown", "131 saved", "FAIL", "—"],
-        )
-        self.assertIn("| High | Answer Q1: Is 0 a valid speed? |", r)
+        self.assertEqual(r.count("131 saved"), 1)  # what it saw: once, in its case
+        self.assertEqual(row(section(r, "Test cases"), "TC-2"), ["TC-2", "Reject 131", "AC-2", "**FAIL**", "—"])
+        self.assertIn("- Answer Q1 (Questions, below).\n", section(r, "Summary"))
 
     def test_same_question_on_two_pages_is_one_line_and_resolved_ones_are_a_living_record(self):
         a = {**RUN1, "target": "/a", "cases": [], "questions": ["Is the limit inclusive?"] + RUN1["questions"]}
         b = {**RUN1, "target": "/b", "cases": [], "questions": ["is the limit  inclusive?"]}
         d, r = self.render_run([("a", a), ("b", b)], plan={**PLAN1, "questions": []})
-        qs = section(r, "Questions for the Team")
+        qs = section(r, "Questions")
         self.assertEqual(qs.lower().count("is the limit inclusive?"), 1)  # merged, case and spaces ignored
-        self.assertIn("(raised in /a, /b)", qs)
-        self.assertIn(
-            "- **Question:** Units? (raised in /a)\n- **Status:** Resolved\n"
-            "- **Current Assumption:** None — pending team clarification\n"
-            "- **Resolution:** km/h, as the label says.\n",
-            qs,
-        )
+        self.assertIn("Raised on /a, /b.", qs)
+        self.assertIn("- **Q2 (resolved)** Units? Raised on /a.\n  *Answer:* km/h, as the label says.\n", qs)
         self.assertLess(qs.index("inclusive"), qs.index("Units?"))  # open first, the resolved after them
         self.assertIn("_(from /a, /b)_", self.handoff(d))
         self.assertNotIn("Units?", self.handoff(d))  # answered: nothing to do
@@ -845,18 +834,17 @@ class Layout(Rendering):
         self.assertEqual(sec.count("Answer"), 2, sec)  # Q1 once, and Q2, which only mentions Q1: a question of its own
         self.assertIn("1. Answer: Q1 [BLOCKING] Is 130 itself allowed? _(from test plan, /form)_\n", sec)
         self.assertIn("2. Answer: Q2 [HIGH] If Q1 says yes: is 130.5 rounded?", sec)
-        self.assertEqual(re.findall(r"(?m)^#### (Q\d+)", section(r, "Questions for the Team")), ["Q1", "Q2"])
+        self.assertEqual(re.findall(r"(?m)^- \*\*(Q\d+)", section(r, "Questions")), ["Q1", "Q2"])
         other = [{"id": "TC-1", "status": "QUESTION", "notes": "see Q7"}, cases[1]]  # no open question is Q7
         d, r = self.render_run([("form", {**RUN1, "cases": other, "questions": []})], plan=plan)
-        self.assertIn("Answer the question TC-1 raised: see Results.", self.handoff(d))
+        self.assertIn("Answer the question TC-1 raised: see Questions in REPORT.md.", self.handoff(d))
         self.assertIn(  # in the report too: a question of its own, the case's
-            "### Q3\n\n- **Question:** TC-1 Save 130 is inconclusive: see Q7\n- **Status:** Open (Inconclusive test case)",
-            section(r, "Questions for the Team"),
+            "- **Q3** What should TC-1 (Save 130) expect? It came out inconclusive.\n", section(r, "Questions")
         )
 
     def test_the_results_are_one_table_each_case_once(self):
-        """Laptop feedback: an AC with many cases read as one wall of text. The results are one table now, each case
-        once in id order (TC-2 before TC-10), what it saw whole, and an image only for a failure."""
+        """Laptop feedback: an AC with many cases read as one wall of text. The results are one table, each case once
+        in id order (TC-2 before TC-10), and an image only for a failure; what each saw is in its own block."""
         plan = {
             **PLAN1,
             "cases": [
@@ -875,17 +863,16 @@ class Layout(Rendering):
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", run)])
         (d / "evidence/TC-2.png").write_bytes(b"png")
         r = report.render_report(d)
-        res = section(r, "Results")
-        self.assertEqual(re.findall(r"(?m)^\| (TC-\d+) \|", res), ["TC-1", "TC-2", "TC-3", "TC-4", "TC-10"])
-        self.assertEqual(row(res, "TC-2")[4:], ["131 saved", "FAIL", "[screenshot](evidence/TC-2.png)"])
-        self.assertEqual(row(res, "TC-3")[4:], ["no zone", "BLOCKED", "—"])
-        self.assertEqual(row(res, "TC-10")[4:], ["—", "FAIL", "—"])
-        self.assertEqual(
-            [row(res, s)[1] for s in ("Passed", "Failed", "Blocked", "Not Executed", "Total")],
-            ["2", "2", "1", "0", "5"],
-        )
-        self.assertNotIn("| Inconclusive |", res)  # only when a case is
-        self.assertEqual(row(r, "AC-1")[2:4], ["TC-1, TC-2, TC-3, TC-4, TC-10", "Not Met"])
+        cases = section(r, "Test cases")
+        self.assertEqual(re.findall(r"(?m)^\| (TC-\d+) \|", cases), ["TC-1", "TC-2", "TC-3", "TC-4", "TC-10"])
+        self.assertEqual(row(cases, "TC-2")[3:], ["**FAIL**", "[screenshot](evidence/TC-2.png)"])
+        self.assertEqual(row(cases, "TC-3")[3:], ["BLOCKED", "—"])
+        self.assertEqual(row(cases, "TC-10")[3:], ["**FAIL**", "—"])
+        self.assertIn("### TC-2 t2 · AC-1\n\n**Actual:** 131 saved.\n", cases)
+        self.assertIn("### TC-3 t3 · AC-1\n\n**Actual:** blocked: no zone.\n", cases)
+        self.assertIn("### TC-10 t10 · AC-1\n\n### ", cases + "### ")  # a failure that said nothing: no empty line
+        self.assertIn("2 of 5 cases passed, 2 failed and 1 blocked on build 1.42.", r)
+        self.assertEqual(row(r, "AC-1")[2:4], ["TC-1 – TC-4, TC-10", "Not met: TC-2, TC-10 failed"])
 
     def test_case_images_link_for_pass_and_fail_multi_screenshot_and_evidence_error(self):
         """PASS and FAIL cases link every non-empty screenshot (single or multi-slug), render evidence_error clearly,
@@ -898,8 +885,7 @@ class Layout(Rendering):
         r = report.render_report(d)
         self.assertEqual(row(r, "TC-1")[-1], "—")
         self.assertEqual(row(r, "TC-2")[-1], "—")
-        self.assertIn("- TC-1 has no evidence image.\n", section(r, "Coverage and Limitations"))
-        self.assertIn("- TC-2 has no evidence image.\n", section(r, "Coverage and Limitations"))
+        self.assertIn("- TC-1 has no screenshot.\n- TC-2 has no screenshot.\n", section(r, "Not covered"))
         h = report.render_handoff(d)
         self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", h)
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
@@ -941,27 +927,17 @@ class Layout(Rendering):
             "[screenshot (open)](evidence/TC-1-open.png), [screenshot (saved)](evidence/TC-1-saved.png)",
         )
         self.assertEqual(row(r, "TC-2")[-1], "[screenshot](evidence/TC-2.png), BUG-1")
-        ev = section(r, "Supporting Evidence")
-        self.assertEqual(
-            row(ev, "Screenshot for TC-1 (open)"),
-            ["Screenshot for TC-1 (open)", "[evidence/TC-1-open.png](evidence/TC-1-open.png)"],
+        self.assertIn(
+            "Evidence: [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png), "
+            "[additional screenshot (after)](evidence/BUG-1-after.png), [console image](evidence/BUG-1-console.png)\n",
+            section(r, "Defects"),
         )
-        self.assertEqual(
-            row(ev, "Screenshot for TC-1 (saved)"),
-            ["Screenshot for TC-1 (saved)", "[evidence/TC-1-saved.png](evidence/TC-1-saved.png)"],
-        )
-        self.assertEqual(
-            row(ev, "Failure screenshot for TC-2"),
-            ["Failure screenshot for TC-2", "[evidence/TC-2.png](evidence/TC-2.png)"],
-        )
-        self.assertIn("Additional screenshot (after) for BUG-1", ev)
-        self.assertIn("[additional screenshot (after)](evidence/BUG-1-after.png)", section(r, "Findings"))
-        self.assertIn("evidence/BUG-1-after.png", section(r, "Findings"))
         self.assertIn("[image (after)](evidence/BUG-1-after.png)", h)
         self.assertIn("evidence/BUG-1-after.png", h.split("- File it:")[1])
         self.assertNotIn(".data/raw", r + h)
         self.assertNotIn("![", r)
-        self.assertNotIn("has no evidence image", r + h)
+        self.assertNotIn("has no screenshot", r)
+        self.assertNotIn("has no evidence image", h)
         rep = report._gather(d, core.config(), results.load_run(d))
         self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
 
@@ -978,7 +954,8 @@ class Layout(Rendering):
         r2, h2 = report.render_report(d2), report.render_handoff(d2)
         self.assertEqual(row(r2, "TC-1")[-1], "evidence capture failed: canvas blank in headless mode")
         self.assertIn("| [screenshot](evidence/TC-2.png) (not highlighted) |", r2)
-        self.assertNotIn("has no evidence image", r2 + h2)
+        self.assertNotIn("has no screenshot", r2)
+        self.assertNotIn("has no evidence image", h2)
 
         # Per-screenshot evidence_annotated marks only the plain image; disk-discovered plain PNGs are also flagged
         import base64
@@ -1038,8 +1015,8 @@ class Layout(Rendering):
         )
         self.assertIn("### Broken (HIGH, CONFIRMED)\n\n- Page /form\n", h)  # PROJ-1's bug, as the verdict counts it
         self.assertNotIn("none", h.split("## Bugs")[1])
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Inconclusive"])  # the open blocking question
-        self.assertIn("- **Description:** Broken (on /form).\n", r)
+        self.assertIn("\n**Inconclusive** · ", r)  # the open blocking question
+        self.assertIn("### Broken · HIGH · confirmed\n\nOn /form.\n", r)
 
     def test_a_folder_named_like_a_case_image_is_not_one(self):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1_FAIL)])
@@ -1059,12 +1036,12 @@ class Layout(Rendering):
         self.assertNotIn("evidence/TC-2.png", r)
         self.assertNotIn("No screenshot", r + h)
 
-    def test_the_steps_fold_is_closed_except_in_an_analysis(self):  # it lists every case: the table is what's read
+    def test_the_steps_fold_is_closed_except_in_an_analysis(self):  # no fold: each case is its own block
         _, r = self.render_run(
             [("form", {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "FAIL"}]})]
         )
-        self.assertIn("<details><summary>Acceptance Criteria and Test Steps</summary>", r)
-        self.assertNotIn("<details open>", r)
+        self.assertNotIn("<details", r)
+        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n", r)
 
     def test_open_beats_resolved_and_blocking_comes_first(self):
         a = {
@@ -1075,9 +1052,9 @@ class Layout(Rendering):
         }
         b = {**RUN1, "target": "/b", "cases": [], "questions": ["same?", "[BLOCKING] A?"]}
         d, r = self.render_run([("a", a), ("b", b)], plan={**PLAN1, "questions": []})
-        qs = section(r, "Questions for the Team")
-        self.assertNotIn("Resolved", qs)  # asked open on /b: still open
-        self.assertEqual(re.findall(r"\*\*Status:\*\* (.+)", qs), ["Open (Blocking)", "Open (High)", "Open", "Open"])
+        qs = section(r, "Questions")
+        self.assertNotIn("resolved", qs)  # asked open on /b: still open
+        self.assertEqual(re.findall(r"\*\*Q\d+ \((\w+)\)\*\*", qs), ["Blocking", "High", "Low", "Low"])
         opened = self.handoff(d).split("## What to do", 1)[1].split("\n## ", 1)[0]
         self.assertEqual(opened.count("Answer: "), 4)
         self.assertLess(opened.index("[BLOCKING] A?"), opened.index("[HIGH] B?"))
@@ -1088,7 +1065,7 @@ class Layout(Rendering):
         plan = {**PLAN1, "kind": "plan", "questions": [{"text": "Units?", "status": "resolved", "answer": "km/h"}]}
         r = report.render_report(self.rundir("2026-11-23-PROJ-1", plan=plan))
         self.assertEqual(r.count("Units?"), 1, r)
-        self.assertIn("- **Resolution:** km/h\n", r)
+        self.assertIn("- **Q1 (resolved)** Units?\n  *Answer:* km/h.\n", r)
 
     def test_bug_evidence_naming_a_folder_has_no_image(self):
         bugs = [
@@ -1101,7 +1078,7 @@ class Layout(Rendering):
         self.assertIn("### b1 (LOW, CONFIRMED)\n\n- Page /f\n", report.render_handoff(d))
         r = report.render_report(d)
         self.assertNotIn("(evidence/", r)
-        self.assertIsNone(section(r, "Supporting Evidence"))
+        self.assertNotIn("Evidence:", r)
 
     def test_a_draft_no_run_file_lists_is_an_earlier_bug_in_the_history(
         self,
@@ -1156,12 +1133,7 @@ class Layout(Rendering):
         self.assertIn(
             "1. Delete the test data left in the app on /form: qa-sdet-zone-1 (delete refused: budget used up)\n", sec
         )
-        changes = section(r, "Test Data and Environment Changes")
-        self.assertIn(
-            "- qa-sdet-zone-1 (delete refused: budget used up) (on /form): left by this run, still to clean up\n",
-            changes,
-        )
-        self.assertIn("| Medium | Delete the test data still in the app, seen on /form:", r)
+        self.assertNotIn("qa-sdet-zone-1", r)  # the operator's to clean up: the handoff's, not the stakeholder's
 
     NOTHING = "# Explorer brief: /form\nmode: ticket\n\nMAY CHANGE: nothing (the user approved no change)\n\n## Card\n"
     APPROVED = (
@@ -1185,7 +1157,7 @@ class Layout(Rendering):
     def test_what_a_run_changed_in_the_app_is_said_at_the_top(self):
         """Found live: a shared record an explorer created and deleted was on line 261 of its report, in a not-tested
         line. What a run changed is under the handoff's status line (its own account, the calls its saved log shows,
-        what it was approved to change), and in REPORT.md's Test Data and Environment Changes."""
+        what it was approved to change); REPORT.md's Summary says when a run changed data it was not approved to."""
         r, h = self.changed(self.NOTHING, self.WROTE, changes=["created zone qa-sdet-zone-1", "deleted it again"])
         top = h[: h.index("## What to do")]
         self.assertIn(
@@ -1200,17 +1172,11 @@ class Layout(Rendering):
             "zone qa-sdet-zone-1; deleted it again\n",
             sec,
         )
-        changes = section(r, "Test Data and Environment Changes")
-        self.assertIn("- created zone qa-sdet-zone-1 (on /form)\n- deleted it again (on /form)\n", changes)  # its words
         self.assertIn(
-            "- Calls that can change data on /form, as the saved request log shows: POST /api/zones; DELETE "
-            "/api/zones/:id; 1 GraphQL or RPC call nobody read.\n- Approved for the run on /form: nothing.",
-            changes,
+            "The run on /form changed app data without approval (created zone qa-sdet-zone-1; deleted it again): "
+            "check the app's data.",
+            section(r, "Summary"),
         )
-        self.assertIn(
-            "#### Unintended Side Effects\n\n- The run on /form was approved to change nothing and lists:", changes
-        )
-        self.assertIn("The run on /form was approved to change no app data", section(r, "Risks and Open Questions"))
         r, h = self.changed(self.NOTHING, self.WROTE)  # it lists nothing: the calls are what is known
         self.assertIn("**Changes made in the app** on /form: none listed. Calls that can change data,", h)
         self.assertIn(
@@ -1218,7 +1184,7 @@ class Layout(Rendering):
             "call that can change data (Changes made in the app, above)\n",
             h,
         )
-        self.assertIn("No run recorded a change to the app's data.", section(r, "Test Data and Environment Changes"))
+        self.assertIn("The run on /form changed app data without approval (2 kinds of call that can change data)", r)
         # found by audit: a GraphQL call nobody read is counted (docs/GUIDE.md) also when it is the only call that can
         _, h = self.changed(self.NOTHING, "1. [POST] https://qa.example/graphql => [200] OK\n")
         self.assertIn(
@@ -1229,8 +1195,8 @@ class Layout(Rendering):
         r, h = self.changed(self.APPROVED, self.WROTE, changes=["created zone qa-sdet-zone-1; deleted"])
         self.assertIn("Approved for this run: create zones named qa-sdet-….\n", h)
         self.assertNotIn("Check what the run", h)  # the reader compares the two lists
-        self.assertNotIn("Unintended Side Effects", r)
-        self.assertIn("- Approved for the run on /form: create zones named qa-sdet-….", r)
+        self.assertNotIn("without approval", r)
+        self.assertNotIn("qa-sdet-zone-1", r)  # an approved change is the handoff's
 
     def test_a_write_call_the_notes_name_read_only_changed_nothing(self):
         """Found by audit: a run approved to change nothing whose one write call was a search sent as POST got a What to
@@ -1242,7 +1208,7 @@ class Layout(Rendering):
         r, h = self.changed(self.NOTHING, search, notes="Explored the list.\nRead-only: POST /api/search")
         self.assertNotIn("Changes made in the app", h)
         self.assertNotIn("Check what the run", h)
-        self.assertIsNone(section(r, "Test Data and Environment Changes"))
+        self.assertNotIn("without approval", r)
         _, h = self.changed(self.NOTHING, self.WROTE + search.replace("1.", "4."), notes="Read-only: POST /api/search")
         self.assertIn(
             "Calls that can change data, as the saved request log shows: POST /api/zones; DELETE /api/zones/:id; 1 "
@@ -1257,13 +1223,13 @@ class Layout(Rendering):
         )
         r, h = self.changed(self.NOTHING, quiet)
         self.assertNotIn("Changes made in the app", h)
-        self.assertIsNone(section(r, "Test Data and Environment Changes"))
+        self.assertNotIn("without approval", r)
         r, h = self.changed(
             "# Explorer brief: /form\nmode: ticket\n\n## Card\n", self.WROTE, changes=["created a zone"]
         )
         self.assertNotIn("Changes made in the app", h)  # its brief promised nothing: nothing is held against it
         self.assertNotIn("Check what the run", h)
-        self.assertIsNone(section(r, "Test Data and Environment Changes"))
+        self.assertNotIn("without approval", r)
 
     def test_a_change_an_earlier_attempt_made_is_judged_by_what_that_attempt_was_approved(self):
         """Found by audit: `may_change` is asked anew at every run, and the merge keeps an earlier attempt's `changes`.
@@ -1298,17 +1264,16 @@ class Layout(Rendering):
         self.assertIn(
             "Approved for this run: create notes named qa-sdet-…. An earlier attempt was approved: nothing.", h
         )
-        self.assertIn("- **Confidence:** Medium\n", section(r, "Findings"))  # the audit doubts it: not High
-        self.assertIn("- **Recommendation:** Check before filing: found on a page whose", r)
-        self.assertIn("### Unintended Side Effects", r)
+        self.assertIn("- **In doubt:** found on a page whose run changed app data it was not approved to change\n", r)
+        self.assertIn("changed app data without approval (created note qa-sdet-note-1)", section(r, "Summary"))
         r, h = resumed(["create notes named qa-sdet-…"], [])
         self.assertNotIn("Check what the run", h)
         self.assertIn("File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", h)
         self.assertIn(
             "Approved for this run: nothing. An earlier attempt was approved: create notes named qa-sdet-….", h
         )
-        self.assertIn("- **Confidence:** High\n", section(r, "Findings"))
-        self.assertNotIn("Unintended Side Effects", r)
+        self.assertNotIn("In doubt", r)
+        self.assertNotIn("without approval", r)
         _, h = resumed([], [])  # control: neither attempt was approved
         self.assertIn("lists: created note qa-sdet-note-1\n", h)
         self.assertNotIn("An earlier attempt", h)
@@ -1361,9 +1326,10 @@ class Layout(Rendering):
         )
         self.assertNotIn("read-only page", sec)
         self.assertIn(  # in words in the report: no command, no placeholder
-            "| Medium | Approve or set up what the run on /form lacked, then run it again: create a note named "
-            "qa-sdet-note-1; group North: switch Mixed on. |",
-            r,
+            "- Needs setup this run lacked: create a note named qa-sdet-note-1\n"
+            "- Needs setup this run lacked: group North: switch Mixed on\n"
+            "- Check not run: read-only page\n",
+            section(r, "Not covered"),
         )
         _, old = self.changed("mode: ticket\n\n## Card\n", not_tested=lacked)  # a run from before the rule: as before
         self.assertNotIn("Approve or set up", old)
@@ -1376,7 +1342,6 @@ class Layout(Rendering):
             self.assertIn("## What to do", h)  # control: the handoff has one
             self.assertNotIn("Delete the test data", h, none)
             self.assertNotIn("old test data", h, none)
-            self.assertIsNone(section(r, "Test Data and Environment Changes"), none)
 
     def test_old_test_data_an_explorer_saw_is_something_to_act_on(self):
         """Found live: two `qa-sdet-` records of runs a week old were still in the app, and nothing listed them. An
@@ -1389,10 +1354,7 @@ class Layout(Rendering):
             "qa-sdet-zone-1125\n",
             sec,
         )
-        self.assertIn(
-            "- qa-sdet-zone-1123, qa-sdet-zone-1125 (on /form): left by an earlier run, still to clean up\n",
-            section(r, "Test Data and Environment Changes"),
-        )
+        self.assertNotIn("qa-sdet-zone-1123", r)
 
     def test_a_known_bug_seen_again_is_not_an_earlier_bug_this_run_did_not_see(self):
         # a full re-run names the earlier bug by its memory hash, with the title the card gave it: its draft stays
@@ -1436,25 +1398,20 @@ class Layout(Rendering):
         self.assertIn(
             "### BUG-3 folder named like a video (HIGH, CONFIRMED)\n\n- Page /f\n- ⚠ no draft", h
         )  # the badge stays
-        findings = section(report.render_report(d), "Findings")
-        evidence = re.findall(r"- \*\*Evidence:\*\* (.+)", findings)
+        defects = section(report.render_report(d), "Defects")
         self.assertEqual(
-            evidence,
-            [
-                "[screenshot](evidence/BUG-1.png), [video](evidence/BUG-1.webm)",
-                "[video](evidence/BUG-2.webm)",
-                "None attached",
-            ],
-        )
+            re.findall(r"(?m)^Evidence: (.+)", defects),
+            ["[screenshot](evidence/BUG-1.png), [video](evidence/BUG-1.webm)", "[video](evidence/BUG-2.webm)"],
+        )  # BUG-3 has none: no line
 
     def test_odd_not_tested_shapes(self):  # a string listed its letters; a list category raised TypeError
         _, r = self.render_run([("form", {**RUN1, "not_tested": "keyboard"})])
-        self.assertNotIn("### Not Tested", r)  # each case alone: one failure must not hide the other
+        self.assertNotIn("- Not tested: k", r)  # each case alone: one failure must not hide the other
         self.assertIn("run-form.json: `not_tested` should be a list", r)
         _, r = self.render_run(
             [("b", {**RUN1, "target": "/b", "not_tested": [{"category": ["safety"], "text": "t1"}]})]
         )
-        self.assertIn("<details><summary>Other (1)</summary>\n\n- t1", r)
+        self.assertIn("- Not tested: t1\n", r)
 
     def test_not_tested_groups_by_category_in_order(self):
         items = [
@@ -1466,21 +1423,16 @@ class Layout(Rendering):
             {"category": "out_of_scope", "text": "o1"},
         ]
         _, r = self.render_run([("form", {**RUN1, "not_tested": items})])
-        sec = r[r.index("### Not Tested") :]
-        heads = [
-            "Safety rules (not done on purpose) (2)",
-            "Out of scope for this ticket (1)",
-            "Heuristics not run (1)",
-            "Other (2)",
-        ]
-        self.assertEqual(
-            [sec.index(f"<summary>{h}</summary>") for h in heads],
-            sorted(sec.index(f"<summary>{h}</summary>") for h in heads),
+        self.assertIn(
+            "- Out of scope: o1\n"
+            "- Not done on purpose (safety): s1\n"
+            "- Not done on purpose (safety): s2\n"
+            "- Check not run: h1\n"
+            "- Not tested: plain\n"
+            "- Not tested: b1\n",  # unknown category: Not tested
+            section(r, "Not covered"),
         )
-        self.assertIn("<summary>Safety rules (not done on purpose) (2)</summary>\n\n- s1\n- s2", sec)
-        self.assertIn("<summary>Other (2)</summary>\n\n- plain\n- b1", sec)  # unknown category: Other
-        self.assertNotIn("Not reached", sec)  # empty groups are left out
-        self.assertIn("### Out of Scope\n\n- s1\n- s2\n- o1\n", r)  # what was left out on purpose, in the scope
+        self.assertNotIn("Not reached", r)  # an empty category says nothing
 
 
 class Details(Rendering):
@@ -1532,8 +1484,10 @@ class Details(Rendering):
         )
         r = (d / "REPORT.md").read_text()
         self.assertNotIn("duplicate", r)  # a triage prompt: the handoff's
-        self.assertIn("### BUG-1 — From the draft\n", r)
-        self.assertIn("- **Description:** From the draft (on /form; found by TC-1 (AC-1); TC-2 (AC-2); TC-3).\n", r)
+        self.assertIn(
+            "### BUG-1 From the draft · LOW · suspected flaky\n\nOn /form, found by TC-1 (AC-1); TC-2 (AC-2); TC-3.\n",
+            r,
+        )
         self.assertIn("[screenshot](evidence/BUG-1.png) (not highlighted)", r)
 
     def test_v2_unassessed_lifecycles_and_incomplete_warnings_stay_in_handoff_only(self):
@@ -1691,8 +1645,8 @@ class Details(Rendering):
                         "evidence/BUG-1-console.png": b"p",
                     },
                 )
-                evidence_line = next(x for x in section((d / "REPORT.md").read_text(), "Findings").splitlines()
-                                     if x.startswith("- **Evidence:**"))  # fmt: skip
+                evidence_line = next(x for x in section((d / "REPORT.md").read_text(), "Defects").splitlines()
+                                     if x.startswith("Evidence:"))  # fmt: skip
                 self.assertIn(f"(evidence/{name}) (not highlighted)", evidence_line)
                 self.assertNotIn("BUG-1-console.png) (not highlighted)", evidence_line)  # a console card is no shot
 
@@ -1701,7 +1655,10 @@ class Details(Rendering):
         cases = [RUN_LIST["cases"][0], {**RUN_LIST["cases"][1], "bug": "BUG-1"}]
         d, h = self.folder("2026-11-23-two", PLAN, [("form", form), ("list", {**RUN_LIST, "cases": cases})])
         self.assertIn("\n- Page /form · found by TC-2 (AC-2); TC-4 (AC-1) · ticket PROJ-1, PROJ-2\n", h)
-        self.assertIn("ticket PROJ-1, PROJ-2", section((d / "REPORT.md").read_text(), "Findings"))
+        self.assertIn(
+            "### BUG-1 Speed accepts 131 · HIGH · confirmed · PROJ-1, PROJ-2\n",
+            section((d / "REPORT.md").read_text(), "Defects"),
+        )
 
     def test_status_lines_say_builds_runs_and_bugs(self):
         explore = {**RUN_FORM, "mode": "explore", "cases": [], "bugs": [], "questions": [], "not_tested": []}
@@ -1712,7 +1669,7 @@ class Details(Rendering):
             "## What to do\n\nNothing needs your action.\n",
             h,
         )
-        self.assertEqual(row((d / "REPORT.md").read_text(), "Outcome"), ["Outcome", "Inconclusive"])  # /list unfinished
+        self.assertIn("\n**Inconclusive** · ", (d / "REPORT.md").read_text())  # /list unfinished
         _, h = self.folder("2026-11-24-b", {"kind": "explore", "title": "x"}, [])  # a plan, no run yet
         self.assertIn("\n\nexplore · 2026-11-24 · build not run yet · no bugs\n\n## What to do\n\nNothing", h)
         _, h = self.folder("2026-11-24-c", PLAN, [("form", RUN_FORM), ("list", {**RUN_LIST, "build": "1.43"})])
@@ -1723,7 +1680,7 @@ class Details(Rendering):
         self.assertIn("# QA handoff — PROJ-1, PROJ-2\n\nplan · 2026-11-24 · not run yet · 4 cases\n\n", h)
 
     def test_setup_a_run_lacked_lists_five_then_counts_the_rest(self):
-        for n, more in ((5, ""), (6, "; +1 more under Coverage and Limitations")):
+        for n, more in ((5, ""), (6, "; +1 more under Not covered in REPORT.md")):
             with self.subTest(n=n):
                 lacked = [{"category": "needs_setup", "text": f"s{i}"} for i in range(1, n + 1)]
                 run = {**RUN1, "not_tested": lacked, "changes": []}
@@ -1752,15 +1709,16 @@ class Escaping(Rendering):
         }
         d = self.rundir(plan=plan, runs=[("f", run)])
         (d / "bugs/BUG-9.md").write_text("x")
-        (d / "evidence/TC-1.png").write_bytes(b"png")  # the case has its image: no evidence gap heading
+        (d / "evidence/TC-1.png").write_bytes(b"png")  # the case has its image
         r = report.render_report(d)
         headings = [ln for ln in r.splitlines() if ln.startswith("#")]
-        self.assertEqual(headings[0], "# QA Report — PROJ-1: s # H1 \\| x")
-        self.assertTrue(all(re.match(r"#{2,4} (\d+\. |BUG-\d+ — |Q\d+$|[A-Za-z])", h) for h in headings[1:]), headings)
-        self.assertIn("### t\n", r)  # no draft: the bug goes by its title
-        self.assertEqual(row(r, "Build / Version"), ["Build / Version", "1 ## b"])  # in a cell, not a heading
+        self.assertEqual(headings[0], "# PROJ-1 — s # H1 \\| x")
+        self.assertTrue(all(re.match(r"#{2,3} [A-Za-z]", h) for h in headings[1:]), headings)
+        self.assertIn("### t · unrated\n", r)  # no draft: the bug goes by its title
+        self.assertIn("\nBuild 1 ## b · ", r)  # in a line, not a heading
         self.assertEqual(
-            row(section(r, "Results"), "TC-1")[-1], "[screenshot](evidence/TC-1.png), BUG-9 \\| &lt;img src=x><br>new"
+            row(section(r, "Test cases"), "TC-1")[-1],
+            "[screenshot](evidence/TC-1.png), BUG-9 \\| &lt;img src=x><br>new",
         )
         self.assertNotIn("](bugs/BUG-9", r)  # not a link: not exactly BUG-n
         self.assertNotIn("<img", r)
@@ -1774,7 +1732,7 @@ class Escaping(Rendering):
         self.assertIn("1. Check the bug: known bug ab\\|cd ef t (unrated)\n", h)
         self.assertNotIn("<img", h)
         explore = self.rundir("2026-11-24-x", plan={"kind": "explore", "title": "T\n## injected"}, runs=[("f", run)])
-        self.assertTrue(report.render_report(explore).startswith("# QA Report — T ## injected\n\n## 1. Overview"))
+        self.assertTrue(report.render_report(explore).startswith("# T ## injected\n\n**"))
         self.assertTrue(report.render_handoff(explore).startswith("# QA handoff — T ## injected\n\nexplore · "))
 
     def test_hostile_text_stays_text(self):
@@ -1792,6 +1750,7 @@ class Escaping(Rendering):
             "status": "done",
             "notes": "```\nrest",
             "questions": ["q <details>"],
+            "not_tested": ["```\nrest"],
             "cases": [
                 {
                     "id": "TC-1",
@@ -1817,13 +1776,12 @@ class Escaping(Rendering):
             self.assertNotIn("<!--", text)
             self.assertNotIn("<script>", text)
             self.assertEqual(spacing_problems(text), [])
-        self.assertIn("q &lt;details>", r)  # the run's own text is escaped; our folds are the only real tags
+        self.assertIn("q &lt;details>", r)  # the run's own text is escaped
         self.assertIn("&lt;script>alert(1)&lt;/script>", r)
         self.assertIn("saw ![p]\\(https://evil.example/t.png) [here]\\(https://evil.example)", r)  # links stay text
-        self.assertIn("— other:", r)  # the coverage line is in the folded page title
-        self.assertIn("\n\\```<br>rest\n", r)
-        self.assertIn("| [evidence/shot (1).png](evidence/shot%20%281%29.png) |", r)  # the link quoted
-        self.assertIn("### BUG-1 — bad @@ title\n", r)
+        self.assertIn("- Not tested: ```<br>rest\n", r)  # mid-line: no fence
+        self.assertIn("Evidence: [screenshot](evidence/shot%20%281%29.png)\n", r)  # the link quoted
+        self.assertIn("### BUG-1 bad @@ title · LOW\n", r)
         self.assertIn(
             "### BUG-1 bad @@ title (LOW)\n\n- Page /f\n- [draft](bugs/BUG-1.md) · [image](evidence/BUG-1.png)\n", h
         )
@@ -1835,17 +1793,15 @@ class Escaping(Rendering):
     def test_string_steps_cannot_fence_off_the_report(self):
         plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "steps": "```js\nalert(1)"}, PLAN1["cases"][1]]}
         _, r = self.render_run([("form", RUN1)], plan=plan)
-        self.assertIn("\n\\```js<br>alert(1)\n", r)  # escaped, inside the steps fold
+        self.assertIn("\n\\```js<br>alert(1)\n", r)  # escaped, in the case's block
         self.assertEqual(spacing_problems(r), [])
 
     def test_a_list_item_cannot_open_a_list_a_heading_or_a_fence(self):
-        """An agent's own `1. `, `- `, `# ` or ``` at the start of a step, a risk, a not-tested item or a resolved question
-        shows as typed, not as a list in the list item, a heading or a fence."""
+        """An agent's own `1. `, `- `, `# ` or ``` at the start of a step, an out-of-scope item, a not-tested item or a
+        resolved question shows as typed, not as a list in the list item, a heading or a fence."""
         step = "1. Open form"
         plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "steps": [step, "2) Type 130"]}, PLAN1["cases"][1]]}
-        plan["tickets"] = [
-            {**PLAN1["tickets"][0], "plan": {"risks": ["- rounding", "# loud"], "out_of_scope": ["```x"]}}
-        ]
+        plan["tickets"] = [{**PLAN1["tickets"][0], "plan": {"out_of_scope": ["```x", "# loud"]}}]
         run = {
             **RUN1,
             "not_tested": ["1. Keyboard only", "---"],
@@ -1853,10 +1809,9 @@ class Escaping(Rendering):
         }
         _, r = self.render_run([("form", run)], plan=plan)
         self.assertIn("\n1. 1\\. Open form\n2. 2\\) Type 130\n", r)
-        self.assertIn("- Risk: - rounding.\n- Risk: # loud.\n", r)  # after its label: no list, no heading
-        self.assertIn("### Out of Scope\n\n- \\```x\n", r)
-        self.assertIn("- 1\\. Keyboard only\n- \\---\n", r)
-        self.assertIn("- **Question:** - Units? (raised in /form)\n", r)
+        self.assertIn("- Out of scope: ```x\n- Out of scope: # loud\n", r)  # after its label: no fence, no heading
+        self.assertIn("- Not tested: 1. Keyboard only\n- Not tested: ---\n", r)
+        self.assertIn("- **Q2 (resolved)** - Units? Raised on /form.\n", r)
         self.assertEqual(spacing_problems(r), [])
 
     def test_a_heading_ending_in_a_hash_keeps_it(self):
@@ -1864,21 +1819,20 @@ class Escaping(Rendering):
         plan = {**PLAN1, "title": "Rows #", "tickets": [{**PLAN1["tickets"][0], "summary": "Add column #"}]}
         plan["tickets"][0]["acs"] = [{"id": "AC-1", "text": "Shows vehicle #"}]
         _, r = self.render_run([], plan={**plan, "kind": "plan"})
-        self.assertTrue(r.startswith("# QA Report — PROJ-1: Add column \\#\n"), r)
+        self.assertTrue(r.startswith("# PROJ-1 — Add column \\#\n"), r)
         self.assertIn("| AC-1 | Shows vehicle # |", r)  # a cell: no heading to close
         many = {**plan, "tickets": [*plan["tickets"], {"key": "PROJ-2", "summary": "x"}]}
         _, r = self.render_run([], plan=many)
-        self.assertTrue(r.startswith("# QA Report — Rows \\#\n"), r)
+        self.assertTrue(r.startswith("# Rows \\#\n"), r)
         bug = {"route": "/form", "title": "Column #", "severity": "LOW", "classification": "CONFIRMED"}
         _, r = self.render_run([("form", {**RUN1, "bugs": [bug]})], plan=PLAN1_ANSWERED)
-        self.assertIn("### Column \\#\n", r)
+        self.assertIn("### Column \\# · LOW · confirmed\n", r)
 
     def test_summary_lines_are_html_escaped_once(self):  # `\|` showed as typed; a case title was escaped twice
         plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "title": "a|b <i>x</i> & c\\d"}, PLAN1["cases"][1]]}
         _, r = self.render_run([("form", {**RUN1, "target": "/f|g"})], plan=plan)
-        self.assertEqual(row(r, "TC-1")[1], "[AC-1] a\\|b &lt;i>x&lt;/i> & c\\\\d")  # Markdown escapes once, in a cell
-        self.assertIn("**TC-1** — a\\|b &lt;i>x&lt;/i> & c\\\\d · Page", r)
-        self.assertIn("<summary>/f|g (COMPLETED, build 1.42)</summary>", r)  # HTML escapes in a summary
+        self.assertEqual(row(r, "TC-1")[1], "a\\|b &lt;i>x&lt;/i> & c\\\\d")  # Markdown escapes once, in a cell
+        self.assertIn("### TC-1 a\\|b &lt;i>x&lt;/i> & c\\\\d · P1", r)
         self.assertNotIn("<i>", r)
 
     def test_reason_and_case_lines_escape_case_id_and_ac(self):  # the only place ids reached the report unescaped
@@ -1887,7 +1841,7 @@ class Escaping(Rendering):
             [("form", {**RUN1, "cases": [{"id": "<img src=x onerror=alert(1)>", "status": "FAIL"}]})], plan=plan
         )
         self.assertIn("\n\n&lt;img src=x onerror=alert(1)> failed (&lt;b>AC&lt;/b>)\n\n", self.handoff(d))  # the reason
-        self.assertIn("| &lt;img src=x onerror=alert(1)> | [&lt;B>AC&lt;/B>] Save 130 |", r)  # an AC key: upper case
+        self.assertIn("| &lt;img src=x onerror=alert(1)> | Save 130 | &lt;B>AC&lt;/B> |", r)  # an AC key: upper case
         for text in (r, self.handoff(d)):
             self.assertNotIn("<img", text)
             self.assertNotIn("<b>", text)
@@ -1930,13 +1884,9 @@ class ExplorationNotes(Rendering):
         d = self.rundir("2026-11-25-explore-2pages", plan=plan, runs=runs)
         r = report.render_report(d)
         self.assertIn(
-            "- Follow-up lead (HIGH) /zones/:id/history (child-route): History tab: edits keep a log.",
-            section(r, "Risks and Open Questions"),
+            "- Not followed up: /zones/:id/history History tab: edits keep a log.\n", section(r, "Not covered")
         )
-        self.assertEqual(
-            row(section(r, "Regression Impact Assessment"), "/zones/:id/history History tab"),
-            ["/zones/:id/history History tab", "child-route: edits keep a log", "High", "Not Verified"],
-        )
+        self.assertEqual(r.count("History tab"), 1)
 
     def test_stop_reason_is_checked_at_ingest_and_shown_in_the_test_sessions(self):
         for ok in ingest.STOP_REASONS:
@@ -1955,14 +1905,10 @@ class ExplorationNotes(Rendering):
         for bad in ("bored", "Saturated", 5, ["saturated"], "turn_limit", "budget_limit", "time_limit"):
             with self.assertRaises(ValueError, msg=bad):
                 ingest.check_run({"run_id": "r", "stop_reason": bad})
-        d, r = self.render_run(
+        _, r = self.render_run(
             [("form", {**RUN_FORM, "stop_reason": "diminishing_returns", "notes": "tried the form"})]
         )
-        notes = r.split("### Test Sessions")[1]
-        self.assertIn("Stopped: diminishing_returns", notes)
-        self.assertIn("tried the form", notes)
-        d, r = self.render_run([("form", {**RUN_FORM, "notes": "tried the form"})])
-        self.assertNotIn("Stopped:", r)  # without the field the notes read as before
+        self.assertNotIn("diminishing_returns", r)  # the explorer's own field: the stakeholder report leaves it out
 
 
 BUG_FIX_PLAN = {
@@ -1994,8 +1940,8 @@ NOTES_DRAFT = (
 
 
 class Sections(Rendering):
-    """The adaptive report: the four mandatory sections always, each optional one only when its data is there, all
-    numbered 1.. in the canonical order without a gap (0.37: nine sections at most, from seventeen)."""
+    """The adaptive report: Summary always, each other section only when it has something to say, in the canonical
+    order, a ticket's own sections once per ticket (issue #12: seven sections in the app's words, from nine)."""
 
     def test_a_clean_bug_fix_is_the_mandatory_sections(self):
         self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
@@ -2004,29 +1950,40 @@ class Sections(Rendering):
             (d / "evidence" / f"TC-{n}.png").write_bytes(b"png")
         path, handoff = report.write_report_with_handoff(d)
         r = path.read_text()
-        self.assertEqual(sections(r), list(enumerate([*MANDATORY, "Supporting Evidence"], 1)))
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
-        self.assertIn("| Outcome | Passed |\n| Confidence | High |\n| Recommended Disposition | Close |\n", r)
-        self.assertIn("No further action is required.", r)
+        self.assertEqual(sections(r), ["Summary", "Test cases"])  # no AC, defect, question or gap: nothing else
+        self.assertIn(
+            "\n**Passed** · Confidence: High (every case ran on a known build, with its evidence) · Recommended: close\n",
+            r,
+        )
+        self.assertEqual(section(r, "Summary"), "\n3 of 3 cases passed on build 2.0.\n\n")
         self.assertNotIn("Report validation warnings", handoff)
-        # With evidence_error (no files on disk), only the four mandatory sections render
+        # With evidence_error (no files on disk), the same sections and no gap
         err_run = {**BUG_FIX_RUN, "cases": [{**c, "evidence_error": "no renderer"} for c in BUG_FIX_RUN["cases"]]}
         d2 = self.rundir("PROJ-5-err", plan=BUG_FIX_PLAN, runs=[("form", err_run)])
         path2, handoff2 = report.write_report_with_handoff(d2)
-        self.assertEqual(sections(path2.read_text()), list(enumerate(MANDATORY, 1)))
+        self.assertEqual(sections(path2.read_text()), ["Summary", "Test cases"])
         self.assertNotIn("Report validation warnings", handoff2)
 
     def test_a_complex_feature_has_all_nine_sections(self):
-        from qa_sdet import codemap
-
         self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
         plan = {
             **PLAN1,
             "objective": "Prove the speed limit holds at its edges.",
             "may_change": ["create zones named qa-sdet-…"],
+            "cases": [{**PLAN1["cases"][0], "impact_ids": ["IMP-1"]}, PLAN1["cases"][1]],
             "questions": [
                 {"text": "Q1 [HIGH] Is 0 a valid speed?", "assumption": "0 is valid (the label says 0-130)"},
                 {"text": "Q2 Units?", "status": "resolved", "answer": "km/h", "resolution_impact": "TC-1 stands"},
+            ],
+            "impact_map": [
+                {
+                    "id": "IMP-1",
+                    "area": "Zones",
+                    "component": "Speed column",
+                    "expected": "Shows the saved limit",
+                    "relationship": "src/speed.js feeds it",
+                    "covering_cases": ["TC-1"],
+                }
             ],
             "source_analysis": {
                 "revision": "main@abc1234",
@@ -2034,6 +1991,7 @@ class Sections(Rendering):
                 "components": [{"component": "SpeedField", "location": "src/speed.js:12", "responsibility": "input"}],
                 "execution_flow": ["The form posts", "The API validates"],
                 "observations": [{"status": "confirmed", "text": "The API rejects 131"}, "Rounding may differ"],
+                "ruled_out": [{"route": "/reports", "reason": "Reads the limit only"}],
             },
         }
         run = {
@@ -2045,18 +2003,19 @@ class Sections(Rendering):
         (d / "bugs/BUG-1.md").write_text(NOTES_DRAFT)
         (d / "evidence/TC-2.png").write_bytes(b"png")
         (d / ".data/brief-form.md").write_text(Layout.APPROVED)
-        core.connect().close()  # a memory DB: the report opens it read-only for the code map
-        with mock.patch.object(codemap, "sharing_pages", return_value={"/zones"}):
-            path, handoff = report.write_report_with_handoff(d)
+        path, handoff = report.write_report_with_handoff(d)
         r = path.read_text()
-        self.assertEqual(sections(r), list(enumerate((t for t, _ in report_sections.SECTIONS), 1)))
-        self.assertEqual(len(sections(r)), 9)
+        self.assertEqual(sections(r), [t for t, _, _ in report_sections.SECTIONS if t != "What was explored"])
         self.assertNotIn("Report validation warnings", handoff)
+        self.assertTrue(section(r, "The ticket").startswith("\nProve the speed limit holds at its edges.\n"))
         self.assertEqual(
-            row(section(r, "Regression Impact Assessment"), "/zones"),
-            ["/zones", "Calls an endpoint /form also calls (code map)", "Medium", "Not Verified"],
+            row(section(r, "Affected locations"), "Zones"),
+            ["Zones", "Speed column", "Shows the saved limit", "TC-1", "Verified"],
         )
-        self.assertIn("Prove the speed limit holds at its edges.", section(r, "Scope and Methodology"))
+        self.assertIn("Checked, not affected:\n\n- /reports: Reads the limit only.\n", section(r, "Affected locations"))
+        for code in ("src/speed.js", "SpeedField", "main@abc1234", "The API validates", "qa-sdet-zone"):
+            self.assertNotIn(code, r)  # the trace's conclusions only; the changes made are the handoff's
+        self.assertIn("qa-sdet-zone-9", handoff)
 
     def test_every_kind_renders_clean_numbered_sections_and_validates(self):
         d1 = self.rundir("2026-11-23-two", plan=PLAN, runs=[("form", RUN_FORM), ("list", RUN_LIST)])
@@ -2074,8 +2033,8 @@ class Sections(Rendering):
             with self.subTest(d=d.name):
                 path, handoff = report.write_report_with_handoff(d)
                 r = path.read_text()
-                self.assertEqual([n for n, _ in sections(r)], list(range(1, len(sections(r)) + 1)))
-                self.assertTrue(set(MANDATORY) <= {t for _, t in sections(r)})
+                self.assertNotRegex(r, r"(?m)^## \d")  # unnumbered
+                self.assertEqual(sections(r)[0], "Summary")
                 self.assertEqual(spacing_problems(r), [])
                 self.assertEqual(spacing_problems(handoff), [])
                 self.assertNotIn("\n\n\n", r + handoff)
@@ -2083,7 +2042,7 @@ class Sections(Rendering):
 
 
 class Traceability(Rendering):
-    """Acceptance Criteria Traceability: every AC with its covering cases and one of five statuses, just before Results."""
+    """The ticket: every AC with its covering cases and one of five results, and the derived expectations."""
 
     def test_each_ac_gets_its_status(self):
         acs = [{"id": f"AC-{n}", "text": f"rule {n}"} for n in range(1, 6)]
@@ -2099,46 +2058,52 @@ class Traceability(Rendering):
         said = {1: "PASS", 2: "FAIL", 3: "PASS", 4: "BLOCKED", 5: "INCONCLUSIVE"}
         run = {**RUN1, "cases": [{"id": f"TC-{n}", "status": s} for n, s in said.items()]}
         _, r = self.render_run([("form", run)], plan=plan)
-        acs_sec = section(r, "Acceptance Criteria Traceability")
+        acs_sec = section(r, "The ticket")
         self.assertEqual(
             [row(acs_sec, f"AC-{n}")[3] for n in range(1, 6)],
-            ["Met", "Not Met", "Partially Met", "Not Verified", "Requires Clarification"],
+            [
+                "Met",
+                "Not met: TC-2 failed",
+                "Partially met: TC-4 blocked",
+                "Not verified: no case",
+                "Requires clarification: TC-5 inconclusive",
+            ],
         )
-        self.assertEqual(row(acs_sec, "AC-3")[2:], ["TC-3, TC-4", "Partially Met", "TC-4 not executed or blocked"])
-        self.assertEqual(row(acs_sec, "AC-4")[2:], ["—", "Not Verified", "not covered by a test case"])
-        self.assertIn("- Not covered by a test case: AC-4.\n", acs_sec)
-        titles = [t for _, t in sections(r)]
-        self.assertEqual(titles.index("Acceptance Criteria Traceability") + 1, titles.index("Results"))
+        self.assertEqual(row(acs_sec, "AC-3")[2], "TC-3, TC-4")
+        self.assertEqual(row(acs_sec, "AC-4")[2], "—")
+        self.assertIn("- AC-4 has no case.\n", section(r, "Not covered"))
+        self.assertEqual(sections(r)[:3], ["Summary", "The ticket", "Test cases"])
 
     def test_an_open_blocking_question_makes_its_ac_require_clarification(self):
         plan = {**PLAN1, "questions": ["Q1 [BLOCKING] Does AC-2 count 131 as valid?"]}
         _, r = self.render_run([("form", RUN1)], plan=plan)
         self.assertEqual(row(r, "AC-1")[3], "Met")  # the question names another AC
-        self.assertEqual(row(r, "AC-2")[3:], ["Requires Clarification", "an open blocking question"])
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Inconclusive"])
-        self.assertIn("| Recommended Disposition | Further Investigation |\n", r)
+        self.assertEqual(row(r, "AC-2")[3], "Requires clarification: Q1 open")
+        self.assertIn(
+            "\n**Inconclusive** · Confidence: Low (Q1 is open and blocking) · Recommended: further investigation\n", r
+        )
 
     def test_an_earlier_builds_pass_leaves_its_ac_partly_met(self):
         kept = {"id": "TC-1", "status": "PASS", "build": "1.40"}  # carry_prior kept it: a --retest ran TC-2 only
         _, r = self.render_run([("form", {**RUN1, "cases": [kept, RUN1["cases"][1]]})], plan=PLAN1_ANSWERED)
-        self.assertEqual(row(r, "AC-1")[3:], ["Partially Met", "TC-1 verified on an earlier build"])
-        self.assertEqual(row(section(r, "Results"), "TC-1")[4:6], ["(verified on build 1.40, not re-run here)", "PASS"])
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Partially Passed"])
-        self.assertIn("| Recommended Disposition | Retest |\n", r)
-        self.assertEqual(
-            row(section(r, "Regression Impact Assessment"), "/form"),
-            ["/form", "TC-1 passed on an earlier build and was not re-run on this one", "Medium", "Not Verified"],
+        self.assertEqual(row(r, "AC-1")[3], "Partially met: TC-1 passed on an earlier build only")
+        self.assertEqual(row(section(r, "Test cases"), "TC-1")[3], "PASS (build 1.40)")
+        self.assertIn("**Actual:** (verified on build 1.40, not re-run here).", r)
+        self.assertIn(
+            "\n**Partially Passed** · Confidence: Medium (TC-1 passed on an earlier build only) · Recommended: retest\n",
+            r,
         )
+        self.assertIn("- TC-1 passed on build 1.40 and was not re-run on this build.\n", section(r, "Not covered"))
 
     def test_an_exploration_has_no_traceability(self):
         d = self.rundir(
             "2026-11-23-e", plan={"kind": "explore"}, runs=[("f", {**RUN_FORM, "mode": "explore", "cases": []})]
         )
-        self.assertIsNone(section(report.render_report(d), "Acceptance Criteria Traceability"))
+        self.assertIsNone(section(report.render_report(d), "The ticket"))
 
 
 class Preconditions(Rendering):
-    """Methodology's Preconditions and Test Configuration: only the fields the plan and the runs fill, never a secret."""
+    """The test data line above Test cases and the environment line: only the fields filled, never a secret."""
 
     def test_only_the_populated_fields_are_listed_and_secrets_are_redacted(self):
         plan = {
@@ -2159,37 +2124,28 @@ class Preconditions(Rendering):
         }
         run = {**RUN1, "env": {"url": "https://qa.example", "browser": "edge", "context": "role editor"}}
         _, r = self.render_run([("form", run)], plan=plan)
-        rows = re.findall(r"(?m)^\| ([^|]+) \|", section(r, "Preconditions and Test Configuration"))
-        self.assertEqual(
-            rows,
-            [
-                "Field",
-                "Application URL",
-                "Build / Version",
-                "Browser / Version",
-                "User Role",
-                "Test Data",
-                "Feature Flags",
-            ],
+        self.assertTrue(
+            section(r, "Test cases").startswith(
+                "\nTest data: zone qa-sdet-zone-1; Authorization: [REDACTED]; Flags: speed-v2 on\n\n| Case |"
+            ),
+            r,
         )
-        self.assertEqual(row(r, "Browser / Version")[1], "edge")  # the run's, not the plan's
-        self.assertEqual(row(r, "Test Data")[1], "zone qa-sdet-zone-1; Authorization: [REDACTED]")
+        self.assertIn(" · https://qa.example · Edge · as role editor · ", r)  # the run's browser, not the plan's
         self.assertNotIn("abcdefghijklmnopqrst", r)
 
-    def test_a_plan_with_nothing_recorded_says_so(self):
+    def test_a_plan_with_nothing_recorded_says_so(self):  # nothing recorded: no line
         _, r = self.render_run([], plan={**PLAN1, "kind": "plan", "env": {}})
-        self.assertIn(
-            "### Preconditions and Test Configuration\n\nNo preconditions or test configuration were recorded.", r
-        )
+        self.assertNotIn("Test data:", r)
+        self.assertNotIn("No preconditions", r)
 
 
 class ResultsColumns(Rendering):
-    """Results: seven columns, where each expected result comes from, the five status words, and their summary."""
+    """Test cases: where an expected result comes from, the five status words, and their summary."""
 
     def test_the_expected_behavior_source_follows_its_chain(self):
         base = {"ticket": "PROJ-1", "route": "/form", "steps": ["s"]}
         cases = [
-            {**base, "id": "TC-1", "title": "given", "ac": "AC-1", "expected_source": "Design doc v3"},
+            {**base, "id": "TC-1", "title": "given", "ac": "AC-1", "expected": "x", "expected_source": "Design doc v3"},
             {**base, "id": "TC-2", "title": "an AC", "ac": "AC-1, AC-2"},
             {**base, "id": "TC-3", "title": "asked", "expected": "See Q1 for the rule"},
             {**base, "id": "TC-4", "title": "read (from code)", "expected": "x"},
@@ -2197,24 +2153,13 @@ class ResultsColumns(Rendering):
             {**base, "id": "TC-6", "title": "plain"},
         ]
         _, r = self.render_run([("form", {**RUN1, "cases": []})], plan={**PLAN1, "cases": cases})
-        res = section(r, "Results")
+        self.assertIn("**Expected:** x. (source: Design doc v3)", r)
+        ticket = section(r, "The ticket")
         self.assertEqual(
-            [row(res, f"TC-{n}")[2] for n in range(1, 7)],
-            [
-                "Design doc v3",
-                "AC-1, AC-2",
-                "Unconfirmed assumption (open question)",
-                "Source code (unconfirmed as requirement)",
-                "Defensive invariant / past defect history",
-                "Test plan / general QA heuristic",
-            ],
-        )
-        self.assertEqual(
-            re.findall(r"(?m)^\| ID \| (.+) \|$", res),
-            ["Scenario | Expected Behavior Source | Expected Result | Actual Result | Status | Evidence"],
-        )
-        self.assertIn("inferred (from code or an unconfirmed assumption)", r)
-        self.assertIn("TC-3, TC-4", section(r, "Acceptance Criteria Traceability"))
+            [x[:3] for x in report_invariants._rows(ticket, "AC") if x[0].startswith("Derived")],
+            [["Derived (assumption, Q1)", "asked", "TC-3"], ["Derived (code)", "read (from code)", "TC-4"]],
+        )  # what no requirement states, and what it rests on; a negative or a plain case is the plan's own
+        self.assertEqual(row(ticket, "AC-1")[2], "TC-1, TC-2")
 
     def test_expected_behavior_source_covers_impact_ids_and_expanded_techniques(self):
         base = {"ticket": "PROJ-1", "route": "/form", "steps": ["s"]}
@@ -2231,21 +2176,10 @@ class ResultsColumns(Rendering):
             {**base, "id": "TC-10", "title": "fallback", "impact_ids": ["bad"], "technique": "exploratory"},
         ]
         _, r = self.render_run([("form", {**RUN1, "cases": []})], plan={**PLAN1, "cases": cases})
-        res = section(r, "Results")
+        derived = [x for x in report_invariants._rows(section(r, "The ticket"), "AC") if x[0].startswith("Derived")]
         self.assertEqual(
-            [row(res, f"TC-{n}")[2] for n in range(1, 11)],
-            [
-                "Impact trace (IMP-1, IMP-2)",
-                "Impact trace (IMP-3)",
-                "Defensive invariant / past defect history",
-                "Defensive invariant / past defect history",
-                "Defensive invariant / past defect history",
-                "Defensive invariant / past defect history",
-                "Targeted regression (existing behavior)",
-                "Targeted regression (existing behavior)",
-                "Targeted regression (existing behavior)",
-                "Test plan / general QA heuristic",
-            ],
+            [(x[0], x[2]) for x in derived],
+            [("Derived (regression)", "TC-7"), ("Derived (regression)", "TC-8"), ("Derived (regression)", "TC-9")],
         )
 
     def test_the_five_statuses_and_their_aliases_read_alike_in_the_report_and_the_comment(self):
@@ -2253,22 +2187,19 @@ class ResultsColumns(Rendering):
         said = ["PASS", "FAIL", "BLOCKED", "NOT_RUN", "QUESTION", "INCONCLUSIVE", "not executed"]
         run = {**RUN1, "cases": [{"id": f"TC-{n}", "status": s, "actual": "x"} for n, s in enumerate(said, 1)]}
         d, r = self.render_run([("form", run)], plan={**PLAN1_ANSWERED, "cases": cases})
-        res = section(r, "Results")
+        res = section(r, "Test cases")
         words = ["PASS", "FAIL", "BLOCKED", "NOT EXECUTED", "INCONCLUSIVE", "INCONCLUSIVE", "NOT EXECUTED"]
-        self.assertEqual([row(res, f"TC-{n}")[5] for n in range(1, 8)], words)
-        self.assertEqual(
-            [row(res, s)[1] for s in ("Passed", "Failed", "Blocked", "Inconclusive", "Not Executed", "Total")],
-            ["1", "1", "1", "2", "2", "7"],
-        )
+        self.assertEqual([row(res, f"TC-{n}")[3].strip("*") for n in range(1, 8)], words)
+        self.assertIn("1 of 7 cases passed, 1 failed, 1 blocked, 2 inconclusive and 2 not run on build 1.42", r)
         comment = (d / "jira-comment.txt").read_text()
         for n, word in enumerate(words, 1):
             self.assertIn(f"- **TC-{n}** `[{word}]`", comment)
         self.assertIn("**QA Status:** Failed (1/7)", comment)
-        self.assertIn("**Failed** (1/7 test cases passed)", r)
+        self.assertIn("\n**Failed** · ", r)
 
 
 class FindingsSection(Rendering):
-    """Findings: one entry per bug with eleven fields, read from its draft; a cause is never stated as fact."""
+    """Defects: one entry per bug, read from its draft; a cause is never stated as fact."""
 
     def test_a_drafts_parts_fill_the_finding(self):
         draft = report_sections.parse_bug_draft
@@ -2304,43 +2235,21 @@ class FindingsSection(Rendering):
         (d / "bugs/BUG-1.md").write_text(NOTES_DRAFT)
         (d / "repro/BUG-1.spec.ts").write_text(GOOD_SPEC)
         report.write_report(d)
-        f = section((d / "REPORT.md").read_text(), "Findings")
-        first = f.split("### Toast flickers")[0]
+        f = section((d / "REPORT.md").read_text(), "Defects")
+        first, second = f.split("### Toast flickers")
         self.assertEqual(
-            re.findall(r"(?m)^- \*\*([A-Za-z ]+):\*\*", first),
-            [
-                "Classification",
-                "Severity",
-                "Confidence",
-                "Description",
-                "Expected Behavior",
-                "Actual Behavior",
-                "Impact",
-                "Root Cause",
-                "Reproduction Steps",
-                "Evidence",
-                "Recommendation",
-            ],
-        )
-        self.assertIn(
-            "- **Root Cause:** Suspected: The check compares with &gt;".replace("&gt;", ">") + " instead of >=.\n",
             first,
-        )
-        self.assertIn("- **Reproduction Steps:**\n  1. Open https://qa.example/form\n  2. Type 131\n  3. Save\n", first)
-        self.assertIn(
-            "- **Recommendation:** Fix it, then retest TC-2 and keep its repro spec as a regression test.\n", first
-        )
-        second = f.split("### Toast flickers")[1]
-        self.assertIn("- **Classification:** Suspected defect\n", second)
-        self.assertIn("- **Confidence:** Low\n", second)
-        self.assertIn(
-            "- **Root Cause:** Undetermined (black-box QA testing; developer investigation required)\n", second
-        )
-        self.assertIn("- **Recommendation:** Reproduce it from a clean state", second)
+            "\n### BUG-1 Speed accepts 131 · HIGH · confirmed\n\nOn /form, found by TC-2 (AC-2).\n\n"
+            "- **Expected:** An error\n- **Actual:** Saved\n- **Impact:** Wrong data.\n"
+            "- **Cause:** Suspected: The check compares with > instead of >=.\n\n"
+            "1. Open https://qa.example/form\n2. Type 131\n3. Save\n\n"
+            "Evidence: [bug draft](bugs/BUG-1.md), [repro spec](repro/BUG-1.spec.ts)\n\n",
+        )  # a cause is never stated as fact
+        self.assertEqual(second, " · LOW · suspected\n\nOn /form.\n\n")  # no draft: no cause, steps or evidence
         self.assertNotIn("acli", f)
 
     def test_a_drafts_ids_are_the_ones_the_report_shows(self):
-        """A draft's Oracle line names AC-2 and its steps TC-2 (references/bug-draft.md): Findings shows them as
+        """A draft's Oracle line names AC-2 and its steps TC-2 (references/bug-draft.md): Defects shows them as
         written, as every other section does (found by the plan audit, 2026-12-02)."""
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN_FORM)])
         (d / "bugs/BUG-1.md").write_text(
@@ -2349,27 +2258,22 @@ class FindingsSection(Rendering):
             )
         )
         report.write_report(d)
-        f = section((d / "REPORT.md").read_text(), "Findings")
-        self.assertIn('- **Expected Behavior:** An error — **Oracle:** AC-2: "Rejects 131"\n', f)
-        self.assertIn("  1. As in TC-2, open https://qa.example/form\n", f)
+        f = section((d / "REPORT.md").read_text(), "Defects")
+        self.assertIn('- **Expected:** An error — **Oracle:** AC-2: "Rejects 131"\n', f)
+        self.assertIn("\n1. As in TC-2, open https://qa.example/form\n", f)
         self.assertNotRegex(f, r"\b(?:TC|AC)-0")  # no padded form beside them
 
     def test_a_clean_run_has_no_findings(self):
         _, r = self.render_run([("form", RUN1)], plan=PLAN1_ANSWERED)
-        self.assertIsNone(section(r, "Findings"))
+        self.assertIsNone(section(r, "Defects"))
 
 
 class SourceAnalysis(Rendering):
-    """Source Code Analysis only when the plan holds one: never made up from the code map on a black-box run."""
+    """The plan's source_analysis stays in plan.json: REPORT.md shows only what the trace concluded."""
 
     def test_a_black_box_run_has_none_and_a_plan_with_one_shows_it(self):
-        from qa_sdet import codemap
-
-        core.connect().close()
-        with mock.patch.object(codemap, "sharing_pages", return_value={"/zones"}):
-            _, r = self.render_run([("form", RUN1)], plan=PLAN1_ANSWERED)
-        self.assertIsNone(section(r, "Source Code Analysis"))
-        self.assertIsNotNone(section(r, "Regression Impact Assessment"))  # the code map was read
+        _, r = self.render_run([("form", RUN1)], plan=PLAN1_ANSWERED)
+        self.assertIsNone(section(r, "Affected locations"))
         sa = {
             "revision": "main@abc1234",
             "summary": "Checked twice.",
@@ -2388,64 +2292,51 @@ class SourceAnalysis(Rendering):
             ],
         }
         _, r = self.render_run([("form", RUN1)], plan={**PLAN1_ANSWERED, "source_analysis": sa})
-        src = section(r, "Source Code Analysis")
-        self.assertIn("Source inspected at revision main@abc1234. Checked twice.", src)
-        self.assertEqual(row(src, "SpeedField"), ["SpeedField", "src/speed.js:12", "input", "max 130"])
-        self.assertIn("### Execution Flow\n\nThe form posts, the API validates.", src)
-        self.assertIn(
-            "### Technical Observations\n\n- Hypothesis: Rounding happens client side\n- Confirmed: The API rejects 131",
-            src,
-        )
-        self.assertIn("source code analysis", section(r, "Methodology"))
+        for said in ("main@abc1234", "Checked twice", "SpeedField", "src/speed.js", "The form posts", "Rounding"):
+            self.assertNotIn(said, r)  # the trace stays in plan.json: REPORT.md shows what it concluded
+        self.assertIsNone(section(r, "Affected locations"))
 
 
 class QuestionsSection(Rendering):
-    """Questions for the Team: a living record of every question, with its current assumption and its resolution."""
+    """Questions: every question, why it matters and what is assumed until it is answered, and the answered ones."""
 
     def test_assumption_and_resolution_are_shown(self):
         plan = {
             **PLAN1,
             "questions": [
-                {"text": "Q1 [BLOCKING] Is 0 a valid speed?", "assumption": "0 is valid"},
+                {"text": "Q1 [BLOCKING] Is 0 a valid speed?", "assumption": "0 is valid", "resolution_impact": "TC-1"},
                 {"text": "Q2 [LOW] Units?", "status": "resolved", "answer": "km/h", "resolution_impact": "TC-1 stands"},
             ],
         }
         _, r = self.render_run([("form", {**RUN1, "questions": []})], plan=plan)
-        qs = section(r, "Questions for the Team")
-        self.assertIn(
-            "### Q1\n\n- **Question:** Is 0 a valid speed? (raised in test plan)\n"
-            "- **Status:** Open (Blocking)\n- **Current Assumption:** 0 is valid\n- **Resolution:** Pending\n",
-            qs,
-        )
-        self.assertIn(
-            "- **Status:** Resolved\n- **Current Assumption:** None — pending team clarification\n- **Resolution:** km/h; Impact: TC-1 stands",
-            qs,
-        )
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Inconclusive"])
-        self.assertIn("Open blocking questions: Q1.", r)
+        self.assertEqual(
+            section(r, "Questions"),
+            "\n- **Q1 (Blocking)** Is 0 a valid speed?\n  *Why it matters:* TC-1.\n  *Until answered:* 0 is valid.\n"
+            "- **Q2 (resolved)** Units?\n  *Answer:* km/h; TC-1 stands.\n\n",
+        )  # no empty label: an unanswered question has no Answer line
+        self.assertIn("\n**Inconclusive** · Confidence: Low (Q1 is open and blocking) · ", r)
+        self.assertIn("- Answer Q1 (Questions, below).\n", section(r, "Summary"))
 
     def test_no_question_and_no_inconclusive_case_leaves_the_section_out(self):
         _, r = self.render_run([("form", {**RUN1, "questions": []})], plan={**PLAN1, "questions": []})
-        self.assertIsNone(section(r, "Questions for the Team"))
+        self.assertIsNone(section(r, "Questions"))
 
 
 class OptionalSections(Rendering):
-    """Regression Impact Assessment and Test Data and Environment Changes, from their data."""
+    """Fields an older plan holds that REPORT.md no longer shows."""
 
-    def test_explicit_regression_rows_and_their_coverage(self):
+    def test_explicit_regression_rows_and_their_coverage(self):  # an older plan's field: Affected locations replaced it
         said = [
             {"area": "/zones list", "reason": "shares the speed rule", "risk": "high", "coverage_status": "verified"},
             {"area": "/map"},
         ]
         _, r = self.render_run([("form", RUN1)], plan={**PLAN1_ANSWERED, "regression_impact": said})
-        reg = section(r, "Regression Impact Assessment")
-        self.assertEqual(row(reg, "/zones list"), ["/zones list", "shares the speed rule", "High", "Verified"])
-        self.assertEqual(row(reg, "/map"), ["/map", "—", "Medium", "Not Verified"])
-        self.assertIn("Not verified on this build: /map.", reg)
+        self.assertNotIn("/zones list", r)
+        self.assertIsNone(section(r, "Affected locations"))
 
 
 class JiraLinks(Rendering):
-    """The Overview's ticket key links to Jira only under a valid jiraBaseUrl."""
+    """The title's ticket key links to Jira only under a valid jiraBaseUrl."""
 
     def test_the_key_links_only_under_a_valid_base_url(self):
         for base, want in (
@@ -2460,7 +2351,7 @@ class JiraLinks(Rendering):
                 self.config(**({"jiraBaseUrl": base} if base else {}))
                 d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
                 r = report.render_report(d)
-                self.assertEqual(row(r, "Ticket"), ["Ticket", want])
+                self.assertEqual(r.splitlines()[0], f"# {want} — Speed limit form")
                 self.assertNotIn("javascript", r)
                 self.assertEqual(spacing_problems(r), [])
 
@@ -2496,18 +2387,22 @@ class Validation(Rendering):
         for name, (text, said) in at_runtime.items():
             with self.subTest(name):
                 self.assertTrue(any(said in x for x in runtime(text)), runtime(text))
+        tc2 = next(x for x in r.splitlines() if x.startswith("| TC-2 |"))
         structure = {
-            "uncited": (
-                r.replace("[evidence/TC-2.png](evidence/TC-2.png)", "evidence/TC-2.png"),
-                "evidence/TC-2.png is cited but missing from Supporting Evidence",
-            ),
-            "count": (r.replace("| Failed | 1 |", "| Failed | 2 |"), "Results Summary"),
-            "outcome": (r.replace("| Outcome | Failed |", "| Outcome | Passed |"), "Overview Outcome is not Failed"),
+            "linked twice": (r + "\n[screenshot](evidence/TC-2.png)\n", "evidence/TC-2.png is linked twice"),
+            "row twice": (r.replace(tc2, f"{tc2}\n{tc2}"), "case TC-2 is listed twice in Test cases"),
+            "outcome": (r.replace("\n**Failed** · ", "\n**Passed** · "), "status line is not Failed"),
             "disposition": (
-                "\n".join(x for x in r.splitlines() if not x.startswith("| Recommended Disposition |")),
-                "the Overview gives no Outcome or no Recommended Disposition",
+                r.replace(" · Recommended: reopen", ""),
+                "the status line gives no Outcome or no Recommended",
             ),
-            "numbering": (r.replace("## 2. Scope and", "## 3. Scope and"), "numbered out of sequence"),
+            "order": (r.replace("## The ticket", "## Not covered"), "not in the canonical order"),
+            "unknown": (r.replace("## Summary", "## Overview"), "unknown section 'Overview'"),
+            "boilerplate": (r.replace("**Expected:** Saved.", "**Expected:** Pending."), "boilerplate 'Pending'"),
+            "cause": (
+                r + "\n## Defects\n\n### BUG-9 x\n\n- **Cause:** The parser.\n",
+                "BUG-9 x's cause is stated as fact",
+            ),
         }
         for name, (text, said) in structure.items():
             with self.subTest(name):
@@ -2516,9 +2411,7 @@ class Validation(Rendering):
         self.assertTrue(
             any("jira-comment.txt says **QA Status:** Passed (2/2)" in x for x in check(r, comment)), check(r, comment)
         )
-        self.assertEqual(
-            runtime(r.replace("| Failed | 1 |", "| Failed | 2 |")), []
-        )  # structure: not checked at runtime
+        self.assertEqual(runtime(r.replace(tc2, f"{tc2}\n{tc2}")), [])  # structure: not checked at runtime
         missing = report_sections.EvidenceItem(label="screenshot", desc="x", rel="evidence/TC-2.png")
         (d / "evidence/TC-2.png").write_bytes(b"")
         self.assertIn(
@@ -2529,11 +2422,9 @@ class Validation(Rendering):
     def test_a_passed_outcome_over_an_open_blocking_question_is_named(self):
         _, rep, r = self.rendered()
         rep.folder.plan = {**rep.folder.plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}
-        text = r.replace("| Outcome | Failed |", "| Outcome | Passed |").replace(
-            "**Overall Outcome:** Failed", "**Overall Outcome:** Passed"
-        )
+        text = r.replace("\n**Failed** · ", "\n**Passed** · ")
         issues = report_invariants.issues(rep, text, {})
-        self.assertIn("the outcome is Passed (Reopen) despite an open blocking question", issues)
+        self.assertIn("the outcome is Passed (reopen) despite an open blocking question", issues)
 
     def lock_free_at_each_notice(self, run_dir):
         """write_report_with_handoff on run_dir, noting at each plugin-log notice whether qa-out's lock was free (the
@@ -2592,7 +2483,7 @@ if __name__ == "__main__":
 
 
 class ImpactMap(Rendering):
-    """plan.json's impact_map (references/planning.md): each impacted area's coverage from its cases' results."""
+    """plan.json's impact_map (references/planning.md): each affected location's result from its cases' results."""
 
     def plan(self, kind="ticket", impact=None):
         cases = [*PLAN1["cases"], {"id": "TC-3", "ticket": "PROJ-1", "title": "List", "route": "/list"}]
@@ -2621,23 +2512,30 @@ class ImpactMap(Rendering):
         run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"},
                                  {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
                                  {"id": "TC-3", "status": "BLOCKED", "notes": "no zone"}],
-               "bugs": [{"route": "/form", "title": "Saves 131", "severity": "HIGH", "classification": "CONFIRMED"}]}  # fmt: skip
+               "bugs": [{"route": "/form", "title": "Saves 131", "severity": "HIGH", "classification": "CONFIRMED",
+                         "draft_path": "bugs/BUG-1.md"}]}  # fmt: skip
         _, r = self.render_run([("form", run)], plan=self.plan())
-        impact = section(r, "Regression Impact Assessment")
-        for imp, cov in (("IMP-1", "Verified"), ("IMP-2", "Failed"), ("IMP-3", "Blocked"), ("IMP-4", "Excluded"),
-                         ("IMP-5", "Uncovered")):  # fmt: skip
-            line = next(x for x in impact.splitlines() if imp in x)
-            self.assertTrue(line.rstrip().endswith(f"| {cov} |"), line)
-        self.assertIn("needs production data", impact)
-        self.assertIn("TC-1", next(x for x in impact.splitlines() if "IMP-1" in x))
-        source = section(r, "Source Code Analysis")
-        for said in ("zones -> limits -> zones", "the billing service (no repo)", "the cache's time to live",
-                     "the code map matched the source at HEAD"):  # fmt: skip
-            self.assertIn(said, source)
-        limits = section(r, "Coverage and Limitations")
-        self.assertIn("IMP-5 (Reports) has no covering test case and no exclusion reason.", limits)
-        self.assertNotIn("IMP-4 (", limits)
-        self.assertIn("the billing service (no repo)", limits)
+        impact = section(r, "Affected locations")
+        self.assertEqual(
+            [(x[0], x[3], x[4]) for x in report_invariants._rows(impact, "Page")],
+            [
+                ("Speed form", "TC-1", "Verified"),
+                ("Limit validation", "TC-2", "**Failed: BUG-1**"),
+                ("Zone list", "TC-3", "Blocked: TC-3 blocked"),
+                ("Billing export", "left out", "Excluded"),
+                ("Reports", "none", "Not covered: no case on its page"),
+            ],
+        )  # one row each, with its own result
+        self.assertIn("1 of 5 verified.", impact)
+        self.assertIn(
+            "Could not confirm:\n\n- Not traced: the billing service (no repo).\n- Uncertain: the cache's time to live.\n",
+            impact,
+        )
+        for said in ("zones -> limits -> zones", "the code map matched", "Traced the limit", "IMP-", "direct", "High"):
+            self.assertNotIn(said, impact)  # the trace's own record stays in plan.json
+        limits = section(r, "Not covered")
+        self.assertIn("- Reports: no case on its page and no reason it is left out.\n", limits)
+        self.assertIn("- Billing export: left out: needs production data.\n", limits)
 
     def test_only_a_case_on_its_route_verifies_an_affected_location_and_the_count_says_n_of_m(self):
         impact = [
@@ -2650,48 +2548,55 @@ class ImpactMap(Rendering):
         run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"},
                                  {"id": "TC-3", "status": "PASS"}]}  # fmt: skip
         _, r = self.render_run([("form", run)], plan=self.plan(impact=impact))
-        impact_text = section(r, "Regression Impact Assessment")
-        line = lambda imp: next(x for x in impact_text.splitlines() if f"| {imp} " in x)
-        for imp, cov in (("IMP-1", "Verified"), ("IMP-2", "Verified"), ("IMP-3", "Verified"), ("IMP-4", "Uncovered"),
-                         ("IMP-5", "Uncovered")):  # fmt: skip
-            self.assertTrue(line(imp).rstrip().endswith(f"| {cov} |"), line(imp))
-        self.assertIn("off its route: TC-1", line("IMP-4"))
-        self.assertNotIn("covered by", line("IMP-4"))
-        self.assertIn("Impact coverage: 3 of 5 affected locations verified on their route.", impact_text)
-        limits = section(r, "Coverage and Limitations")
-        self.assertIn("IMP-4 (Zones) has no test case on its route (/zones) and no exclusion reason.", limits)
-        self.assertNotIn("IMP-1 (", limits)
+        impact_text = section(r, "Affected locations")
+        self.assertEqual(
+            [(x[0], x[3], x[4]) for x in report_invariants._rows(impact_text, "Page")],
+            [
+                ("Speed form", "TC-1", "Verified"),
+                ("Limit rule", "TC-2", "Verified"),
+                ("Zone list", "TC-3", "Verified"),
+                ("Zones", "none", "Not covered: no case on its page"),  # a case on another page covers nothing
+                ("Reports", "none", "Not covered: no case on its page"),
+            ],
+        )
+        self.assertIn("3 of 5 verified.", impact_text)
+        self.assertIn("- Zones: no case on its page and no reason it is left out.\n", section(r, "Not covered"))
+        self.assertNotIn("- Speed form", section(r, "Not covered"))
 
     def test_an_affected_location_shows_its_component_what_a_user_should_see_and_what_it_needs(self):
-        """references/planning.md, "Impact map": `component`, `expected` and `context` (text or a list) reach the
-        reason cell; an entry without them (an older plan) keeps its row."""
+        """references/planning.md, "Impact map": `component`, `expected` and `context` (text or a list) are the row;
+        `relationship`, `dependency_kind` and `risk` are the trace's own words and stay out. An entry without them (an
+        older plan) keeps its row."""
         impact = self.plan()["impact_map"]
         impact[0] = {**impact[0], "component": "Pattern label badge", "expected": "Badge reads 'Zone pattern'",
                      "context": ["role editor", "agency North"]}  # fmt: skip
         _, r = self.render_run([("form", RUN1)], plan=self.plan(impact=impact))
-        rows = section(r, "Regression Impact Assessment").splitlines()
-        self.assertIn(
-            "| IMP-1 Speed form (/form) | direct: The form saves the limit; component: Pattern label badge; "
-            "expected: Badge reads 'Zone pattern'; context: role editor; agency North; covered by TC-1 |",
-            next(x for x in rows if "IMP-1" in x),
+        rows = report_invariants._rows(section(r, "Affected locations"), "Page")
+        self.assertEqual(
+            rows[0],
+            [
+                "Speed form",
+                "Pattern label badge",
+                "Badge reads 'Zone pattern' (role editor; agency North)",
+                "TC-1",
+                "Verified",
+            ],
         )
-        self.assertIn(
-            "| IMP-3 Zone list (/list) | downstream: Shows the saved limit; covered by TC-3 |",
-            next(x for x in rows if "IMP-3" in x),
-        )
+        self.assertEqual(rows[2][:4], ["Zone list", "—", "—", "TC-3"])
+        self.assertNotIn("The form saves the limit", r)
 
     def test_an_unrun_plan_or_an_analysis_shows_its_areas_not_verified_and_asks_no_cases_of_an_analysis(self):
         d, r = self.render_run([], plan=self.plan(kind="plan"))
-        impact = section(r, "Regression Impact Assessment")
-        self.assertTrue(next(x for x in impact.splitlines() if "IMP-1" in x).rstrip().endswith("| Not Verified |"))
-        self.assertIn("IMP-5 (Reports) has no covering test case", section(r, "Coverage and Limitations"))
+        rows = report_invariants._rows(section(r, "Affected locations"), "Page")
+        self.assertEqual([len(x) for x in rows], [4] * 5)  # no Result column before a run
+        self.assertNotIn("verified.", section(r, "Affected locations"))
+        self.assertIn("- Reports, no case on its page", section(r, "Summary").replace(":", ","))
         analysis = {**self.plan(kind="analysis"), "cases": []}
         for x in analysis["impact_map"]:
             x["covering_cases"] = []
         d, r = self.render_run([], plan=analysis)
-        impact = section(r, "Regression Impact Assessment")
-        self.assertTrue(next(x for x in impact.splitlines() if "IMP-5" in x).rstrip().endswith("| Not Verified |"))
-        self.assertNotIn("no covering test case", r)  # an analysis has no cases yet
+        self.assertEqual(len(report_invariants._rows(section(r, "Affected locations"), "Page")), 5)
+        self.assertNotIn("no case on its page", r)  # an analysis has no cases yet
         self.assertNotIn(
             "IMP-",
             self.handoff(d).split("Report validation warnings")[-1]
@@ -2705,34 +2610,27 @@ class ImpactMap(Rendering):
         self.assertIn("IMP-5", h)
         self.assertIn("no covering case and no exclusion_reason", h)
 
-    def test_a_shared_endpoints_page_the_impact_map_names_is_listed_once(self):
+    def test_a_shared_endpoints_page_the_impact_map_names_is_listed_once(
+        self,
+    ):  # the code map's pages: no longer listed
         impact = [{"id": "IMP-1", "area": "Reports page", "route": "/reports", "dependency_kind": "downstream",
                    "risk": "Medium", "relationship": "Same endpoint", "covering_cases": ["TC-1"]}]  # fmt: skip
-        real = report._db_report_context
-        shared = lambda routes: (lambda got: (got[0], {"/form": ["/reports", "/list"]}, got[2]))(real(routes))
-        with mock.patch.object(report, "_db_report_context", side_effect=shared):
-            _, r = self.render_run([("form", RUN1)], plan=self.plan(impact=impact))
-        rows = section(r, "Regression Impact Assessment").splitlines()
-        # its impact row, not the code map's again (TC-1 runs on /form: the note below the table names it unverified)
-        self.assertEqual(len([x for x in rows if x.startswith("|") and "/reports" in x]), 1)
-        self.assertTrue(any(x.startswith("| /list |") for x in rows))
+        _, r = self.render_run([("form", RUN1)], plan=self.plan(impact=impact))
+        rows = report_invariants._rows(section(r, "Affected locations"), "Page")
+        self.assertEqual([x[0] for x in rows], ["Reports page"])
+        self.assertNotIn("/list", section(r, "Affected locations"))
 
     def test_out_of_scope_findings_render_in_source_analysis_without_affecting_limitations_or_verdict(self):
         note = "Pre-existing rounding bug in /billing widget (outside this ticket)"
         plan = {**PLAN1_ANSWERED, "source_analysis": {"out_of_scope_findings": [note]}}
         _, r = self.render_run([("form", RUN1)], plan=plan)
-        self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
-        source = section(r, "Source Code Analysis")
-        self.assertIn("### Dependency Notes", source)
-        self.assertIn(f"- Out-of-scope observation (not part of this ticket's scope): {note}", source)
-        limits = section(r, "Coverage and Limitations")
-        self.assertNotIn(note, limits)
-        self.assertNotIn("Out-of-scope observation", limits)
+        self.assertIn("\n**Passed** · ", r)
+        self.assertNotIn(note, r)  # the planner's note on other work: plan.json's, not this ticket's report
 
 
 class DiscoveryGaps(Rendering):
-    """Discovery gaps (GLOSSARY): the places the plan's dependency trace could not follow or confirm, listed in Coverage
-    and Limitations apart from what the cases covered; any open one caps the report's Confidence at Medium."""
+    """Discovery gaps (GLOSSARY): the places the plan's dependency trace could not follow or confirm, listed in Affected
+    locations apart from what the cases covered; any open one caps the report's Confidence at Medium."""
 
     RUN = {**RUN1, "cases": [{**c, "evidence_error": "no screenshot tool"} for c in RUN1["cases"]]}  # High without gaps
     GAPS = {
@@ -2747,24 +2645,22 @@ class DiscoveryGaps(Rendering):
 
     def test_the_plans_inaccessible_and_uncertain_areas_and_memory_corrections_are_listed(self):
         r = self.render({"summary": "Traced the limit.", **self.GAPS})
-        gaps = section(r, "Discovery Gaps")
-        self.assertIsNotNone(gaps)
-        self.assertIn("### Discovery Gaps", section(r, "Coverage and Limitations"))
-        for line in (
-            "- Not traced (inaccessible): the billing service (no repo).",
-            "- Uncertain: the cache's time to live.",
-            "- Memory corrected: the code map put the zone list on /zones; it is on /list.",
-        ):
-            self.assertIn(line, gaps)
-        self.assertEqual(section(r, "Coverage and Limitations").count("the cache's time to live"), 1)  # listed once
+        self.assertEqual(
+            section(r, "Affected locations"),
+            "\nCould not confirm:\n\n- Not traced: the billing service (no repo).\n- Uncertain: the cache's time to live.\n"
+            "- Memory corrected: the code map put the zone list on /zones; it is on /list.\n\n",
+        )
+        self.assertEqual(r.count("the cache's time to live"), 1)  # listed once
+        self.assertNotIn("Traced the limit", r)
 
     def test_any_open_gap_caps_a_high_confidence_at_medium(self):
-        self.assertEqual(row(self.render(), "Confidence"), ["Confidence", "High"])
+        self.assertEqual(confidence(self.render()), "High")
         for key, lines in self.GAPS.items():
             with self.subTest(key):
                 r = self.render({key: lines})
-                self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
-                self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])  # the verdict is not the trace's
+                self.assertIn(
+                    "\n**Passed** · Confidence: Medium (the dependency trace could not confirm every place) · ", r
+                )  # the verdict is not the trace's
 
     def test_a_plan_with_no_gap_keeps_its_confidence_and_lists_none(self):
         notes = {
@@ -2775,25 +2671,34 @@ class DiscoveryGaps(Rendering):
         }
         bare = self.render()
         for r in (bare, self.render(notes)):
-            self.assertEqual(row(r, "Confidence"), ["Confidence", "High"])
-            self.assertNotIn("Discovery Gaps", r)
-        self.assertEqual(
-            section(self.render(notes), "Coverage and Limitations"), section(bare, "Coverage and Limitations")
-        )
+            self.assertEqual(confidence(r), "High")
+            self.assertNotIn("Could not confirm", r)
+        self.assertEqual(self.render(notes), bare)  # the trace's own notes stay in plan.json
 
     def test_a_gap_caps_confidence_but_never_raises_a_low_one(self):
         r = self.render(self.GAPS, runs=[], kind="plan")
-        self.assertEqual(row(r, "Confidence"), ["Confidence", "Low"])
-        self.assertIn("- Uncertain: the cache's time to live.", section(r, "Discovery Gaps"))
+        self.assertIsNone(confidence(r))  # nothing ran: no confidence to cap
+        self.assertIn("\n**Not tested yet** · ", r)
+        self.assertIn("- Uncertain: the cache's time to live.\n", section(r, "Affected locations"))
+        blocked = [("form", {**self.RUN, "status": "BLOCKED"})]
+        self.assertEqual(confidence(self.render(self.GAPS, runs=blocked)), "Low")
 
     def test_a_new_gap_source_is_listed_and_caps_confidence_with_no_other_report_change(self):
-        later = {("finder", "unresolved"): "Not followed by the finder"}
+        later = {("finder", "unresolved"): "Not followed by the finder: {}"}
         with mock.patch.dict(report_sections.GAP_SOURCES, later):
-            r = self.render(finder={"unresolved": ["import(widgetName) in ReportsPage.jsx"]})
+            r = self.render(finder={"unresolved": ["the widget the reports page loads by name"]})
+            coded = self.render(finder={"unresolved": ["import(widgetName) in ReportsPage.jsx"]})
         self.assertIn(
-            "- Not followed by the finder: import(widgetName) in ReportsPage.jsx.", section(r, "Discovery Gaps")
+            "- Not followed by the finder: the widget the reports page loads by name.\n",
+            section(r, "Affected locations"),
         )
-        self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
+        self.assertEqual(confidence(r), "Medium")
+        self.assertIn(
+            "- 1 more place the dependency trace could not confirm, described in code terms only.\n",
+            section(coded, "Affected locations"),
+        )  # counted, never shown in code terms
+        self.assertNotIn("ReportsPage", coded)
+        self.assertEqual(confidence(coded), "Medium")
 
     def test_a_traced_plan_without_saved_finder_output_lists_it_as_a_gap(self):  # issue 9, ADR 0013
         """A plan with an impact map was traced; with no .data/consumers.json (made before the finder existed, or
@@ -2801,17 +2706,17 @@ class DiscoveryGaps(Rendering):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "exclusion_reason": "the ticket's own page"}]
         d, r = self.render_run([("form", self.RUN)], plan={**PLAN1_ANSWERED, "impact_map": impact})
         self.assertEqual(
-            section(r, "Discovery Gaps").strip().splitlines()[-1],
-            "- Not cross-checked by the consumer finder: no saved finder output (.data/consumers.json).",
+            section(r, "Affected locations").strip().splitlines()[-1],
+            "- The automatic dependency search was not run: nothing cross-checked the trace.",
         )
-        self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
+        self.assertEqual(confidence(r), "Medium")
         (d / ".data/consumers.json").write_text(json.dumps({"routes": [], "unresolved": []}))
         self.assertEqual(cli("report", str(d))[0], 0)
         r = (d / "REPORT.md").read_text()
-        self.assertNotIn("Discovery Gaps", r)
-        self.assertEqual(row(r, "Confidence"), ["Confidence", "High"])
+        self.assertNotIn("Could not confirm", r)
+        self.assertEqual(confidence(r), "High")
         explore = self.render(kind="explore", impact_map=impact)
-        self.assertNotIn("Discovery Gaps", explore)  # a bug hunt traces nothing
+        self.assertNotIn("Could not confirm", explore)  # a bug hunt traces nothing
 
     def test_ruled_out_routes_are_listed_with_their_reasons_and_cap_nothing(self):  # issue 8, ADR 0014
         d = self.rundir("2026-11-23-PROJ-1", runs=[("form", self.RUN)])
@@ -2820,26 +2725,19 @@ class DiscoveryGaps(Rendering):
             {"route": "/admin"},  # no reason: rules nothing out, the plan lint says so
             {"route": "/help", "reason": "imports the  layout wrapper, not the label."},
         ]
-        bare = self.render()
         for source, want in (({"summary": "x"}, None), ({"ruled_out": ruled}, True)):
             with self.subTest(want):
                 (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "source_analysis": source}))
                 self.assertEqual(cli("report", str(d))[0], 0)
                 r = (d / "REPORT.md").read_text()
-                self.assertEqual(row(r, "Confidence"), ["Confidence", "High"])  # a ruled-out route is no gap
+                self.assertEqual(confidence(r), "High")  # a ruled-out route is no gap
                 if not want:
-                    self.assertNotIn("Ruled-out Routes", r)
-                    self.assertEqual(section(r, "Coverage and Limitations"), section(bare, "Coverage and Limitations"))
+                    self.assertIsNone(section(r, "Affected locations"))
                     continue
-                self.assertIn("### Ruled-out Routes", section(r, "Coverage and Limitations"))
                 self.assertEqual(
-                    section(r, "Ruled-out Routes").strip().splitlines(),
-                    [
-                        "Routes the consumer finder reached that the dependency trace ruled out: no case covers them.",
-                        "",
-                        "- /billing: shares only the Button primitive.",
-                        "- /help: imports the layout wrapper, not the label.",
-                    ],
+                    section(r, "Affected locations"),
+                    "\nChecked, not affected:\n\n- /billing: shares only the Button primitive.\n"
+                    "- /help: imports the layout wrapper, not the label.\n\n",
                 )
 
     def test_the_handoff_names_a_finder_route_the_plan_leaves_unaccounted(self):
@@ -2852,8 +2750,9 @@ class DiscoveryGaps(Rendering):
 
         d, r = self.render_run([("form", self.RUN)], plan={**PLAN1_ANSWERED, "source_analysis": self.GAPS})
         rep = report._gather(d, core.config(), results.load_run(d))
-        high = r.replace("| Confidence | Medium |", "| Confidence | High |")
+        self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
+        high = r.replace("Confidence: Medium (", "Confidence: High (")
         self.assertIn(
-            "Coverage and Limitations lists discovery gaps, but Confidence is High",
+            "Affected locations lists discovery gaps, but Confidence is High",
             report_invariants.issues(rep, high, rep.drafts),
         )

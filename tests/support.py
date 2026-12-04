@@ -460,11 +460,10 @@ class Rendering(Base):
 
 
 def section(text, title):
-    """The body of REPORT.md's numbered section `title` (`## <n>. <title>`), up to the next one, or of its `### <title>`
-    part (0.37 merged 17 sections into 9: Executive Summary is a part of Overview), up to the next part; None without
-    it."""
-    m = re.search(rf"(?m)^## \d+\. {re.escape(title)}\n", text)
-    end = r"(?m)^## \d+\. "
+    """The body of REPORT.md's section `title` (`## <title>`, or a ticket's `## <title>: <KEY>`, the first), up to the
+    next one, or of its `### <title>` part, up to the next part; None without it."""
+    m = re.search(rf"(?m)^## {re.escape(title)}(?:: .*)?\n", text)
+    end = r"(?m)^## "
     if m is None:
         m, end = re.search(rf"(?m)^### {re.escape(title)}\n", text), r"(?m)^##?#? "
     if m is None:
@@ -475,8 +474,8 @@ def section(text, title):
 
 
 def sections(text):
-    """REPORT.md's numbered section titles, in order, with their numbers: [(1, 'Overview'), ...]."""
-    return [(int(n), t) for n, t in re.findall(r"(?m)^## (\d+)\. (.+)$", text)]
+    """REPORT.md's section headings, in order: ['Summary', 'The ticket: PROJ-1', ...]."""
+    return re.findall(r"(?m)^## (.+)$", text)
 
 
 GOOD_SPEC = """import { test, expect } from '@playwright/test';

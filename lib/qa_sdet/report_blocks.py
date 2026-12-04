@@ -591,12 +591,12 @@ def post_checks(t, i: TicketResult, run_dir):
     if severe:
         out.append(
             f"{plural(len(severe), 'severe browser signal')} on its pages no bug explains (a 5xx, a failed request, an "
-            "error body or a leak): a pass over them may hide a bug. Read Risks and Open Questions in REPORT.md first."
+            "error body or a leak): a pass over them may hide a bug. Read Unexplained errors under Defects in REPORT.md first."
         )
     if len(unexplained) > len(severe):
         out.append(
             f"{plural(len(unexplained) - len(severe), 'other unexplained browser signal')} (4xx, console errors, request "
-            "loops): see Risks and Open Questions in REPORT.md."
+            "loops): see Unexplained errors under Defects in REPORT.md."
         )
     return out
 

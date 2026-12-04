@@ -1,5 +1,5 @@
 """REPORT.md (one stakeholder report per run folder), its operator handoff and the run index. `render_report_bundle`
-reads the folder once and gives REPORT.md (the sections `report_sections` builds, the applicable ones numbered in their
+reads the folder once and gives REPORT.md (the sections `report_sections` builds that have something to say, in their
 canonical order), the Jira comments and the handoff (`qa-mem report --handoff`, teardown: the filing commands and what
 to do), after `validate_report_artifacts` has checked REPORT.md against the comments and the folder."""
 
@@ -13,7 +13,6 @@ from urllib.parse import quote, unquote
 
 from . import (
     audit,
-    codemap,
     core,
     jira_dups,
     md,
@@ -81,41 +80,25 @@ def _bug_states(con):
     return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3])) for r in con.execute(q)}
 
 
-def _shared_pages(con, routes):
-    """{tested page: the other pages the code map says call one of its endpoints}, for the pages that have some."""
-    import sqlite3
-
-    out = {}
-    for route in routes:
-        try:
-            pages = sorted(codemap.sharing_pages(con, route))
-        except sqlite3.Error:  # a DB from before the code map: nothing is known
-            continue
-        if pages:
-            out[route] = pages
-    return out
-
-
-def _db_report_context(routes):
-    """(bug states, shared pages, signal baseline) from the memory DB, opened read-only once: each bug's state
-    (_bug_states), for each tested page the pages that share an endpoint with it (_shared_pages), and the signals seen
-    before (signals.signal_baseline); ({}, {}, {}) without a DB (the report renders without it)."""
+def _db_report_context():
+    """(bug states, signal baseline) from the memory DB, opened read-only once: each bug's state (_bug_states) and the
+    signals seen before (signals.signal_baseline); ({}, {}) without a DB (the report renders without it)."""
     import sqlite3
 
     try:
         con = core.connect_ro()
         if con is None:
-            return {}, {}, {}
+            return {}, {}
         try:
             try:
                 states = _bug_states(con)
             except sqlite3.Error:  # each read stands alone: an odd bugs table still leaves the baseline
                 states = {}
-            return states, _shared_pages(con, routes), signals.signal_baseline(con)
+            return states, signals.signal_baseline(con)
         finally:
             con.close()
     except sqlite3.Error:
-        return {}, {}, {}
+        return {}, {}
 
 
 def _filed_runs(text):
@@ -185,10 +168,10 @@ def _todo(rep: Report, open_qs):
             todo.append(
                 f"Approve or set up what the run on {md.one_line(r.get('target') or name)} lacked, then run it again "
                 f"(`--may-change '<what>'`): {md.one_line('; '.join(lacked[:5]))}"
-                + (f"; +{len(lacked) - 5} more under Coverage and Limitations" if len(lacked) > 5 else "")
+                + (f"; +{len(lacked) - 5} more under Not covered in REPORT.md" if len(lacked) > 5 else "")
             )
     todo += [
-        f"Answer the question {md.one_line(c['id'])} raised: see Results."
+        f"Answer the question {md.one_line(c['id'])} raised: see Questions in REPORT.md."
         for c in rep.folder.cases
         if c["status"] == "QUESTION" and not results.asked(c, open_qs)
     ]
@@ -198,8 +181,14 @@ def _todo(rep: Report, open_qs):
     if severe:
         todo.append(
             f"Look into the {report_blocks.plural(len(severe), 'severe browser signal')} no bug explains (a 5xx, a failed "
-            "request, an error body or a leak): see Risks and Open Questions in REPORT.md."
+            "request, an error body or a leak): see Unexplained errors under Defects in REPORT.md."
         )
+    posted = {c["id"] for t in _to_post(rep) for c in rep.info[t["key"]].mine}  # a comment's checks name its own
+    todo += [
+        f"Capture the evidence image of {md.one_line(cid)}, or say why there is none."
+        for cid in report_blocks.evidence_gaps(rep.folder.cases, rep.folder.run_dir)
+        if cid not in posted
+    ]
     todo += [
         report_blocks.post_item(
             t["key"],
@@ -295,6 +284,10 @@ def _head_blocks(rep: Report, open_qs):
     if rep.kind in ("analysis", "plan"):
         return _plan_head(rep, open_qs)
     blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
+    may = rep.folder.plan.get("may_change")
+    may = [" ".join(x.split()) for x in may if isinstance(x, str) and x.strip()] if isinstance(may, list) else []
+    if may and rep.runs and not any(c and c["allowed"] for _, c in rep.changed):  # no brief says what was approved
+        blocks.append(f"**Approved data changes** for this test: {md.one_line('; '.join(may))}.")
     if rep.folder.plan or rep.runs:
         todo = _todo(rep, open_qs)
         posts = [(t["key"], rep.run_abs / rep.info[t["key"]].name) for t in _to_post(rep)]
@@ -465,8 +458,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     fr.warnings.extend(results.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
     with_status = kind not in ("analysis", "plan")
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
-    routes = sorted({core.norm_route(r.get("target")) for _, r in runs if str(r.get("target") or "").startswith("/")})
-    states, shared, baseline = _db_report_context(routes)
+    states, baseline = _db_report_context()
     tri, triaged, changed = _triage(run_dir, runs, cfg, baseline)
     rep = Report(
         folder=_folder(run_dir, cfg, cases, bugs, d, tri, states),
@@ -487,7 +479,6 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
         prior_all=fr.prior,
         questions=_questions(plan, runs),
         leftovers=_leftovers(runs),
-        shared=shared,
         releases=_releases(cfg, tickets),
         evidence=report_sections.build_evidence(run_dir, cases, bugs),
     )
@@ -495,20 +486,24 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     return rep
 
 
-def _title(rep: Report):
-    plan, keys = rep.folder.plan, ", ".join(t["key"] for t in rep.tickets)
-    if rep.single:
-        return f"# QA Report — {_heading(rep.tickets[0])}"
-    return f"# QA Report — {md.heading(plan.get('title') or keys or rep.folder.run_dir.name)}"
-
-
 def render_markdown(rep: Report) -> str:
-    """REPORT.md: the title, then every section that applies (report_sections.SECTIONS) in its canonical order, numbered
-    1.. without a gap."""
-    blocks = [_title(rep)]
-    shown = [(title, body) for title, build in report_sections.SECTIONS if (body := build(rep))]
-    for n, (title, body) in enumerate(shown, 1):
-        blocks += [f"## {n}. {title}", *body]
+    """REPORT.md: the title and status line (report_sections.head), then every section with something to say
+    (report_sections.SECTIONS) in its canonical order, a run of per-ticket ones once for each ticket in turn (`## <title>:
+    <KEY>` beside other tickets)."""
+    blocks = [report_sections.title(rep), *report_sections.head(rep)]
+    groups: list[list[tuple[str, Any, bool]]] = []  # the sections, a run of per-ticket ones as one group
+    for x in report_sections.SECTIONS:
+        if groups and x[2] and groups[-1][-1][2]:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    tickets: list[JsonObj | None] = [*rep.tickets] or [None]  # an exploration's per-ticket ones run once, with None
+    for group in groups:
+        for t in tickets if group[0][2] else [None]:
+            for name, build, each in group:
+                if body := build(rep, t):
+                    key = f": {md.one_line(t['key'])}" if each and rep.multi and t else ""
+                    blocks += [f"## {name}{key}", *body]
     return "\n\n".join(blocks) + "\n"
 
 
@@ -793,7 +788,7 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
     return write_report_with_handoff(run_dir, index)[0]
 
 
-DIGEST_CHARS = 3000  # teardown's digest (ops.teardown prints them) of REPORT.md (its Overview) and of the handoff
+DIGEST_CHARS = 3000  # teardown's digest (ops.teardown prints them) of REPORT.md (its Summary) and of the handoff
 
 
 def _head_through(text: str, last: str) -> str:
@@ -808,9 +803,10 @@ def _head_through(text: str, last: str) -> str:
 
 
 def report_digest(text: str) -> str:
-    """REPORT.md's head as the coordinator reads it after an explorer: the title and the Overview (section 1, which
-    every report has: the facts, the outcome, the Executive Summary and the next steps); the rest stays in the file."""
-    return core.short(_head_through(text, "## 1. Overview"), DIGEST_CHARS)
+    """REPORT.md's head as the coordinator reads it after an explorer: the title, the status line and the Summary
+    (which every report has: what was tested, the result and what is needed before sign-off); the rest stays in the
+    file."""
+    return core.short(_head_through(text, "## Summary"), DIGEST_CHARS)
 
 
 def handoff_digest(text: str) -> str:

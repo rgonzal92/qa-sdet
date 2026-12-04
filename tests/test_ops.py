@@ -599,9 +599,9 @@ class Teardown(Base):
         from qa_sdet import report
 
         text = (self.run / "REPORT.md").read_text()
-        self.assertIn(report.report_digest(text), out)  # REPORT.md's Overview and Executive Summary
-        self.assertIn("### Executive Summary", out)
-        self.assertNotIn("## 2. Scope and Methodology", out)  # the digest, not the whole report
+        self.assertIn(report.report_digest(text), out)  # REPORT.md's title, status line and Summary
+        self.assertIn("## Summary", out)
+        self.assertNotIn("## Test cases", out)  # the digest, not the whole report
         handoff = report.render_handoff(self.run)
         self.assertIn(handoff.split("\n\n")[1], out)  # the handoff's status line
         self.assertIn("## What to do", out)
@@ -664,12 +664,10 @@ class Teardown(Base):
         f = self.run / ".data" / "run-form.json"
         self.assertTrue(f.with_name(f.name + ".ingested").exists())
 
-    def test_the_digest_is_the_reports_overview_and_executive_summary(self):
-        text = (
-            "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB\n\n## 2. Scope and Methodology\n\nC\n"
-        )
+    def test_the_digest_is_the_reports_status_line_and_summary(self):
+        text = "# X\n\n**Failed** · Confidence: Low (y)\n\n## Summary\n\nA\n\nNeeded:\n\n- B\n\n## The ticket\n\nC\n"
         self.assertEqual(
-            report.report_digest(text), "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB"
+            report.report_digest(text), "# X\n\n**Failed** · Confidence: Low (y)\n\n## Summary\n\nA\n\nNeeded:\n\n- B"
         )
         self.assertEqual(
             report.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"

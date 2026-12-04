@@ -170,10 +170,10 @@ class Docs(unittest.TestCase):
             (run / ".data/plan.json").write_text(json.dumps(plan))
             out = report.render_report(run)
         self.assertEqual((plan["cases"][0]["id"], plan["tickets"][0]["acs"][0]["id"]), ("TC-1", "AC-1"))
-        self.assertIn("| TC-1 |", out)  # REPORT.md shows its ids as plan.json gives them
+        self.assertIn("\n### TC-1 ", out)  # REPORT.md shows its ids as plan.json gives them
         self.assertIn("| AC-1 |", out)
-        self.assertIn("Prerequisites: ", out)
-        self.assertIn("Rationale: ", out)
+        self.assertIn("*Preconditions:* ", out)
+        self.assertIn("*Why:* ", out)
         self.assertEqual({c["priority"] for c in plan["cases"]} - {"P1", "P2", "P3"}, set())
         for field in (
             "expected_source",

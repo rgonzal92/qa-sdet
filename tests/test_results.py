@@ -687,14 +687,14 @@ class MergedCases(Base):
         d = self.rundir(plan=plan)
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertIn("### Problems Reading This Folder", r)
+        self.assertIn("- Problem reading this folder: plan.json: case 'Reject 131' repeats id TC-1", r)
         self.assertIn("## Problems reading this folder", report.render_handoff(d))
         self.assertIn(
-            "- plan.json: case 'Reject 131' repeats id TC-1; it is left out of this report: give it an id "
-            "of its own (e.g. TC-99)",
+            "- Problem reading this folder: plan.json: case 'Reject 131' repeats id TC-1; it is left out of this "
+            "report: give it an id of its own (e.g. TC-99)",
             r,
         )
-        self.assertIn("- plan.json: case 'Reject 0' has no id;", r)
+        self.assertIn("- Problem reading this folder: plan.json: case 'Reject 0' has no id;", r)
 
     def test_a_repeated_case_id_blocks_every_ticket_using_it(
         self,
@@ -749,7 +749,7 @@ class MergedCases(Base):
         )
         report.write_report(d2)
         self.assertIn("- B-1: ❌ FAIL — TC-4 failed (AC-1)\n", report.render_handoff(d2))
-        self.assertIn("- B-1: **Failed** (", (d2 / "REPORT.md").read_text())
+        self.assertIn("- B-1: **Failed**, ", (d2 / "REPORT.md").read_text())
 
     def test_numeric_id_zero_is_an_id(self):
         warnings = []
@@ -1017,12 +1017,10 @@ class CarryPrior(Rendering):
                 "1 case verified on prior build 1.42; not re-run here",
             ],
         )
-        self.assertIn(
-            "| TC-1 | [AC-1] Save 130 | AC-1 | Saved | Saved (verified on build 1.42, not re-run here) | PASS |",
-            r,
-        )
+        self.assertIn("| TC-1 | Save 130 | AC-1 | PASS (build 1.42) |", r)
+        self.assertIn("**Expected:** Saved. **Actual:** Saved (verified on build 1.42, not re-run here).", r)
         self.assertEqual(sum(ln.startswith("| TC-1 |") for ln in r.splitlines()), 1)  # not also a current pass
-        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially Met | TC-1 verified on an earlier build |", r)
+        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially met: TC-1 passed on an earlier build only |", r)
         prior_entry = (
             r"\n- \*\*TC-1\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
         )
@@ -1133,9 +1131,8 @@ class CarryPrior(Rendering):
             draft = (d / "jira-comment.txt").read_text()
             r = report.render_handoff(d)
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
-            self.assertIn(
-                "| TC-2 | [AC-2] Reject 131 | AC-2 | Error shown | no zone to edit | BLOCKED | — |", report_md
-            )
+            self.assertIn("| TC-2 | Reject 131 | AC-2 | BLOCKED | — |", report_md)
+            self.assertIn("**Expected:** Error shown. **Actual:** blocked: no zone to edit.", report_md)
             self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
@@ -1221,7 +1218,7 @@ class ReSightedDraft(Rendering):
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list"), other]})], plan=plan
         )
         r = report.render_handoff(d)
-        found = (report_md.count("\n### Speed accepts 131\n"), report_md.count("\n### Older crash\n"))
+        found = (report_md.count("\n### Speed accepts 131 · "), report_md.count("\n### Older crash · "))
         self.assertEqual(found, (1, 1), report_md)  # the re-sighted bug once, and the other, each by its title
         self.assertEqual(r.count(f"### known bug {h} Speed accepts 131"), 1, r)
         self.assertEqual(r.count(f"Check the bug: known bug {h}"), 1, r)
@@ -1464,6 +1461,26 @@ class PlainWords(unittest.TestCase):
         plan["source_analysis"] = {"summary": "main.js mounts it", "files": [{"src": "src/x.js"}]}
         self.assertEqual(results.plain_words_warnings(plan), [])
 
+    def test_the_trace_lines_the_report_shows_are_named_too(self):
+        """REPORT.md's Affected locations shows a ruled-out route's reason and the trace's inaccessible and uncertain
+        areas (a code-named one only counted): each is read like an impact field."""
+        plan = self.plan()
+        plan["source_analysis"] = {
+            "ruled_out": [{"route": "/help", "reason": "imports Layout.jsx only"}, {"route": "/a", "reason": "no"}],
+            "inaccessible_areas": ["the billing service", "`billingApi`"],
+            "uncertain_areas": ["the cache in src/cache.js", 5],
+        }
+        self.assertEqual(
+            [w.split(":")[0] for w in results.plain_words_warnings(plan)],
+            ["ruled-out /help reason names code (Layout.jsx)", "inaccessible area 2 names code (`billingApi`)",
+             "uncertain area 1 names code (src/cache.js)"],
+        )  # fmt: skip
+        plan["source_analysis"] = {"ruled_out": "odd", "inaccessible_areas": "src/x.js", "uncertain_areas": None}
+        self.assertEqual(
+            [w.split(":")[0] for w in results.plain_words_warnings(plan)],
+            ["inaccessible area 1 names code (src/x.js)"],
+        )  # one text is read as the report reads it; a ruled_out that is no list, impact_warnings names
+
     def test_a_ticket_with_no_overview_is_told_to_write_one(self):
         want = [
             "PROJ-1 has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a user sees "
@@ -1478,16 +1495,20 @@ class PlainWords(unittest.TestCase):
 
     def test_the_fixture_impact_plans_impact_fields_are_plain(self):
         """tests/fixture-impact's plans, as live planners wrote them: their entries name code only in `relationship`
-        and `files`; none has an overview yet (written before the field)."""
+        and `files`; none has an overview yet (written before the field). Some trace lines the report shows name code
+        (written before the rule): the lint names those, and the report only counts them."""
         from support import ROOT
 
         plans = sorted((ROOT / "tests/fixture-impact").glob("*-plan.json"))
         self.assertGreater(len(plans), 5)
+        trace = 0
         for p in plans:
             with self.subTest(p.name):
                 said = results.plain_words_warnings(json.loads(p.read_text()))
-                self.assertEqual([w for w in said if "names code" in w], [])
-                self.assertEqual(len(said), 1)  # the missing overview, once
+                self.assertEqual([w for w in said if w.startswith("IMP-") or " overview names" in w], [])
+                self.assertEqual(len([w for w in said if "has no overview" in w]), 1)  # the missing overview, once
+                trace += len([w for w in said if w.startswith(("ruled-out ", "inaccessible ", "uncertain "))])
+        self.assertGreater(trace, 0)
 
 
 class FinderRoutesAccountedFor(Base):

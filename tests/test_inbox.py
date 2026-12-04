@@ -1804,9 +1804,11 @@ class Traceability(Rendering):
             ],
         }
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        self.assertIn("| AC-2 | Rejects 131 | TC-2 | Not Met | TC-2 failed; 1 serious confirmed defect(s) |", r)
-        self.assertIn("| TC-2 | [AC-2] Reject 131 | AC-2 | Error shown | — | FAIL | BUG-1 |", r)  # its bug
-        self.assertIn("- **Description:** Speed accepts 131 (on /form; found by TC-2 (AC-2)).\n", r)  # its case
+        self.assertIn("| AC-2 | Rejects 131 | TC-2 | Not met: TC-2 failed (BUG-1) |", r)
+        self.assertIn("| TC-2 | Reject 131 | AC-2 | **FAIL** | BUG-1 |", r)  # its bug
+        self.assertIn(
+            "### BUG-1 Speed accepts 131 · HIGH · confirmed\n\nOn /form, found by TC-2 (AC-2).\n", r
+        )  # its case
         h = self.handoff(d)
         self.assertIn("### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n", h)
 
@@ -1821,8 +1823,11 @@ class Traceability(Rendering):
             "requirements changed: description changed in Jira since 2026-11-20\n\n",
             self.handoff(d),
         )
-        self.assertIn("**Partially Passed** (2/2 test cases passed) — requirements changed: description changed", r)
-        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially Met | requirements changed |", r)
+        self.assertIn("\n**Partially Passed** · Confidence: Medium (the requirements changed after the plan) · ", r)
+        self.assertIn(
+            "- PROJ-1's requirements changed after the plan: description changed in Jira since 2026-11-20.\n", r
+        )
+        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially met: requirements changed |", r)
 
 
 if __name__ == "__main__":

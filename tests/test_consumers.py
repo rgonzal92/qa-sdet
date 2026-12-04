@@ -7,7 +7,6 @@ import subprocess
 from unittest import mock
 
 import report_invariants
-from test_report import row
 
 from support import PLAN1_ANSWERED, ROOT, RUN1, Base, Rendering, cli, done, git, git_repo, section
 
@@ -648,8 +647,8 @@ class CommitSeeds(Base):
 
 
 class SavedWalk(Rendering):
-    """`--save` keeps the walk in the run folder, and REPORT.md lists its unresolved spots as discovery gaps, which cap
-    the report's Confidence at Medium."""
+    """`--save` keeps the walk in the run folder, and REPORT.md counts its unresolved spots as discovery gaps (in plain
+    words: their text is code), which cap the report's Confidence at Medium."""
 
     RUN = {**RUN1, "cases": [{**c, "evidence_error": "no screenshot tool"} for c in RUN1["cases"]]}  # High alone
 
@@ -660,16 +659,16 @@ class SavedWalk(Rendering):
 
     def test_the_report_lists_its_unresolved_spots_as_discovery_gaps_and_caps_confidence(self):
         d, before = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
-        self.assertEqual(row(before, "Confidence"), ["Confidence", "High"])
-        self.assertNotIn("Discovery Gaps", before)
+        self.assertIn(" · Confidence: High (", before)
+        self.assertNotIn("Could not confirm", before)
         walk(self, *SEEDS, "--repo", str(APP), "--save", str(d))
         report.write_report(d)
         after = (d / "REPORT.md").read_text()
-        gaps = section(after, "Discovery Gaps")
-        self.assertIn("ReportsPage.jsx:6 loads a module whose name is built at run time", gaps)
-        self.assertIn("frontend/src/widgets/summary.js is reached from frontend/src/state/terms.jsx", gaps)
-        self.assertEqual(gaps.count("\n- "), 2)
-        self.assertEqual(row(after, "Confidence"), ["Confidence", "Medium"])
+        gaps = section(after, "Affected locations").split("Could not confirm:")[1]
+        self.assertEqual(gaps, "\n\n- 2 places in the code the automatic dependency search could not follow.\n\n")
+        for code in ("ReportsPage.jsx", "summary.js", "terms.jsx"):
+            self.assertNotIn(code, after)
+        self.assertIn(" · Confidence: Medium (the dependency trace could not confirm every place) · ", after)
         rep = report._gather(d, core.config(), results.load_run(d))
         self.assertEqual(report_invariants.issues(rep, after, rep.drafts), [])
 

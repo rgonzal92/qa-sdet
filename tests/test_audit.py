@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from support import GOOD_SPEC, PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, good_draft
+from support import GOOD_SPEC, PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, good_draft, section
 
 from qa_sdet import audit, core, report
 
@@ -244,7 +244,7 @@ class AuditBugs(Rendering):
         report.write_report(d)
         self.assertIn("repro ✓", report.render_handoff(d))
         r = (d / "REPORT.md").read_text()
-        self.assertIn("- **Confidence:** High\n", r)
+        self.assertNotIn("In doubt", r)
         self.assertNotIn("repro ✓", r)  # the audit's badge is the handoff's
 
     def test_an_empty_bug_image_is_no_image(self):
@@ -382,7 +382,9 @@ class AuditBugs(Rendering):
         want = "found on a page whose run sent calls that can change data though it was approved to change nothing"
         self.assertEqual(self.issues(d), [(False, want)])  # no reason to send the explorer back: not critical
         self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
-        self.assertIn("- **Confidence:** Medium\n", report.render_report(d))  # the doubt lowers it, never a command
+        self.assertIn(
+            " · Confidence: Medium (BUG-1 rests on a doubted check) · ", report.render_report(d)
+        )  # never a command
         self.assertNotIn("acli", report.render_report(d))
         r = report.render_handoff(d)
         self.assertIn(
@@ -420,10 +422,7 @@ class AuditBugs(Rendering):
         self.assertEqual(self.issues(d), [(False, doubt)])
         r = report.render_handoff(d)
         self.assertIn(f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {doubt}\n", r)
-        findings = report.render_report(d)
-        self.assertIn("- **Confidence:** Medium\n", findings)
-        self.assertIn(f"- **Recommendation:** Check before filing: {doubt}. Fix it", findings)
-        self.assertIn(f"BUG-1 Speed accepts 131 (HIGH): {doubt}.", findings)  # a potential concern, not confirmed
+        self.assertIn(" · Confidence: Medium (BUG-1 rests on a doubted check) · ", report.render_report(d))
         for text in ("draft oracle x", "draft case TC-1 rests on open Q1", "found on a page whose run x"):
             self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
         self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
@@ -451,9 +450,9 @@ class AuditBugs(Rendering):
         self.assertIn("[network](evidence/BUG-1-network.txt)", row)
         self.assertIn("evidence/BUG-1-network.txt", r.split("- File it:")[1])  # attached to the Jira bug too
         self.assertNotIn("abcdefghijklmnopqrst", (d / "bugs/BUG-1.md").read_text())  # scrubbed before it was linked
-        supporting = (d / "REPORT.md").read_text().split("Supporting Evidence")[-1]
+        defect = section((d / "REPORT.md").read_text(), "Defects")
         for rel in ("bugs/BUG-1.md", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"):
-            self.assertIn(f"]({rel}) |", supporting)  # each in the evidence registry
+            self.assertIn(f"]({rel})", defect)  # each linked where the defect cites it
 
     def test_executed_cases_without_evidence_or_error_are_evidence_gaps(self):
         """PASS and FAIL cases need a non-empty screenshot or an evidence_error note."""
@@ -479,8 +478,7 @@ class AuditBugs(Rendering):
         rep = (d / "REPORT.md").read_text()
         self.assertIn("- TC-2 has no evidence image: take it or say why.\n", r)
         self.assertIn("- TC-3 has no evidence image: take it or say why.\n", r)
-        self.assertIn("- TC-2 has no evidence image.\n", rep)
-        self.assertIn("- TC-3 has no evidence image.\n", rep)
+        self.assertIn("- TC-2 has no screenshot.\n- TC-3 has no screenshot.\n", rep)
         self.assertNotIn("TC-1 has no evidence image", r)
         self.assertNotIn("TC-4 has no evidence image", r)
 
