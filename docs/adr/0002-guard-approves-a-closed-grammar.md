@@ -1,3 +1,14 @@
 # The guard approves a closed grammar, never "whatever a denylist missed"
 
 A call is approved at once only when the guard names its tool, each of its flags and its files; anything else is simply not approved and goes to the host's check (`.claude/CLAUDE.md`, "Guard changes"). The earlier rule approved 34 general Unix utilities and refused the forms a denylist named, and "every review found a flag it missed (diff -r, rg -L, cat of a link)" (478da59). So `awk`, `sed` (but one script, `sed -n 'N[,M]p'` on readable files, added for #34), `rg`, `diff`, `cd` and globs are deliberately not auto-approved, and a new approval names its flags and arity and gets a case in `tests/test_properties.py`.
+
+## Amendment (2026-12-04): a wider grammar, from real runs; not built yet (#41)
+
+The grammar stays closed, and with no broad allow rule (ADR 0017) it is qa-sdet's only fast path. In one day's digest of real ticket runs, 97 of 1,134 explorer calls waited on Claude Code's check: `sed` 69 (`sed -n 'N[,M]p'` is approved since v0.73.0), `cd` 8, `awk` 7, `sleep` 3. The grammar gains the forms those runs used:
+- `cd` into a folder the caller may read
+- `awk` whose program holds no `system`, `|`, `>` or `getline`
+- `sleep` up to 120
+- `grep -r`
+- a glob in a path's last part when every match is readable
+
+The folders it reads become `qa-out/`, the `.playwright-cli/` captures and the plugin's references, for every caller. Each new form names its flags and arity and gets a case in `tests/test_properties.py`. Forms no run used (`diff`, `stat`, `curl`, loops) stay out.

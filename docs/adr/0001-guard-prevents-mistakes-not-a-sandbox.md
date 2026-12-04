@@ -8,3 +8,19 @@ The PreToolUse guard exists to stop a QA agent's mistakes (a Jira write, a host 
 - Deny every unreadable form: replaced by "no decision" in c97d292.
 
 The reason for "no decision" (confirmed by the maintainer, 2026-12-03): denying every unreadable form made the explorer slow and refused normal command idioms; that friction outweighed the extra coverage for a tool that only prevents mistakes.
+
+## Amendment (2026-12-04): the guard denies consequences only; not built yet (#36)
+
+The guard redesign narrows what the guard denies to actions with consequences:
+- a Jira write during QA work
+- a write to or removal of the memory DB, and any use of a browser profile, also in a form the guard can't read that names either
+- session secrets read out of the browser
+- leaving `allowedHosts`
+- host code through `run-code` or another browser
+- an agent writing a file `qa-mem` owns or running a coordinator command, and the explorer writing outside `qa-out/`
+
+A held command runs only as one plain command. Everything else the guard does not approve goes to Claude Code's own check.
+
+The explorer is no longer boxed in against a page that might steer it (#39). Its interpreters, other agent CLIs, shell forms the guard can't read and non-secret reads are no longer denied, so Claude Code's classifier is the only check on what it does through them; in Pi such a call of a subagent is refused. The forms above that were denied "because the allow rules would otherwise run it unchecked" go to Claude Code's check too, since setup adds no such rule (ADR 0017).
+
+The reason (decided by the maintainer, 2026-12-04): in a one-day digest of real ticket runs (14 runs, 1,134 explorer calls), none of the 33 denials stopped a real hazard, and Claude Code's own check denied nothing.

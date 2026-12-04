@@ -328,6 +328,17 @@ A page with the most bug history.
 
 ### qa-sdet itself
 
+**Guard**:
+qa-sdet's check of each call in QA work, before it runs. It denies an action with consequences, holds a few commands for the user, runs at once a plain call it read in full, and leaves every other call to the host's own permission check.
+_Avoid_: sandbox, firewall, hook (alone)
+
+**QA work**:
+The calls the guard decides: every call of an explorer or a mapper, every call while a run is live, and any call that names qa-sdet's tools, its data folder or a browser profile. The rest of the user's session is left alone.
+
+**Hold**:
+A command the guard asks the user about before it runs: a removal from memory, a change to the host's settings, a browser profile's reset, or a bug ticket's creation. A held command runs only as one plain command.
+_Avoid_: confirmation, gate
+
 **Plugin log**:
 qa-sdet's record of its own events on one machine: denials, errors, notes and run summaries.
 
