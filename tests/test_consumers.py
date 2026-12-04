@@ -601,13 +601,27 @@ class CommitSeeds(Base):
         self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
         self.assertEqual(found["unresolved"], [])
 
-    def test_a_long_list_of_backend_files_names_five_and_counts_the_rest(self):
+    def test_backend_tests_and_generated_code_are_no_gap(self):
+        self.commit(
+            "PROJ-7 limit and its tests",
+            {
+                "svc/Orders/Limits.cs": "class Limits { int Max = 140; }\n",
+                "svc/Orders/OrdersTests.cs": "class OrdersTests {}\n",
+                "svc/tests/test_limits.py": "def test_max(): ...\n",
+                "svc/Api.g.cs": "class Api {}\n",
+                "svc/fixtures/orders.fixture.py": "ORDERS = []\n",
+            },
+        )
+        [gap] = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))["unresolved"]
+        self.assertEqual(gap["files"], ["svc/Orders/Limits.cs"])
+
+    def test_a_long_list_of_backend_files_names_three_and_counts_the_rest(self):
         self.commit("PROJ-7 rename the limit", {f"svc/Orders/Step{i}.cs": f"class Step{i} {{}}\n" for i in range(7)})
         [gap] = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))["unresolved"]
         self.assertEqual(len(gap["files"]), 7)
         self.assertIn(
             "change 7 backend source files the walk does not read (svc/Orders/Step0.cs, svc/Orders/Step1.cs, "
-            "svc/Orders/Step2.cs, svc/Orders/Step3.cs, svc/Orders/Step4.cs and 2 more): the pages they affect",
+            "svc/Orders/Step2.cs and 4 more): the pages they affect",
             gap["text"],
         )
 

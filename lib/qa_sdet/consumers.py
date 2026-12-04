@@ -128,11 +128,13 @@ class Mod:
 class Spot:
     """A place the walk could not follow, before it is shown."""
 
-    kind: str  # dynamic-import | alias | no-route | seed | outside-repos | change-not-read | route-component | no-router | endpoint
-    file: str  # the file it is in (absolute), or the seed or route as given
+    # dynamic-import | alias | no-route | seed | outside-repos | change-not-local | change-not-read | route-component |
+    # no-router | custom-router | endpoint
+    kind: str
+    file: str  # the file it is in (absolute), or the seed, route or ticket key as given
     line: int | None  # where in the file
     text: str  # one line, for the report's discovery gaps
-    extra: dict  # chain, may_load, spec, endpoint
+    extra: dict  # chain, may_load, spec, endpoint, route, files
 
 
 @core.record
@@ -794,17 +796,16 @@ def _key_commits(repo: str, key: str) -> list[tuple[str, str, list[str]]]:
 
 def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Spot]]:
     """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gap): each commit on HEAD
-    in a --repo folder whose message names the key, with the files it changed; the ones the walk reads are seeds."""
+    in a --repo folder whose message names the key, with the files it changed; the ones the walk reads are seeds, and
+    the backend source it can't read is a `change-not-read` gap."""
     seeds: dict[str, set[str]] = {}
     commits: dict[str, JsonObj] = {}
-    unread: set[str] = set()  # backend source the commits change and the walk can't read
+    unread: set[str] = set()  # the commits' backend source (_backend_source), which the walk can't read
     for repo in idx.repos:
         for sha, subject, rels in _key_commits(repo, key):
             files = [p for p in (os.path.normpath(os.path.join(repo, r)) for r in rels) if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
-            unread |= {
-                idx.show(f) for f in files if f not in idx.mods and Path(f).suffix.lower() in scan.BACKEND_SUFFIXES
-            }
+            unread |= {f for f in files if _backend_source(idx.show(f))}
             entry = commits.setdefault(sha, {"commit": sha[:12], "subject": subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
             entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
@@ -818,15 +819,25 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
         )
         spots.append(Spot("change-not-local", key, None, text, {}))
     if unread:
-        names = sorted(unread)
-        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-        one = len(names) == 1
+        one = len(unread) == 1
         text = (
-            f"{key}'s commits change {len(names)} backend source file{'' if one else 's'} the walk does not read "
-            f"({', '.join(names[:5])}{more}): the pages {'it affects' if one else 'they affect'} are not searched"
+            f"{key}'s commits change {len(unread)} backend source file{'' if one else 's'} the walk does not read "
+            f"({_names(idx, unread)}): the pages {'it affects' if one else 'they affect'} are not searched"
         )
-        spots.append(Spot("change-not-read", key, None, text, {"files": names}))
+        spots.append(Spot("change-not-read", key, None, text, {"files": sorted(idx.show(f) for f in unread)}))
     return seeds, {"key": key, "commits": list(commits.values()), "pull_requests": prs}, spots
+
+
+def _backend_source(rel: str) -> bool:
+    """A changed file the walk doesn't read but a page may show the effect of: backend-language source, not a test,
+    fixture, mock or generated file (as scan classifies them)."""
+    name = rel.rsplit("/", 1)[-1]
+    return (
+        os.path.splitext(name)[1].lower() in scan.BACKEND_SUFFIXES
+        and not name.endswith(".blade.php")  # a server-rendered template: scan's frontend
+        and not (scan.TEST_NAME_RE.search(name) or scan._tests_path(rel) or scan.NOISE_FILE_RE.search(f"/{rel}"))
+        and not scan.GENERATED_FILE_RE.search(name)
+    )
 
 
 def pull_requests(key: str) -> int | None:

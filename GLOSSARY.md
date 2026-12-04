@@ -37,7 +37,7 @@ Following a ticket's change through the source to everything that consumes or co
 _Avoid_: trace (alone)
 
 **Discovery gap**:
-A place a dependency trace could not follow or confirm: an import it could not resolve, a repo it could not read, memory it had to correct, or a link it could not prove. Full coverage of an impact map with open discovery gaps is not complete coverage.
+A place a dependency trace could not follow or confirm: an import it could not resolve, changed code it does not read, a repo it could not read, memory it had to correct, or a link it could not prove. Full coverage of an impact map with open discovery gaps is not complete coverage.
 _Avoid_: unknown, blind spot
 
 **Consumer finder**:
