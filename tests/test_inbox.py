@@ -1340,6 +1340,48 @@ class Prep(Base):
         self.assertFalse(any("Speed accepts 131" in x for x in ctx["relevant_bugs"]))
         self.assertIn("bugs_open", json.loads(out))  # the full lists stay while the tickets have no run yet
 
+    def test_prep_reads_the_issue_type_comments_and_linked_summaries(self):
+        """A Defect fix's repro often sits only in a comment or a linked ticket: those words reach memory's lookup,
+        the view asks for the issue type, and the plan's skeleton carries it as a name (not Jira's icon object)."""
+        from support import done, run
+
+        from qa_sdet import core, ingest
+
+        self.config(jiraKeyPrefix="PROJ")
+        con = core.connect()
+        for route in ("/zones", "/form"):
+            ingest.ingest(con, {**run(), "target": route, "pages": [{"route": route, "name": route[1:]}]})
+        con.close()
+        fields = {
+            "summary": "Saving fails",
+            "description": "It breaks.",
+            "issuetype": {"name": "Bug", "iconUrl": "https://qa.example.com/icon.png"},
+            "issuelinks": [{"type": {"outward": "relates to"}, "outwardIssue": {"key": "PROJ-9",
+                            "fields": {"summary": "Corridor export on /form"}}}],
+        }  # fmt: skip
+        comments = {"PROJ-1": done(0, out=json.dumps([{"author": "QA", "body": "Repro: open /zones, pick a zone"}]))}
+        calls = []
+        with fake_acli(acli({"PROJ-1": done(0, out=json.dumps({"key": "PROJ-1", "fields": fields}))}, comments, calls)):
+            data = json.loads(cli("prep", str(self.proj), "1")[1])
+        view = next(c for c in calls if c[1:4] == ["jira", "workitem", "view"])
+        self.assertIn("issuetype", view[view.index("--fields") + 1].split(","))
+        self.assertEqual(data["tickets"][0]["fields"]["issuetype"], "Bug")
+        self.assertEqual(data["plan_skeleton"]["tickets"][0]["issue_type"], "Bug")
+        routes = [x["route"] for x in data["context"]["candidate_routes"]]
+        self.assertIn("/zones", routes)  # named only in a comment
+        self.assertIn("/form", routes)  # named only in a linked ticket's summary
+
+    def test_ticket_text_keeps_the_last_ten_comments_capped(self):
+        from qa_sdet import jira
+
+        t = {"fields": {"summary": "S"}, "comments": [{"body": f"c{i} " + "x" * 900} for i in range(15)]}
+        text = jira.ticket_text([t])
+        self.assertNotIn("c4 ", text)
+        self.assertIn("c5 ", text)
+        self.assertIn("c14 ", text)
+        self.assertLess(len(text), 6000)
+        self.assertEqual(jira.ticket_text([{"fields": {"summary": "S"}}]), "S")  # no comments: as before
+
     def test_prep_reads_every_ticket_at_once_and_asks_no_auth_status(self):
         """Found by the perf plan: prep asked `acli jira auth status`, then each ticket's view and comments one after
         another. The four calls of two tickets are in flight together (the fake lets none through until all four

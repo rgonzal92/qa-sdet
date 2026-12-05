@@ -518,8 +518,18 @@ def prep(con, project, key_args, *, query="", repos=()):
             "kind": "ticket",
             "created": core.now(),
             "env": {"url": cfg.get("qaBaseUrl"), "browser": cfg.get("browser")},
-            "tickets": [
-                {"key": t["key"], "source_snapshot": t["source_snapshot"]} for t in tickets if t.get("source_snapshot")
+            "tickets": [  # issue_type steers the plan's Defect fix analysis; no report reads it
+                {
+                    "key": t["key"],
+                    **(
+                        {"issue_type": it}
+                        if (it := t["fields"].get("issuetype") if isinstance(t.get("fields"), dict) else "")
+                        else {}
+                    ),
+                    "source_snapshot": t["source_snapshot"],
+                }
+                for t in tickets
+                if t.get("source_snapshot")
             ],
         }
         if keys

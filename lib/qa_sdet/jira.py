@@ -310,7 +310,7 @@ TICKET_WORKERS = 8
 
 
 def _view_ticket(acli, key, ac_field):
-    base_fields = "summary,description,labels,components,issuelinks,fixVersions"
+    base_fields = "summary,description,labels,components,issuelinks,fixVersions,issuetype"
     fields = f"{base_fields},{ac_field}" if ac_field else base_fields
     data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
     if err and ac_field and not ACLI_AUTH_RE.search(err):
@@ -362,6 +362,8 @@ def tickets(acli, keys, ac_field):
                     item["fields"][f] = adf_text(item["fields"][f])
             if "issuelinks" in item["fields"]:
                 item["fields"]["issuelinks"] = trim_links(item["fields"]["issuelinks"])
+            if "issuetype" in item["fields"]:  # its name: Jira gives an object with its icon URL
+                item["fields"]["issuetype"] = field_name(item["fields"]["issuetype"])
         if ac_field and not used_ac and not err:
             item["ac_field_skipped"] = ac_field
         if isinstance(item["fields"], dict) and not err:  # what the plan was made against: drift shows on --retest
@@ -392,8 +394,12 @@ def items(data):
     return next((data[k] for k in ITEM_KEYS if isinstance(data, dict) and isinstance(data.get(k), list)), [])
 
 
+TEXT_COMMENTS, TEXT_COMMENT_CHARS = 10, 500  # a ticket's newest comments a memory lookup reads, each at most
+
+
 def ticket_text(tickets, ac_field=""):
-    """The tickets' own words (summary, description, the AC field, components, labels): what a memory lookup reads."""
+    """The tickets' own words (summary, description, the AC field, components, labels), then their linked tickets'
+    summaries and newest comments (a bug's repro is often only there): what a memory lookup reads."""
     said = []
     for t in tickets:
         f = fd if isinstance(fd := t.get("fields"), dict) else {}
@@ -402,5 +408,17 @@ def ticket_text(tickets, ac_field=""):
             str(x.get("name") if isinstance(x, dict) else x)
             for k in ("components", "labels")
             for x in (f[k] if isinstance(f.get(k), list) else [])
+        ]
+        links = ln if isinstance(ln := f.get("issuelinks"), list) else []
+        said += [  # prep's tickets hold them trimmed already; a raw view's are trimmed here
+            str(x["summary"])
+            for link in links
+            for x in ([link] if isinstance(link, dict) and "summary" in link else trim_links([link]))
+            if x.get("summary")
+        ]
+        said += [
+            core.short(" ".join(c["body"].split()), TEXT_COMMENT_CHARS)
+            for c in (t.get("comments") if isinstance(t.get("comments"), list) else [])[-TEXT_COMMENTS:]
+            if isinstance(c, dict) and isinstance(c.get("body"), str) and c["body"].strip()
         ]
     return "\n".join(said)
