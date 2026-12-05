@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import bug_memory, core, jira, md, results, run_folder, runstate, scrub, workspace
+from . import bug_memory, core, jira, md, plan_file, results, run_folder, runstate, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -398,15 +398,15 @@ def _with_drift(state, tickets, ac_field=""):
     requirements."""
     plan = next(
         (
-            results.load_json(Path(x["plan_file"]), [])
+            plan_file.load(x["run_dir"])
             for x in (state.get("latest_run"), state.get("reusable_plan"))
-            if x and x.get("plan_file")
+            if x and x.get("run_dir")
         ),
         None,
     )
     before = {
-        str(t.get("key")).strip().upper(): t.get("source_snapshot")  # case and spaces ignored, as plan-find reads it
-        for t in results.entries(plan, "tickets")
+        plan_file.key(t): t.get("source_snapshot")  # case and spaces ignored, as plan-find reads it
+        for t in plan_file.tickets(plan)
         if isinstance(t.get("source_snapshot"), dict)
     }
     drift = {}

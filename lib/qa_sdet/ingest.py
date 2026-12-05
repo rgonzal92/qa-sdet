@@ -933,7 +933,7 @@ def _ingest_files(con, pending, known: Known | None = None):
             if f.name == "plan.json":
                 res = ingest_plan(
                     con,
-                    scrub.redact_json(json.loads(data)),
+                    plan_file.parse(data),
                     ts,
                     project=core.project_of(f.parent.parent),
                     notice_at=f,

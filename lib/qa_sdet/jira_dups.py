@@ -1332,7 +1332,7 @@ def run_projects(tickets, cfg, explicit="", what="dup-check"):
 def save_dups(run_dir, found):
     """Legacy stdin pipe: `found` `{BUG-n: acli search answer}` saved in `<run-folder>/.data/jira-dups.json` as v2 entries,
     dropping the plan's own tickets and detecting soft errors or truncation; returns `{BUG-n: v2_entry}`."""
-    plan = results.load_json(run_folder.plan(run_dir), [])
+    plan = plan_file.load(run_dir)
     own = sorted({plan_file.key(t) for t in plan_file.tickets(plan)})
     own_set = set(own)
     entries = {}

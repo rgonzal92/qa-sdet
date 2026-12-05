@@ -384,7 +384,7 @@ def _fill_run_meta(run_dir, ctx):
         if doc.get("target"):
             ctx["route"] = core.norm_route(doc["target"])
         return
-    plan, _ = run_folder.read(run_folder.plan(run_dir))
+    plan, _ = plan_file.read(run_dir)
     if isinstance(plan, dict):
         ctx["mode"] = plan_file.kind(plan)
 

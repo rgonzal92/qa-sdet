@@ -1,12 +1,20 @@
-"""plan.json, read one way: the shape rules every reader of a plan shares. The plan's kind (`kind`: as written when it
-is one of KINDS, else what the plan holds) and the dict entries under a key (`entries`: cases, tickets, the impact
-entries). Callers pass the plan object; a field with one reader stays a plain read there. Imports only core and
-run_folder."""
+"""plan.json, read one way. Its one read, scrubbed, for every reader (`read`, `load`, and `parse` for a caller that
+holds the text), and the shape rules every reader of a plan shares: the plan's kind (`kind`: as written when it is one
+of KINDS, else what the plan holds), a field written as a text or a list of them (`text`, `texts`), memory_corrections
+and known_bugs as lists (`corrections`, `known_bugs`: no other module spells them), the tickets that have a key and a
+key spelled one way (`tickets`, `key`), and the dict entries under a key (`entries`). Callers pass the plan object; a
+field with one reader stays a plain read there. Imports only run_folder (scrub when it reads)."""
 
 from __future__ import annotations
 
+import json
+
+from . import run_folder
+
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from pathlib import Path
+
     from .contracts import JsonObj
 
 
@@ -14,6 +22,35 @@ KINDS = ("analysis", "plan", "ticket", "explore")  # what a plan's `kind` says (
 OLDER_EXPLORE = ("map", "locators")  # an older version's explore kinds: read as explore (the run index skips them)
 
 
+# ---------- the one read
+def parse(text: str | bytes) -> object:
+    """plan.json's text as every reader gets it: parsed and scrubbed (scrub.redact_json). Raises ValueError for text
+    that is no JSON, RecursionError for JSON nested too deep to read or scrub."""
+    from . import scrub  # ~2 ms where it is not loaded yet: only a read pays it
+
+    return scrub.redact_json(json.loads(text))
+
+
+def read(run: str | Path) -> tuple[object, str]:
+    """(the run folder's plan.json, parsed and scrubbed, '') or (None, why): 'missing', or the name of the error that
+    kept it unread. One encoding (UTF-8, a byte-order mark read past) for every reader. A plan that is no object is
+    returned as it is: load() reads it as no plan."""
+    try:
+        # not a vulnerability (S2083): the path is run_folder's name for the plan inside the run folder
+        return parse(run_folder.plan(run).read_text(encoding="utf-8-sig")), ""  # NOSONAR
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError, RecursionError) as e:
+        return None, type(e).__name__
+
+
+def load(run: str | Path) -> JsonObj:
+    """The run folder's plan (read()), or {} when it is missing, unreadable or no object."""
+    plan, _ = read(run)
+    return plan if isinstance(plan, dict) else {}
+
+
+# ---------- its shape
 def entries(obj: object, key: str) -> list[JsonObj]:
     """The objects of the list under `key` of `obj`; [] when it holds no list (one object written alone too)."""
     v = obj.get(key) if isinstance(obj, dict) else None

@@ -273,7 +273,7 @@ def _brief_slug(run, route, tag=""):
 def _plan_of_run(run: str | Path) -> tuple[Path, dict]:
     """(the run folder resolved, its plan.json): BadInput when it is no run folder or holds no plan."""
     run = run_folder.require_dir(Path(run).resolve(), "dispatch")
-    plan, why = run_folder.read(run_folder.plan(run))  # not an assert: python -O would drop the check
+    plan, why = plan_file.read(run)  # not an assert: python -O would drop the check
     if not isinstance(plan, dict):
         raise core.BadInput(
             f"dispatch: {run_folder.plan(run)} is missing or not a JSON object ({why or type(plan).__name__})"
@@ -511,11 +511,10 @@ def _log_run_summary(root, run, lines):
             bugs = b if isinstance(b := doc.get("bugs"), list) else []
             audit_n = 0
             if bugs:
-                from . import audit, results
+                from . import audit
 
-                plan = results.load_json(run_folder.plan(rdir), [])
                 loaded = {
-                    "plan": plan if isinstance(plan, dict) else {},
+                    "plan": plan_file.load(rdir),
                     "runs": [(run_folder.run_file(rdir, slug).name, doc)],
                 }
                 audit_n = sum(len(v) for v in audit.audit_bugs(rdir, loaded=loaded).values())

@@ -145,7 +145,8 @@ class OneObject(Base):
             self.assertIn("memory correction 1 names code", " ".join(plan_lint.write_warnings(plan, d)))
             self.assertEqual(cli("report", str(d))[0], 0)
             self.assertIn("more place the dependency trace could not confirm", (d / "REPORT.md").read_text())
-            self.assertEqual(ingest.ingest_plan(con, plan, core.now())["corrected"]["facts"], 1)
+            self.assertEqual(ingest.ingest_plan(con, plan, core.now())["corrected"], {"facts": 1, "consumers": 0})
+            self.assertEqual(con.execute("SELECT stale FROM facts WHERE id=?", (fact,)).fetchone()[0], 1)
         finally:
             con.close()
 
@@ -242,6 +243,59 @@ class ListedTrace(Base):
             (stored["area"], stored["relationship"], stored["component"]),
             ("Zone list; header", "Reads; renders", "Badge; count"),
         )
+
+
+TOKEN = "Authorization: Bearer abcdefghijklmnopqrst"  # test_dispatch's planted secret
+
+
+class Read(Base):
+    """The one read of plan.json, scrubbed, for every reader, and what a missing or broken file gives."""
+
+    def test_the_read_table(self):
+        d = self.rundir("2026-11-23-PROJ-1")
+        f = run_folder.plan(d)
+        for body, want, why in (
+            (None, None, "missing"),
+            ("{", None, "JSONDecodeError"),  # broken
+            ("[" * 3000 + "]" * 3000, None, "RecursionError"),  # too deep to read or scrub
+            ('["kind"]', ["kind"], ""),  # a wrong type: read, and no plan for load
+            (
+                "﻿" + json.dumps({"kind": "plan", "note": TOKEN}),
+                {"kind": "plan", "note": "Authorization: [REDACTED]"},
+                "",
+            ),
+        ):
+            if body is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_text(body, encoding="utf-8")
+            self.assertEqual(plan_file.read(d), (want, why), body and body[:20])
+            self.assertEqual(plan_file.load(d), want if isinstance(want, dict) else {}, body and body[:20])
+        self.assertEqual(plan_file.parse(json.dumps({"steps": [TOKEN]})), {"steps": ["Authorization: [REDACTED]"]})
+        with self.assertRaises(ValueError):
+            plan_file.parse("{")
+
+    def test_no_module_but_plan_file_parses_plan_json(self):
+        import re
+        from pathlib import Path
+
+        root = Path(plan_file.__file__).parents[2]
+        reads = re.compile(r"(\bread|load_json|loads|load)\(\s*(run_folder\.plan\(|Path\(\w+\[.plan_file.\])")
+        for f in sorted([*root.glob("lib/qa_sdet/*.py"), *root.glob("hooks/*.py")]):
+            if f.name != "plan_file.py":
+                self.assertIsNone(reads.search(f.read_text()), f"{f.name} parses plan.json itself")
+        for f in ("lib/qa_sdet/ingest.py", "hooks/posttooluse.py"):  # each holds a plan's text before it is read
+            self.assertIn("plan_file.parse(", (root / f).read_text(), f)
+
+    def test_dispatch_reads_the_scrubbed_plan(self):
+        """Named change 5: the gate's refusal quoted an AC's text as plan.json holds it, a secret too."""
+        self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], browser="chrome")
+        ticket = {**PLAN1["tickets"][0], "acs": [*PLAN1["tickets"][0]["acs"], {"id": "AC-3", "text": TOKEN}]}
+        d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "tickets": [ticket]})
+        code, _, err = cli("dispatch", str(d), "--route", "/form")
+        self.assertEqual(code, 2)
+        self.assertIn("PROJ-1 AC-3 (Authorization: [REDACTED]) has no case", err)
+        self.assertNotIn("abcdefghijklmnopqrst", err)
 
 
 class NoKind(Base):

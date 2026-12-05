@@ -55,7 +55,7 @@ def given_cases(run_dir: str | Path, slug: str) -> list[str]:
     if (said := head.get("cases")) is not None:
         return [] if said == "none" else [x for x in (cid.strip() for cid in said.split(",")) if x]
     route = head.get("route")
-    plan = load_json(run_folder.plan(run_dir), [])
+    plan = plan_file.load(run_dir)
     return [
         str(c["id"])
         for c in entries(plan, "cases")
@@ -67,7 +67,9 @@ def load_run(run_dir: str | Path) -> dict[str, Any]:
     """{'plan': {...}, 'runs': [(file name, run dict)], 'warnings': [...], 'unread': [run file names that couldn't be
     read: verdict() blocks on them]}; missing pieces are simply absent."""
     warnings, unread = [], []
-    plan = load_json(run_folder.plan(run_dir), warnings)
+    plan, why = plan_file.read(run_dir)
+    if why and why != "missing":
+        warnings.append(f"plan.json unreadable ({why})")
     if plan is not None and not isinstance(plan, dict):
         warnings.append("plan.json is not an object")
         plan = None

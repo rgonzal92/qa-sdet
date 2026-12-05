@@ -531,6 +531,18 @@ class Hooks(Base):
         odd = json.dumps({"kind": "plan", "tickets": [{"key": "P-1"}], "cases": {"TC-1": {}}})
         self.assertIn("`cases` must be a list of objects", self.written(".data/plan.json", odd, agent=""))
 
+    def test_the_plan_lint_reads_the_scrubbed_plan(self):  # it quoted an AC's text as written, a secret too (#47)
+        acs = [
+            {"id": "AC-1", "text": "Saves 130"},
+            {"id": "AC-2", "text": "Authorization: Bearer abcdefghijklmnopqrst"},
+        ]
+        cases = [{"id": "TC-1", "ticket": "P-1", "ac": "AC-1", "route": "/form"}]
+        plan = json.dumps({"kind": "plan", "tickets": [{"key": "P-1", "acs": acs}], "cases": cases})
+        said = self.written(".data/plan.json", plan, agent="")
+        self.assertIn("P-1 AC-2 (Authorization: [REDACTED]) has no case", said)
+        self.assertNotIn("abcdefghijklmnopqrst", said)
+        self.assertIn("is not valid JSON (Expecting", self.written(".data/plan.json", "{", agent=""))
+
     def test_a_plans_impact_map_is_checked_as_it_is_written(self):  # references/planning.md, "impact_map"
         cases = [{"id": "TC-1", "title": "a", "impact_ids": ["IMP-1", "IMP-9"]}]
         impact = [

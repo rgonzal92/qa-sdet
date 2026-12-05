@@ -195,13 +195,13 @@ def file_lint(data):
         match_note = draft_match(name, text) if kind == "draft" else None
         note = " ".join(x for x in (lint_note, match_note) if x) or None
     else:
+        from qa_sdet import plan_file, plan_lint
+
         try:
-            doc = json.loads(text)
+            doc = plan_file.parse(text)  # scrubbed: the lint quotes the plan's words
         except (ValueError, RecursionError) as e:
             lint_note = f"qa-sdet: {name} is not valid JSON ({e}); Write the whole file again."
         else:
-            from qa_sdet import plan_lint
-
             warnings = plan_lint.write_warnings(doc, p.parent.parent)
             lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's

@@ -198,8 +198,7 @@ def qa_verdicts_by_key(qa_out, keys):
 
 def case_in_plan(run_dir, cid):
     """The whole case object of TC id `cid` (steps, expected) from the run folder's plan.json, or None."""
-    plan = results.load_json(run_folder.plan(run_dir), [])
-    plan = plan if isinstance(plan, dict) else {}
+    plan = plan_file.load(run_dir)
     return next((c for c in results.entries(plan, "cases") if str(c.get("id")) == str(cid)), None)
 
 
