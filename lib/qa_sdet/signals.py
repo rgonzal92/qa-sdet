@@ -145,14 +145,6 @@ LEAKS = (  # what a server must never show a client: (label, pattern)
 )
 
 
-PROFILE_SEGMENTS = probe.PROFILE_SEGMENTS  # the explorer never reads these bodies either; api-probe refuses them too
-
-
-def _credential_call(path):
-    """Whether a path is a login, session, token or user-profile call, whose body carries credentials."""
-    return bool(probe.auth_segment(path)) or not PROFILE_SEGMENTS.isdisjoint(probe.segments(path))
-
-
 def _err_text(e):
     """The message inside an error value (`"x"`, `[{"message": "x"}]`, `{"detail": "x"}`), at most 80 characters."""
     if isinstance(e, list):
@@ -393,36 +385,12 @@ def _gql_operation(text):
         names += [said] if GQL_NAME.fullmatch(said) else []
         mutation = bool(mutation) or bool(m and m.group(1) == "mutation")
     # the batch's one answer holds every operation's: a sign-in or profile operation anywhere in it names the call
-    return next((n for n in names if _credential_operation(n)), names[0] if names else ""), mutation
-
-
-def _op_words(name):
-    """The words of an operation name, camel case split and in lower case: WhoAmI -> who, am, i."""
-    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
-
-
-def _op_terms(name):
-    """The words of an operation name and every run of them joined, as the path rules read a segment (`sign-in` is
-    signin): SignIn -> sign, in, signin."""
-    words = _op_words(name)
-    return {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
-
-
-def _sign_in_operation(name):
-    """Whether a GraphQL operation is named like a sign-in call (RefreshToken, login, SignIn): its answer carries
-    credentials, and it changes no data."""
-    return not _op_terms(name).isdisjoint(probe.API_AUTH_SEGMENTS)
-
-
-def _credential_operation(name):
-    """Whether a GraphQL operation is named like a sign-in or a profile call (GetCurrentUser, Me, WhoAmI): its answer
-    carries credentials, so nobody reads it. A profile write still changes data (_sign_in_operation says no)."""
-    return _sign_in_operation(name) or not _op_terms(name).isdisjoint(PROFILE_SEGMENTS)
+    return next((n for n in names if probe.credential_call("", n)), names[0] if names else ""), mutation
 
 
 def credential_request(run_dir, slug, index):
-    """Whether request `index` of the page's request log is a credential call: a sign-in, token or profile path, or
-    a GraphQL operation `body-check --all` recorded under such a name. A request the log lacks is none."""
+    """Whether request `index` of the page's request log is a credential call (probe.credential_call), by its path, the
+    GraphQL operation `body-check --all` recorded or the one its URL names. A request the log lacks is none."""
     line = _log_lines(run_dir, slug).get(index)
     if line is None:
         return False
@@ -430,11 +398,8 @@ def credential_request(run_dir, slug, index):
         path = urlsplit(line.group(3)).path
     except ValueError:
         return False
-    return (
-        _credential_call(path)
-        or _credential_operation(_body_ops(_bodies_file(run_dir, slug)).get(index, ""))
-        or _credential_operation(_url_operation(line.group(3))[0])
-    )
+    ops = (_body_ops(_bodies_file(run_dir, slug)).get(index, ""), _url_operation(line.group(3))[0])
+    return any(probe.credential_call(path, op) for op in ops)
 
 
 def _url_operation(url):
@@ -539,7 +504,7 @@ def _sweep_one(index: str, path: str, url: str, deadline: float) -> tuple[str, s
         op, mutation = _gql_operation(sent) if ok else ("", None)
         said, kind = _url_operation(url) if url and not op else ("", None)  # a GET: the URL says it
         op, mutation = op or said, kind if mutation is None else mutation
-    if not _credential_operation(op):
+    if not probe.credential_call(path, op):
         ok, body = session.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
         if not ok:
             return "unread", op, mutation, body
@@ -798,11 +763,7 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
             telemetry[f"{method} {shape}"] = telemetry.get(f"{method} {shape}", 0) + 1
         # a sign-in shape is no data change (a write elsewhere under an auth-named path is); a profile call is (its
         # body stays unread)
-        elif (
-            method in probe.API_WRITES
-            and not probe.sign_in_call(method, path)
-            and not _sign_in_operation(names.get(index, ""))
-        ):
+        elif method in probe.API_WRITES and not probe.sign_in_call(method, path, names.get(index, "")):
             if rpc and index not in kinds:
                 unread_rpc += 1
             elif not rpc or kinds[index] == "mutation":
@@ -814,7 +775,12 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
             checked_shapes.add((method, shape))
         if index in gone:  # its body was gone when body-check asked: nothing more to read, and no verdict
             pass
-        elif index not in checked and code != "FAILED" and not _credential_call(path) and not otel:  # body-check's list
+        elif (  # body-check's list
+            index not in checked
+            and code != "FAILED"
+            and not probe.credential_call(path, names.get(index, ""))
+            and not otel
+        ):
             turn = (2 if int(code) >= 500 else 3) if int(code) >= 400 else 0 if rpc else 1
             if turn != 1 or method in probe.API_WRITES:
                 unchecked.append((turn, index, method, path))
@@ -846,7 +812,12 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
     rank = lambda c: 0 if RPC_PATH.search(c[1]) else 1
     suspects = {}
     for method, path, shape, index in sorted(
-        (c for c in seen_2xx if (RPC_PATH.search(c[1]) or c[0] in probe.API_WRITES) and not _credential_call(c[1])),
+        (
+            c
+            for c in seen_2xx
+            if (RPC_PATH.search(c[1]) or c[0] in probe.API_WRITES)
+            and not probe.credential_call(c[1], names.get(c[3], ""))
+        ),
         key=rank,
     ):
         if (method, shape) not in checked_shapes and not explained((method, path)):

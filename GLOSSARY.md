@@ -268,6 +268,10 @@ _Avoid_: severity
 Whether a signal still counts: ACTIVE, or IGNORED once the user marks it noise.
 _Avoid_: status
 
+**Credential call**:
+A request whose answer carries credentials: a sign-in, session, token, password or API-key call, or the user's own profile, known by its path or its GraphQL operation's name. qa-sdet never reads its body. A sign-in call is a credential call that changes no data; a write to the user's profile is one and still a data change.
+_Avoid_: auth call, login call
+
 **Finding**:
 An item from the analysis of qa-sdet's own plugin log: a problem in qa-sdet itself, never in the app under test. Ranked confirmed, suspected or opportunity; always say "a confirmed finding", never just "confirmed".
 _Avoid_: bug

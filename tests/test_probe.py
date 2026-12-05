@@ -12,6 +12,131 @@ from support import SESSION_CFG, Base, FakeBrowser, cli, done
 from qa_sdet import probe, run_folder, session
 
 
+class CredentialRules(unittest.TestCase):
+    """probe's two rules over a call's method, path and GraphQL operation name, which every signals site and api-probe
+    ask: a credential call's body is never read; a sign-in call changes no data."""
+
+    # (method, path, operation, credential call, sign-in call)
+    TABLE = (
+        # a sign-in path, whatever its case, extension, `;` parameter or spelling: both
+        ("POST", "/api/login", "", True, True),
+        ("POST", "/api/auth/logout", "", True, True),
+        ("POST", "/api/Sign-In.json", "", True, True),
+        ("POST", "/api/signout", "", True, True),
+        ("GET", "/api/login;jsessionid=1", "", True, True),
+        ("POST", "/oauth/token", "", True, True),
+        ("POST", "/api/auth/refresh-token", "", True, True),
+        ("POST", "/api/authenticate", "", True, True),
+        ("POST", "/api/auth", "", True, True),
+        ("POST", "/api/auth/callback", "", True, True),
+        ("POST", "/oauth2/callback", "", True, True),
+        ("POST", "/api/sessions", "", True, True),  # a POST to the collection signs in
+        ("POST", "/api/session", "", True, True),
+        # an auth word elsewhere in the path: credentials, and a write there is a data change
+        ("GET", "/api/sessions", "", True, False),
+        ("DELETE", "/api/session", "", True, False),
+        ("DELETE", "/api/sessions/7", "", True, False),
+        ("POST", "/api/auth/users", "", True, False),
+        ("PATCH", "/api/auth/roles/2", "", True, False),
+        ("POST", "/api/auth/password/reset", "", True, False),
+        ("PUT", "/api/passwords/3", "", True, False),
+        ("POST", "/api/api-keys", "", True, False),
+        ("GET", "/api/apikey", "", True, False),
+        ("GET", "/api/apikeys", "", True, False),
+        ("GET", "/api/api_key", "", True, False),
+        ("GET", "/api/ApiKeys.json", "", True, False),
+        # the user's own profile: credentials, and a write to it still changes data
+        ("GET", "/api/me", "", True, False),
+        ("GET", "/api/me.json", "", True, False),
+        ("GET", "/api/Profile.JSON", "", True, False),
+        ("GET", "/api/user-info.json", "", True, False),
+        ("GET", "/api/%6De", "", True, False),
+        ("GET", "/api/me;v=1", "", True, False),
+        ("PUT", "/api/users/me", "", True, False),
+        ("PATCH", "/api/me/preferences", "", True, False),
+        # neither: a word that only starts like one, or a callback under no auth word
+        ("GET", "/api/meta.json", "", False, False),
+        ("GET", "/api/members.json", "", False, False),
+        ("GET", "/api/profiles", "", False, False),
+        ("GET", "/api/incidents.json", "", False, False),
+        ("GET", "/api/account", "", False, False),
+        ("GET", "/api/accounts/7", "", False, False),
+        ("GET", "/api/keys", "", False, False),
+        ("GET", "/api/authors", "", False, False),
+        ("POST", "/api/zones", "", False, False),
+        ("GET", "/callback", "", False, False),
+        # a sign-in operation, its words camel case split and joined as a path segment's are: both
+        ("POST", "/graphql", "SignIn", True, True),
+        ("POST", "/graphql", "signIn", True, True),
+        ("POST", "/graphql", "LogIn", True, True),
+        ("POST", "/graphql", "SignOut", True, True),
+        ("POST", "/graphql", "LogOut", True, True),
+        ("POST", "/graphql", "SignInWithGoogle", True, True),
+        ("POST", "/graphql", "RefreshToken", True, True),
+        ("POST", "/graphql", "Authenticate", True, True),
+        # an operation is read against every auth word, a path's last segment against the sign-in words only
+        ("POST", "/graphql", "CreateApiKey", True, True),
+        ("POST", "/graphql", "ApiKeys", True, True),
+        ("POST", "/graphql", "api_keys", True, True),
+        # a profile operation: credentials, and a profile write still changes data
+        ("POST", "/graphql", "GetCurrentUser", True, False),
+        ("POST", "/graphql", "Me", True, False),
+        ("POST", "/graphql", "WhoAmI", True, False),
+        ("POST", "/graphql", "getProfile", True, False),
+        ("POST", "/graphql", "UserInfo", True, False),
+        ("POST", "/graphql", "current_user", True, False),
+        ("POST", "/graphql", "UpdateProfile", True, False),
+        ("GET", "/graphql", "CurrentUser", True, False),  # a GET's operation, read from its URL
+        # neither
+        ("POST", "/graphql", "Design", False, False),
+        ("POST", "/graphql", "AssignItem", False, False),
+        ("POST", "/graphql", "SignatureInfo", False, False),
+        ("POST", "/graphql", "LogInfo", False, False),
+        ("POST", "/graphql", "Insign", False, False),
+        ("POST", "/graphql", "UpdateMeta", False, False),
+        ("POST", "/graphql", "Memo", False, False),
+        ("POST", "/graphql", "SaveNote", False, False),
+        ("POST", "/graphql", "Profiles", False, False),
+        ("POST", "/graphql", "GetAccount", False, False),
+        ("POST", "/graphql", "", False, False),
+        # either one says so: the path, or the operation
+        ("POST", "/api/login", "SaveNote", True, True),
+        ("PUT", "/api/users/me", "SaveNote", True, False),
+        ("POST", "/api/zones", "SignIn", True, True),
+        ("POST", "/api/zones", "Me", True, False),
+    )
+
+    def test_each_call_is_a_credential_call_and_a_sign_in_call_as_the_table_says(self):
+        for method, path, op, credential, sign_in in self.TABLE:
+            with self.subTest(method=method, path=path, op=op):
+                self.assertEqual(probe.credential_call(path, op), credential)
+                self.assertEqual(probe.sign_in_call(method, path, op), sign_in)
+                self.assertTrue(credential or not sign_in)  # a sign-in call is always a credential call
+
+    def test_a_path_alone_is_asked_with_no_operation(self):
+        """The operation is optional: a site with no GraphQL name asks by the path alone."""
+        self.assertTrue(probe.credential_call("/api/me"))
+        self.assertFalse(probe.credential_call("/api/zones"))
+        self.assertTrue(probe.sign_in_call("POST", "/api/login"))
+        self.assertFalse(probe.sign_in_call("POST", "/api/zones"))
+
+    def test_profile_segment_names_the_profile_word_of_a_url(self):
+        """api-probe's refusal names the word: case, extension, `-` and `_` ignored, the query left out."""
+        for url, word in (
+            ("https://qa.example.com/api/users/me", "me"),
+            ("https://qa.example.com/api/Profile.JSON", "profile"),
+            ("https://qa.example.com/api/user-info?id=7", "userinfo"),
+            ("https://qa.example.com/api/whoami", "whoami"),
+            ("https://qa.example.com/api/current_user/settings", "currentuser"),
+            ("/api/me;v=1", "me"),
+            ("https://qa.example.com/api/profiles", None),
+            ("https://qa.example.com/api/members", None),
+            ("https://qa.example.com/api/zones?me=1", None),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(probe.profile_segment(url), word)
+
+
 class ApiProbe(Base):
     """`qa-mem api-probe <METHOD> <url>`: one fetch in the signed-in browser, scrubbed and capped."""
 

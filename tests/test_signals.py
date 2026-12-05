@@ -247,33 +247,11 @@ class Signals(Rendering):
         self.assertEqual(keys("POST /graphql fails when offline"), [])
 
     def test_a_profile_path_is_read_as_a_login_path_is(self):
-        """`/api/Sign-In.json` is a login path whatever its case, extension, `;` parameter or %-escape; so is a profile
-        path: the same fixtures name `/api/incidents.json`."""
-        for path in ("/api/me", "/api/me.json", "/api/Profile.JSON", "/api/user-info.json", "/api/%6De", "/api/me;v=1"):
-            self.assertTrue(signals._credential_call(path), path)
-        for path in ("/api/meta.json", "/api/members.json", "/api/profiles", "/api/incidents.json"):
-            self.assertFalse(signals._credential_call(path), path)
+        """A profile path's body is never read, as a login path's is not (probe.credential_call: the rule's table)."""
         d = self.triage_dir("1. [GET] http://localhost:8765/api/me.json => [200] OK\n")
         self.assertTrue(signals.credential_request(d, "form", "1"))
         d = self.triage_dir("1. [GET] http://localhost:8765/api/profile.json => [500] Server Error\n")
         self.assertEqual(signals.triage_signals(d, "form", RUN1).unchecked, [])  # no sweep reads its body
-
-    def test_authenticate_and_api_key_paths_are_credential_calls_and_account_is_not(self):
-        """Their answers carry a token or a key: body-check never reads them, whatever the spelling."""
-        for path in (
-            "/api/authenticate",
-            "/api/apikey",
-            "/api/apikeys",
-            "/api/api-keys",
-            "/api/api_key",
-            "/api/ApiKeys.json",
-        ):
-            self.assertTrue(signals._credential_call(path), path)
-        for path in ("/api/account", "/api/accounts/7", "/api/keys", "/api/authors"):
-            self.assertFalse(signals._credential_call(path), path)
-        for op in ("Authenticate", "CreateApiKey", "ApiKeys", "api_keys"):
-            self.assertTrue(signals._credential_operation(op), op)
-        self.assertFalse(signals._credential_operation("GetAccount"))
 
     def test_a_write_under_an_auth_named_path_is_a_data_change_unless_it_is_a_sign_in_shape(self):
         """POST /api/auth/users, DELETE /api/sessions/7 and PUT /api/passwords/3 change data: the path's auth word does
@@ -380,7 +358,7 @@ class Signals(Rendering):
         (a note on one operation explains no other; a sign-in operation is settled unread), and its kind stays unknown."""
         apq = '{"operationName": "%s", "variables": {}, "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ab"}}}'
         self.assertEqual(signals._gql_operation(apq % "SaveNote"), ("SaveNote", None))
-        self.assertTrue(signals._sign_in_operation(signals._gql_operation(apq % "RefreshToken")[0]))
+        self.assertEqual(signals._gql_operation(apq % "RefreshToken"), ("RefreshToken", None))
         d = self.triage_dir(
             "1. [POST] http://localhost:8765/graphql => [200] OK\n2. [POST] http://localhost:8765/graphql => [200] OK\n"
         )
@@ -775,11 +753,7 @@ class Signals(Rendering):
     def test_a_graphql_operation_named_for_the_signed_in_user_is_a_credential_call(self):
         """Found live: `body-check --all` read the answer of `GetCurrentUser`, the user's own profile. A GraphQL
         operation whose name holds a profile word, camel case split, is settled unread like a sign-in; a word that only
-        starts like one is not."""
-        for name in ("GetCurrentUser", "Me", "WhoAmI", "getProfile", "UserInfo", "current_user", "RefreshToken"):
-            self.assertTrue(signals._credential_operation(name), name)
-        for name in ("UpdateMeta", "Memo", "SaveNote", "Profiles", ""):
-            self.assertFalse(signals._credential_operation(name), name)
+        starts like one is not (probe.credential_call: the rule's table)."""
         sent = {
             str(i): '{"operationName": "%s", "query": "%s %s { x }"}' % (op, kind, op)
             for i, (op, kind) in enumerate(
@@ -792,18 +766,18 @@ class Signals(Rendering):
         code, out, calls = self.sweep(d, {str(i): '{"data": {"x": 1}}' for i in range(1, 6)}, sent)
         self.assertEqual(code, 0, out)
         self.assertEqual([c for c in calls if c.startswith("response-body")], ["response-body 4"])
+        # each one settled with a verdict, unread: triage lists none of them whether it asks by the operation or, as
+        # it did, by the path alone
+        recorded = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
+        self.assertEqual({i: recorded.get(i) for i in "1235"}, {i: [] for i in "1235"})
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual((t.suspect_200, t.unchecked), ([], []))  # settled unread
         self.assertIn(("POST /graphql#UpdateProfile", 1), t.writes)  # a profile write still changes data
 
     def test_a_graphql_sign_in_or_sign_out_operation_is_read_as_the_sign_in_path_is(self):
         """`/sign-in` and `/signin` are one path word; so are the operations SignIn, signIn and LogOut. Their answer
-        carries the token, so body-check --all never reads it, and a sign-in changes no data."""
-        for name in ("SignIn", "signIn", "LogIn", "SignOut", "LogOut", "SignInWithGoogle"):
-            self.assertTrue(signals._sign_in_operation(name), name)
-            self.assertTrue(signals._credential_operation(name), name)
-        for name in ("Design", "AssignItem", "SignatureInfo", "LogInfo", "Insign"):
-            self.assertFalse(signals._credential_operation(name), name)
+        carries the token, so body-check --all never reads it, and a sign-in changes no data (probe.sign_in_call: the
+        rule's table)."""
         sent = {"1": '{"operationName": "SignIn", "query": "mutation SignIn { signIn { token } }"}'}
         d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [200] OK\n")
         code, out, calls = self.sweep(d, {"1": '{"data": {"signIn": {"token": "x"}}}'}, sent)
