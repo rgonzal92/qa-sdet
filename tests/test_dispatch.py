@@ -773,8 +773,8 @@ class Dispatch(Base):
         with FakeBrowser(browser):
             self.assertEqual(cli("body-check", str(self.run_dir), "--slug", "form", "--all")[0], 0)
         t = signals.triage_signals(self.run_dir, "form", {})
-        self.assertEqual(t["writes"], [("POST /graphql#SaveNote", 1)])
-        self.assertEqual([key for key, *_ in t["app"]], ["GET /api/zones/5 → 500"])
+        self.assertEqual(t.writes, [("POST /graphql#SaveNote", 1)])
+        self.assertEqual([key for key, *_ in t.app], ["GET /api/zones/5 → 500"])
 
     def test_a_refused_dispatch_leaves_the_earlier_explorers_browser_files(self):
         """Found by audit: a dispatch refused for a --cases id the route lacks dispatched nothing, yet the earlier

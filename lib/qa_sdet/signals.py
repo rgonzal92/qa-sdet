@@ -9,13 +9,11 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import core, probe, results, run_folder, scrub, session, workspace
+from . import codemap, core, probe, results, run_folder, scrub, session, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
-
-    from .contracts import JsonObj
 
 
 REQUEST_LINE = re.compile(
@@ -23,6 +21,36 @@ REQUEST_LINE = re.compile(
 )  # 3. [GET] url => [404] text
 NUMBERED = re.compile(r"\s*(\d+)\.\s+\[([A-Z]+)\]\s+(\S+)")  # a request with or without its answer yet
 SIGNALS_SHOWN = 15
+CONSOLE_ID = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b|\d+")
+STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|html?)$", re.I)  # .json stays
+
+
+def signal_key(key):
+    """(kind, key) of a triage signal as the baseline keeps it: request ids and console numbers made generic, so one error
+    seen on record 7 and record 12 is one row; None for a request loop (a per-visit count)."""
+    if key.startswith("console: "):  # a UUID or hex id as a whole: its digits alone left a new key on every record
+        return "console", "console: " + re.sub(CONSOLE_ID, "N", key[len("console: ") :])[:200]
+    m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+).*", key)
+    return (
+        ("request", f"{m.group(1)} {core.mask_ids(m.group(2)) or m.group(2)} {m.group(3)}")
+        if m  # a request loop's key has no →: a times sign in a server's message stays a request's signal
+        else None
+    )
+
+
+@core.record
+class Triage:
+    """What triage_signals read in a page's request and console logs and bodies file."""
+
+    app: list[tuple[str, int, str | None]]  # (signal, count, first request index or None) no bug explains
+    third_party: int  # failed requests to hosts outside allowedHosts: only counted
+    suspect_200: list[tuple[str, str]]  # (call, index): 2xx calls whose body nobody read and the log can't show
+    unchecked: list[tuple[str, str, str]]  # (index, method, path) of every call whose body nobody has read yet
+    writes: list[tuple[str, int]]  # (call, count) of the app calls that change data
+    changing: list[tuple[str, int]]  # the writes that can have changed data (not refused; api-probe's too)
+    telemetry: list[tuple[str, int]]  # the page's own OpenTelemetry exports
+    unread_rpc: int  # the GraphQL and RPC calls nobody read
+    observed: frozenset[tuple[str, str, str]]  # (method, path shape, status class) of every app call, api-probe's too
 
 
 def _numbered(text):
@@ -463,7 +491,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS, triaged=None):
         )
     # a triage of the log as it was holds while the list added nothing to it: its `unchecked` reads no run file
     same = triaged is not None and text == was
-    todo = (triaged if same else triage_signals(run_dir, slug, {}, log=text))["unchecked"]
+    todo = (triaged if same else triage_signals(run_dir, slug, {}, log=text)).unchecked
     h = held(Path(run_dir), slug, text)  # the verdicts are saved once, at the end (a cut sweep keeps what it read)
     h.defer = True
     try:
@@ -476,7 +504,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS, triaged=None):
 CONSOLE_SECONDS = 60
 
 
-def save_signals(run_dir: Path, slug: str, triaged: JsonObj | None = None) -> list[str]:
+def save_signals(run_dir: Path, slug: str, triaged: Triage | None = None) -> list[str]:
     """The browser's console errors and its requests in the page's console and request logs, with every body
     triage would name read (sweep_bodies; `triaged`: its): `finish`'s, and teardown's for an explorer that never closed
     its run. No browser: what an earlier save kept stays, else empty files. The lines to print: bodies still
@@ -693,15 +721,32 @@ def _console_errors(run_dir, slug, probe_failed, found):
         found.setdefault(f"console: {msg}{leaks}", [msg[:60], 0, None])[1] += 1
 
 
-def triage_signals(run_dir, slug, run, hosts=None, log=None):
-    """{"app": [(signal, count, first request index or None)], "third_party": count, "suspect_200": [(call, index)],
-    "unchecked": [(index, method, path)] (every call whose body nobody has read yet, for `body-check --all`), "writes":
-    [(call, count)] (the app calls that change data: a POST, PUT, PATCH or DELETE, and a GraphQL or RPC call only once
-    body-check read it as a mutation; never a sign-in call or the page's own OpenTelemetry export, which is
-    "telemetry": [(call, count)]), "changing": [(call, count)] (the writes that can have changed data: not one the
-    server refused with a 4xx, and with the writes the explorer's own `qa-mem api-probe` sent), "unread_rpc": the
-    GraphQL and RPC calls nobody read} from
-    the page's request and console logs and bodies file (what `qa-mem body-check` found in the bodies the
+def _observed(method, path, url, code, op, hosts):
+    """The observed_endpoints rows of one logged call: (method, path shape, status class), and a GraphQL or RPC call
+    whose operation `qa-mem body-check` read as `/graphql#savenote` too; none for a static file, an odd method, a 1xx
+    or a host outside allowedHosts. Never a query string or a body."""
+    shape = core.mask_ids(path)
+    klass = "failed" if code == "FAILED" else f"{code[0]}xx"
+    if (
+        not shape
+        or STATIC_FILE.search(shape)
+        or method not in codemap.HTTP_METHODS.split("|")
+        or klass[0] == "1"
+        or (hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts))
+    ):
+        return []
+    rows = [(method, shape, klass)]
+    if op and codemap.is_multiplex_endpoint(shape.strip("/").lower()):
+        rows.append((method, f"{shape}#{op.lower()}", klass))
+    return rows
+
+
+def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
+    """The Triage of a page's files. Its `writes` are the app calls that change data (a POST, PUT, PATCH or DELETE, and
+    a GraphQL or RPC call only once body-check read it as a mutation; never a sign-in call or the page's own
+    OpenTelemetry export, which is `telemetry`), `changing` the writes that can have changed data (not one the server
+    refused with a 4xx, and with the writes the explorer's own `qa-mem api-probe` sent), `observed` every app call
+    (api-probe's too) as observed_endpoints keeps it, and `app` the signals from the page's request and console logs and bodies file (what `qa-mem body-check` found in the bodies the
     explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
     call made STORM_CALLS+ times (a request loop), and console errors, each once, minus those the run JSON or a bug draft
     names (a request by its method and path, a message by its first 60 characters), and minus the requests the
@@ -719,6 +764,7 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None):
     names, gone, unchecked = _body_ops(raw), _body_gone(raw), []
     kinds, writes, unread_rpc, telemetry = _body_kinds(raw), {}, 0, {}
     changing: dict[str, int] = {}
+    observed: set[tuple[str, str, str]] = set()
     probes, probe_failed = _probes(run_dir, slug)
     text = results.read_text(run_folder.browser_file(run_dir, slug, "requests")) if log is None else log
     for line in _redacted(text).splitlines():
@@ -727,9 +773,11 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None):
             continue
         index, method, url, code, text = m.groups()
         try:
-            path = urlsplit(url).path or url
+            path, parsed = urlsplit(url).path or url, True
         except ValueError:  # an odd host such as an unclosed [IPv6
-            path = url
+            path, parsed = url, False
+        if parsed:  # (before the probes are left out: observed_endpoints keeps api-probe's calls too)
+            observed.update(_observed(method, path, url, code, names.get(index), hosts))
         shape = core.mask_ids(path) or path
         refused = code.startswith("4")  # the server said no: the call changed nothing
         if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
@@ -803,18 +851,17 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None):
     ):
         if (method, shape) not in checked_shapes and not explained((method, path)):
             suspects.setdefault((method, shape), index)
-    return {
-        "app": [(key, n, index) for key, (what, n, index) in found.items() if not explained(what)],
-        "third_party": third,
-        "suspect_200": [(f"{method} {shape}", index) for (method, shape), index in suspects.items()][
-            :SUSPECT_200_SHOWN
-        ],
-        "unchecked": [x[1:] for x in sorted(unchecked, key=lambda x: x[0])],
-        "writes": list(writes.items()),
-        "changing": list(changing.items()),
-        "telemetry": list(telemetry.items()),
-        "unread_rpc": unread_rpc,
-    }
+    return Triage(
+        app=[(key, n, index) for key, (what, n, index) in found.items() if not explained(what)],
+        third_party=third,
+        suspect_200=[(f"{method} {shape}", index) for (method, shape), index in suspects.items()][:SUSPECT_200_SHOWN],
+        unchecked=[x[1:] for x in sorted(unchecked, key=lambda x: x[0])],
+        writes=list(writes.items()),
+        changing=list(changing.items()),
+        telemetry=list(telemetry.items()),
+        unread_rpc=unread_rpc,
+        observed=frozenset(observed),
+    )
 
 
 def triage_lines(t, run_dir, slug, quiet=False):
@@ -829,8 +876,8 @@ def triage_lines(t, run_dir, slug, quiet=False):
         ("client", "CLIENT 4xx"),
         ("other", "OTHER (request loops, console errors)"),
     )
-    lines = ["- " + (f"#{i} " if i else "") + key + (f" (×{n})" if n > 1 else "") for key, n, i in t["app"]]
-    sev = [signal_severity(key) for key, _, _ in t["app"]]
+    lines = ["- " + (f"#{i} " if i else "") + key + (f" (×{n})" if n > 1 else "") for key, n, i in t.app]
+    sev = [signal_severity(key) for key, _, _ in t.app]
     out = []
     if lines:
         out.append(
@@ -845,15 +892,15 @@ def triage_lines(t, run_dir, slug, quiet=False):
         )
     elif not quiet:
         out.append("no unexplained app signals")
-    if t["suspect_200"]:
+    if t.suspect_200:
         out.append(
             "SUSPECT 200 (a 200 can still be a failure the log can't show; read each body once, while the browser is "
             f"open: `playwright-cli -s=qa response-body <#> | qa-mem body-check {d} --slug {slug} <#>`, "
             f"or all of them: `qa-mem body-check {d} --slug {slug} --all`):\n"
-            + "\n".join(f"- #{i} {call}" for call, i in t["suspect_200"])
+            + "\n".join(f"- #{i} {call}" for call, i in t.suspect_200)
         )
-    if t["third_party"] and not quiet:
-        out.append(f"{t['third_party']} third-party signal(s) left out (hosts outside allowedHosts)")
+    if t.third_party and not quiet:
+        out.append(f"{t.third_party} third-party signal(s) left out (hosts outside allowedHosts)")
     return out
 
 
@@ -867,17 +914,17 @@ def writes_lines(t, run_dir, slug):
     browser's request list leaves out a page load that answered, so a form posted that way is not in it."""
     import shlex
 
-    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"]]
+    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t.writes]
     lines = [
         "WRITES SENT (the fetch and XHR calls of this run that change data):\n" + "\n".join(sent)
         if sent
         else "WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)"
     ]
-    if t["telemetry"]:
-        lines.append("TELEMETRY (the page's own traces, metrics and logs: no app data): " + counted(t["telemetry"]))
-    if t["unread_rpc"]:
+    if t.telemetry:
+        lines.append("TELEMETRY (the page's own traces, metrics and logs: no app data): " + counted(t.telemetry))
+    if t.unread_rpc:
         lines.append(
-            f"{t['unread_rpc']} GraphQL or RPC calls not read yet (a query or a mutation?): `qa-mem body-check "
+            f"{t.unread_rpc} GraphQL or RPC calls not read yet (a query or a mutation?): `qa-mem body-check "
             f"{shlex.quote(str(run_dir))} --slug {slug} --all` reads them while the browser is open"
         )
     return lines
@@ -929,7 +976,7 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
         return None
     t = triaged if triaged is not None else triage_signals(run_dir, slug, run, hosts)  # the report's, once a run
     read_only = read_only_calls(run.get("notes"))
-    calls = [(call, n) for call, n in t["changing"] if not _read_only(call, read_only)]
+    calls = [(call, n) for call, n in t.changing if not _read_only(call, read_only)]
     lines = run["changes"] if isinstance(run.get("changes"), list) else []
     made = run["change_approvals"] if isinstance(run.get("change_approvals"), dict) else {}
     under = [(x, made[x] if isinstance(made.get(x), list) else allowed) for x in lines if isinstance(x, str)]
@@ -938,7 +985,7 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
         "allowed": allowed,
         "said": workspace.plain_lines(lines),
         "calls": calls,
-        "unread": t["unread_rpc"],
+        "unread": t.unread_rpc,
         "unapproved_said": unapproved,
         "earlier": list(dict.fromkeys(tuple(ok) for x, ok in under if ok != allowed)),
         "unapproved": bool(unapproved) or (not allowed and bool(calls)),
@@ -947,9 +994,7 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
 
 def _ignored(key, page, baseline):
     """Whether the user ignored app signal `key` on `page` (`qa-mem signals ignore`): the baseline's status."""
-    from . import memory
-
-    return (baseline or {}).get((page, *(memory.signal_key(key) or ("", ""))), (None,))[0] == "IGNORED"
+    return (baseline or {}).get((page, *(signal_key(key) or ("", ""))), (None,))[0] == "IGNORED"
 
 
 def _page_of(run):
@@ -963,20 +1008,18 @@ def drop_ignored(t, run, baseline=None):
     such signal bounced `finish` once more). baseline: signal_baseline() (None: read it)."""
     baseline = signal_baseline() if baseline is None else baseline
     page = _page_of(run)
-    return {**t, "app": [x for x in t["app"] if not _ignored(x[0], page, baseline)]}
+    return Triage(**{**vars(t), "app": [x for x in t.app if not _ignored(x[0], page, baseline)]})
 
 
 def run_signals(run_dir, name, run, hosts=None, baseline=None, triaged=None):
     """([(signal, count)], third-party count) of run file `name` (triage_signals, or `triaged`, its result the report
     computed once). With the memory's baseline: a signal the user ignored is left out, one first seen in this run is
     marked [NEW], one seen before says in how many runs."""
-    from . import memory
-
     t = triaged if triaged is not None else triage_signals(run_dir, run_folder.slug_of(name), run, hosts)
     page = _page_of(run)
     out = []
-    for key, n, _ in t["app"]:
-        status, runs, first = (baseline or {}).get((page, *(memory.signal_key(key) or ("", ""))), (None, 0, None))
+    for key, n, _ in t.app:
+        status, runs, first = (baseline or {}).get((page, *(signal_key(key) or ("", ""))), (None, 0, None))
         if status == "IGNORED":
             continue
         out.append(
@@ -987,4 +1030,4 @@ def run_signals(run_dir, name, run, hosts=None, baseline=None, triaged=None):
                 n,
             )
         )
-    return out, t["third_party"]
+    return out, t.third_party

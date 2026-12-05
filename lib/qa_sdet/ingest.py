@@ -479,8 +479,8 @@ def _store_signals(con, run, f, ts, known: Known | None = None):
     t = known[at][1] if at in known and known[at][0] == run else signals.triage_signals(rdir, slug, run)
     known[at] = (run, t)
     with con:
-        for key, _, _ in t["app"]:
-            ks = memory.signal_key(key)
+        for key, _, _ in t.app:
+            ks = signals.signal_key(key)
             if ks:
                 con.execute(
                     "INSERT INTO signals(page,kind,sig_key,sample,first_build,last_build,first_seen,last_seen,"
@@ -501,15 +501,15 @@ def _store_signals(con, run, f, ts, known: Known | None = None):
 
 
 OBSERVED_PER_PAGE = 100  # freshest shapes kept per page
-STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|html?)$", re.I)  # .json stays
 
 
-def _store_observed(con, run, f, ts):
+def _store_observed(con, run, f, ts, known: Known | None = None):
     """The calls the run's browser made (its request log), kept per page and build as (method, path shape, status
     class): never a query string, a body or a host outside allowedHosts. A GraphQL or RPC call whose operation
     `qa-mem body-check` read (its bodies file) is kept as `/graphql#savenote` too, so a code map that names
-    its operations sees which ones ran. The read-only crawl is skipped (one log for many pages)."""
-    from . import results, signals
+    its operations sees which ones ran. The read-only crawl is skipped (one log for many pages). `known`:
+    _store_signals', whose triage holds them (signals.Triage.observed): the files are read once."""
+    from . import signals
 
     found = run_folder.page_of(f)
     if found is None:  # not a page's run file: no browser logs beside it
@@ -520,30 +520,10 @@ def _store_observed(con, run, f, ts):
     if not log.is_file() or core.norm(run.get("mode")) == "map" or not target.startswith(("/", "http", "#")):
         return
     page, build = core.norm_route(target), core.norm_build(core.txt(run.get("build"), "build"))
-    hosts, rows = core.allowed_hosts(core.config()), set()
-    ops = signals._body_ops(signals._bodies_file(rdir, slug))
-    for line in scrub.redact(results.read_text(log)).splitlines():
-        m = signals.REQUEST_LINE.fullmatch(line)
-        if not m:
-            continue
-        n, method, url, code, _ = m.groups()
-        try:
-            path = urlsplit(url).path or url
-        except ValueError:
-            continue
-        shape = core.mask_ids(path)
-        klass = "failed" if code == "FAILED" else f"{code[0]}xx"
-        if (
-            not shape
-            or STATIC_FILE.search(shape)
-            or method not in codemap.HTTP_METHODS.split("|")
-            or klass[0] == "1"
-            or (hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts))
-        ):
-            continue
-        rows.add((method, shape, klass))
-        if (op := ops.get(n)) and codemap.is_multiplex_endpoint(shape.strip("/").lower()):
-            rows.add((method, f"{shape}#{op.lower()}", klass))
+    at, known = str(Path(f).resolve()), {} if known is None else known
+    t = known[at][1] if at in known and known[at][0] == run else signals.triage_signals(rdir, slug, run)
+    known[at] = (run, t)
+    rows = t.observed
     with con:
         for method, shape, klass in rows:
             con.execute(
@@ -879,10 +859,11 @@ def _store_extras(con, doc, f, ts, known: Known | None = None):
     """What else a run file gives memory, each part best effort (it never parks the run; what it loses is logged):
     the browser signals no bug explains (a baseline across runs), the calls its browser made as shapes (what the card's
     UNEXERCISED ENDPOINTS reads). A locked DB is raised: the whole file is retried on the next hook run. `known`:
-    _store_signals'."""
+    _store_signals'; one is made here when none is given, so both parts read the browser's files once."""
+    known = {} if known is None else known
     stores = (
         ("signals", lambda: _store_signals(con, doc, f, ts, known)),
-        ("requests", lambda: _store_observed(con, doc, f, ts)),
+        ("requests", lambda: _store_observed(con, doc, f, ts, known)),
     )
     for part, store in stores:
         try:

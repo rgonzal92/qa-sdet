@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import bug_draft, core, results, run_folder, workspace
+from . import bug_draft, core, results, run_folder, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -115,8 +115,6 @@ def _unapproved_pages(run_dir, runs, triaged=None):
     """{page: problem} of the runs that were approved to change nothing in the app and changed something, or sent calls
     that can (signals.run_changes). Found live: a HIGH bug seen only on a record its explorer had created without
     approval was offered for filing."""
-    from . import signals  # signals sits below this module
-
     out = {}
     for name, r in runs:
         c = signals.run_changes(run_dir, name, r, triaged=(triaged or {}).get(name))
@@ -200,8 +198,6 @@ def _unlisted_changes(run_dir, slug, run, t):
     found live, a record an explorer created and deleted was in no field of its run file. The lines an earlier attempt
     left (its prior copy: the stop hook merged them in) account for no call of this one, and a log older than the brief
     is that attempt's. The calls are not quoted: this text goes to the plugin log."""
-    from . import signals  # it sits below this module
-
     log, pf = run_folder.browser_file(run_dir, slug, "requests"), run_folder.prior(run_dir, slug)
     try:
         if results.mtime(log) < run_folder.dispatched(run_dir, slug):
@@ -253,8 +249,6 @@ def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known |
     of it, or not at all when `known` holds a triage of the same run (memory's, in the stop hook). as_closed: the run
     as `finish` would close it (COMPLETED unless BLOCKED), so the checks of a completed run fire before it is closed,
     not in the stop hook after."""
-    from . import signals  # it sits below this module
-
     run_dir = Path(run_dir)
     run, why = run_folder.attempt_state(run_dir, slug)
     if run is None:
@@ -277,18 +271,16 @@ def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known |
 def judgement(run_dir: str | Path, slug: str, said: Owed) -> Judgement:
     """What the explorer judges before `finish` closes its run, from `said`'s triage: the memory DB is read (the
     signals the user ignored) only here, and only when the run has app signals."""
-    from . import signals  # it sits below this module
-
     if not said.known:
         return Judgement(lines=[], coverage=[], unexplained=0)
     ((run, t),) = said.known.values()
-    seen = signals.drop_ignored(t, run) if t["app"] else t
+    seen = signals.drop_ignored(t, run) if t.app else t
     mode = run_folder.brief_fields(run_dir, slug).get("mode")
     blocked = results.first_word(run.get("status")) == "blocked"
     return Judgement(
         lines=signals.triage_lines(seen, run_dir, slug, quiet=True) + _unfilled(run),
         coverage=_signal_coverage(seen) if mode == "explore" and not blocked else [],
-        unexplained=len(seen["app"]),
+        unexplained=len(seen.app),
     )
 
 
@@ -327,8 +319,8 @@ def _signal_coverage(t):
     """The console-errors and network-failures heuristics of an explore run, covered by owed's own triage of
     every console error and request the browser kept (found by the perf review: an explorer read `console error` and
     `requests` after each step for them): fail while a signal of that kind is still unexplained."""
-    console = any(key.startswith("console: ") for key, _, _ in t["app"])
-    calls = any(not key.startswith("console: ") for key, _, _ in t["app"])
+    console = any(key.startswith("console: ") for key, _, _ in t.app)
+    calls = any(not key.startswith("console: ") for key, _, _ in t.app)
     return [
         {"target": FINISH_TARGET, "heuristic": h, "result": "fail" if failed else "pass"}
         for h, failed in (("console-errors", console), ("network-failures", calls))
@@ -558,7 +550,7 @@ def at_teardown(run_dir: str | Path, slug: str) -> tuple[Owed, str]:
     closed (Owed.open) is rescued: its browser signals saved and its browser closed, its run file left as it is, then
     its files scrubbed and owed again (the body sweep takes the first triage while the request log stays as it was).
     (What it owes, what the browser's close said: "" when it stays open, warm for the next page.)"""
-    from . import session, signals  # signals sits below this module
+    from . import session
 
     run_dir = Path(run_dir)
     results.carry_prior(run_dir, slug, keep=True)  # the report merges again, and drops the copy

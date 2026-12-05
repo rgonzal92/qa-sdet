@@ -680,7 +680,7 @@ class RunCases(ScriptBase):
         self.assertIn("body-check before step 1 reload: 4 bodies read, 3 with a finding\n", out)
         self.assertRegex(out, r"#\d+ POST /graphql#Zones → 200: error body: errors: Not allowed to read zones")
         self.assertNotIn("no body left", out)
-        self.assertEqual(len(signals.triage_signals(self.run_dir, slug, {})["app"]), 3, out)
+        self.assertEqual(len(signals.triage_signals(self.run_dir, slug, {}).app), 3, out)
 
     def test_a_save_then_a_reload_shows_the_lost_edit(self):
         """notes.html, under an approved MAY CHANGE line: the edit is shown and said saved, and a reload shows the old
@@ -883,14 +883,14 @@ class Signals(BrowserBase):
         self.assertEqual(run_folder.browser_file(self.run_dir, "x", "requests").read_text().count("/graphql"), 4)
         t = signals.triage_signals(self.run_dir, "x", {})
         self.assertEqual(
-            [k for k, _, _ in t["app"]],
+            [k for k, _, _ in t.app],
             [
                 "POST /graphql#Zones → 200 [error body: errors: Not allowed to read zones]",
                 "POST /graphql#SaveNote → 200 [error body: data.saveNote.errors: Text is too long]",
                 "POST /graphql#BulkUpdate → 200 [partial failure: data.bulkUpdate.failed 1]",
             ],
         )
-        self.assertEqual(t["suspect_200"], [])
+        self.assertEqual(t.suspect_200, [])
 
     def test_an_answer_the_reload_dropped_is_gone_not_clean(self):
         self.open("/gql.html")
@@ -899,7 +899,7 @@ class Signals(BrowserBase):
         self.assertEqual(code, 0, err)
         self.assertIn("4 bodies read, 3 with a finding, 4 with no body left", out)
         t = signals.triage_signals(self.run_dir, "x", {})
-        self.assertEqual((len(t["app"]), t["suspect_200"]), (3, []))
+        self.assertEqual((len(t.app), t.suspect_200), (3, []))
 
     def test_body_check_all_sweeps_many_graphql_calls_in_order(self):
         """More calls than SWEEP_WORKERS (13 > 6) run concurrently against the real daemon: findings match exact
@@ -927,15 +927,15 @@ class Signals(BrowserBase):
         self.assertNotIn("not read", out)
         t = signals.triage_signals(self.run_dir, "x", {})
         self.assertEqual(
-            [(k, n) for k, n, _ in t["app"]],
+            [(k, n) for k, n, _ in t.app],
             [
                 ("POST /graphql#Zones → 200 [error body: errors: Not allowed to read zones]", 3),
                 ("POST /graphql#SaveNote → 200 [error body: data.saveNote.errors: Text is too long]", 3),
                 ("POST /graphql#BulkUpdate → 200 [partial failure: data.bulkUpdate.failed 1]", 3),
             ],
         )
-        self.assertEqual(t["suspect_200"], [])
-        self.assertEqual(t["unchecked"], [])
+        self.assertEqual(t.suspect_200, [])
+        self.assertEqual(t.unchecked, [])
 
 
 class Fixtures(BrowserBase):

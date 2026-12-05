@@ -6,7 +6,7 @@ from unittest import mock
 
 from support import PLAN1, RUN1, TEMPLATES, FakeBrowser, Rendering, cli, done, triage
 
-from qa_sdet import core, memory, report, run_folder, signals
+from qa_sdet import core, report, run_folder, signals
 
 # verbatim playwright-cli 0.1.24 output of `requests --all` and `console error --all` (fixture map.html, then form.html)
 REQUESTS_LOG = """### Result
@@ -168,7 +168,7 @@ class Signals(Rendering):
         posts = "".join(f"{i}. [POST] http://localhost:8765/api/zones => [201] Created\n" for i in range(1, 8))
         gets = "".join(f"{i}. [GET] http://localhost:8765/api/zones/{i} => [200] OK\n" for i in range(8, 14))
         run_folder.browser_file(d, "form", "requests").write_text(posts + gets)
-        keys = [k for k, _, _ in signals.triage_signals(d, "form", RUN1)["app"]]
+        keys = [k for k, _, _ in signals.triage_signals(d, "form", RUN1).app]
         self.assertEqual(keys, ["GET /api/zones/:id ×6 (the same call 6 times: a request loop?)"])
 
     def triage_dir(self, requests, console=None, run=RUN1, bodies=None, drafts=()):
@@ -188,8 +188,8 @@ class Signals(Rendering):
             "SyntaxError: Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON",
         ):
             d = self.triage_dir("", console=f"[ERROR] {msg} @ http://localhost:8765/app.js:1\n")
-            self.assertEqual(len(signals.triage_signals(d, "form", RUN1)["app"]), 1)
-            self.assertEqual(signals.triage_signals(d, "form", {**RUN1, "notes": "Known: " + msg})["app"], [], msg)
+            self.assertEqual(len(signals.triage_signals(d, "form", RUN1).app), 1)
+            self.assertEqual(signals.triage_signals(d, "form", {**RUN1, "notes": "Known: " + msg}).app, [], msg)
 
     def test_a_console_message_over_several_lines_is_one_signal(self):
         """playwright-cli prints a message as `[LEVEL] <text> @ <source>:<line>`, its text's own newlines kept (React's
@@ -201,10 +201,29 @@ class Signals(Rendering):
             "TypeError: rows is undefined\n    at eval (<anonymous>:1:35)\n"
         )
         d = self.triage_dir("", console=console)
-        keys = [k for k, _, _ in signals.triage_signals(d, "form", RUN1)["app"]]
+        keys = [k for k, _, _ in signals.triage_signals(d, "form", RUN1).app]
         self.assertEqual(keys, [f"console: {msg}", "console: TypeError: rows is undefined"])
-        keys = [k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": f"Known: {msg}"})["app"]]
+        keys = [k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": f"Known: {msg}"}).app]
         self.assertEqual(keys, ["console: TypeError: rows is undefined"])
+
+    def test_observed_calls_keep_the_explorers_own_probe_and_leave_out_static_files_and_other_hosts(self):
+        """Triage.observed is what ingest keeps in observed_endpoints: one read of the logs gives the signals and the
+        calls. A call `qa-mem api-probe` sent is no app signal, but the endpoint was exercised: it stays observed."""
+        log = lambda *lines: "".join(f"{i}. {x}\n" for i, x in enumerate(lines, 1))
+        probe = {"method": "POST", "url": "https://qa.example/api/zones/9", "status": "500"}
+        self.signals_run(
+            requests=log(
+                "[POST] https://qa.example/api/zones/9 => [500] Internal",
+                "[GET] https://qa.example/api/zones?q=1 => [200] OK",
+                "[GET] https://qa.example/app.js => [200] OK",
+                "[GET] https://cdn.other.example/x => [404] Not Found",
+            ),
+            probes=[probe],
+        )
+        d = self.home / "2026-11-23-PROJ-1"
+        t = signals.triage_signals(d, "form", RUN1, hosts=["qa.example"])
+        self.assertEqual(t.observed, {("POST", "/api/zones/:id", "5xx"), ("GET", "/api/zones", "2xx")})
+        self.assertNotIn("POST /api/zones/9 → 500", " ".join(k for k, _, _ in t.app))  # the probe's own
 
     def test_a_probes_cors_error_is_known_by_the_url_the_browser_sent(self):
         """The console names a failed probe's URL as the browser sent it (host in lower case, %-escaped, no fragment)."""
@@ -218,12 +237,12 @@ class Signals(Rendering):
             run_folder.browser_file(d, "form", "probes").write_text(
                 json.dumps({"method": "GET", "url": given, "status": "FAILED"}) + "\n"
             )
-            self.assertEqual(signals.triage_signals(d, "form", RUN1, hosts=[])["app"], [], given)
+            self.assertEqual(signals.triage_signals(d, "form", RUN1, hosts=[]).app, [], given)
 
     def test_a_note_on_one_graphql_operation_explains_no_unnamed_call(self):
         """A failed GraphQL call body-check never read is `POST /graphql`: a note on `#SaveNote` does not name it."""
         d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [FAILED] net::ERR_CONNECTION_RESET\n")
-        keys = lambda note: [k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": note})["app"]]
+        keys = lambda note: [k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": note}).app]
         self.assertEqual(keys("POST /graphql#SaveNote: known"), ["POST /graphql → FAILED net::ERR_CONNECTION_RESET"])
         self.assertEqual(keys("POST /graphql fails when offline"), [])
 
@@ -237,7 +256,7 @@ class Signals(Rendering):
         d = self.triage_dir("1. [GET] http://localhost:8765/api/me.json => [200] OK\n")
         self.assertTrue(signals.credential_request(d, "form", "1"))
         d = self.triage_dir("1. [GET] http://localhost:8765/api/profile.json => [500] Server Error\n")
-        self.assertEqual(signals.triage_signals(d, "form", RUN1)["unchecked"], [])  # no sweep reads its body
+        self.assertEqual(signals.triage_signals(d, "form", RUN1).unchecked, [])  # no sweep reads its body
 
     def test_authenticate_and_api_key_paths_are_credential_calls_and_account_is_not(self):
         """Their answers carry a token or a key: body-check never reads them, whatever the spelling."""
@@ -290,7 +309,7 @@ class Signals(Rendering):
             )
         )
         t = signals.triage_signals(d, "form", {})
-        shown = [c for c, _ in t["writes"]]
+        shown = [c for c, _ in t.writes]
         self.assertEqual(
             shown,
             [
@@ -336,8 +355,8 @@ class Signals(Rendering):
             "3. [POST] http://localhost:8765/api/login => [200] OK\n"
         )
         t = signals.triage_signals(d, "form", {})
-        self.assertEqual(t["writes"], [("PUT /api/users/me", 1), ("PATCH /api/me/preferences", 1)])
-        self.assertEqual(t["unchecked"], [])  # their bodies stay unread
+        self.assertEqual(t.writes, [("PUT /api/users/me", 1), ("PATCH /api/me/preferences", 1)])
+        self.assertEqual(t.unchecked, [])  # their bodies stay unread
 
     def test_a_batched_graphql_call_with_a_profile_operation_is_never_read(self):
         """Apollo's BatchHttpLink sends one request for the operations of one tick and gets one answer: when one of them
@@ -368,8 +387,7 @@ class Signals(Rendering):
         for i, op, got in (("1", "SaveNote", "Too long"), ("2", "Notes", "Forbidden")):
             signals.check_body(d, "form", i, '{"errors": [{"message": "%s"}]}' % got, *signals._gql_operation(apq % op))
         keys = [
-            k
-            for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql#Notes: expected"})["app"]
+            k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql#Notes: expected"}).app
         ]
         self.assertEqual(keys, ["POST /graphql#SaveNote → 200 [error body: errors: Too long]"])
 
@@ -385,17 +403,17 @@ class Signals(Rendering):
             run_folder.browser_file(d, "form", "probes").write_text(
                 json.dumps({"method": "GET", "url": given, "status": 500}) + "\n"
             )
-            self.assertEqual(signals.triage_signals(d, "form", RUN1)["app"], [], given)
+            self.assertEqual(signals.triage_signals(d, "form", RUN1).app, [], given)
 
     def test_an_error_body_with_a_times_sign_keeps_its_baseline_key(self):
         """Only a request loop has no key; a server message with a times sign is still one request's signal."""
-        key = memory.signal_key("PUT /api/zones/7 → 200 [error body: error: image must be 100×100]")
+        key = signals.signal_key("PUT /api/zones/7 → 200 [error body: error: image must be 100×100]")
         self.assertEqual(key, ("request", "PUT /api/zones/:id 200"))
-        self.assertIsNone(memory.signal_key("GET /api/zones ×6 (the same call 6 times: a request loop?)"))
+        self.assertIsNone(signals.signal_key("GET /api/zones ×6 (the same call 6 times: a request loop?)"))
 
     def test_a_console_error_on_a_uuid_record_keeps_one_baseline_key(self):
         """One error seen on two records is one row, whether the record's id is a number or a UUID."""
-        key = lambda rid: memory.signal_key(f"console: Zone {rid} failed to load")
+        key = lambda rid: signals.signal_key(f"console: Zone {rid} failed to load")
         self.assertEqual(key("12"), key("7"))  # the control
         self.assertEqual(key("3fa85f64-5717-4562-b3fc-2c963f66afa6"), key("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"))
         self.assertEqual(key("a3f9c2e1b4d5e6f7a8b9c0d1e2f3a4b5"), key("b4e0d3f2c5e6f7a8b9c0d1e2f3a4b5c6"))
@@ -506,10 +524,10 @@ class Signals(Rendering):
     def test_a_clean_graphql_check_clears_only_that_call(self):  # every operation shares one method and path
         d = self.triage_dir(self.GQL_LOG)
         cli("body-check", str(d), "--slug", "form", "1", stdin='{"data": {"notes": []}}')
-        self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "2")])
+        self.assertEqual(signals.triage_signals(d, "form", RUN1).suspect_200, [("POST /graphql", "2")])
         for n in "234":
             cli("body-check", str(d), "--slug", "form", n, stdin='{"data": {"notes": []}}')
-        self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [])
+        self.assertEqual(signals.triage_signals(d, "form", RUN1).suspect_200, [])
 
     def sweep(self, d, responses, requests=None, log=None):
         """(exit code, stdout, the playwright-cli calls) of `qa-mem body-check --all` with a fake playwright-cli that
@@ -574,7 +592,7 @@ class Signals(Rendering):
         self.assertIn("#3 POST /graphql#BulkUpdate → 200: partial failure: data.bulkUpdate.failed 1", out)
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(
-            [k for k, _, _ in t["app"]],
+            [k for k, _, _ in t.app],
             [
                 "POST /graphql#SaveNote → 200 [error body: data.saveNote.errors: Too long]",
                 "POST /graphql#BulkUpdate → 200 [partial failure: data.bulkUpdate.failed 1]",
@@ -582,21 +600,21 @@ class Signals(Rendering):
                 "POST /api/zones → 500 [leak: SQL error]",
             ],
         )
-        self.assertEqual(t["suspect_200"], [])  # the sign-in operation is settled unread
+        self.assertEqual(t.suspect_200, [])  # the sign-in operation is settled unread
         self.assertNotIn("abcdefabcdef", run_folder.browser_file(d, "form", "bodies").read_text())
         # the baseline keeps one row per operation; a note explains the operation it names, not every GraphQL call
-        self.assertEqual(memory.signal_key(t["app"][0][0]), ("request", "POST /graphql#SaveNote 200"))
+        self.assertEqual(signals.signal_key(t.app[0][0]), ("request", "POST /graphql#SaveNote 200"))
         run = {**RUN1, "notes": "POST /graphql#SaveNote refuses a long text: expected."}
-        self.assertEqual(len(signals.triage_signals(d, "form", run)["app"]), 3)
-        self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"})["app"]), 4)
+        self.assertEqual(len(signals.triage_signals(d, "form", run).app), 3)
+        self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"}).app), 4)
 
     def test_triage_lists_the_calls_that_change_data(self):
         """Found live: a run told to save nothing could not show that it had: the log gives a GraphQL call no name and
         no kind. A REST write counts by its method; a GraphQL or RPC call once body-check has read what it sent."""
         d = self.triage_dir(self.MIXED_LOG)
         before = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual(before["writes"], [("PUT /api/zones/:id", 1), ("POST /api/zones", 1)])
-        self.assertEqual(before["unread_rpc"], 4)  # query or mutation? nobody has read them yet
+        self.assertEqual(before.writes, [("PUT /api/zones/:id", 1), ("POST /api/zones", 1)])
+        self.assertEqual(before.unread_rpc, 4)  # query or mutation? nobody has read them yet
         code, out, _ = triage(str(d), "--slug", "form", "--writes")
         self.assertEqual(code, 0)
         self.assertIn(
@@ -607,7 +625,7 @@ class Signals(Rendering):
         self.sweep(d, self.GOT, self.SENT)
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(
-            t["writes"],  # never a query (Notes), a sign-in (the token call, RefreshToken) or another host's call
+            t.writes,  # never a query (Notes), a sign-in (the token call, RefreshToken) or another host's call
             [
                 ("POST /graphql#SaveNote", 1),
                 ("POST /graphql#BulkUpdate", 1),
@@ -615,7 +633,7 @@ class Signals(Rendering):
                 ("POST /api/zones", 1),
             ],
         )
-        self.assertEqual(t["unread_rpc"], 0)
+        self.assertEqual(t.unread_rpc, 0)
         quiet = self.triage_dir("1. [GET] http://localhost:8765/api/zones => [200] OK\n")
         said = triage(str(quiet), "--slug", "form", "--writes")[1]
         # the browser's list leaves out a page load that answered: a form posted that way is not in it
@@ -630,9 +648,9 @@ class Signals(Rendering):
             + "5. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n"
         )
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual(t["writes"], [("PUT /api/zones/:id", 1)])
-        self.assertEqual(t["telemetry"], [("POST /otel/v1/traces", 3), ("POST /v1/metrics", 1)])
-        self.assertEqual([i for i, _, _ in t["unchecked"]], ["5"])
+        self.assertEqual(t.writes, [("PUT /api/zones/:id", 1)])
+        self.assertEqual(t.telemetry, [("POST /otel/v1/traces", 3), ("POST /v1/metrics", 1)])
+        self.assertEqual([i for i, _, _ in t.unchecked], ["5"])
         out = triage(str(d), "--slug", "form", "--writes")[1]
         self.assertIn(
             "TELEMETRY (the page's own traces, metrics and logs: no app data): POST /otel/v1/traces (×3); POST /v1/metrics",
@@ -644,7 +662,7 @@ class Signals(Rendering):
         code, out, calls = self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 36)})
         self.assertEqual((code, sum(c.startswith("response-body") for c in calls)), (0, signals.SWEEP_CALLS))
         self.assertIn("5 left", out)
-        self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "31")])
+        self.assertEqual(signals.triage_signals(d, "form", RUN1).suspect_200, [("POST /graphql", "31")])
 
     def test_a_sweep_reads_its_files_once_however_many_bodies_it_reads(self):
         """Each body read the request log and the bodies file again (up to five times); run-cases sweeps before every
@@ -728,7 +746,7 @@ class Signals(Rendering):
         code, out, _ = self.sweep(d, {"1": '{"data": {}}', "3": '{"data": {}}', "4": '{"data": {}}'})
         self.assertEqual(code, 0, out)
         self.assertIn("1 not read (Request #2 not found", out)
-        self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "2")])
+        self.assertEqual(signals.triage_signals(d, "form", RUN1).suspect_200, [("POST /graphql", "2")])
 
     def test_a_mutation_body_read_by_hand_is_judged_as_the_mutation_body_check_all_saw(self):
         """`body-check --all` read the request of a bulk mutation but not its answer (the browser was slow): the answer
@@ -751,8 +769,8 @@ class Signals(Rendering):
         self.assertNotIn("2", recorded)  # no verdict: nobody read its answer
         self.assertNotIn("2", recorded.get("gone", []))
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertIn(("POST /graphql#SaveNote", 1), t["writes"])
-        self.assertEqual(t["suspect_200"], [("POST /graphql", "2")])  # and it is still asked for
+        self.assertIn(("POST /graphql#SaveNote", 1), t.writes)
+        self.assertEqual(t.suspect_200, [("POST /graphql", "2")])  # and it is still asked for
 
     def test_a_graphql_operation_named_for_the_signed_in_user_is_a_credential_call(self):
         """Found live: `body-check --all` read the answer of `GetCurrentUser`, the user's own profile. A GraphQL
@@ -775,8 +793,8 @@ class Signals(Rendering):
         self.assertEqual(code, 0, out)
         self.assertEqual([c for c in calls if c.startswith("response-body")], ["response-body 4"])
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual((t["suspect_200"], t["unchecked"]), ([], []))  # settled unread
-        self.assertIn(("POST /graphql#UpdateProfile", 1), t["writes"])  # a profile write still changes data
+        self.assertEqual((t.suspect_200, t.unchecked), ([], []))  # settled unread
+        self.assertIn(("POST /graphql#UpdateProfile", 1), t.writes)  # a profile write still changes data
 
     def test_a_graphql_sign_in_or_sign_out_operation_is_read_as_the_sign_in_path_is(self):
         """`/sign-in` and `/signin` are one path word; so are the operations SignIn, signIn and LogOut. Their answer
@@ -792,7 +810,7 @@ class Signals(Rendering):
         self.assertEqual(code, 0, out)
         self.assertEqual([c for c in calls if c.startswith("response-body")], [])
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual((t["writes"], t["changing"]), ([], []))
+        self.assertEqual((t.writes, t.changing), ([], []))
 
     def test_a_credential_request_is_known_by_its_path_or_its_recorded_operation(self):
         d = self.triage_dir(
@@ -818,7 +836,7 @@ class Signals(Rendering):
         )
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(
-            t["writes"],
+            t.writes,
             [
                 ("PUT /api/zones/:id", 1),
                 ("DELETE /api/zones/:id", 1),
@@ -827,7 +845,7 @@ class Signals(Rendering):
             ],
         )
         self.assertEqual(
-            t["changing"],
+            t.changing,
             [
                 ("DELETE /api/zones/:id", 1),
                 ("POST /api/zones", 1),
@@ -1020,7 +1038,7 @@ class Signals(Rendering):
         bodies_text = run_folder.browser_file(d, "form", "bodies").read_text()
         self.assertNotIn("never-read-", bodies_text)
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual((t["suspect_200"], t["unchecked"]), ([], []))
+        self.assertEqual((t.suspect_200, t.unchecked), ([], []))
 
     def test_concurrent_sweep_cancels_unstarted_calls_on_deadline_and_lists_left_calls(self):
         """Once the sweep deadline expires, unstarted queued items are cancelled/skipped without spawning pw and
@@ -1135,7 +1153,7 @@ class Signals(Rendering):
         recorded = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
         self.assertEqual((sorted(k for k in recorded if k.isdigit()), recorded["gone"]), (["3", "4", "5"], ["1", "2"]))
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual((len(t["app"]), t["suspect_200"], t["unchecked"]), (1, [], []))  # nothing left to ask for
+        self.assertEqual((len(t.app), t.suspect_200, t.unchecked), (1, [], []))  # nothing left to ask for
         code, out, _ = cli("body-check", str(d), "--slug", "form", "1", stdin="\n")  # by hand: the same answer
         self.assertEqual(code, 0)
         self.assertIn("no body left", out)
@@ -1176,8 +1194,8 @@ class Signals(Rendering):
         self.assertEqual(calls, ["response-body 3"])  # #1 is the browser's no more: nothing to ask it for
         self.assertIn("1 bodies read, 0 with a finding, 1 with no body left", out)
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual([k for k, _, _ in t["app"]], ["POST /api/zones → 500"])  # the early failure reaches triage
-        self.assertEqual(t["unchecked"], [])  # and is not asked for again
+        self.assertEqual([k for k, _, _ in t.app], ["POST /api/zones → 500"])  # the early failure reaches triage
+        self.assertEqual(t.unchecked, [])  # and is not asked for again
         other = "1. [GET] http://localhost:8765/api/alarms => [200] OK\n"
         self.sweep(d, {}, log=other)
         self.assertEqual(log.read_text(), "### Result\n" + other)
@@ -1210,13 +1228,13 @@ class Signals(Rendering):
             "9. [POST] https://cdn.example.com/rpc => [200] OK\n"
         )
         t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual(t["app"], [])  # nothing is a signal until a body says so
+        self.assertEqual(t.app, [])  # nothing is a signal until a body says so
         self.assertEqual(
-            t["suspect_200"], [("POST /graphql", "1"), ("PUT /api/zones/:id", "4"), ("DELETE /api/zones/:id", "7")]
+            t.suspect_200, [("POST /graphql", "1"), ("PUT /api/zones/:id", "4"), ("DELETE /api/zones/:id", "7")]
         )
         run = {**RUN1, "notes": "PUT /api/zones/:id saves the zone, body checked."}
         self.assertEqual(
-            [k for k, _ in signals.triage_signals(d, "form", run)["suspect_200"]],
+            [k for k, _ in signals.triage_signals(d, "form", run).suspect_200],
             ["POST /graphql", "DELETE /api/zones/:id", "POST /api/jobs"],
         )  # a named call is cleared, the next one fills in
 
@@ -1234,11 +1252,11 @@ class Signals(Rendering):
         cli("body-check", str(d), "--slug", "form", "3", stdin="PG::SyntaxError: ERROR: syntax error at or near")
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(
-            [k for k, _, _ in t["app"]],
+            [k for k, _, _ in t.app],
             ["POST /graphql → 200 [error body: errors: Forbidden]", "POST /api/zones → 500 [leak: SQL error]"],
         )
-        self.assertEqual(t["suspect_200"], [])
-        self.assertEqual([signals.signal_severity(k) for k, _, _ in t["app"]], ["severe", "severe"])
+        self.assertEqual(t.suspect_200, [])
+        self.assertEqual([signals.signal_severity(k) for k, _, _ in t.app], ["severe", "severe"])
         code, out, _ = triage(str(d), "--slug", "form")
         self.assertLess(out.index("SEVERE"), out.index("#1 POST /graphql → 200"))
         self.assertNotIn("SUSPECT 200", out)
