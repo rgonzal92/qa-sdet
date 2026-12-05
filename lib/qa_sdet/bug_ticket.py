@@ -99,15 +99,13 @@ def _draft_of(project: Path, req: ContextRequest) -> Path | None:
         return None
     bid, qa_out = _bug_id(req.bug), core.qa_out_of(project)
     if req.ticket is not None:
-        found = workspace.ticket_folders_for(qa_out, req.ticket)
-        if len(found) != 1:
-            raise core.BadInput(f"bug-context: {len(found)} folders for {req.ticket} in {qa_out}; give --run <folder>")
-        run = found[0]
+        found = workspace.unique_ticket_folder(qa_out, req.ticket, "bug-context")
+        if found is None:
+            raise core.BadInput(f"bug-context: 0 folders for {req.ticket} in {qa_out}; give --run <folder>")
+        run = found
     else:
         run = workspace.resolve_run_dir(project, str(req.run), "bug-context")
-    if not core.is_run_dir(run):
-        raise core.BadInput(f"bug-context: not a run folder: {run}")
-    return bug_draft.file(run, bid)
+    return bug_draft.file(run_folder.require_dir(run, "bug-context", need_data=False), bid)
 
 
 def _attachments(paths) -> list[str]:

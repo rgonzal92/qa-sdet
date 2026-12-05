@@ -54,6 +54,15 @@ def data(run: str | Path) -> Path:
     return Path(run) / DATA
 
 
+def require_dir(run: str | Path, what: str, *, need_data: bool = True) -> Path:
+    """`run` resolved, once it is a run folder (core.is_run_dir) that exists and, with `need_data`, holds its data
+    folder; else BadInput naming `what`, the command. A folder made before the plan is written needs no data folder."""
+    path = Path(run).resolve()
+    if not core.is_run_dir(path) or not (data(path) if need_data else path).is_dir():
+        raise core.BadInput(f"{what}: not a run folder ({core.RUN_DIR_HINT}): {run}")
+    return path
+
+
 def plan(run: str | Path) -> Path:
     return data(run) / "plan.json"
 

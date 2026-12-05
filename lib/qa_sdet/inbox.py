@@ -138,30 +138,6 @@ def _seen_map(raw):
 unread_plan_key = results.unread_plan_key
 
 
-def _qa_verdicts_by_key(qa_out, keys):
-    """Newest local QA status/verdict per ticket key from `<project>/qa-out/`."""
-    if not keys or not qa_out.is_dir():
-        return {}
-    dirs = runstate.plan_folders(qa_out)
-    found = {}
-    for p in dirs:
-        d = results.load_run(p)
-        tickets = results.plan_tickets(d["plan"])
-        matching = [t for t in tickets if t["key"].strip().upper() in keys and t["key"].strip().upper() not in found]
-        if tickets and not matching:
-            continue  # nothing here for the search: its results are never worked out
-        fr = results.folder_results(p, d, judged=False)  # its verdicts alone
-        if fr.lost in keys and fr.lost not in found:
-            found[fr.lost] = results.VERDICT_ICON["BLOCKED"]
-        for t in matching:
-            found[t["key"].strip().upper()] = (
-                fr.kind if fr.kind in ("analysis", "plan") else results.VERDICT_ICON[fr.tickets[t["key"]].v]
-            )
-        if len(found) == len(keys):
-            break
-    return found
-
-
 @core.record
 class ArchiveResult:
     """Outcome of reconciling qa-out/tickets/ against qa-out/archive/ for one inbox run."""
@@ -373,7 +349,7 @@ def inbox_run(
     items.sort(key=lambda x: rank[x["tag"]])  # stable: NEW, then CHANGED, then unchanged
     new = [x for x in items if x["tag"] == "NEW"]
     changed = [x for x in items if x["tag"] == "CHANGED"]
-    qa_map = _qa_verdicts_by_key(out, active_keys)
+    qa_map = runstate.qa_verdicts_by_key(out, active_keys)
     show_updated = any(x["updated"] for x in items)
     show_qa = bool(qa_map)
     counts = f"{today or datetime.now().strftime('%Y-%m-%d')} · {len(items)} open, {len(new)} new" + (  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
@@ -467,22 +443,8 @@ def _with_drift(state, tickets, ac_field=""):
         ):
             drift[t["key"]] = {"fields_changed": True, "prior_captured_at": old.get("captured_at")}
     lr = state.get("latest_run")
-    if drift and lr:
-        moved = [c for c in lr["passed_cases"] if str(c.get("ticket")).strip().upper() in {k.upper() for k in drift}]
-        whole = lambda c: {"case": x} if (x := _case_in_plan(lr["run_dir"], c["id"])) else {}
-        lr = {
-            **lr,
-            "passed_cases": [c for c in lr["passed_cases"] if c not in moved],
-            "retest_cases": lr["retest_cases"] + [{**c, "status": "PASS", **whole(c)} for c in moved],
-        }
+    lr = runstate.drifted_retest(lr, drift) if drift and lr else lr
     return {**state, "latest_run": lr, "drift": drift}
-
-
-def _case_in_plan(run_dir, cid):
-    """The whole case object of TC id `cid` (steps, expected) from the run folder's plan.json, or None."""
-    plan = results.load_json(run_folder.plan(run_dir), [])
-    plan = plan if isinstance(plan, dict) else {}
-    return next((c for c in results.entries(plan, "cases") if str(c.get("id")) == str(cid)), None)
 
 
 # what a ticket run needs from the config (references/run-setup.md, Config)

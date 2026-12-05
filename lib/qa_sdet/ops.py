@@ -273,9 +273,7 @@ def _brief_slug(run, route, tag=""):
 
 def _plan_of_run(run: str | Path) -> tuple[Path, dict]:
     """(the run folder resolved, its plan.json): BadInput when it is no run folder or holds no plan."""
-    run = Path(run).resolve()
-    if not core.is_run_dir(run) or not run_folder.data(run).is_dir():
-        raise core.BadInput(f"dispatch: not a run folder ({core.RUN_DIR_HINT}): {run}")
+    run = run_folder.require_dir(Path(run).resolve(), "dispatch")
     plan, why = run_folder.read(run_folder.plan(run))  # not an assert: python -O would drop the check
     if not isinstance(plan, dict):
         raise core.BadInput(
@@ -334,21 +332,13 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
                 f"dispatch: --cases {','.join(case_ids)}: give ids of this route's plan cases ({', '.join(have) or 'none'})"
             )
         given = [c for c in cases if _flat(c.get("id")) in case_ids]
-    elif (
-        all_cases
-        or earlier is None
-        or results.first_word(earlier.get("status")) == "blocked"
-        or results.older_build(earlier.get("build"), now)
-    ):
+    elif all_cases or earlier is None or (stale := results.stale_results(earlier, now))[0]:
         given = cases
     else:
-        stale = {
-            _flat(c.get("id"))
-            for c in _dicts(earlier, "cases")
-            if isinstance(c.get("build"), str) and results.older_build(c["build"], now)
-        }
         given = [
-            c for c in cases if done.get(cid := _flat(c.get("id"))) not in ("PASS", "FAIL", "QUESTION") or cid in stale
+            c
+            for c in cases
+            if done.get(cid := _flat(c.get("id"))) not in ("PASS", "FAIL", "QUESTION") or cid in stale[1]
         ]
     held = [_flat(c.get("id")) for c in cases if c not in given]
     return given, held
@@ -774,9 +764,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     and a last line `next-action: <json>`."""
     from . import audit, ingest, report, runstate, session  # audit, report and runstate sit below this module
 
-    run = Path(run_dir).resolve()
-    if not run.is_dir() or not core.is_run_dir(run) or not run_folder.data(run).is_dir():
-        raise core.BadInput(f"teardown: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
+    run = run_folder.require_dir(run_dir, "teardown")
     if not run_folder.is_slug(slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
     owed, closed = audit.at_teardown(run, slug)  # an explorer that never closed its run: its signals saved

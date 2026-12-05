@@ -196,14 +196,22 @@ def resolve_run_dir(project: str | Path, run_dir: str | Path, what: str) -> Path
         return found[0].resolve()
     if (qa_out / "runs" / target).exists():
         return (qa_out / "runs" / target).resolve()
-    own = ticket_folders_for(qa_out, str(run_dir))
-    if len(own) > 1:
-        names = ", ".join(p.relative_to(qa_out).as_posix() for p in own)
+    own = unique_ticket_folder(qa_out, str(run_dir), what)
+    return (own or qa_out / "runs" / target).resolve()
+
+
+def unique_ticket_folder(qa_out: Path, key: str, what: str) -> Path | None:
+    """The one real folder of ticket `key` in qa_out (ticket_folders_for), or None; BadInput naming `what`, the
+    command, when it has several (which holds the ticket's results is the user's call). Read-only: ops' own lookup
+    adds the write-time checks."""
+    found = ticket_folders_for(qa_out, key)
+    if len(found) > 1:
+        names = ", ".join(p.relative_to(qa_out).as_posix() for p in found)
         raise core.BadInput(
-            f"{what}: several folders for {str(run_dir).strip().upper()} in {qa_out}: {names} (keep one: merge the "
+            f"{what}: several folders for {key.strip().upper()} in {qa_out}: {names} (keep one: merge the "
             "others into it or move them away, or name one with --run <folder>)"
         )
-    return (own[0] if own else qa_out / "runs" / target).resolve()
+    return found[0] if found else None
 
 
 MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)

@@ -1209,10 +1209,8 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
 # ---------- the run folder ----------
 def save_target(run_dir: str | Path) -> Path:
     """Where `--save` writes in a run folder; BadInput for a folder that is no run folder."""
-    run = Path(run_dir)
-    if not run.is_dir() or not core.is_run_dir(run):
-        raise core.BadInput(f"--save: not a run folder: {run_dir}")
-    return run_folder.consumers(run)
+    run_folder.require_dir(run_dir, "--save", need_data=False)
+    return run_folder.consumers(Path(run_dir))
 
 
 def save(run_dir: str | Path, found: JsonObj) -> Path:

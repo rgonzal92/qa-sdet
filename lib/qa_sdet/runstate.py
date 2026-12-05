@@ -144,33 +144,7 @@ def _run_state(run_dir):
                 case_build[str(x["id"])] = core.norm_build(x["build"]) if isinstance(x.get("build"), str) else b
     routes = {core.norm_route(c.get("route")) for c in cases if "://" not in str(c.get("route") or "")}
     incomplete, completed = _route_progress(cases, runs, _shell_routes(sorted(routes - {""})))
-    # verdict()'s rules per case: a PASS that a run ended BLOCKED reported (or ran on its page), or on the page of (or
-    # naming) a CONFIRMED CRITICAL/HIGH bug of its ticket that no retested case names, is retested: a partial retest must
-    # not make it a prior pass and drop the reason the ticket didn't pass
-    bugs = results.run_bugs(runs)
-    rechecked = set().union(*(results.case_bugs(c) for c in cases if c["status"] != "PASS"))
-    tkey = lambda c: c.get("ticket") if isinstance(c.get("ticket"), str) else None  # a list ticket is no plan ticket's
-    serious = {
-        t: [
-            b
-            for b in results.ticket_bugs(t, cases, bugs, tickets)
-            if results.is_serious(b) and not results.bug_refs(b) & rechecked
-        ]
-        for t in {tkey(c) for c in cases}
-    }
-
-    def trusted(c):
-        rt = core.norm_route(c.get("route"))
-        return (
-            c["status"] == "PASS"
-            and not d["unread"]
-            and not results.blocked_runs([c], runs)
-            and not any(
-                (rt and rt in (b.get("route"), b.get("target"))) or results.bug_refs(b) & results.case_bugs(c)
-                for b in serious[tkey(c)]
-            )
-        )
-
+    trusted = results.pass_trust(cases, runs, tickets, d["unread"])
     retest, passed = _retest_lists(cases, trusted, case_build, builds)
     zero_exec = (
         bool(runs)
@@ -198,25 +172,58 @@ def _run_state(run_dir):
     }
 
 
-def _own_folder(qa_out, key):
-    """The one folder of ticket `key` in qa_out (workspace.ticket_folders_for), or None; BadInput when it has two."""
-    found = workspace.ticket_folders_for(qa_out, key)
-    if len(found) > 1:
-        names = ", ".join(p.relative_to(qa_out).as_posix() for p in found)
-        raise core.BadInput(
-            f"plan-find: several folders for {key.strip().upper()} in {qa_out}: {names} "
-            "(keep one: merge the others into it or move them away, or name one with --run <folder>)"
-        )
-    return found[0] if found else None
+def qa_verdicts_by_key(qa_out, keys):
+    """Newest local QA status/verdict per ticket key from `<project>/qa-out/`."""
+    if not keys or not qa_out.is_dir():
+        return {}
+    dirs = plan_folders(qa_out)
+    found = {}
+    for p in dirs:
+        d = results.load_run(p)
+        tickets = results.plan_tickets(d["plan"])
+        matching = [t for t in tickets if t["key"].strip().upper() in keys and t["key"].strip().upper() not in found]
+        if tickets and not matching:
+            continue  # nothing here for the search: its results are never worked out
+        fr = results.folder_results(p, d, judged=False)  # its verdicts alone
+        if fr.lost in keys and fr.lost not in found:
+            found[fr.lost] = results.VERDICT_ICON["BLOCKED"]
+        for t in matching:
+            found[t["key"].strip().upper()] = (
+                fr.kind if fr.kind in ("analysis", "plan") else results.VERDICT_ICON[fr.tickets[t["key"]].v]
+            )
+        if len(found) == len(keys):
+            break
+    return found
+
+
+def case_in_plan(run_dir, cid):
+    """The whole case object of TC id `cid` (steps, expected) from the run folder's plan.json, or None."""
+    plan = results.load_json(run_folder.plan(run_dir), [])
+    plan = plan if isinstance(plan, dict) else {}
+    return next((c for c in results.entries(plan, "cases") if str(c.get("id")) == str(cid)), None)
+
+
+def drifted_retest(latest_run, drifted):
+    """plan_find's `latest_run` with the passes of the `drifted` tickets (their Jira text changed since the plan's
+    snapshot) moved from passed_cases to retest_cases, each with its whole plan case: they were checked against the old
+    requirements. A new dict: plan_find's is left as it is."""
+    keys = {k.upper() for k in drifted}
+    moved = [c for c in latest_run["passed_cases"] if str(c.get("ticket")).strip().upper() in keys]
+    whole = lambda c: {"case": x} if (x := case_in_plan(latest_run["run_dir"], c["id"])) else {}
+    return {
+        **latest_run,
+        "passed_cases": [c for c in latest_run["passed_cases"] if c not in moved],
+        "retest_cases": latest_run["retest_cases"] + [{**c, "status": "PASS", **whole(c)} for c in moved],
+    }
 
 
 def plan_find(project, keys=None, run_dir=None):
     """Find the newest reusable plan and/or latest ticket run for `keys`, or inspect a specific `--run` folder."""
     proj = workspace.project_dir(project)
     if run_dir is not None:
-        target = workspace.resolve_run_dir(proj, run_dir, "plan-find")
-        if not target.is_dir() or not core.is_run_dir(target):
-            raise core.BadInput(f"plan-find: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
+        target = run_folder.require_dir(
+            workspace.resolve_run_dir(proj, run_dir, "plan-find"), "plan-find", need_data=False
+        )
         st = _run_state(target)
         if st is None:
             raise core.BadInput(f"plan-find: missing or unreadable plan.json in {target}")
@@ -229,7 +236,9 @@ def plan_find(project, keys=None, run_dir=None):
     if not qa_out.is_dir():
         return {"reusable_plan": None, "latest_run": None}
     key = next(iter(want)) if len(want) == 1 else ""  # several keys: a combined run, found as before
-    mine = _own_folder(qa_out, key) if key else None  # qa-out/tickets/<KEY>-<slug>/, or a legacy one at the top
+    mine = (
+        workspace.unique_ticket_folder(qa_out, key, "plan-find") if key else None
+    )  # qa-out/tickets/<KEY>-<slug>/, or a legacy one at the top
     st = _run_state(mine) if mine else None
     reusable_kind = lambda s: (
         s["kind"] in ("analysis", "plan") or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))

@@ -319,7 +319,7 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
     """Every bug of every run, once, with id (BUG-n from its draft) and route. Two different bugs under one BUG-n
     (two explorers numbered alike) are both kept and named in `warnings`. A re-sighting by hash with no draft of a bug
     drafted here, or of one an earlier run file re-sighted by that hash, is that bug: its pages go in the first one's
-    `seen_on` (ticket_bugs reads them)."""
+    `seen_on` (_ticket_bugs reads them)."""
     out, seen = [], {}
     for name, r in runs:
         route = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
@@ -390,7 +390,7 @@ def bug_tags(b):
     return {str(w).strip().upper() for w in words if str(w).strip()}
 
 
-def ticket_bugs(key, cases, bugs, known=()):
+def _ticket_bugs(key, cases, bugs, known=()):
     """Bugs that belong to one ticket: tagged with it, referenced by one of its cases, or untagged on one of its routes
     (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page)."""
     mine = [c for c in cases if c.get("ticket") == key]
@@ -416,7 +416,7 @@ def ticket_bugs(key, cases, bugs, known=()):
 
 
 def own_bugs(key, cases, its_bugs):
-    """Those of a ticket's bugs (ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
+    """Those of a ticket's bugs (_ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
     The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
     refs = set().union(*(case_bugs(c) for c in cases if c.get("ticket") == key))
     return [b for b in its_bugs if str(key).strip().upper() in bug_tags(b) or bug_refs(b) & refs]
@@ -424,8 +424,8 @@ def own_bugs(key, cases, its_bugs):
 
 def bug_owners(bugs, cases, tickets):
     """Per bug, the plan tickets it counts for (as their verdicts count it), else the ticket it names (not 'none').
-    One ticket_bugs pass per ticket: each pass reads every case."""
-    owned = [(str(t), {id(x) for x in ticket_bugs(t, cases, bugs, tickets)}) for t in tickets]
+    One _ticket_bugs pass per ticket: each pass reads every case."""
+    owned = [(str(t), {id(x) for x in _ticket_bugs(t, cases, bugs, tickets)}) for t in tickets]
     return [
         [t for t, ids in owned if id(b) in ids]
         or ([str(b["ticket"])] if b.get("ticket") and str(b["ticket"]).strip().lower() != "none" else [])
@@ -486,7 +486,7 @@ def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
     return [a for a in entries(ticket, "acs") if ac_id(a) and ac_key(ac_id(a)) not in covered]
 
 
-def blocked_runs(cases, runs):
+def _blocked_runs(cases, runs):
     """[(file name, run)] of the runs that ended BLOCKED on one of these cases' pages or reporting one of them: their
     PASS results can't be trusted. The one rule for verdict() and for what a partial --retest must re-run."""
     ids, routes = {c["id"] for c in cases}, {core.norm_route(c.get("route")) for c in cases if c.get("route")}
@@ -496,6 +496,48 @@ def blocked_runs(cases, runs):
         if first_word(r.get("status")) == "blocked"
         and (core.norm_route(r.get("target")) in routes or any(str(x.get("id")) in ids for x in entries(r, "cases")))
     ]
+
+
+def pass_trust(cases, runs, tickets, unread):
+    """Whether a merged case's PASS is trusted, as a --retest reads it (runstate: what it carries on as a prior pass):
+    verdict()'s rules per case. A PASS is not trusted when a file of the folder can't be read (`unread`), a run that
+    ended BLOCKED reported it or ran on its page, or a CONFIRMED CRITICAL/HIGH bug of its ticket that no retested case
+    names was found on its page or names it: a partial retest must not make it a prior pass and drop the reason the
+    ticket didn't pass. `tickets`, the plan's ticket keys."""
+    bugs = run_bugs(runs)
+    rechecked = set().union(*(case_bugs(c) for c in cases if c["status"] != "PASS"))
+    tkey = lambda c: c.get("ticket") if isinstance(c.get("ticket"), str) else None  # a list ticket is no plan ticket's
+    serious = {
+        t: [b for b in _ticket_bugs(t, cases, bugs, tickets) if is_serious(b) and not bug_refs(b) & rechecked]
+        for t in {tkey(c) for c in cases}
+    }
+
+    def trusted(c):
+        rt = core.norm_route(c.get("route"))
+        return (
+            c["status"] == "PASS"
+            and not unread
+            and not _blocked_runs([c], runs)
+            and not any(
+                (rt and rt in (b.get("route"), b.get("target"))) or bug_refs(b) & case_bugs(c) for b in serious[tkey(c)]
+            )
+        )
+
+    return trusted
+
+
+def stale_results(run, now):
+    """(whether every result of an earlier run file is stale, the case ids it kept from an earlier build): a run that
+    ended BLOCKED (its PASS is not trusted) or ran on an older build than `now` (now_build's: a new build's re-run
+    stopped before this page) leaves nothing a re-run keeps; else a result it kept from an older build is stale."""
+    if first_word(run.get("status")) == "blocked" or older_build(run.get("build"), now):
+        return True, set()
+    ids = {
+        workspace.flat(c.get("id"))
+        for c in entries(run, "cases")
+        if isinstance(c.get("build"), str) and older_build(c["build"], now)
+    }
+    return False, ids
 
 
 def _failed_reason(fails):
@@ -583,7 +625,7 @@ def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]
             stuck.setdefault(("BLOCKED", ""), []).append(c["id"])
         elif st(c) == "NOT_RUN":
             stuck.setdefault(("NOT_RUN", route(c)), []).append(c["id"])
-    ended = [_blocked_run(name, r) for name, r in blocked_runs(mine + kept, testing.runs)]  # a kept pass hides none
+    ended = [_blocked_run(name, r) for name, r in _blocked_runs(mine + kept, testing.runs)]  # a kept pass hides none
     return [Reason(kind, ids, detail) for (kind, detail), ids in stuck.items()] + ended
 
 
@@ -652,7 +694,7 @@ def verdict(
     caveat = {r.kind: r for r in reasons}
     key = ticket.get("key") if isinstance(ticket, dict) else ticket
     mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
-    its_bugs = ticket_bugs(key, cases, bugs, testing.known)
+    its_bugs = _ticket_bugs(key, cases, bugs, testing.known)
     st = lambda c: c.get("status") or "NOT_RUN"
     unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
     fails = [c for c in mine if st(c) == "FAIL" and c not in unsure]
@@ -1063,7 +1105,7 @@ def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonOb
     return Scope(
         cases=mine,
         prior=list(map(kept, prior)),
-        bugs=ticket_bugs(key, cases, bugs, testing.known),
+        bugs=_ticket_bugs(key, cases, bugs, testing.known),
         runs=ran,
         builds=sorted({core.norm_build(r.get("build")) for _, r in ran})
         or sorted({core.norm_build(r.get("build")) for _, r in testing.runs})

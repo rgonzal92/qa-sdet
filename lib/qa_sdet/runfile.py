@@ -56,13 +56,6 @@ class CaseResult:
 
 
 # ---------- the file ----------
-def _run_dir(run: str | Path, what: str) -> Path:
-    path = Path(run).resolve()
-    if not core.is_run_dir(path) or not run_folder.data(path).is_dir():
-        raise core.BadInput(f"{what}: not a run folder ({core.RUN_DIR_HINT}): {run}")
-    return path
-
-
 def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
     """The brief's head fields; BadInput without a brief, or for one of another mode (an older version's locators
     run)."""
@@ -120,7 +113,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     """`qa-mem case <run-folder> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
     [--evidence-error '<why>'] [--bug <id>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
     the file starts from the brief when this attempt has none."""
-    run = _run_dir(run_dir, "case")
+    run = run_folder.require_dir(run_dir, "case")
     cid, status, note, bug = (
         result.case_id.strip(),
         core.case_status(result.status),  # INCONCLUSIVE / NOT EXECUTED too: the words the reports show
@@ -344,7 +337,7 @@ def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
 def merge(run_dir: str | Path, slug: str, text: str) -> str:
     """`qa-mem record <run-folder> --slug S '<json>'`: the fragment merged into run-<slug>.json (merged), checked whole as
     ingest checks it; a bad one is refused and the file stays as it was."""
-    run = _run_dir(run_dir, "record")
+    run = run_folder.require_dir(run_dir, "record")
     try:
         parsed = json.loads(text)
     except (ValueError, RecursionError) as e:
@@ -418,7 +411,7 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     browser stays open."""
     from . import signals
 
-    run = _run_dir(run_dir, "finish")
+    run = run_folder.require_dir(run_dir, "finish")
     fields = _brief(run, slug, "finish")
     said = signals.save_signals(run, slug)
     with run_folder.locked(run, slug):

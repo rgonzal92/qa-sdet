@@ -437,13 +437,12 @@ class ExploreRuns(Base):
         run_folder.plan(self.run).write_text(json.dumps({"kind": "explore", "title": "/form", "cases": []}))
 
     def test_the_run_file_tools_and_run_cases_take_it(self):
-        from qa_sdet import runfile
 
         self.assertEqual(self.run.parent, self.home / "runs")
-        self.assertEqual(runfile._run_dir(self.run, "case"), self.run)
+        self.assertEqual(run_folder.require_dir(self.run, "case"), self.run)
         for bad in (self.home, self.home / "runs", self.home / "init", self.proj):
             with self.subTest(bad=bad), self.assertRaises(core.BadInput):
-                runfile._run_dir(bad, "run-cases")
+                run_folder.require_dir(bad, "run-cases")
 
     def test_evidence_of_an_explore_run_stays_in_its_project(self):
         from qa_sdet import evidence, ops

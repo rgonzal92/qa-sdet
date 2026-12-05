@@ -10,6 +10,11 @@ from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 from qa_sdet import report, report_sections, results, run_folder, runstate
 
 
+def run_state(d):
+    """A run folder's state as plan-find --run reports it (its latest_run)."""
+    return runstate.plan_find(core.project_of(d), run_dir=d)["latest_run"]
+
+
 def ticket_results(plan, runs):
     """Each plan ticket's TicketVerdict, as folder_results reads a folder with this plan and these run files."""
     return results.folder_results(
@@ -1101,8 +1106,6 @@ class CarryPrior(Rendering):
         import os
         from datetime import UTC, datetime
 
-        from qa_sdet import ops
-
         plan = {**self.PLAN, "cases": [{**PLAN1["cases"][0], "route": "/a"}, {**PLAN1["cases"][1], "route": "/b"}]}
         d = self.rundir("2026-11-25-PROJ-1", plan=plan)
         a = {**RUN1, "run_id": "r1", "target": "/a", "build": "1.0", "changes": ["created zone qa-sdet-zone-1"]}
@@ -1122,7 +1125,9 @@ class CarryPrior(Rendering):
         loaded = results.load_run(d)
         self.assertEqual(results.now_build(loaded["runs"]), "1.1")
         self.assertEqual(results.folder_results(d, loaded).tickets["PROJ-1"].v, "BLOCKED")
-        self.assertEqual(ops._earlier_run(d, "a")[1], "2026-11-20")
+        self.assertEqual(
+            time.strftime("%Y-%m-%d", time.gmtime(run_folder.run_file(d, "a").stat().st_mtime)), "2026-11-20"
+        )
 
     def test_the_merge_keeps_the_changes_the_earlier_attempt_made(self):
         """A record the earlier attempt created is still in the app when the route runs again: its line stays."""
@@ -1297,7 +1302,7 @@ class CarryPrior(Rendering):
         run["cases"].append(RUN1["cases"][1])
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
         draft = (d / "jira-comment.txt").read_text()
-        st = runstate._run_state(d)  # a --retest of this folder carries TC-1 on the build it passed on
+        st = run_state(d)  # a --retest of this folder carries TC-1 on the build it passed on
         self.assertEqual([(c["id"], c["build"]) for c in st["passed_cases"]], [("TC-1", "1.42"), ("TC-2", "1.43")])
         verdict = lambda d: report.render_handoff(d).split("\n\n")[1:3]  # the status line and why
         self.assertEqual(
@@ -1400,15 +1405,14 @@ class CarryPrior(Rendering):
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
 
     def test_a_page_the_new_build_never_reached_is_left_to_run(self):  # the same command said: already tested
-        st = runstate._run_state(self.stopped_before_list()[0])
+        st = run_state(self.stopped_before_list()[0])
         self.assertEqual(
             (st["incomplete_routes"], st["completed_routes"], st["can_resume"]), (["/list"], ["/form"], True)
         )
-        st = runstate._run_state(self.stopped_before_list("unknown")[0])
+        st = run_state(self.stopped_before_list("unknown")[0])
         self.assertEqual((st["incomplete_routes"], st["completed_routes"]), ([], ["/form", "/list"]))
 
     def test_every_reader_shows_a_case_blocked_on_the_new_build_as_blocked(self):  # it read: verified on 1.42
-        from qa_sdet import inbox
 
         plan = {**PLAN1_ANSWERED, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
         blocked = {"id": "TC-2", "status": "BLOCKED", "notes": "no zone to edit"}
@@ -1429,7 +1433,7 @@ class CarryPrior(Rendering):
             self.assertTrue(draft.startswith("**QA Status:** Blocked — 1 of 2 cases passed · build "), draft)
             self.assertIn("\n- TC-2 [BLOCKED] Reject 131 — no zone to edit.\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
-            self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
+            self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 
 
 class ReSightedDraft(Rendering):
@@ -1457,7 +1461,9 @@ class ReSightedDraft(Rendering):
         )
         self.assertEqual([x["id"] for x in bugs], ["BUG-1"])
         list_case = {"id": "TC-9", "ticket": "PROJ-2", "route": "/list", "status": "PASS"}
-        self.assertEqual([x["id"] for x in results.ticket_bugs("PROJ-2", [list_case], bugs)], ["BUG-1"])  # its page too
+        self.assertEqual(
+            [x["id"] for x in results._ticket_bugs("PROJ-2", [list_case], bugs)], ["BUG-1"]
+        )  # its page too
         named = {
             **list_case,
             "route": "/other",

@@ -1336,7 +1336,7 @@ class FilingBundle(Rendering):
             d = self.rundir(f"2026-11-23-PROJ-1+PROJ-2-{n}", plan=PLAN, runs=[("form", {**RUN_FORM, "bugs": bugs})])
             for i in range(1, n + 1):
                 (d / f"bugs/BUG-{i}.md").write_text(f"# Bug {i}\n")
-            with mock.patch.object(results, "ticket_bugs", wraps=results.ticket_bugs) as spy:
+            with mock.patch.object(results, "_ticket_bugs", wraps=results._ticket_bugs) as spy:
                 r = report.render_handoff(d)
             mine = r.split("## PROJ-1")[1].split("## PROJ-2")[0]
             self.assertEqual(mine.count("- Page /form"), n)  # every untagged bug on /form still counts for PROJ-1

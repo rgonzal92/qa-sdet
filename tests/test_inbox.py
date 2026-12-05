@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli
 
-from qa_sdet import bug_memory, core, inbox, run_folder, workspace
+from qa_sdet import bug_memory, core, inbox, run_folder, runstate, workspace
 
 
 class Inbox(Base):
@@ -139,7 +139,7 @@ class Inbox(Base):
         self.assertIn("| PROJ-2 | t2 | In QA |  | plan |", out)
         self.assertIn("| PROJ-3 | t3 | In QA |  | ⏳ NOT STARTED |", out)
         self.assertIn("| PROJ-4 | t4 | In QA |  | analysis |", out)
-        self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-4"}), {"PROJ-4": "analysis"})
+        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-4"}), {"PROJ-4": "analysis"})
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-2 PROJ-3 PROJ-4")
 
     def test_next_says_nothing_to_test_when_every_ticket_already_passed_here(self):
@@ -332,7 +332,7 @@ class Inbox(Base):
             os.utime(f, (t, t))
         one = {**PLAN, "tickets": PLAN["tickets"][:1], "cases": PLAN["cases"][:2]}
         self.rundir("PROJ-1", plan=one, runs=ran({"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}))
-        found = inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1", "PROJ-2"})
+        found = runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1", "PROJ-2"})
         self.assertEqual(found, {"PROJ-1": "✅ PASS", "PROJ-2": "⛔ BLOCKED"})  # PROJ-2 still from the combined run
         out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-2"}]))[1]
         self.assertIn("| PROJ-1 |  |  |  | ✅ PASS |", out)
@@ -358,7 +358,7 @@ class Inbox(Base):
         for f in (older, run_folder.plan(older), run_folder.run_file(older, "form")):
             os.utime(f, (t, t))
         own = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=ran("FAIL"))
-        last_qa = lambda: inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})
+        last_qa = lambda: runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})
         self.assertEqual(last_qa(), {"PROJ-1": "❌ FAIL"})  # control
         for broken in ('{"kind": "ticket", "tickets": [', "[]"):
             run_folder.plan(own).write_text(broken)

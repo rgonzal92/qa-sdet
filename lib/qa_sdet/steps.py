@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
-from . import core, evidence, locators, results, run_folder, runfile, scrub, session, signals, workspace
+from . import core, evidence, locators, results, run_folder, scrub, session, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -1054,7 +1054,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     order, while the call's BUDGET lasts; prints each check's value (and whether it matches `expect`), a failed step
     with the snapshot saved there, the end URL, and the image of a case with a failed step or a NO MATCH. Exit 1: no
     browser open (page-start opens it)."""
-    run = runfile._run_dir(run_dir, "run-cases")
+    run = run_folder.require_dir(run_dir, "run-cases")
     if not run_folder.is_slug(slug):
         raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
     fields = run_folder.brief_fields(run, slug)
