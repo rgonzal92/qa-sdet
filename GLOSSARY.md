@@ -48,6 +48,10 @@ _Avoid_: consumers, finder (alone)
 What a ticket changed, as git and Jira say it: the commits on HEAD whose message names its key as a whole word, with the files they changed, in the `--repo` folders and its sibling repos; the histories git could not read; the files changed and not committed; and, when no commit names it, the pull requests Jira counts.
 _Avoid_: the diff, the commits (alone)
 
+**Narrowing**:
+A file a ticket's commit changed seeding only the exports the commit changed, and the exports that read them, instead of every export: only when every line the commit changed, and every later change to the file, sits in whole exports, the later ones in other exports than the ticket's.
+_Avoid_: partial seeding, export filter
+
 **Sibling repo**:
 A git repo directly under a workspace folder (config `sourceRoots`, `--workspace`) whose commits name a ticket: it joins the `--repo` folders for that ticket.
 _Avoid_: workspace repo, neighbour repo

@@ -1,8 +1,8 @@
 """What a ticket changed, as git and Jira say it (ADR 0014), in one record (`read`, a `TicketChange`): the commits on HEAD
 in each folder whose message names the key, with their files (`KeyCommit`); the folders whose history git could not
 read; the sibling repos under the roots (sourceRoots, --workspace) whose commits name it; the files changed and not
-committed; and, when no commit names it, the pull requests Jira's Development field counts. A file's changed lines at a
-commit (`hunks`) are asked of it too. It parses nothing: the consumer finder reads the files. Read-only: `git log`,
+committed; and, when no commit names it, the pull requests Jira's Development field counts. A file at a commit is asked
+of it too: its text (`text_at`), the commit's changed lines (`hunks`) and the lines changed since (`since`). It parses nothing: the consumer finder reads the files. Read-only: `git log`,
 `git diff`, `git show`, `git ls-files` and `git rev-parse`, and one `acli jira workitem view`."""
 
 from __future__ import annotations
@@ -259,9 +259,17 @@ def hunks(c: KeyCommit, rels: Sequence[str]) -> dict[str, list[tuple[int, int]]]
     return {f: spans for f, spans in _spans(diff or "", c.prefix).items() if spans}
 
 
-def changed_since(c: KeyCommit, rels: Sequence[str]) -> set[str] | None:
-    """Of `rels` (relative to the folder), the ones changed since the commit, committed or not; None when git can't say."""
-    since = core.git(c.folder, "diff", "--name-only", "--no-renames", c.sha, "--", *rels)
-    if since is None:
-        return None
-    return {n[len(c.prefix) :] for n in since.split("\n") if n.startswith(c.prefix)}
+def since(c: KeyCommit, rels: Sequence[str]) -> dict[str, list[tuple[int, int]]] | None:
+    """{file relative to the folder: its lines changed since the commit, committed or not, against the file as it is
+    now (first, count; count 0 a deletion after `first`)} of `rels`: a file unchanged is not in it, one changed in no
+    line (its mode alone) has no span; None when git can't say."""
+    diff = core.git(c.folder, "diff", "--no-renames", "--unified=0", c.sha, "--", *rels)
+    return None if diff is None else _spans(diff, c.prefix)
+
+
+def text_at(c: KeyCommit, rel: str) -> str | None:
+    """A file's text (relative to the folder) as the commit left it (`git show <sha>:<path>`), decoded as the source
+    reader decodes a file; None when git can't give it or it is over source_files.MAX_FILE_BYTES."""
+    out = core.git(c.folder, "show", "--no-show-signature", f"{c.sha}:{c.prefix}{rel}")
+    raw = None if out is None else out.encode("utf-8", "surrogateescape")  # the bytes git gave
+    return None if raw is None or len(raw) > source_files.MAX_FILE_BYTES else source_files.decode_source(raw)

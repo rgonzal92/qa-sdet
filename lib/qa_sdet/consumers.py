@@ -959,11 +959,12 @@ def _chunks(text: str) -> list[list]:
     return out
 
 
-def _changed_exports(mod: Mod, spans: Sequence[tuple[int, int]]) -> set[str] | None:
+def _owned(mod: Mod, spans: Sequence[tuple[int, int]], imports: bool = True) -> set[str] | None:
     """The names a file exports whose own top-level statements hold every changed line (spans: (first new line,
-    count), count 0 a deletion after that line), with every export of the file that names one of them; None when any change may reach every export: module code, a type,
-    an import alone, a deletion between statements, a Vue/Svelte or CommonJS file."""
-    if mod.path.endswith((".vue", ".svelte")) or mod.commonjs or not spans:
+    count), count 0 a deletion after that line); None when any change may reach every export: module code, a type, a
+    deletion between statements, a Vue/Svelte or CommonJS file, and an import line unless `imports` (the ticket's own
+    change, where an import changed with an export goes with it)."""
+    if mod.path.endswith((".vue", ".svelte")) or mod.commonjs:
         return None
     chunks = _chunks(mod.text)
     blank = {n for n, line in enumerate(mod.text.split("\n"), 1) if not line.strip()}
@@ -980,29 +981,42 @@ def _changed_exports(mod: Mod, spans: Sequence[tuple[int, int]]) -> set[str] | N
             kind = owner(n)
             if kind is None and n in blank:
                 continue
-            if not kind:
+            if not kind or (kind == "import" and not imports):
                 return None
             names |= set() if kind == "import" else {kind}
-    lines = mod.text.split("\n")
+    return names
+
+
+def _readers(mod: Mod, names: set[str]) -> set[str]:
+    """`names`, with every export of the file that reads one of them in its own statements, and so on."""
+    chunks, lines = _chunks(mod.text), mod.text.split("\n")
     while names and (more := {ch[2] for ch in chunks if ch[2] not in names | {"", "import"} and re.search(
             rf"\b(?:{'|'.join(map(re.escape, names))})\b", "\n".join(lines[ch[0] - 1 : ch[1]]))}):  # fmt: skip
-        names |= more  # an export that reads a changed one in its own file changes with it
-    return names or None
+        names = names | more  # an export that reads a changed one in its own file changes with it
+    return names
 
 
 def _narrowed(idx: Index, c: ticket_change.KeyCommit, files: dict[str, str]) -> dict[str, set[str]]:
-    """{file: the exports the commit changed} of the commit's files ({file: name in the folder}) still as the commit
-    left them (`git diff` against the working tree names none of them), each changing only whole exports."""
+    """{file: the exports it seeds} of the commit's files ({file: name in the folder}) narrowed per export (ADR 0014):
+    the exports the commit changed, read from its own version of the file with its hunks, with every export that reads
+    one of them in the file as it is now; only when the file's later changes (the diff since the commit, against the
+    file now) sit in other whole exports. A version git can't give, or one over MAX_FILE_BYTES, narrows nothing."""
     rels = sorted(files.values())
-    moved = ticket_change.changed_since(c, rels)
-    if moved is None:
+    later = ticket_change.since(c, rels)
+    if later is None:
         return {}
-    still = [r for r in rels if r not in moved]
-    hunks = ticket_change.hunks(c, still) if still else {}  # no path: git would show the whole commit
+    hunks = ticket_change.hunks(c, rels)
     out = {}
     for f, rel in files.items():
-        if rel in still and rel in hunks and (names := _changed_exports(idx.mods[f], hunks[rel])):
-            out[f] = names
+        now = idx.mods[f]
+        text = None if rel not in later else ticket_change.text_at(c, rel)  # unchanged since: the file now is it
+        then = now if rel not in later else parse(f, text) if text is not None else None
+        own = _owned(then, hunks[rel]) if then and rel in hunks else None
+        if not own:
+            continue
+        moved = _owned(now, later.get(rel, ()), imports=False)
+        if moved is not None and not moved & own:
+            out[f] = _readers(now, own)
     return out
 
 

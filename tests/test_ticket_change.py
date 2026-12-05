@@ -99,6 +99,19 @@ class Commits(Base):
         [c] = ticket_change.read([str(self.web)], "PROJ-7").commits
         self.assertEqual(ticket_change.hunks(c, ["src/v.ts"]), {"src/v.ts": [(3, 1), (5, 0)]})
 
+    def test_a_files_text_at_the_commit_and_its_changes_since_against_the_file_now(self):
+        self.commit("start", {"src/v.ts": "".join(f"export const v{i} = {i};\n" for i in range(6))})
+        self.commit("PROJ-7 v1", {"src/v.ts": (self.web / "src/v.ts").read_text().replace("v1 = 1", "v1 = 10")})
+        at = (self.web / "src/v.ts").read_text()
+        [c] = ticket_change.read([str(self.web)], "PROJ-7").commits
+        self.commit("PROJ-8 v4", {"src/v.ts": at.replace("v4 = 4", "v4 = 40")})  # later, committed
+        (self.web / "src/v.ts").write_text((self.web / "src/v.ts").read_text() + "export const v6 = 6;\n")  # and not
+        self.assertEqual(ticket_change.text_at(c, "src/v.ts"), at)
+        self.assertEqual(ticket_change.since(c, ["src/v.ts", "src/a.ts"]), {"src/v.ts": [(5, 1), (7, 1)]})
+        self.assertIsNone(ticket_change.text_at(c, "src/gone.ts"))  # a version git cannot give
+        with mock.patch.object(ticket_change.source_files, "MAX_FILE_BYTES", len(at) - 1):
+            self.assertIsNone(ticket_change.text_at(c, "src/v.ts"))  # one over the limit
+
 
 class Siblings(Base):
     def repos(self, messages):

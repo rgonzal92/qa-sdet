@@ -1074,9 +1074,9 @@ class CommitSeeds(Base):
         "src/base.ts": "export const base = 1;\n",
     }
 
-    def store(self):
-        (self.t / "app").mkdir()
-        return git_repo(self.t / "app", self.STORE)
+    def store(self, name="app"):
+        (self.t / name).mkdir()
+        return git_repo(self.t / name, self.STORE)
 
     def edit(self, app, old, new):
         f = app / "src/store.ts"
@@ -1091,7 +1091,7 @@ class CommitSeeds(Base):
         self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha"]})
         self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # reads only
 
-    def test_module_code_types_or_a_file_changed_since_the_commit_taint_every_export(self):
+    def test_module_code_types_or_two_commits_of_the_key_taint_every_export(self):
         app = self.store()
         for key, old, new in (
             ("PROJ-10", "const shared = base;", "const shared = base * 2;"),  # module code every export may use
@@ -1104,14 +1104,71 @@ class CommitSeeds(Base):
                 found = self.walk("--ticket", key, "--repo", str(app))
                 self.assertEqual(sorted(self.routes(found)), ["/a", "/b"])
                 self.assertNotIn("changed_exports", found["ticket"])
-        self.edit(app, "return 2;", "return 3;")
-        self.commit("PROJ-13 beta", {}, repo=app)
-        self.edit(app, "shared + 1", "shared + 5")  # not committed: the file is no longer the commit's
-        self.assertEqual(sorted(self.routes(self.walk("--ticket", "PROJ-13", "--repo", str(app)))), ["/a", "/b"])
+        self.edit(app, "shared + 1", "shared + 5")
         self.commit("PROJ-14 alpha", {}, repo=app)
-        self.edit(app, "return 3;", "return 4;")
+        self.edit(app, "return 2;", "return 4;")
         self.commit("PROJ-14 beta too", {}, repo=app)  # two commits of the key change the file: every export
         self.assertEqual(sorted(self.routes(self.walk("--ticket", "PROJ-14", "--repo", str(app)))), ["/a", "/b"])
+
+    def test_a_file_changed_later_in_another_export_only_stays_narrowed(self):  # #54 change 4
+        app = self.store()
+        self.edit(app, "shared + 1", "shared + 2")
+        self.commit("PROJ-15 alpha adds two", {}, repo=app)
+        self.edit(app, "return 2;", "return 3;")
+        self.commit("PROJ-16 beta", {}, repo=app)  # another ticket, later, in beta
+        self.edit(app, "return 3;", "return 4;")  # and not committed, in beta again
+        found = self.walk("--ticket", "PROJ-15", "--repo", str(app))
+        self.assertEqual(self.routes(found), {"/a": ["src/store.ts", "src/A.tsx"]})
+        self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha"]})
+        self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # reads only
+
+    def test_a_later_change_in_the_export_module_code_a_type_an_import_or_between_statements_taints_every_one(self):
+        for n, (why, old, new) in enumerate(
+            (
+                ("the same export", "return shared + 2;", "return shared + 9;"),
+                ("module code", "const shared = base;", "const shared = base * 2;"),
+                ("a type", "id: number", "id: string"),
+                ("an import", "import { base } from './base';", "import { base } from './base.ts';"),
+                ("a deletion between statements", "}\n\nexport const beta", "}\nexport const beta"),
+            )
+        ):
+            with self.subTest(why):
+                app = self.store(f"app{n}")
+                self.edit(app, "shared + 1", "shared + 2")
+                self.commit("PROJ-15 alpha adds two", {}, repo=app)
+                self.edit(app, old, new)
+                self.commit("PROJ-16 later", {}, repo=app)
+                found = self.walk("--ticket", "PROJ-15", "--repo", str(app))
+                self.assertEqual(sorted(self.routes(found)), ["/a", "/b"])
+                self.assertNotIn("changed_exports", found["ticket"])
+
+    def test_an_export_added_later_that_reads_a_changed_one_is_seeded(self):
+        app = self.store()
+        self.edit(app, "shared + 1", "shared + 2")
+        self.commit("PROJ-15 alpha adds two", {}, repo=app)
+        self.edit(app, "id: number };\n", "id: number };\n\nexport const gamma = () => alpha() * 2;\n")
+        routes = self.STORE["src/routes.tsx"].replace("import { B }", "import { C } from './C';\nimport { B }")
+        routes = routes.replace("<B /> }]", "<B /> }, { path: '/c', element: <C /> }]")
+        page = "import { gamma } from './store';\nexport const C = () => gamma();\n"
+        self.commit("PROJ-16 gamma", {"src/C.tsx": page, "src/routes.tsx": routes}, repo=app)
+        found = self.walk("--ticket", "PROJ-15", "--repo", str(app))
+        self.assertEqual(sorted(self.routes(found)), ["/a", "/c"])
+        self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha", "gamma"]})
+
+    def test_a_commit_version_over_the_size_limit_taints_every_export(self):
+        from qa_sdet import source_files
+
+        app = self.store()
+        self.edit(app, "return 2;", "return 2; // " + "x" * 600)
+        self.commit("bulk", {}, repo=app)
+        self.edit(app, "shared + 1", "shared + 2")
+        self.commit("PROJ-15 alpha adds two", {}, repo=app)  # its version: over the limit
+        self.edit(app, "return 2; // " + "x" * 600, "return 2;")
+        self.commit("PROJ-16 beta trimmed", {}, repo=app)  # later, in beta alone: the file as it is now is small
+        with mock.patch.object(source_files, "MAX_FILE_BYTES", 500):
+            found = self.walk("--ticket", "PROJ-15", "--repo", str(app))
+        self.assertEqual(sorted(self.routes(found)), ["/a", "/b"])
+        self.assertNotIn("changed_exports", found["ticket"])
 
     def test_the_chunker_gives_one_export_only_what_is_surely_its_own(self):
         from qa_sdet import consumers
@@ -1126,14 +1183,14 @@ class CommitSeeds(Base):
         kinds = [(first, last, kind) for first, last, kind, _ in consumers._chunks(text)]
         self.assertEqual(kinds, [(1, 1, ""), (2, 3, "x"), (4, 6, "default"), (7, 7, ""), (8, 11, "gen")])
         mod = consumers.parse("/r/s.ts", text)
-        self.assertEqual(consumers._changed_exports(mod, [(3, 1), (10, 1)]), {"x", "gen"})
-        self.assertIsNone(consumers._changed_exports(mod, [(3, 1), (1, 1)]))  # one line is two names'
-        self.assertIsNone(consumers._changed_exports(mod, [(7, 0)]))  # a deletion between two statements
-        uses = consumers.parse("/r/v.ts", "export const MAX = 130;\nexport function check(n) {\n  return n > MAX;\n}\n"
-                                          "export const strict = (n) => check(n);\nexport const other = 1;\n")  # fmt: skip
-        self.assertEqual(
-            consumers._changed_exports(uses, [(1, 1)]), {"MAX", "check", "strict"}
-        )  # what reads it changes too
+        self.assertEqual(consumers._owned(mod, [(3, 1), (10, 1)]), {"x", "gen"})
+        self.assertIsNone(consumers._owned(mod, [(3, 1), (1, 1)]))  # one line is two names'
+        self.assertIsNone(consumers._owned(mod, [(7, 0)]))  # a deletion between two statements
+        uses = consumers.parse("/r/v.ts", "import { n } from './n';\nexport const MAX = 130;\nexport function check(n) {\n"
+                               "  return n > MAX;\n}\nexport const strict = (n) => check(n);\nexport const other = 1;\n")  # fmt: skip
+        self.assertEqual(consumers._owned(uses, [(1, 1), (2, 1)]), {"MAX"})  # an import goes with the ticket's export
+        self.assertIsNone(consumers._owned(uses, [(1, 1), (2, 1)], imports=False))  # a later one may reach them all
+        self.assertEqual(consumers._readers(uses, {"MAX"}), {"MAX", "check", "strict"})  # what reads it changes too
 
     def test_no_commit_in_a_dirty_tree_is_a_gap_and_dirty_seeds_it_only_when_asked(self):
         (self.web / "src/ui/Table.tsx").write_text("export const Table = () => <table border />;\n")
