@@ -130,19 +130,27 @@ def seed_memory(memory_db, env, src, plugin, data, cfg):
         shutil.copy(seed, data / f"{cfg['app']}.db")
 
 
-def diagnostics(project, plan):
-    """What the run folder says beside the plan: the plan lint's warnings, the saved walk, REPORT.md."""
+def diagnostics(project, plan, env=None, plugin=None):
+    """What the run folder says beside the plan: the plan lint's warnings, the saved walk, REPORT.md and the report's
+    validation warnings (the handoff's, from the sandbox's own qa-mem, after REPORT.md is read: it renders it again)."""
     sys.path.insert(0, str(ROOT / "lib"))
     from qa_sdet import plan_lint
 
     folders = sorted(p.parents[1] for p in project.glob("qa-out/tickets/*/.data/plan.json"))
     if not folders:
-        return {"lint_warnings": [], "consumers": None, "report": ""}
+        return {"lint_warnings": [], "consumers": None, "report": "", "report_warnings": None}
     walk, report = folders[-1] / ".data/consumers.json", folders[-1] / "REPORT.md"
+    written = report.read_text() if report.is_file() else ""
+    handoff = ""
+    if env and plugin:
+        handoff = subprocess.run([str(plugin / "bin/qa-mem"), "report", "--handoff", str(folders[-1])], cwd=project,
+                                 env=env, capture_output=True, text=True).stdout  # fmt: skip
+    said = handoff.partition("## Report validation warnings")[2].split("\n## ")[0]
     return {
+        "report_warnings": [x[2:] for x in said.splitlines() if x.startswith("- ")] if handoff else None,
         "lint_warnings": plan_lint.write_warnings(plan, folders[-1]),
         "consumers": json.loads(walk.read_text()) if walk.is_file() else None,
-        "report": report.read_text() if report.is_file() else "",
+        "report": written,
     }
 
 
@@ -223,7 +231,7 @@ def run(args):
             "reply": str(meta.get("result") or meta.get("error") or "")[-1500:],
             "tool_calls": tools,
             "memory_corrections": (plan.get("source_analysis") or {}).get("memory_corrections") if isinstance(plan.get("source_analysis"), dict) else None,
-            **diagnostics(project, plan),
+            **diagnostics(project, plan, env, plugin),
         }  # fmt: skip
         return out, plan
 

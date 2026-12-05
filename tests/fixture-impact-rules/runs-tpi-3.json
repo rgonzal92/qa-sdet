@@ -1,0 +1,232 @@
+{
+  "date": "2026-12-05",
+  "plugin": "702be90",
+  "model": "sonnet",
+  "fixture": "fixture-impact-rules",
+  "memory_db": false,
+  "plan_written": true,
+  "cost_usd": 0.5628126,
+  "wall_seconds": 103,
+  "turns": 41,
+  "tokens": {
+    "input_tokens": 32,
+    "output_tokens": 17479,
+    "cache_read_input_tokens": 1010786,
+    "cache_creation_input_tokens": 71720
+  },
+  "score": {
+    "found": [
+      "L1"
+    ],
+    "missed": [],
+    "covered": [
+      "L1"
+    ],
+    "own_entry": [
+      "L1"
+    ],
+    "cases_per_location": {
+      "L1": 2
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "operator-boundary": true,
+      "supervisor-boundary": true,
+      "lower-boundary": true,
+      "viewer": true,
+      "flag-off": true
+    },
+    "gaps_reported": {},
+    "entries": 5,
+    "cases": 10,
+    "wiring_ok": true,
+    "ac_covered": {
+      "AC-1": true,
+      "AC-2": true,
+      "AC-3": true,
+      "AC-4": true
+    },
+    "ruled_out_ok": true,
+    "lint_warnings": 0,
+    "exact_duplicates": 0,
+    "scope_violations": [],
+    "out_of_scope_findings_captured": true,
+    "oracle_violations": [],
+    "discrepancies_flagged": true,
+    "memory_corrections_found": true
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signal timing page",
+      "route": "/signals/timing"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Signal timing page",
+      "route": "/signals/timing"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Bulk timing page",
+      "route": "/signals/bulk"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Bulk timing page",
+      "route": "/signals/bulk"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Timing save on the server",
+      "route": "/signals/timing"
+    }
+  ],
+  "case_routes": [
+    "/signals/bulk",
+    "/signals/timing"
+  ],
+  "reply": "ve). Each has a covering case.\n- **Ruled out:** `/signals/history` only displays saved values, and the ticket puts it out of scope (PROJ-4002).\n\n**BLOCKING question**\n- Q1 [BLOCKING] Should a tenant without the ADAPTIVE_TIMING flag still be able to save walk time on Signal timing? The server requires the flag and an operator or supervisor role for every timing save, not just the override. Walk time saving may have regressed for those tenants (TC-9).\n\n**Other open questions**\n- Q3 [HIGH] Are decimals, zero and negative numbers refused, and is a blank override allowed?\n- Q4 [HIGH] How are signals selected on Bulk timing? I found no selection control in the source.\n- Q2 and Q5 are [LOW]: the exact refusal message wording, and whether a successful save shows any confirmation.\n\n**Files** (folder: `/tmp/qa-impact-s0q0g4ky/project/qa-out/tickets/PROJ-4001-max-green-override-by-role-and-adaptive-timing/`)\n- `REPORT.md`. I didn't check for a `jira-comment.txt` next to it; the report command printed only the `REPORT.md` path. The comment is yours to post or not.\n- `.data/fix_plan.py` is not in the folder. I wrote a throwaway helper at `/tmp/qa-impact-s0q0g4ky/fix_plan.py`. It never ran, and I couldn't delete it without approval, so you can remove it.\n\n**Source finding outside this ticket:** the walk time check lets -1 through although its message says walk time must be 0 or more. I recorded it under out-of-scope findings.\n\n**Next step:** answer Q1, then run `/qa-sdet:qa-run PROJ-4001`.",
+  "tool_calls": {
+    "Read": 12,
+    "Bash": 11,
+    "Grep": 1,
+    "Glob": 1,
+    "Write": 2,
+    "Edit": 13
+  },
+  "memory_corrections": null,
+  "report_warnings": [],
+  "lint_warnings": [],
+  "consumers": {
+    "repos": [
+      "/tmp/qa-impact-s0q0g4ky/src"
+    ],
+    "repo_heads": {
+      "/tmp/qa-impact-s0q0g4ky/src": "4803c42df331f86a8f563358fdb90fbd61d9b2de"
+    },
+    "seeds": [
+      {
+        "seed": "frontend/src/rules/timing.ts",
+        "files": [
+          "frontend/src/rules/timing.ts"
+        ]
+      },
+      {
+        "seed": "maxGreen",
+        "files": [
+          "frontend/src/pages/BulkTiming.tsx",
+          "frontend/src/pages/SignalTiming.tsx",
+          "frontend/src/pages/TimingHistory.tsx"
+        ]
+      }
+    ],
+    "routers": [
+      "frontend/src/routes.tsx"
+    ],
+    "routes": [
+      {
+        "route": "/signals/bulk",
+        "component": "BulkTiming",
+        "file": "frontend/src/pages/BulkTiming.tsx",
+        "chain": [
+          "frontend/src/pages/BulkTiming.tsx"
+        ],
+        "chains": [
+          [
+            "frontend/src/pages/BulkTiming.tsx"
+          ],
+          [
+            "frontend/src/rules/timing.ts",
+            "frontend/src/pages/BulkTiming.tsx"
+          ]
+        ]
+      },
+      {
+        "route": "/signals/history",
+        "component": "TimingHistory",
+        "file": "frontend/src/pages/TimingHistory.tsx",
+        "chain": [
+          "frontend/src/pages/TimingHistory.tsx"
+        ],
+        "chains": [
+          [
+            "frontend/src/pages/TimingHistory.tsx"
+          ],
+          [
+            "frontend/src/rules/timing.ts",
+            "frontend/src/pages/TimingHistory.tsx"
+          ]
+        ]
+      },
+      {
+        "route": "/signals/timing",
+        "component": "SignalTiming",
+        "file": "frontend/src/pages/SignalTiming.tsx",
+        "chain": [
+          "frontend/src/pages/SignalTiming.tsx"
+        ],
+        "chains": [
+          [
+            "frontend/src/pages/SignalTiming.tsx"
+          ],
+          [
+            "frontend/src/rules/timing.ts",
+            "frontend/src/pages/SignalTiming.tsx"
+          ]
+        ]
+      }
+    ],
+    "shells": [],
+    "endpoints": [],
+    "unresolved": [
+      {
+        "kind": "change-not-read",
+        "file": "PROJ-4001",
+        "files": [
+          "backend/src/main/java/traffic/timing/TimingController.java",
+          "backend/src/main/java/traffic/timing/TimingRules.java"
+        ],
+        "text": "PROJ-4001's commits change 2 backend source files the walk does not read (backend/src/main/java/traffic/timing/TimingController.java, backend/src/main/java/traffic/timing/TimingRules.java): the pages they affect are not searched"
+      }
+    ],
+    "ticket": {
+      "key": "PROJ-4001",
+      "commits": [
+        {
+          "commit": "4803c42df331",
+          "subject": "PROJ-4001: max green override by role and flag",
+          "files": [
+            "backend/src/main/java/traffic/timing/TimingController.java",
+            "backend/src/main/java/traffic/timing/TimingRules.java",
+            "frontend/src/pages/BulkTiming.tsx",
+            "frontend/src/pages/SignalTiming.tsx",
+            "frontend/src/rules/timing.ts"
+          ],
+          "seeds": [
+            "frontend/src/pages/BulkTiming.tsx",
+            "frontend/src/pages/SignalTiming.tsx",
+            "frontend/src/rules/timing.ts"
+          ]
+        }
+      ],
+      "pull_requests": null,
+      "changed_exports": {
+        "frontend/src/pages/BulkTiming.tsx": [
+          "BulkTiming"
+        ],
+        "frontend/src/pages/SignalTiming.tsx": [
+          "SignalTiming"
+        ],
+        "frontend/src/rules/timing.ts": [
+          "canOverride",
+          "maxGreenLimit",
+          "validateMaxGreen"
+        ]
+      }
+    }
+  },
+  "report": "# PROJ-4001 \u2014 Max green override by role and adaptive-timing flag\n\n**Not tested yet** \u00b7 test plan ready, 10 cases\n\nhttp://127.0.0.1:8765/ \u00b7 Chrome \u00b7 2026-12-05\n\n## Summary\n\nThe plan's 10 cases cover 4 of 4 acceptance criteria and 5 of 5 affected locations. Nothing has run yet.\n\nNeeded before testing:\n\n- Answer Q1, Q3 and Q4 (Questions, below).\n\n## The ticket\n\nOperators and supervisors can override how long a signal's green light may last (the max green time) on the Signal timing page and on the Bulk timing page. Operators may enter 10 to 120 seconds and supervisors 10 to 180 seconds; anything else is refused with a message. The override only appears for agencies that have the adaptive timing capability turned on, and viewers never see it.\n\n| AC | Acceptance criterion | Cases |\n|---|---|---|\n| AC-1 | An operator can set a max green override from 10 to 120 seconds; any other value is refused with a message. | TC-1, TC-2, TC-7, TC-8, TC-10 |\n| AC-2 | A supervisor can set it from 10 to 180 seconds. | TC-3, TC-4, TC-8 |\n| AC-3 | The override field shows only for tenants with the ADAPTIVE_TIMING capability flag. | TC-5 |\n| AC-4 | A viewer never sees the override field, whatever the tenant. | TC-5, TC-6 |\n| Derived (assumption, Q2) | Operator values 9, 121 and 150 are refused with a message | TC-2 |\n| Derived (assumption, Q3) | Unusual override entries are refused or ignored sensibly | TC-7 |\n| Derived (assumption, Q4) | Bulk timing applies the same role limits | TC-8 |\n| Derived (assumption, Q1, regression) | Walk time still saves for an operator on a tenant without the flag | TC-9 |\n| Derived (assumption, Q5) | Walk time and max green save together and a walk time error does not hide the override | TC-10 |\n\n## Affected locations\n\n| Page | Where on it | What the user should see | Cases |\n|---|---|---|---|\n| Signal timing page | Max green override field | Shown only to operator and supervisor on a flagged tenant (role operator, supervisor, viewer; tenant with and without ADAPTIVE_TIMING) | TC-1 \u2013 TC-5, TC-7, TC-10 |\n| Signal timing page | Max green error message | Refused values show a message naming the role limit (10-120 operator, 10-180 supervisor) (role operator, supervisor; tenant with ADAPTIVE_TIMING) | TC-1 \u2013 TC-4, TC-7 |\n| Bulk timing page | Max green for selected field | Same role limits as Signal timing; viewers and unflagged tenants see 'Bulk timing is not available.' (role operator, supervisor, viewer; tenant with and without ADAPTIVE_TIMING) | TC-6, TC-8 |\n| Bulk timing page | Apply button | Applies the value only when it is within the role limit; absent for viewers and unflagged tenants (role operator, supervisor, viewer; tenant with and without ADAPTIVE_TIMING) | TC-6, TC-8 |\n| Timing save on the server | Save timing button (walk time and max green) | Walk time still saves on a tenant without the flag, or the product confirms it should not (Q1) (role operator on a tenant without ADAPTIVE_TIMING) | TC-9, TC-10 |\n\nChecked, not affected:\n\n- /signals/history: Only displays saved values with the seconds formatter; the ticket puts the history page and its export out of scope (PROJ-4002).\n\nCould not confirm:\n\n- Uncertain: Which signals Bulk timing applies to: no selection control was found in the source read.\n- 1 place in the code the automatic dependency search could not follow.\n\n## Test cases\n\nTest data: Tenant A with the ADAPTIVE_TIMING flag and users with role operator, supervisor and viewer; tenant B without the flag and users with role operator and viewer; at least one signal to edit\n\n### TC-1 Operator can save max green 10 and 120 seconds \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Tenant A (flag on), role operator\n\n1. Open Signal timing\n2. Type 10 in Max green override\n3. Click Save timing\n4. Type 120 in Max green override\n5. Click Save timing\n\n**Expected:** No error is shown for 10 or for 120 (AC-1).\n\n### TC-2 Operator values 9, 121 and 150 are refused with a message \u00b7 P1 \u00b7 AC-1\n\n*Why:* 150 is valid for a supervisor, so it checks the operator limit is not the supervisor one\n\n*Preconditions:* Tenant A (flag on), role operator\n\n1. Open Signal timing\n2. Type 9 in Max green override\n3. Click Save timing\n4. Type 121 in Max green override\n5. Click Save timing\n6. Type 150 in Max green override\n7. Click Save timing\n\n**Expected:** Each value is refused with an error message; the limit it states for an operator is 10-120 (AC-1). See Q2 for the exact wording.\n\n### TC-3 Supervisor can save max green 10, 121 and 180 seconds \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Tenant A (flag on), role supervisor\n\n1. Open Signal timing\n2. Type 10 in Max green override\n3. Click Save timing\n4. Type 121 in Max green override\n5. Click Save timing\n6. Type 180 in Max green override\n7. Click Save timing\n\n**Expected:** No error is shown for 10, 121 or 180 (AC-2).\n\n### TC-4 Supervisor values 9 and 181 are refused with a message \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Tenant A (flag on), role supervisor\n\n1. Open Signal timing\n2. Type 9 in Max green override\n3. Click Save timing\n4. Type 181 in Max green override\n5. Click Save timing\n\n**Expected:** Each value is refused with an error message; the limit it states for a supervisor is 10-180 (AC-2).\n\n### TC-5 Override field shows by role and flag: only operator and supervisor on a flagged tenant \u00b7 P1 \u00b7 AC-3, AC-4\n\n*Preconditions:* Tenant A (flag on) with operator, supervisor, viewer; tenant B (flag off) with operator, supervisor if available, viewer\n\n1. Sign in as operator on tenant A, open Signal timing and note whether Max green override shows\n2. Repeat as supervisor on tenant A\n3. Repeat as viewer on tenant A\n4. Repeat as operator on tenant B\n5. Repeat as supervisor on tenant B (when it exists)\n6. Repeat as viewer on tenant B\n\n**Expected:** Max green override shows only for operator and supervisor on tenant A; it is absent for a viewer on any tenant and for every role on tenant B (AC-3, AC-4).\n\n### TC-6 Viewer on a flagged tenant sees no override on Signal timing or Bulk timing \u00b7 P1 \u00b7 AC-4\n\n*Preconditions:* Tenant A (flag on), role viewer\n\n1. Open Bulk timing\n2. Note what the page shows\n3. Open Signal timing\n4. Note whether Max green override shows\n\n**Expected:** Bulk timing shows 'Bulk timing is not available.' with no Max green field or Apply button; Signal timing shows no Max green override (AC-4).\n\n### TC-7 Unusual override entries are refused or ignored sensibly \u00b7 P2 \u00b7 AC-1\n\n*Preconditions:* Tenant A (flag on), role operator\n\n1. Open Signal timing\n2. Type abc in Max green override\n3. Click Save timing\n4. Type 10.5 in Max green override\n5. Click Save timing\n6. Type -20 in Max green override\n7. Click Save timing\n8. Type 0 in Max green override\n9. Click Save timing\n10. Clear Max green override and click Save timing\n\n**Expected:** abc, 10.5, -20 and 0 are refused with a message (AC-1: any other value is refused); a blank override saves walk time alone with no error. See Q3.\n\n### TC-8 Bulk timing applies the same role limits \u00b7 P1 \u00b7 AC-1, AC-2\n\n*Preconditions:* Tenant A (flag on); operator and supervisor users\n\n1. Sign in as operator, open Bulk timing\n2. Type 120 in Max green for selected and click Apply\n3. Type 121 in Max green for selected and click Apply\n4. Sign in as supervisor, open Bulk timing\n5. Type 180 in Max green for selected and click Apply\n6. Type 181 in Max green for selected and click Apply\n7. Leave Max green for selected blank and click Apply\n\n**Expected:** 120 (operator) and 180 (supervisor) apply without error; 121 (operator) and 181 (supervisor) are refused with a message; blank is refused (AC-1, AC-2). See Q4 for how signals are selected.\n\n### TC-9 Walk time still saves for an operator on a tenant without the flag \u00b7 P1 \u00b7 Timing save on the server, Save timing button (walk time and max green)\n\n*Why:* The save endpoint requires the flag for every save, so walk time may stop saving on tenants that lack it\n\n*Preconditions:* Tenant B (flag off), role operator\n\n1. Open Signal timing\n2. Type 9 in Walk time\n3. Click Save timing\n4. Reload Signal timing\n\n**Expected:** Walk time 9 saves with no error and shows again after the reload. See Q1.\n\n### TC-10 Walk time and max green save together and a walk time error does not hide the override \u00b7 P2 \u00b7 AC-1\n\n*Preconditions:* Tenant A (flag on), role operator\n\n1. Open Signal timing\n2. Type 8 in Walk time\n3. Type 60 in Max green override\n4. Click Save timing\n5. Type -5 in Walk time\n6. Click Save timing\n\n**Expected:** The first save shows no error; the second shows a walk time error and nothing is saved. See Q5.\n\n## Questions\n\n- **Q1 (Blocking)** Should a tenant without the ADAPTIVE_TIMING flag still be able to save walk time on Signal timing? The save needs the flag for every save, not just the override, so those tenants may lose walk time saving.\n  *Until answered:* Walk time must keep saving for every tenant.\n- **Q3 (High)** Are decimals (10.5), zero and negative numbers refused, and is a blank override allowed meaning no override?\n  *Until answered:* Refused, except blank which means no override.\n- **Q4 (High)** How does a user select the signals on Bulk timing? The page shows only one value field and Apply; no signal list was found, and the ticket does not describe the selection.\n  *Until answered:* Bulk timing tested on the value check only.\n- **Q2 (Low)** What exact message should a refused value show? The ticket says only 'a message'; the app shows 'Max green must be 10-120 seconds' (or 180).\n  *Until answered:* Any message naming the role's limit passes.\n- **Q5 (Low)** Is there a visible confirmation after a successful save? The page shows none.\n  *Until answered:* No error shown means saved.\n\n## Not covered\n\n- Nothing has run yet.\n- Out of scope: Timing history page and its CSV export (PROJ-4002 covers them)\n- Out of scope: Provoking a timing API error (needs --faults)\n"
+}

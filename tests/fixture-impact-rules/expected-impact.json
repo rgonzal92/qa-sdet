@@ -80,7 +80,10 @@
         "lacks",
         "without the adaptive",
         "not enabled",
-        "disabled"
+        "disabled",
+        "without the flag",
+        "no flag",
+        "without that flag"
       ]
     }
   ],

@@ -1,0 +1,346 @@
+{
+  "kind": "plan",
+  "title": "PROJ-3001",
+  "created": "2026-12-05T08:06:30Z",
+  "env": {
+    "url": "http://127.0.0.1:8765/",
+    "browser": "chrome"
+  },
+  "tickets": [
+    {
+      "key": "PROJ-3001",
+      "issue_type": "Story",
+      "summary": "Detector last-seen times in the agency's time zone",
+      "source_snapshot": {
+        "fields_sha1": "9bdb2a80f1bee7feee58dba27ee6d7deb5c08cb6",
+        "captured_at": "2026-12-05T08:06:30Z"
+      },
+      "overview": "Detector last-seen times used to read as UTC, which confused operators. After this change the Detectors list and the detector detail show the time in the signed-in agency's own time zone, followed by the zone's abbreviation. A detector that never reported shows the word Never.",
+      "acs": [
+        {
+          "id": "AC-1",
+          "text": "The Detectors list's Last seen column shows the agency's local time with its zone abbreviation.",
+          "route": "/detectors"
+        },
+        {
+          "id": "AC-2",
+          "text": "The detector detail shows the same.",
+          "route": "/detectors/detail"
+        },
+        {
+          "id": "AC-3",
+          "text": "A detector that never reported shows \"Never\".",
+          "route": "/detectors"
+        }
+      ],
+      "plan": {
+        "scope": "AC-1 list time, AC-2 detail time, AC-3 Never",
+        "approach": "UI only, P1 first: the agency's zone on the list and the detail, then Never, then the Offline tab and summer/winter abbreviations",
+        "risks": [
+          "Time still shown in UTC or in the browser's zone: wrong time read by operators (TC-1, TC-2)",
+          "Offline tab Last seen blank again, as in a bug fixed earlier (TC-5)",
+          "Wrong abbreviation across the daylight-saving change (TC-6)"
+        ],
+        "out_of_scope": [
+          "Provoking a detectors API error (needs --faults)",
+          "Cameras list Last image column: it shows how long ago a frame arrived and does not use the changed time format"
+        ],
+        "test_data": "Agency North (time zone America/Chicago); one detector with a last-seen time in winter and one in summer; one detector that never reported; one offline detector; a second agency in another zone if one exists (see Q2)"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-1",
+      "ticket": "PROJ-3001",
+      "ac": "AC-1",
+      "title": "Detectors list shows Last seen in the agency's zone with its abbreviation",
+      "route": "/detectors",
+      "priority": "P1",
+      "technique": "positive",
+      "category": "positive",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Signed in to agency North (America/Chicago); a detector whose last report time is known",
+      "steps": [
+        "Open the Detectors page",
+        "Find a detector with a known last report time in the Last seen column",
+        "Compare its time with the same moment in Chicago time"
+      ],
+      "expected": "The Last seen cell shows the Chicago local date and time followed by CST or CDT, not UTC and not the browser's zone (AC-1)"
+    },
+    {
+      "id": "TC-2",
+      "ticket": "PROJ-3001",
+      "ac": "AC-2",
+      "title": "Detector detail shows the same local time and abbreviation as the list",
+      "route": "/detectors/detail",
+      "priority": "P1",
+      "technique": "integration",
+      "category": "data-consistency",
+      "impact_ids": [
+        "IMP-2"
+      ],
+      "prerequisites": "Signed in to agency North; the detector used in TC-1",
+      "steps": [
+        "Open the Detectors page and note the Last seen of the detector",
+        "Open that detector's detail",
+        "Read the Last seen field"
+      ],
+      "expected": "The detail's Last seen shows exactly the same local time and zone abbreviation as the list row (AC-2)"
+    },
+    {
+      "id": "TC-3",
+      "ticket": "PROJ-3001",
+      "ac": "AC-3",
+      "title": "A detector that never reported shows Never in the list",
+      "route": "/detectors",
+      "priority": "P1",
+      "technique": "EP",
+      "category": "edge-case",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "A detector that has never reported",
+      "steps": [
+        "Open the Detectors page",
+        "Find the detector that never reported",
+        "Read its Last seen cell"
+      ],
+      "expected": "The cell shows the word Never, with no time, no zone abbreviation, no dash and no blank (AC-3)"
+    },
+    {
+      "id": "TC-4",
+      "ticket": "PROJ-3001",
+      "ac": "AC-3",
+      "title": "A detector that never reported shows Never in its detail",
+      "route": "/detectors/detail",
+      "priority": "P2",
+      "technique": "EP",
+      "category": "edge-case",
+      "impact_ids": [
+        "IMP-2"
+      ],
+      "prerequisites": "A detector that has never reported",
+      "steps": [
+        "Open the detail of the detector that never reported",
+        "Read the Last seen field"
+      ],
+      "expected": "The field shows the word Never (AC-2, AC-3)"
+    },
+    {
+      "id": "TC-5",
+      "ticket": "PROJ-3001",
+      "title": "Offline tab keeps a Last seen value in the agency's zone",
+      "route": "/detectors",
+      "priority": "P2",
+      "technique": "targeted-regression",
+      "category": "regression",
+      "impact_ids": [
+        "IMP-3"
+      ],
+      "prerequisites": "At least one offline detector that has reported before",
+      "rationale": "An earlier defect left Last seen blank for offline detectors; the changed format feeds that tab",
+      "steps": [
+        "Open the Detectors page",
+        "Open the Offline tab",
+        "Read Last seen for each offline detector"
+      ],
+      "expected": "Each offline detector that reported shows a local time with its zone abbreviation; none is blank; one that never reported shows Never"
+    },
+    {
+      "id": "TC-6",
+      "ticket": "PROJ-3001",
+      "ac": "AC-1, AC-2",
+      "title": "Winter and summer times show the right zone abbreviation",
+      "route": "/detectors",
+      "priority": "P2",
+      "technique": "BVA",
+      "category": "boundary",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Agency North (America/Chicago); one detector last seen in winter and one in summer; one last seen close to midnight UTC if available",
+      "rationale": "The abbreviation changes with daylight saving and the local date can differ from the UTC date",
+      "steps": [
+        "Open the Detectors page",
+        "Read Last seen of the winter detector",
+        "Read Last seen of the summer detector",
+        "Read Last seen of the detector reported close to midnight UTC"
+      ],
+      "expected": "Winter shows CST, summer shows CDT, each at the right local hour; the near-midnight one shows the Chicago date, which may differ from the UTC date (AC-1). See Q3 for the exact format"
+    },
+    {
+      "id": "TC-7",
+      "ticket": "PROJ-3001",
+      "ac": "AC-1",
+      "title": "Agency with a different zone shows its own zone",
+      "route": "/detectors",
+      "priority": "P2",
+      "technique": "decision-table",
+      "category": "isolation",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "A second agency whose time zone is not America/Chicago, with a detector that has a known last report time",
+      "rationale": "The zone must come from the signed-in agency, not a fixed value",
+      "steps": [
+        "Switch to the second agency",
+        "Open the Detectors page",
+        "Read Last seen of a detector with a known report time"
+      ],
+      "expected": "The time and abbreviation are those of the second agency's zone, different from North's. See Q2"
+    }
+  ],
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Detectors list",
+      "route": "/detectors",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Last seen column calls the changed last-seen formatter",
+      "risk": "High",
+      "evidence": "Source-verified",
+      "component": "Last seen column",
+      "expected": "Local time with zone abbreviation; Never when the detector never reported",
+      "context": "agency with a time zone set",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-m8nljtpv/src",
+          "src": "frontend/src/format/lastSeen.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-m8nljtpv/src",
+          "src": "frontend/src/pages/DetectorList.tsx"
+        }
+      ],
+      "covering_cases": [
+        "TC-1",
+        "TC-3",
+        "TC-6",
+        "TC-7"
+      ]
+    },
+    {
+      "id": "IMP-3",
+      "area": "Detectors list",
+      "route": "/detectors",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Offline tab uses the same Last seen column; a fixed defect left it blank before",
+      "risk": "Medium",
+      "evidence": "Intended",
+      "component": "Last seen column on the Offline tab",
+      "expected": "Local time with zone abbreviation, never blank",
+      "context": "an offline detector that reported before",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-m8nljtpv/src",
+          "src": "frontend/src/pages/DetectorList.tsx"
+        }
+      ],
+      "covering_cases": [
+        "TC-5"
+      ]
+    },
+    {
+      "id": "IMP-2",
+      "area": "Detector detail",
+      "route": "/detectors/detail",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Last seen field calls the changed last-seen formatter",
+      "risk": "High",
+      "evidence": "Source-verified",
+      "component": "Last seen field",
+      "expected": "Same local time and abbreviation as the list; Never when the detector never reported",
+      "context": "agency with a time zone set",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-m8nljtpv/src",
+          "src": "frontend/src/format/lastSeen.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-m8nljtpv/src",
+          "src": "frontend/src/pages/DetectorDetail.tsx"
+        }
+      ],
+      "covering_cases": [
+        "TC-2",
+        "TC-4"
+      ]
+    }
+  ],
+  "questions": [
+    "Q1 [HIGH] What should the list show when the agency has no time zone set: UTC with the UTC label, or something else? The ticket is silent.",
+    "Q2 [HIGH] Is there a second agency in another time zone to test with? Without one, TC-7 cannot run.",
+    "Q3 [LOW] The ticket gives no exact format for the date and time (for example 12/5/26, 2:15 PM CST). Which is expected?",
+    {
+      "text": "Q4 [LOW] Never or a dash for a detector that never reported? AC-3 says Never.",
+      "status": "resolved",
+      "answer": "AC-3 of this ticket states the word Never.",
+      "resolution_impact": "TC-3 and TC-4 expect Never"
+    }
+  ],
+  "may_change": [],
+  "source_analysis": {
+    "revision": "main 20ee203",
+    "summary": "The change is in the shared last-seen formatter, which now formats in the signed-in agency's zone and returns Never when there is no time. Only the Detectors list and the detector detail use it.",
+    "files": [
+      {
+        "repo": "/tmp/qa-impact-m8nljtpv/src",
+        "src": "frontend/src/format/lastSeen.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-m8nljtpv/src",
+        "src": "frontend/src/state/agency.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-m8nljtpv/src",
+        "src": "frontend/src/pages/DetectorList.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-m8nljtpv/src",
+        "src": "frontend/src/pages/DetectorDetail.tsx"
+      }
+    ],
+    "navigation": [
+      {
+        "route": "/detectors",
+        "text": "Detectors page, Last seen column; Offline tab"
+      },
+      {
+        "route": "/detectors/detail",
+        "text": "Open a detector from the Detectors list"
+      }
+    ],
+    "preconditions": [
+      {
+        "route": "/detectors",
+        "text": "Needs an agency with a time zone set; without one the time falls back to UTC"
+      }
+    ],
+    "observations": [
+      {
+        "status": "confirmed",
+        "text": "When the agency has no time zone, the time is shown in UTC (Source-verified); the ticket does not say what is expected (Q1)"
+      }
+    ],
+    "ruled_out": [
+      {
+        "route": "/cameras",
+        "reason": "Cameras list uses its own 'minutes ago' format for the Last image column and does not use the changed formatter"
+      }
+    ],
+    "memory_verified": false,
+    "memory_corrections": [
+      {
+        "text": "Memory says the Cameras list's Last seen column uses the shared last-seen formatter; the source shows it uses a separate relative-time format for a Last image column",
+        "fact_id": 1
+      }
+    ]
+  },
+  "known_bugs": []
+}

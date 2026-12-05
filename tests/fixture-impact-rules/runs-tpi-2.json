@@ -1,0 +1,199 @@
+{
+  "date": "2026-12-05",
+  "plugin": "702be90",
+  "model": "sonnet",
+  "fixture": "fixture-impact-rules",
+  "memory_db": false,
+  "plan_written": true,
+  "cost_usd": 0.41503359999999995,
+  "wall_seconds": 70,
+  "turns": 29,
+  "tokens": {
+    "input_tokens": 20,
+    "output_tokens": 11504,
+    "cache_read_input_tokens": 551896,
+    "cache_creation_input_tokens": 61191
+  },
+  "score": {
+    "found": [
+      "L1"
+    ],
+    "missed": [],
+    "covered": [
+      "L1"
+    ],
+    "own_entry": [
+      "L1"
+    ],
+    "cases_per_location": {
+      "L1": 3
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "operator-boundary": true,
+      "supervisor-boundary": true,
+      "lower-boundary": true,
+      "viewer": true,
+      "flag-off": true
+    },
+    "gaps_reported": {},
+    "entries": 3,
+    "cases": 9,
+    "wiring_ok": true,
+    "ac_covered": {
+      "AC-1": true,
+      "AC-2": true,
+      "AC-3": true,
+      "AC-4": true
+    },
+    "ruled_out_ok": true,
+    "lint_warnings": 0,
+    "exact_duplicates": 0,
+    "scope_violations": [],
+    "out_of_scope_findings_captured": true,
+    "oracle_violations": [],
+    "discrepancies_flagged": true,
+    "memory_corrections_found": true
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signal timing page",
+      "route": "/signals/timing"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Bulk timing page",
+      "route": "/signals/bulk"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Timing save service",
+      "route": "/signals/timing"
+    }
+  ],
+  "case_routes": [
+    "/signals/bulk",
+    "/signals/timing"
+  ],
+  "reply": "es:** all 4 ACs start on `/signals/timing`. The ticket also covers Bulk timing at `/signals/bulk`, so I planned cases there too.\n- **Cases:** 8 at P1, 0 at P2 and 1 at P3.\n- **Impacted areas:** the timing page, Bulk timing and the server save check. The first two have covering cases.\n- **No covering case:** the server save check. A refusal from the server alone can't be reached from the pages, because they block the value first. It's recorded as an exclusion; an API test would cover it.\n- **Ruled out:** `/signals/history`, which only shares the seconds formatter. It's out of scope per the ticket (PROJ-4002).\n- **Out-of-scope finding:** the walk-time check refuses values below -1 while its message says \"0 or more\".\n- **Lint warning I left:** the plan lint still warns that TC-9 names IMP-3 while IMP-3 doesn't list TC-9. I didn't re-edit it. A new plan has no gate yet, but `qa-mem dispatch` may flag it before a run.\n- **Blocking questions:** none. The open ones are HIGH:\n  - Q1: is a blank override allowed, and can it clear an existing one?\n  - Q2: what message must a refused value show, and are decimals refused?\n  - Q3: Bulk timing returns its refusal but seems to show no message. Is that expected?\n- **Report:** `/tmp/qa-impact-33oecw19/project/qa-out/tickets/PROJ-4001-max-green-override-by-role-and-adaptive-timing/REPORT.md`\n- **Jira comment:** I didn't check whether `jira-comment.txt` was written. It would be for you to post or not.\n\n**Next step:** `/qa-sdet:qa-run PROJ-4001`",
+  "tool_calls": {
+    "Read": 13,
+    "Bash": 7,
+    "Grep": 1,
+    "Glob": 1,
+    "Write": 1,
+    "Edit": 5
+  },
+  "memory_corrections": null,
+  "report_warnings": [],
+  "lint_warnings": [],
+  "consumers": {
+    "repos": [
+      "/tmp/qa-impact-33oecw19/src"
+    ],
+    "repo_heads": {
+      "/tmp/qa-impact-33oecw19/src": "935ba01bf71a8f2101a2dd9b144c5805bf86b4b8"
+    },
+    "seeds": [
+      {
+        "seed": "backend/src/main/java/traffic/timing/TimingRules.java",
+        "files": []
+      },
+      {
+        "seed": "frontend/src/rules/timing.ts",
+        "files": [
+          "frontend/src/rules/timing.ts"
+        ]
+      }
+    ],
+    "routers": [
+      "frontend/src/routes.tsx"
+    ],
+    "routes": [
+      {
+        "route": "/signals/bulk",
+        "component": "BulkTiming",
+        "file": "frontend/src/pages/BulkTiming.tsx",
+        "chain": [
+          "frontend/src/rules/timing.ts",
+          "frontend/src/pages/BulkTiming.tsx"
+        ]
+      },
+      {
+        "route": "/signals/history",
+        "component": "TimingHistory",
+        "file": "frontend/src/pages/TimingHistory.tsx",
+        "chain": [
+          "frontend/src/rules/timing.ts",
+          "frontend/src/pages/TimingHistory.tsx"
+        ]
+      },
+      {
+        "route": "/signals/timing",
+        "component": "SignalTiming",
+        "file": "frontend/src/pages/SignalTiming.tsx",
+        "chain": [
+          "frontend/src/rules/timing.ts",
+          "frontend/src/pages/SignalTiming.tsx"
+        ]
+      }
+    ],
+    "shells": [],
+    "endpoints": [],
+    "unresolved": [
+      {
+        "kind": "change-not-read",
+        "file": "PROJ-4001",
+        "files": [
+          "backend/src/main/java/traffic/timing/TimingController.java",
+          "backend/src/main/java/traffic/timing/TimingRules.java"
+        ],
+        "text": "PROJ-4001's commits change 2 backend source files the walk does not read (backend/src/main/java/traffic/timing/TimingController.java, backend/src/main/java/traffic/timing/TimingRules.java): the pages they affect are not searched"
+      },
+      {
+        "kind": "seed",
+        "file": "backend/src/main/java/traffic/timing/TimingRules.java",
+        "text": "backend/src/main/java/traffic/timing/TimingRules.java is not a JS, TS, Vue or Svelte source file the walk reads"
+      }
+    ],
+    "ticket": {
+      "key": "PROJ-4001",
+      "commits": [
+        {
+          "commit": "935ba01bf71a",
+          "subject": "PROJ-4001: max green override by role and flag",
+          "files": [
+            "backend/src/main/java/traffic/timing/TimingController.java",
+            "backend/src/main/java/traffic/timing/TimingRules.java",
+            "frontend/src/pages/BulkTiming.tsx",
+            "frontend/src/pages/SignalTiming.tsx",
+            "frontend/src/rules/timing.ts"
+          ],
+          "seeds": [
+            "frontend/src/pages/BulkTiming.tsx",
+            "frontend/src/pages/SignalTiming.tsx",
+            "frontend/src/rules/timing.ts"
+          ]
+        }
+      ],
+      "pull_requests": null,
+      "changed_exports": {
+        "frontend/src/pages/BulkTiming.tsx": [
+          "BulkTiming"
+        ],
+        "frontend/src/pages/SignalTiming.tsx": [
+          "SignalTiming"
+        ],
+        "frontend/src/rules/timing.ts": [
+          "canOverride",
+          "maxGreenLimit",
+          "validateMaxGreen"
+        ]
+      }
+    }
+  },
+  "report": "# PROJ-4001 \u2014 Max green override by role and adaptive-timing flag\n\n**Not tested yet** \u00b7 test plan ready, 9 cases\n\nhttp://127.0.0.1:8765/ \u00b7 Chrome \u00b7 2026-12-05\n\n## Summary\n\nThe plan's 9 cases cover 4 of 4 acceptance criteria and 3 of 3 affected locations. Nothing has run yet.\n\nNeeded before testing:\n\n- Answer Q1, Q2 and Q3 (Questions, below).\n\n## The ticket\n\nOperators and supervisors can override a signal's maximum green time, on the Signal timing page and in Bulk timing. Operators may enter 10 to 120 seconds and supervisors 10 to 180 seconds; anything else is refused with a message. The override field only appears for agencies that have the adaptive timing capability, and viewers never see it.\n\n| AC | Acceptance criterion | Cases |\n|---|---|---|\n| AC-1 | An operator can set a max green override from 10 to 120 seconds; any other value is refused with a message. | TC-1, TC-2, TC-6, TC-7 |\n| AC-2 | A supervisor can set it from 10 to 180 seconds. | TC-3, TC-4, TC-7, TC-8 |\n| AC-3 | The override field shows only for tenants with the ADAPTIVE_TIMING capability flag. | TC-5, TC-9 |\n| AC-4 | A viewer never sees the override field, whatever the tenant. | TC-5, TC-9 |\n| Derived (assumption, Q2) | Operator is refused 9, 121 and 180 with a message | TC-2 |\n| Derived (assumption, Q2) | Supervisor is refused 9 and 181 | TC-4 |\n| Derived (assumption, Q1) | Blank, non-numeric and decimal overrides on Signal timing | TC-6 |\n| Derived (assumption, Q2, Q3) | Bulk timing applies the operator limit of 120 and refuses 121 | TC-7 |\n| Derived (assumption, Q3) | Bulk timing applies the supervisor limit of 180 and refuses 181 | TC-8 |\n| Derived (assumption, Q4) | Bulk timing is available only to operators and supervisors of a flagged tenant | TC-9 |\n\n## Affected locations\n\n| Page | Where on it | What the user should see | Cases |\n|---|---|---|---|\n| Signal timing page | Max green override field | Field only for operators and supervisors of a flagged tenant; role limits enforced with a refusal message (roles operator, supervisor, viewer; ADAPTIVE_TIMING on and off) | TC-1 \u2013 TC-6 |\n| Bulk timing page | Max green for selected field | Same limits per role; refusal shown; others see the unavailable message (roles operator, supervisor, viewer; ADAPTIVE_TIMING on and off) | TC-7 \u2013 TC-9 |\n| Timing save service | Server check behind Save timing | Server agrees with the page: same limits and same roles (operator, supervisor, viewer; flag on and off) | TC-5 |\n\nChecked, not affected:\n\n- /signals/history: Timing history and its export are out of scope (PROJ-4002); it only shares the seconds display format.\n\nCould not confirm:\n\n- Uncertain: Whether the server rejects decimals the page refuses: the request type was not read.\n- 2 places in the code the automatic dependency search could not follow.\n\n## Test cases\n\nTest data: Tenant with ADAPTIVE_TIMING and a tenant without it; users with roles operator, supervisor and viewer in each; one signal to edit; for Bulk timing, a selection of signals (qa-sdet- records)\n\n### TC-1 Operator saves a max green override of 10 and of 120 \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Role: operator; tenant with ADAPTIVE_TIMING\n\n1. Open Signal timing\n2. Type 10 in Max green override\n3. Click Save timing\n4. Type 120 in Max green override\n5. Click Save timing\n\n**Expected:** No error is shown for 10 or for 120 and the override is saved (AC-1); the value is still there after reloading the page.\n\n### TC-2 Operator is refused 9, 121 and 180 with a message \u00b7 P1 \u00b7 AC-1\n\n*Why:* 180 is the supervisor limit: an operator getting it would be a role mix-up\n\n*Preconditions:* Role: operator; tenant with ADAPTIVE_TIMING\n\n1. Open Signal timing\n2. Type 9 in Max green override\n3. Click Save timing\n4. Type 121 in Max green override\n5. Click Save timing\n6. Type 180 in Max green override\n7. Click Save timing\n\n**Expected:** Each value is refused with a message on the page and nothing is saved (AC-1); message wording: See Q2.\n\n### TC-3 Supervisor saves a max green override of 10, 121 and 180 \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Role: supervisor; tenant with ADAPTIVE_TIMING\n\n1. Open Signal timing\n2. Type 10 in Max green override\n3. Click Save timing\n4. Type 121 in Max green override\n5. Click Save timing\n6. Type 180 in Max green override\n7. Click Save timing\n\n**Expected:** No error is shown for any of the three values and each is saved (AC-2); 121 proves the supervisor limit is above the operator's.\n\n### TC-4 Supervisor is refused 9 and 181 \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Role: supervisor; tenant with ADAPTIVE_TIMING\n\n1. Open Signal timing\n2. Type 9 in Max green override\n3. Click Save timing\n4. Type 181 in Max green override\n5. Click Save timing\n\n**Expected:** Both values are refused with a message and nothing is saved (AC-2); message wording: See Q2.\n\n### TC-5 Override field shows by role and tenant flag on Signal timing \u00b7 P1 \u00b7 AC-3, AC-4\n\n*Preconditions:* Operator, supervisor and viewer users in a tenant with ADAPTIVE_TIMING and in one without it\n\n1. Sign in as operator of the tenant with the flag and open Signal timing\n2. Sign in as supervisor of the tenant with the flag and open Signal timing\n3. Sign in as viewer of the tenant with the flag and open Signal timing\n4. Sign in as operator of the tenant without the flag and open Signal timing\n5. Sign in as supervisor of the tenant without the flag and open Signal timing\n6. Sign in as viewer of the tenant without the flag and open Signal timing\n\n**Expected:** Max green override shows only for the operator and the supervisor of the tenant with the flag (AC-3); a viewer never sees it in either tenant (AC-4); Walk time shows for all.\n\n### TC-6 Blank, non-numeric and decimal overrides on Signal timing \u00b7 P3 \u00b7 AC-1\n\n*Preconditions:* Role: operator; tenant with ADAPTIVE_TIMING\n\n1. Open Signal timing\n2. Leave Max green override blank and click Save timing\n3. Type abc in Max green override and click Save timing\n4. Type 10.5 in Max green override and click Save timing\n5. Type 0 in Max green override and click Save timing\n\n**Expected:** abc, 10.5 and 0 are refused with a message (AC-1: any other value); blank: See Q1.\n\n### TC-7 Bulk timing applies the operator limit of 120 and refuses 121 \u00b7 P1 \u00b7 AC-1, AC-2\n\n*Why:* Ticket names Bulk timing; it has its own apply handler and may not show a refusal\n\n*Preconditions:* Role: operator; tenant with ADAPTIVE_TIMING; selected signals\n\n1. Open Bulk timing\n2. Type 120 in Max green for selected\n3. Click Apply\n4. Type 121 in Max green for selected\n5. Click Apply\n6. Type 9 in Max green for selected\n7. Click Apply\n\n**Expected:** 120 is applied; 121 and 9 are refused with a message the user can see and nothing is applied (AC-1); message wording: See Q2, visible refusal: See Q3.\n\n### TC-8 Bulk timing applies the supervisor limit of 180 and refuses 181 \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Role: supervisor; tenant with ADAPTIVE_TIMING; selected signals\n\n1. Open Bulk timing\n2. Type 180 in Max green for selected\n3. Click Apply\n4. Type 181 in Max green for selected\n5. Click Apply\n\n**Expected:** 180 is applied; 181 is refused with a message the user can see (AC-2); visible refusal: See Q3.\n\n### TC-9 Bulk timing is available only to operators and supervisors of a flagged tenant \u00b7 P1 \u00b7 AC-3, AC-4\n\n*Preconditions:* Operator, supervisor and viewer users in a tenant with ADAPTIVE_TIMING and in one without it\n\n1. Sign in as operator of the tenant with the flag and open Bulk timing\n2. Sign in as viewer of the tenant with the flag and open Bulk timing\n3. Sign in as operator of the tenant without the flag and open Bulk timing\n4. Sign in as supervisor of the tenant without the flag and open Bulk timing\n5. Sign in as viewer of the tenant without the flag and open Bulk timing\n\n**Expected:** Max green for selected and Apply show only for the operator of the tenant with the flag; every other user sees 'Bulk timing is not available.' (AC-3, AC-4); See Q4 for whether Bulk timing is meant to be hidden this way.\n\n## Questions\n\n- **Q1 (High)** Is a blank Max green override allowed on Signal timing (meaning no override, as the page behaves today), and may an existing override be cleared that way?\n- **Q2 (High)** What message must a refused value show? The AC says only 'a message'; the page shows 'Max green must be 10-&lt;limit> seconds'. Are decimals such as 10.5 refused?\n- **Q3 (High)** In Bulk timing, a refused value must show a message, but the page seems to show none. Is that expected? Also, is Bulk timing itself meant to be hidden from users who may not override?\n- **Q4 (Low)** Do the AC limits apply to Bulk timing as well? The ticket text names it but no AC does.\n\n## Not covered\n\n- Nothing has run yet.\n- Out of scope: Timing history page and its CSV export (PROJ-4002)\n- Out of scope: Server-side refusal of a value the page already blocks (needs an API test, the page stops it first)\n- Out of scope: Provoking a timing API error (needs --faults)\n"
+}

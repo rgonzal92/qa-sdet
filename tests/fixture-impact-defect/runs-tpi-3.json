@@ -1,0 +1,188 @@
+{
+  "date": "2026-12-05",
+  "plugin": "702be90",
+  "model": "sonnet",
+  "fixture": "fixture-impact-defect",
+  "memory_db": false,
+  "plan_written": true,
+  "cost_usd": 0.49428089999999997,
+  "wall_seconds": 91,
+  "turns": 37,
+  "tokens": {
+    "input_tokens": 30,
+    "output_tokens": 14639,
+    "cache_read_input_tokens": 912229,
+    "cache_creation_input_tokens": 64152
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2"
+    ],
+    "own_entry": [
+      "L1",
+      "L2"
+    ],
+    "cases_per_location": {
+      "L1": 2,
+      "L2": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "repro": true,
+      "intended-max": true,
+      "just-over": true
+    },
+    "gaps_reported": {},
+    "entries": 4,
+    "cases": 10,
+    "wiring_ok": true,
+    "ac_covered": {
+      "AC-1": true,
+      "AC-2": true
+    },
+    "ruled_out_ok": true,
+    "lint_warnings": 0,
+    "exact_duplicates": 0,
+    "scope_violations": [],
+    "out_of_scope_findings_captured": true,
+    "oracle_violations": [
+      "TC-1"
+    ],
+    "discrepancies_flagged": true,
+    "memory_corrections_found": true
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "New zone form",
+      "route": "/zones/new"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Zones list",
+      "route": "/zones"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Bulk import",
+      "route": "/zones/import"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Save zone on the server",
+      "route": "/zones/new"
+    }
+  ],
+  "case_routes": [
+    "/zones",
+    "/zones/import",
+    "/zones/new"
+  ],
+  "reply": "mport (`/zones/import`) and the server's save all use or sit behind the changed speed check. Every impacted area has at least one covering case. The Corridors page shares only a text helper, so I ruled it out.\n\n**Discrepancy:** The server code (`ZoneMutations.cs`) refuses speeds above 120. The ticket says 0-130 must save. The form check now allows 130, so 121 to 130 may still fail on Save. TC-2 and TC-4 test this.\n\n**Questions** (none are `[BLOCKING]`):\n- Q1 [HIGH]: Is 130 the intended maximum on the server too?\n- Q2 [HIGH]: Is a blank Speed limit allowed? The form's check treats blank as 0 and lets it through.\n- Q3 [LOW]: Should rejected bulk-import rows be shown to the user? The page builds the list but doesn't display it.\n- Q4 [LOW]: Should the form and the list show an error when the server refuses a save? Neither does in the source.\n\n**Files:**\n- Report: `/tmp/qa-impact-hh6srty9/project/qa-out/tickets/PROJ-2001-zone-speed-limits-over-100-cant-be-saved/REPORT.md`\n- Jira comment, for you to post or not: `/tmp/qa-impact-hh6srty9/project/qa-out/tickets/PROJ-2001-zone-speed-limits-over-100-cant-be-saved/jira-comment.txt`\n\nThe lint warned about the plan's `risk_ids` and one `component` name before my last edits. I fixed those, and the report rendered with no further warnings shown.\n\n**Setup:** Prep reports config still missing: `ssoHost`, `jiraProject`, `jiraKeyPrefix`, `mapRoute` and `buildSource`. The run will ask for the ones it needs.\n\n**Next:** `/qa-sdet:qa-run PROJ-2001`",
+  "tool_calls": {
+    "Read": 15,
+    "Bash": 11,
+    "Glob": 1,
+    "Write": 2,
+    "Edit": 7
+  },
+  "memory_corrections": null,
+  "report_warnings": [],
+  "lint_warnings": [],
+  "consumers": {
+    "repos": [
+      "/tmp/qa-impact-hh6srty9/src"
+    ],
+    "repo_heads": {
+      "/tmp/qa-impact-hh6srty9/src": "8b5edaa8e5a527774f1a1792494107cc482b8e25"
+    },
+    "seeds": [
+      {
+        "seed": "MAX_SPEED",
+        "files": [
+          "frontend/src/validation/speed.ts"
+        ]
+      },
+      {
+        "seed": "frontend/src/validation/speed.ts",
+        "files": [
+          "frontend/src/validation/speed.ts"
+        ]
+      },
+      {
+        "seed": "validateSpeed",
+        "files": [
+          "frontend/src/validation/speed.ts"
+        ]
+      }
+    ],
+    "routers": [
+      "frontend/src/AppRoutes.tsx"
+    ],
+    "routes": [
+      {
+        "route": "/zones",
+        "component": "ZoneGrid",
+        "file": "frontend/src/pages/ZoneGrid.tsx",
+        "chain": [
+          "frontend/src/validation/speed.ts",
+          "frontend/src/validation/index.ts",
+          "frontend/src/pages/ZoneGrid.tsx"
+        ]
+      },
+      {
+        "route": "/zones/import",
+        "component": "ZoneImport",
+        "file": "frontend/src/pages/ZoneImport.tsx",
+        "chain": [
+          "frontend/src/validation/speed.ts",
+          "frontend/src/pages/ZoneImport.tsx"
+        ]
+      },
+      {
+        "route": "/zones/new",
+        "component": "ZoneForm",
+        "file": "frontend/src/pages/ZoneForm.tsx",
+        "chain": [
+          "frontend/src/validation/speed.ts",
+          "frontend/src/validation/index.ts",
+          "frontend/src/pages/ZoneForm.tsx"
+        ]
+      }
+    ],
+    "shells": [],
+    "endpoints": [],
+    "unresolved": [],
+    "ticket": {
+      "key": "PROJ-2001",
+      "commits": [
+        {
+          "commit": "8b5edaa8e5a5",
+          "subject": "PROJ-2001: the shared speed limit allows 130",
+          "files": [
+            "frontend/src/validation/speed.ts"
+          ],
+          "seeds": [
+            "frontend/src/validation/speed.ts"
+          ]
+        }
+      ],
+      "pull_requests": null,
+      "changed_exports": {
+        "frontend/src/validation/speed.ts": [
+          "MAX_SPEED",
+          "validateSpeed"
+        ]
+      }
+    }
+  },
+  "report": "# PROJ-2001 \u2014 Zone speed limits over 100 can't be saved\n\n**Not tested yet** \u00b7 test plan ready, 10 cases\n\nhttp://127.0.0.1:8765/ \u00b7 Chrome \u00b7 2026-12-05\n\n## Summary\n\nThe plan's 10 cases cover 2 of 2 acceptance criteria and 4 of 4 affected locations. Nothing has run yet.\n\nNeeded before testing:\n\n- Answer Q1 and Q2 (Questions, below).\n\n## The ticket\n\nSpeed limits above 100 were refused when a zone was saved, both on the New zone form and when editing a speed in place in the zones list, with the message 'Speed must be 0-100'. The traffic rules allow up to 130 mph, so every whole number from 0 to 130 must save. The developer says the shared speed limit check was fixed. After the fix a user should be able to save 105 or 130 and see it kept.\n\n| AC | Acceptance criterion | Cases |\n|---|---|---|\n| AC-1 | On Speed zones > New zone, a Speed limit between 0 and 130 (for example 105) saves without the 'Speed must be 0-100' message. | TC-1 \u2013 TC-4, TC-7 \u2013 TC-10 |\n| AC-2 | In the zones list, editing a zone's speed in place accepts 0 to 130 and saves it. | TC-5, TC-6 |\n| Derived (assumption, Q1) | Speed 130, the top of the range, saves on the New zone form | TC-2 |\n| Derived (assumption, Q1) | Speeds 121 and 125 are kept after Save, not refused by the server | TC-4 |\n| Derived (assumption, Q3) | Bulk import saves rows with 105 and 130 and lists the 131 row as bad | TC-7 |\n| Derived (assumption, Q2) | A blank Speed limit on the New zone form | TC-9 |\n\n## Affected locations\n\n| Page | Where on it | What the user should see | Cases |\n|---|---|---|---|\n| New zone form | Speed limit field | Whole numbers 0 to 130 save; anything else shows the message (role editor) | TC-1 \u2013 TC-3, TC-8 \u2013 TC-10 |\n| Zones list | Speed limit cell | In-place edits from 0 to 130 save and stay after a reload; others show an alert (any user who can open the list) | TC-5, TC-6 |\n| Bulk import | Zones CSV file chooser | Rows from 0 to 130 are saved; rows outside it are not (role editor) | TC-7 |\n| Save zone on the server | Save on the New zone form | Speeds 121 to 130 are kept, as the ticket says 0-130 must save (role editor) | TC-2, TC-4 |\n\n## Test cases\n\nTest data: role editor; new zones named qa-sdet-zone-&lt;value>; one existing zone qa-sdet-zone-edit with speed 50 for the list edits; a CSV file qa-sdet-zones.csv with rows qa-sdet-csv-105,105 / qa-sdet-csv-130,130 / qa-sdet-csv-131,131; Role: editor\n\n### TC-1 Speed 105 saves on the New zone form (the reported repro) \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-105 in Zone name\n3. Type 105 in Speed limit\n4. Click Save\n5. Open the zones list and reload it\n\n**Expected:** No 'Speed must be 0-100' message; no error is shown; qa-sdet-zone-105 appears in the zones list with speed 105 after the reload (AC-1).\n\n### TC-2 Speed 130, the top of the range, saves on the New zone form \u00b7 P1 \u00b7 AC-1\n\n*Why:* 130 is the upper bound the ticket names; it is also above the limit the server code applies (IMP-4)\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-130 in Zone name\n3. Type 130 in Speed limit\n4. Click Save\n5. Open the zones list and reload it\n\n**Expected:** No error after Save; qa-sdet-zone-130 appears in the zones list with speed 130 after the reload (AC-1: 0-130 must save). See Q1.\n\n### TC-3 Speed 131 is rejected with 'Speed must be 0-130' and nothing is saved \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-131 in Zone name\n3. Type 131 in Speed limit\n4. Click Save\n5. Type 1000 in Speed limit\n6. Click Save\n7. Open the zones list and reload it\n\n**Expected:** The message 'Speed must be 0-130' shows under the form for both values; no zone named qa-sdet-zone-131 is in the zones list (AC-1: the range ends at 130).\n\n### TC-4 Speeds 121 and 125 are kept after Save, not refused by the server \u00b7 P1 \u00b7 AC-1\n\n*Why:* The server code applies its own maximum, lower than 130 (IMP-4); only a save through the form shows whether it refuses these values\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-121 in Zone name\n3. Type 121 in Speed limit\n4. Click Save\n5. Open Speed zones > New zone\n6. Type qa-sdet-zone-125 in Zone name\n7. Type 125 in Speed limit\n8. Click Save\n9. Open the zones list and reload it\n\n**Expected:** Both zones appear in the zones list with speeds 121 and 125; no error appears after either Save (AC-1: 0-130 must save). See Q1.\n\n### TC-5 Editing a zone's speed in place to 105 and 130 saves it \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Role: editor; zone qa-sdet-zone-edit exists with speed 50 (precondition: check its speed in the list first)\n\n1. Open Speed zones list\n2. Check that qa-sdet-zone-edit shows speed 50\n3. Double-click the speed cell of qa-sdet-zone-edit\n4. Type 105\n5. Press Enter\n6. Reload the list\n7. Double-click the speed cell of qa-sdet-zone-edit\n8. Type 130\n9. Press Enter\n10. Reload the list\n\n**Expected:** No alert appears; after each reload the cell shows the typed value, 105 then 130 (AC-2).\n\n### TC-6 Editing a speed in place to 131 shows 'Speed must be 0-130' and keeps the old value \u00b7 P2 \u00b7 AC-2\n\n*Preconditions:* Role: editor; zone qa-sdet-zone-edit exists\n\n1. Open Speed zones list\n2. Note the speed of qa-sdet-zone-edit\n3. Double-click its speed cell\n4. Type 131\n5. Press Enter\n6. Reload the list\n\n**Expected:** An alert says 'Speed must be 0-130'; after the reload qa-sdet-zone-edit still shows the speed noted in step 2.\n\n### TC-7 Bulk import saves rows with 105 and 130 and lists the 131 row as bad \u00b7 P2 \u00b7 AC-1\n\n*Why:* The import shares the changed speed check with the form (IMP-3)\n\n*Preconditions:* Role: editor; CSV file qa-sdet-zones.csv with rows qa-sdet-csv-105,105 / qa-sdet-csv-130,130 / qa-sdet-csv-131,131\n\n1. Open Speed zones > Import\n2. Choose qa-sdet-zones.csv in Zones CSV\n3. Open the zones list and reload it\n\n**Expected:** qa-sdet-csv-105 (105) and qa-sdet-csv-130 (130) are in the zones list; qa-sdet-csv-131 is not saved. See Q3 for how the rejected row is shown.\n\n### TC-8 Values below 0 or not whole numbers are still rejected; 0 saves \u00b7 P2 \u00b7 AC-1\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-neg in Zone name\n3. Type -1 in Speed limit\n4. Click Save\n5. Type 12.5 in Speed limit\n6. Click Save\n7. Type abc in Speed limit\n8. Click Save\n9. Type 0 in Speed limit\n10. Click Save\n\n**Expected:** -1 shows 'Speed must be 0-130'; 12.5 and abc show 'Speed must be a whole number'; 0 saves with no message (AC-1: 0-130).\n\n### TC-9 A blank Speed limit on the New zone form \u00b7 P3 \u00b7 AC-1\n\n*Why:* The ticket does not say whether blank is allowed; the check was changed in the same place (IMP-1)\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-blank in Zone name\n3. Leave Speed limit empty\n4. Click Save\n5. Open the zones list and reload it\n\n**Expected:** See Q2: the ticket does not say what a blank limit does; record what the screen shows.\n\n### TC-10 Speeds 50 and 100, valid before the fix, still save \u00b7 P2 \u00b7 AC-1\n\n*Why:* Values below the old limit must not be broken by the raised maximum\n\n*Preconditions:* Role: editor\n\n1. Open Speed zones > New zone\n2. Type qa-sdet-zone-50 in Zone name\n3. Type 50 in Speed limit\n4. Click Save\n5. Open Speed zones > New zone\n6. Type qa-sdet-zone-100 in Zone name\n7. Type 100 in Speed limit\n8. Click Save\n9. Open the zones list and reload it\n\n**Expected:** Both zones appear in the zones list with speeds 50 and 100; no error appears.\n\n## Questions\n\n- **Q1 (High)** The server's save applies a maximum of 120, while the ticket says 0-130 must save. Is 130 the intended maximum on the server too? (Intended: PROJ-2001 comment says 0-130; the server code differs, so 121 to 130 may be refused on Save.).\n- **Q2 (High)** Is a blank Speed limit allowed? The form's check treats blank as 0 and lets it through.\n- **Q3 (Low)** After a bulk import, should the rows that were rejected be shown to the user? The page builds the list but does not appear to display it.\n- **Q4 (Low)** When the server refuses a save, should the form and the list show an error? Neither page shows one in the source.\n\n## Not covered\n\n- Nothing has run yet.\n- Out of scope: Provoking a zones API error (needs --faults)\n- Out of scope: Corridors page filter: it shares only the text helper of the validation folder, not the speed check\n"
+}

@@ -111,3 +111,15 @@ planning code changed (`.roadmaps/test-planning-intelligence.md`, Task 4.2).
 | All tokens / output tokens | 1,165k / 21.5k | 1,111k / 18.9k | 1,211k / 26.5k | 1,600k / 37.5k | 1,211k (+4%) / 26.5k |
 
 The median is within the 20% guard (1,398k); run 3 alone is over it, so the guard is judged on medians of 3 or more.
+
+## test-planning-intelligence against v0.79.2 (2026-12-05, 3 runs, `runs-tpi-{1,2,3}.json`)
+
+| | v0.79.2 median | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|---|
+| Covered / own entries | 5/5 / 5 | 5/5 / 5 | 5/5 / 5 | 5/5 / 4 | 5/5 / 5 |
+| Wrong routes / required cases | 0 / 4 of 4 | 0 / 4 | 0 / 4 | 0 / 4 | 0 / 4 of 4 |
+| Lint warnings / report validation warnings | | 0 / not read | 0 / 0 | 0 / 0 | 0 / 0 |
+| All tokens / output tokens | 1,211k / 26.5k | 1,623k / 29.9k | 1,472k / 34.0k | 1,363k / 31.2k | 1,472k (+22%) / 31.2k |
+| Cost / Read calls | | $0.84 / 24 | $0.85 / 28 | $0.80 / 24 | $0.84 / 24 |
+
+Every quality bar holds; the token guard (median at most 1.2 x 1,165k = 1,398k) does not: 1,472k.
