@@ -398,7 +398,7 @@ def cmd_consumers(args: list[str]) -> int | None:
     """The consumer finder (ADR 0014): here, not in cli_memory, so no memory DB is made; it reads the code map's route
     and endpoint rows when there is one. `--ticket` seeds it from the commits naming the key too. `--save` writes the JSON it prints
     to <run-folder>/.data/consumers.json."""
-    from . import consumers, ticket_change, trace, workspace
+    from . import consumers, ticket_bundle, ticket_change, workspace
 
     o = usage.parse("consumers", args)
     if not (o["_"] or "--ticket" in o or "--dirty" in o) or not o.get("--repo"):
@@ -408,7 +408,7 @@ def cmd_consumers(args: list[str]) -> int | None:
         raise core.BadInput("--workspace needs --ticket: its siblings are the repos whose commits name it")
     if "--save" in o:
         consumers.save_target(o["--save"])  # a wrong folder fails before the walk
-    repos = trace.explicit_repos(o["--repo"])
+    repos = ticket_bundle.explicit_repos(o["--repo"])
     roots = [*core.strs(core.config(), "sourceRoots"), *o.get("--workspace", [])] if ticket else []
     change = ticket_change.read(repos, ticket, roots, dirty="--dirty" in o)
     found = consumers.find(o["_"], change, "--dirty" in o)

@@ -54,6 +54,7 @@ EVENT_TYPES = (
     "user_note",
     "agent_note",  # an explorer's `plugin_feedback` line (ingest._log_feedback): an agent's words, never the user's
     "agent_usage",  # an explorer's or mapper's token use, from its transcript when it stops (cli._log_usage)
+    "bundle_size",  # prep's ticket bundle: each block's bytes and the total, numbers only (ticket_bundle.measure)
 )
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 
@@ -493,6 +494,10 @@ def _show_detail(e):
         return _usage_detail(e)
     if et == "run_summary":
         return f"{e.get('status')} stop={e.get('stop_reason') or '-'} turns={e.get('turns', '-')}"
+    if et == "bundle_size":
+        blocks = {k: _num(v) for k, v in (e.get("blocks") or {}).items()} if isinstance(e.get("blocks"), dict) else {}
+        top = max(blocks, key=lambda k: blocks[k], default="")
+        return f"total={_num(e.get('total')):,} bytes" + (f", largest {top}={blocks[top]:,}" if top else "")
     if et == "tool_fail" and not e.get("cmd") and e.get("tool"):  # a failed Write or Edit
         return " ".join(str(x) for x in (e["tool"], e.get("file"), e.get("error")) if x)
     said = e.get("text") or e.get("reason") or e.get("detail") or e.get("error") or "; ".join(e.get("items") or [])

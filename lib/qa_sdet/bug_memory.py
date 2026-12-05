@@ -19,6 +19,7 @@ if TYPE_CHECKING:  # NOSONAR
     from .ingest import Stamp
 
 BUG_COLS = "hash,page,severity,status,title,symptom,seen_count,jira_key,draft_path"
+LISTING = 30  # the newest bugs of a status `qa-mem bugs` and prep list
 
 
 # In store's upsert: this sighting makes a FIXED bug REGRESSED. ? is 1 for a run that hadn't listed the bug yet; a
@@ -241,9 +242,11 @@ def set_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: str 
 
 
 def listing(con, status="OPEN"):
-    """`qa-mem bugs`: the newest 30 bugs of `status`, one line each, and how many older ones are not shown."""
+    """`qa-mem bugs`: the newest LISTING bugs of `status`, one line each, and how many older ones are not shown."""
     total = con.execute("SELECT count(*) FROM bugs WHERE status=?", (status,)).fetchone()[0]
-    rows = con.execute("SELECT * FROM bugs WHERE status=? ORDER BY last_seen DESC LIMIT 30", (status,)).fetchall()
+    rows = con.execute(
+        "SELECT * FROM bugs WHERE status=? ORDER BY last_seen DESC LIMIT ?", (status, LISTING)
+    ).fetchall()
     lines = [
         f"{x['hash']} {x['status']}"
         + (f" {x['jira_key']}" if x["jira_key"] else "")

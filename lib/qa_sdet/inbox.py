@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from datetime import datetime
 from pathlib import Path
 
-from . import bug_memory, core, jira, md, plan_file, results, run_folder, runstate, scrub, ticket_change, workspace
+from . import bug_memory, core, jira, md, plan_file, results, run_folder, runstate, ticket_change, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -430,7 +429,6 @@ def _with_drift(state, tickets, ac_field=""):
 # what a ticket run needs from the config (references/run-setup.md, Config)
 RUN_CONFIG = ("app", "qaBaseUrl", "allowedHosts", "ssoHost", "jiraProject", "jiraKeyPrefix", "mapRoute", "buildSource")
 BROWSERS = ("chrome", "msedge", "firefox", "webkit")
-CODE_ROUTES, CODE_ROWS = 3, 40  # prep's code-map rules and endpoints: of the top candidate routes, each at most
 
 
 def _config_missing(cfg):
@@ -440,16 +438,13 @@ def _config_missing(cfg):
     return missing + ([] if cfg.get("browser") in BROWSERS else ["browser"])
 
 
-BACKEND_ROWS = 15  # of a route's CODE_ROWS, the slots kept for the linked server rules and endpoints (page '*')
-RISK_ROUTES = 5  # the top candidate routes prep gives route_risk for
-
-
 def _route_code(con, routes, terms=()):
     """{route: ["[rule|api] label: value", …]}: the code map's rules and endpoints of the routes a ticket points at,
     so a plan cites them without a `qa-mem code` call per route. The rows naming the ticket's words come first; up to
     BACKEND_ROWS of the CODE_ROWS go to the linked server rows, so a busy page's own rows never push its server
-    validation out."""
+    validation out (the caps: ticket_bundle's)."""
     from . import codemap
+    from .ticket_bundle import BACKEND_ROWS, CODE_ROUTES, CODE_ROWS
 
     words = [w.rstrip("s") for w in terms if w]
     hits = lambda x: sum(w in f"{x['label']} {x['value']}".lower() for w in words)
@@ -474,12 +469,12 @@ def _memory_state(con, routes):
     """What prep's context adds about memory itself: the risk of the top candidate routes (gaps.route_risk), the build
     deployed now, the last tenant a run saw, and how far each mapped repo's code map is behind its HEAD; empty keys
     left out."""
-    from . import codemap, gaps
+    from . import codemap, gaps, ticket_bundle
 
     mapped = con.execute("SELECT DISTINCT repo, area FROM codemap WHERE repo IS NOT NULL AND repo != ''").fetchall()
     behind = codemap._codemap_behind(con, mapped) if mapped else ""
     state = {
-        "route_risk": gaps.route_risk(con, routes[:RISK_ROUTES]),
+        "route_risk": gaps.route_risk(con, routes[: ticket_bundle.RISK_ROUTES]),
         "deployed_build": core.meta(con, "build"),
         "last_tenant": core.last_tenant(con),
         "codemap_behind": behind if behind and behind != "not from git" else "",
@@ -488,48 +483,30 @@ def _memory_state(con, routes):
 
 
 def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
-    """Bundle keys, Jira ticket + comments (via read-only acli, every call at once), reusable plan/run state,
-    qa-rules.md, the plan's skeleton, the config keys missing, memory's context (with the rules and endpoints of the
-    top candidate routes) and the source folders with the code map the text names (trace.source_bundle; `repos`: the
-    --repo folders; `workspaces`: the --workspace folders, searched like config `sourceRoots`) in one scrubbed JSON dict; memory's global route and bug lists only while the tickets have no run,
-    or their Jira text changed since it. With no ticket, `query` (a description) is the text: no Jira, no plan state."""
-    from . import codemap, memory, trace  # trace sits below this module
+    """The ticket bundle for a plan (ticket_bundle.gather's shared steps, then prep's own blocks): the keys, Jira
+    ticket + comments (via read-only acli, every call at once), reusable plan/run state, qa-rules.md, the plan's
+    skeleton, the config keys missing, memory's context (with the rules and endpoints of the top candidate routes) and
+    the source folders with the code map the text names (trace.source_bundle; `repos`: the --repo folders;
+    `workspaces`: the --workspace folders, searched like config `sourceRoots`) in one scrubbed JSON dict; memory's
+    global route and bug lists only while the tickets have no run, or their Jira text changed since it. With no
+    ticket, `query` (a description) is the text: no Jira, no plan state. Its size goes to the plugin log
+    (ticket_bundle.measure)."""
+    from . import codemap, ticket_bundle, trace  # trace sits below this module
 
-    proj = workspace.project_dir(project)
-    extra = trace.explicit_repos(repos)  # a mistyped --repo fails before any Jira call
-    cfg = core.config()
-    keys = workspace.expand_keys(key_args, cfg.get("jiraKeyPrefix")) if key_args else []
-    ac_field = str(cfg.get("jiraAcField") or "").strip()
-    ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
-    acli = jira.acli_path() if keys else None
-    mapped = codemap.codemap_repos(con)
-    if acli:
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            tickets_fut = pool.submit(jira.tickets, acli, keys, ac_field)
-            repos_fut = pool.submit(trace.discover_repos, proj, cfg, mapped, extra)
-            raw_state = runstate.plan_find(proj, keys=keys)
-            rules = workspace.read_rules(proj)
-            tickets, signed_out = tickets_fut.result()
-            found_repos, repo_warnings = repos_fut.result()
-    else:
-        tickets, signed_out = [], ""
-        found_repos, repo_warnings = trace.discover_repos(proj, cfg, mapped, extra)
-        raw_state = runstate.plan_find(proj, keys=keys) if keys else None
-        rules = workspace.read_rules(proj)
-    acli_ok = (bool(acli) and not signed_out) if keys else None
-    said = [x for x in (jira.ticket_text(tickets, ac_field), query) if x]  # what memory looks up for this plan
-    state = _with_drift(raw_state, tickets, ac_field) if raw_state is not None else None
-    context = memory.ticket_context(con, "\n".join(said)) if said else {}
+    ask = ticket_bundle.Ask(project=project, ticket_args=key_args, query=query, repos=repos)
+    plan_find = lambda proj, keys: runstate.plan_find(proj, keys=keys) if keys else None
+    got = ticket_bundle.gather(con, ask, meanwhile=plan_find)
+    cfg, keys, tickets = got.cfg, got.keys, got.tickets
+    state = _with_drift(got.meanwhile, tickets, got.ac_field) if got.meanwhile is not None else None
+    context = got.context
+    candidates = [x["route"] for x in context.get("candidate_routes") or []]
     if context:
-        candidates = [x["route"] for x in context.get("candidate_routes") or []]
         context["code"] = _route_code(con, candidates, context.get("terms") or [])
         context |= _memory_state(con, candidates)
     bundle = {
         "keys": keys,
-        "acli": acli_ok,
-        **({"acli_error": signed_out} if signed_out else {}),
+        "acli": (bool(got.acli) and not got.signed_out) if keys else None,
+        **({"acli_error": got.signed_out} if got.signed_out else {}),
         "config": {
             k: cfg.get(k)
             for k in (
@@ -568,22 +545,15 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
         }
         if keys
         else None,
-        "rules": rules,
+        "rules": got.rules,
         "context": context,
-        "source": trace.source_bundle_from_repos(
-            con,
-            found_repos,
-            repo_warnings,
-            "\n".join(said),
-            query,
-            [x["route"] for x in context.get("candidate_routes") or []],
-        ),
+        "source": trace.source_bundle_from_repos(con, got.repos, got.repo_warnings, got.lookup, query, candidates),
     }
     roots = [*core.strs(cfg, "sourceRoots"), *workspaces]
     siblings = {
         k: ticket_change.sibling_block(s)["repos"]
         for k in keys
-        if roots and (s := ticket_change.siblings(roots, k, [r["path"] for r in found_repos])).repos
+        if roots and (s := ticket_change.siblings(roots, k, [r["path"] for r in got.repos])).repos
     }
     if siblings:  # the workspace repos whose commits name a ticket: a dependency trace adds them as --repo folders
         bundle["source"]["sibling_commits"] = siblings
@@ -596,7 +566,9 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
             "bugs_open": "\n".join(open_bugs) or "no OPEN bugs",
             "bugs_fixed": bug_memory.listing(con, "FIXED"),
         }
-    return scrub.redact_json(bundle)
+    sealed = ticket_bundle.seal(bundle)
+    ticket_bundle.measure(got.project, sealed)
+    return sealed
 
 
 # ---------- Jira reads in one call: dup-check --all, inbox (read-only acli: search only) ----------

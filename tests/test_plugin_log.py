@@ -1142,6 +1142,26 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertNotIn("zebrapage", md)
         self.assertNotIn("code-map-tests", md)
 
+    def test_the_digest_shows_the_ticket_bundles_sizes_by_its_blocks_names_only(self):
+        """prep's bundle_size events (ADR 0008's keep-list): a block the table names shows with its numbers; any other
+        key, or a value that is no number, never reaches the digest."""
+        from qa_sdet import ticket_bundle
+
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)
+        self.assertIn(ticket_bundle.EVENT, pl.EVENT_TYPES)
+        for tickets, total in ((30000, 41000), (1000, 9000), (2000, 12000)):
+            blocks = {"tickets": tickets, "rules": 40, "zebrablock": 7, "context": "yak words"}
+            pl.append_event(home, ticket_bundle.EVENT, {"blocks": blocks, "total": total})
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("## Ticket Bundle Sizes (3 prep calls)", md)
+        self.assertIn("- **total:** largest 41,000 bytes, median 12,000", md)
+        self.assertIn("- `tickets`: largest 30,000 bytes, median 2,000", md)
+        self.assertIn("- `rules`: largest 40 bytes, median 40", md)
+        self.assertLess(md.index("`tickets`"), md.index("`rules`"))  # the largest block first
+        for gone in ("zebrablock", "yak", "`context`"):
+            self.assertNotIn(gone, md)
+
     def test_show_gives_every_event_a_detail_and_filters_by_run(self):
         """Found in an audit: `show` printed no detail for agent_usage, cases_held and bug_dropped, and an agent's id
         where its role belongs."""
@@ -1157,13 +1177,14 @@ class PluginLogAnonymizerAndExport(Base):
             ("notice", {"kind": "bug_dropped", "hash": "abc123def456", "route": "/zones"}),
             ("tool_fail", {"agent": "qa-mapper", "tool": "Write", "file": "qa-out/init/code-map-frontend.json"}),
             ("notice", {"kind": "warm_start_fallback", "step": "tab-new", "run": "r2"}),
+            ("bundle_size", {"blocks": {"rules": 40, "tickets": 30000}, "total": 41000}),
         ]
         for event_type, fields in events:
             pl.append_event(home, event_type, fields)
         with mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}):
             pl.append_event(home, "hook_error", {"hook": "pi-pretooluse", "detail": "timed out", "run": "r1"})
         out = pl.show_log(self.proj).splitlines()
-        self.assertEqual(len(out), 6)
+        self.assertEqual(len(out), 7)
         for line, want in zip(
             out,
             (
@@ -1172,6 +1193,7 @@ class PluginLogAnonymizerAndExport(Base):
                 "abc123def456 /zones",
                 "Write qa-out/init/code-map-frontend.json",
                 "[r2] step=tab-new",
+                "total=41,000 bytes, largest tickets=30,000",
                 "[r1] (pi) timed out",
             ),
             strict=True,

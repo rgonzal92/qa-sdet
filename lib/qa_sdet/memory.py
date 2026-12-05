@@ -122,9 +122,12 @@ _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _PATH_WORDS = {"api", "http", "https", "www", "com"}  # in a path or URL they name no feature
 OPEN_QUESTIONS = 10  # open questions ticket_context hands a plan
+# what else ticket_context hands a plan, at most: its candidate routes, facts and bugs, the user's pinned app-wide
+# facts, decisions and patterns; and the words it looks up with (terms)
+CANDIDATES, FACTS, BUGS, PINNED, DECISIONS, PATTERNS, TERMS = 8, 15, 15, 5, 10, 3, 12
 
 
-def terms(text, limit=12):
+def terms(text, limit=TERMS):
     """The words a lookup uses, the most said first (then in order): each name whole and in its parts
     ('SpeedZoneForm' -> speedzoneform, speed, zone, form; 'zone_limits' -> zone, limits; '/api/admin/stats' ->
     admin, stats), 3+ letters, no stop word; at most `limit`. A name's parts count once per time it is said."""
@@ -136,7 +139,7 @@ def terms(text, limit=12):
     return sorted(counts, key=lambda w: -counts[w])[:limit]  # sorted is stable: ties keep the text's order
 
 
-def ticket_context(con, text, n=8):
+def ticket_context(con, text, n=CANDIDATES):
     """What memory knows that a ticket's text points at: {terms, candidate_routes: [{route, name, why}], relevant_facts
     (each with its day and build, a page's newest first, `*` = from an older build), relevant_bugs (status kept)}.
     Routes the text names count most, then routes whose facts, bugs or code-map rows match its words (stemmed); capped,
@@ -185,14 +188,15 @@ def ticket_context(con, text, n=8):
         bug_rows = [x for x in bug_rows if mine(x)] + [x for x in bug_rows if not mine(x)]
     # found live: two facts that said the opposite reached a planner with nothing to tell the newer one, and the plan
     # trusted the wrong one: a page's facts together, the newest first, each with its day and build
-    shown = sorted(sorted(facts[:15], key=lambda x: x["ts"] or "", reverse=True), key=lambda x: x["page"])
+    shown = sorted(sorted(facts[:FACTS], key=lambda x: x["ts"] or "", reverse=True), key=lambda x: x["page"])
     # the user's own app-wide facts hold on every page: they come along whatever the ticket's words
     seen = {x["id"] for x in shown}
     pinned = [
         x
         for x in con.execute(
             f"SELECT id,page,kind,text,ts,build,{core.scope_column(con, 'facts')},0 AS stale FROM facts "
-            "WHERE page='*' AND pinned=1 ORDER BY ts DESC LIMIT 5"
+            "WHERE page='*' AND pinned=1 ORDER BY ts DESC LIMIT ?",
+            (PINNED,),
         )
         if x["id"] not in seen
     ]
@@ -206,7 +210,7 @@ def ticket_context(con, text, n=8):
             "WHERE status='resolved' ORDER BY last_seen DESC LIMIT 200"
         )
         if (x["ticket"] or "").upper() in keys or x["page"] in on or stem_hits(x["text"], x["answer"]) >= 2
-    ][:10]
+    ][:DECISIONS]
     open_questions = [
         f"#{x['id']} {x['page']}: {cards.scope_label(x['scope'])}{x['text']}"
         + (f" ({x['ticket']})" if x["ticket"] else "")
@@ -218,7 +222,7 @@ def ticket_context(con, text, n=8):
     ][:OPEN_QUESTIONS]
     return {
         "terms": words,
-        "patterns": [cards.pattern_line(g) for g in cards.bug_patterns(con)[:3]],
+        "patterns": [cards.pattern_line(g) for g in cards.bug_patterns(con)[:PATTERNS]],
         "decisions": [
             f"{cards.scope_label(x['scope'])}{x['text']} → {x['answer'] or '(answered)'}"
             + (f" ({x['ticket']})" if x["ticket"] else "")
@@ -231,7 +235,7 @@ def ticket_context(con, text, n=8):
             + f" ({(x['ts'] or '')[:10] or 'no date'}, build {x['build'] or core.UNKNOWN})"
             for x in [*pinned, *shown]
         ],
-        "relevant_bugs": [cards.bug_line(x, True) for x in bug_rows[:15]],
+        "relevant_bugs": [cards.bug_line(x, True) for x in bug_rows[:BUGS]],
         "open_questions": open_questions,
     }
 

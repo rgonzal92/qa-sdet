@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import FIX, Base, cli, core, done, git, git_repo
 
-from qa_sdet import ingest, trace
+from qa_sdet import ingest, ticket_bundle, trace
 
 FE, BE, E2E = str(FIX / "frontend"), str(FIX / "backend"), str(FIX / "e2e")
 # the code map of tests/fixture-src as the qa-mapper writes it: the form's field is `speed`, a text input with no
@@ -201,7 +201,7 @@ class TraceContext(Base):
     def test_the_hits_and_the_words_are_capped(self):  # RISK-004: a big repo keeps the bundle small
         con = core.connect()
         with con:
-            for i in range(trace.MAX_CODEMAP_HITS + 20):
+            for i in range(ticket_bundle.MAX_CODEMAP_HITS + 20):
                 con.execute(
                     "INSERT INTO codemap(page,kind,label,value,file,repo,area,src) VALUES(?,?,?,?,?,?,?,?)",
                     (
@@ -217,9 +217,9 @@ class TraceContext(Base):
                 )
         con.close()
         mem = self.context("--query", "zone " + " ".join(f"word{i}" for i in range(30)))["memory"]
-        self.assertEqual(len(mem["codemap_hits"]), trace.MAX_CODEMAP_HITS)
-        self.assertEqual(len(mem["terms"]), trace.MAX_TERMS)
-        self.assertLessEqual(len(mem["routes"]), trace.MAX_ROUTES)
+        self.assertEqual(len(mem["codemap_hits"]), ticket_bundle.MAX_CODEMAP_HITS)
+        self.assertEqual(len(mem["terms"]), ticket_bundle.MAX_TERMS)
+        self.assertLessEqual(len(mem["routes"]), ticket_bundle.MAX_ROUTES)
 
     def test_a_ticket_is_read_from_jira_read_only_and_its_words_lead_the_lookup(self):  # TEST-003 (a)
         self.seed()
@@ -481,73 +481,19 @@ class TraceContext(Base):
         finally:
             con.close()
 
-    def test_discover_repos_runs_multi_repo_info_concurrently_preserving_order(self):
-        import threading
-
-        r1 = git_repo(self.t / "r1", {"a.js": "1"})
-        r2 = git_repo(self.t / "r2", {"b.js": "2"})
-        r3 = git_repo(self.t / "r3", {"c.js": "3"})
-        gone = self.t / "gone-repo"
-        real_info = trace.repo_info
-        barrier = threading.Barrier(5, timeout=3)
-
-        def synced_info(path, sources, rows=0):
-            barrier.wait()
-            return real_info(path, sources, rows)
-
-        with mock.patch.object(trace, "repo_info", side_effect=synced_info):
-            repos, warnings = trace.discover_repos(
-                self.proj,
-                {"sourcePaths": [str(r2), str(gone)]},
-                [(str(r3), 7, True)],
-                extra=[str(r1)],
-            )
-        self.assertEqual(
-            [r["path"] for r in repos],
-            [str(r1), str(r2), str(gone), str(r3), str(self.proj.resolve())],
-        )
-        self.assertEqual(repos[3]["codemap_rows"], 7)
-        self.assertTrue(all(repos[i]["head"] for i in (0, 1, 3)))
-        self.assertEqual(len(warnings), 1)
-        self.assertIn(str(gone), warnings[0])
-
-    def test_trace_context_overlaps_jira_and_repo_discovery_preserving_warning_order(self):
-        import threading
-
-        from qa_sdet import codemap
-
+    def test_the_warnings_say_the_tickets_then_memory_then_the_source_folders(self):
+        """Jira and the source folders are read at once (the ticket bundle's test): the warnings keep one order."""
         self.seed()
         self.config(jiraKeyPrefix="PROJ", sourcePaths=[str(self.t / "missing-cfg")])
         web = git_repo(self.t / "web", {"src/a.js": "x"})
         (self.proj / "qa-rules.md").write_text(f"never edit prod\nAuthorization: {BEARER}\n")
         view = {"key": "PROJ-1234", "fields": {"summary": "Speed zone form", "description": doc("Check /form.html")}}
         base_acli = fake_acli({"PROJ-1234": done(0, out=json.dumps(view)), "PROJ-9999": done(1, err="not found")})
-        barrier = threading.Barrier(2, timeout=3)
-        codemap_threads = []
-        real_codemap_repos = codemap.codemap_repos
-        real_discover = trace.discover_repos
-
-        def wrapped_codemap_repos(con):
-            codemap_threads.append(threading.current_thread())
-            return real_codemap_repos(con)
-
-        def wrapped_discover(*args, **kwargs):
-            barrier.wait()
-            return real_discover(*args, **kwargs)
-
-        def synced_acli(argv, **kw):
-            if argv[0] == "/usr/bin/acli" and argv[1:5] == ["jira", "workitem", "view", "PROJ-1234"]:
-                barrier.wait()
-            return base_acli(argv, **kw)
-
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=synced_acli),
-            mock.patch.object(codemap, "codemap_repos", side_effect=wrapped_codemap_repos),
-            mock.patch.object(trace, "discover_repos", side_effect=wrapped_discover),
+            mock.patch.object(subprocess, "run", side_effect=base_acli),
         ):
             data = self.context("--tickets", "1234,9999", "--repo", str(web))
-        self.assertEqual(codemap_threads, [threading.main_thread()])
         self.assertEqual(data["keys"], ["PROJ-1234", "PROJ-9999"])
         self.assertIn(str(web), [r["path"] for r in data["repos"]])
         self.assertNotIn("abc123abc123abc123", json.dumps(data))

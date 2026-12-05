@@ -1428,25 +1428,6 @@ class Prep(Base):
         self.assertLess(len(text), 6000)
         self.assertEqual(jira.ticket_text([{"fields": {"summary": "S"}}]), "S")  # no comments: as before
 
-    def test_prep_reads_every_ticket_at_once_and_asks_no_auth_status(self):
-        """Found by the perf plan: prep asked `acli jira auth status`, then each ticket's view and comments one after
-        another. The four calls of two tickets are in flight together (the fake lets none through until all four
-        are), and none asks for the sign-in state."""
-        import threading
-
-        from support import done
-
-        self.config(jiraKeyPrefix="PROJ")
-        views = {k: done(0, out=json.dumps({"key": k, "fields": {"summary": k}})) for k in ("PROJ-1", "PROJ-2")}
-        calls = []
-        with (
-            fake_acli(acli(views, calls=calls, barrier=threading.Barrier(4, timeout=10))),
-        ):
-            code, out, err = cli("prep", str(self.proj), "1", "2")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual([t["fields"]["summary"] for t in json.loads(out)["tickets"]], ["PROJ-1", "PROJ-2"])
-        self.assertEqual(len(calls), 4)
-
     def test_a_signed_out_acli_is_said_from_its_first_failed_call(self):
 
         from support import done
@@ -1843,12 +1824,9 @@ class Prep(Base):
         self.assertEqual(list(state["drift"]), ["PROJ-1"])
         self.assertEqual([c["id"] for c in state["latest_run"]["retest_cases"]], ["TC-1", "TC-2"])
 
-    def test_prep_overlaps_jira_repo_discovery_and_plan_find_on_main_thread(self):
-        import threading
-
+    def test_prep_gives_its_plan_state_the_rules_and_every_source_folder_in_order(self):
+        """Read while Jira and the source folders are (the ticket bundle's `meanwhile`: tests/test_ticket_bundle.py)."""
         from support import done, git_repo
-
-        from qa_sdet import codemap, runstate, trace
 
         self.config(jiraKeyPrefix="PROJ", sourcePaths=[str(self.t / "gone-src")])
         repo = self.zones_map()
@@ -1856,40 +1834,9 @@ class Prep(Base):
         (self.proj / "qa-rules.md").write_text("never mutate prod\n")
         self.rundir("tickets/PROJ-1-zones", plan=PLAN1, runs=[("form", RUN1)])
         view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Zones end date", "description": "On /zones"}})
-        base_acli = acli({"PROJ-1": done(0, out=view)})
-        barrier = threading.Barrier(3, timeout=3)
-        main_checks = {}
-        real_codemap_repos = codemap.codemap_repos
-        real_discover = trace.discover_repos
-        real_plan_find = runstate.plan_find
-
-        def wrapped_codemap_repos(con):
-            main_checks["codemap_repos"] = threading.current_thread() is threading.main_thread()
-            return real_codemap_repos(con)
-
-        def wrapped_discover(*args, **kwargs):
-            barrier.wait()
-            return real_discover(*args, **kwargs)
-
-        def wrapped_plan_find(*args, **kwargs):
-            main_checks["plan_find"] = threading.current_thread() is threading.main_thread()
-            barrier.wait()
-            return real_plan_find(*args, **kwargs)
-
-        def synced_acli(argv, **kw):
-            if argv[0] == "/usr/bin/acli" and argv[1:4] == ["jira", "workitem", "view"]:
-                barrier.wait()
-            return base_acli(argv, **kw)
-
-        with (
-            fake_acli(synced_acli),
-            mock.patch.object(codemap, "codemap_repos", side_effect=wrapped_codemap_repos),
-            mock.patch.object(trace, "discover_repos", side_effect=wrapped_discover),
-            mock.patch.object(runstate, "plan_find", side_effect=wrapped_plan_find),
-        ):
+        with fake_acli(acli({"PROJ-1": done(0, out=view)})):
             code, out, err = cli("prep", str(self.proj), "1", "--repo", str(extra_repo))
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(main_checks, {"codemap_repos": True, "plan_find": True})
         data = json.loads(out)
         self.assertEqual(data["keys"], ["PROJ-1"])
         self.assertEqual(data["rules"], "never mutate prod")

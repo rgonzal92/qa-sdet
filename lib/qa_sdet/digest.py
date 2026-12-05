@@ -785,6 +785,29 @@ def _model_usage(events):
     return lines
 
 
+def _bundle_sizes(events):
+    """## Ticket Bundle Sizes: of prep's bundle_size events, the total's and each block's largest and median bytes,
+    the largest block first. A keep-list (ADR 0008): only the blocks ticket_bundle.BLOCKS names, and only numbers."""
+    if not events:
+        return []
+    from . import ticket_bundle  # it sits below this module
+
+    num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None
+    sizes: dict[str, list[int]] = defaultdict(list)
+    for e in events:
+        blocks = e.get("blocks") if isinstance(e.get("blocks"), dict) else {}
+        for name, v in blocks.items():
+            if name in ticket_bundle.BLOCKS and (n := num(v)) is not None:
+                sizes[name].append(n)
+    totals = [n for e in events if (n := num(e.get("total"))) is not None]
+    said = lambda v: f"largest {max(v):,} bytes, median {sorted(v)[(len(v) - 1) // 2]:,}"
+    lines = ["", f"## Ticket Bundle Sizes ({len(events)} prep call{'s' if len(events) != 1 else ''})"]
+    lines += [f"- **total:** {said(totals)}"] if totals else []
+    for name, v in sorted(sizes.items(), key=lambda kv: (-max(kv[1]), kv[0])):
+        lines.append(f"- `{name}`: {said(v)}")
+    return lines
+
+
 def _anon_evidence(ev: dict[str, Any], anon: Anonymizer) -> str:
     """A finding's evidence value through the Anonymizer method its kind names (diagnostics.EVIDENCE_KINDS); any
     other kind, and `raw`, through text(). A number is shown as it is."""
@@ -872,6 +895,7 @@ def render_digest(events, anon, bad_lines=0, cursor_evicted=False):
     lines += _friction_sections(by_type, anon, shadowed)
     lines += _run_health(by_type["run_summary"], anon)
     lines += _model_usage(by_type["agent_usage"])
+    lines += _bundle_sizes(by_type["bundle_size"])
     md = "\n".join(lines) + "\n"
     return scrub.redact_json_text(scrub.redact(md))
 

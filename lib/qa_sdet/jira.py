@@ -86,6 +86,10 @@ def adf_text(node, depth=0):
     return ""
 
 
+# a ticket's newest comments the bundle keeps, each body at most COMMENT_CHARS characters
+COMMENTS, COMMENT_CHARS = 20, 1500
+
+
 def trim_comments(raw):
     items = (
         raw
@@ -97,7 +101,7 @@ def trim_comments(raw):
         )
     )
     trimmed = []
-    for c in items[-20:]:
+    for c in items[-COMMENTS:]:
         if isinstance(c, dict):
             author = c.get("author")
             who = (
@@ -106,8 +110,8 @@ def trim_comments(raw):
             body = c.get("body")
             if isinstance(body, dict) and body.get("type") == "doc":
                 body = adf_text(body)
-            if isinstance(body, str) and len(body) > 1500:
-                body = body[:1500] + "…"
+            if isinstance(body, str) and len(body) > COMMENT_CHARS:
+                body = body[:COMMENT_CHARS] + "…"
             trimmed.append({"author": who, "created": str(c.get("created") or ""), "body": body})
     return trimmed
 

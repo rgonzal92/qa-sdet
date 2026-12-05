@@ -84,6 +84,10 @@ _Avoid_: preflight, plan gate
 A plain-English, read-only explanation of how one feature works, made from its source: its pages, steps, rules and what else it affects.
 _Avoid_: trace, feature trace
 
+**Ticket bundle**:
+What a plan or a Feature Guide starts from, gathered in one call: the tickets from Jira, the project's rules, the source folders and what memory knows that the user's words, then the tickets', point at. Each of its blocks has a cap, or says it has none.
+_Avoid_: prep output, context bundle
+
 **Question**:
 Something a ticket leaves unclear that QA asks the user, ranked BLOCKING, HIGH or LOW. Until it is answered, the report states what it assumes.
 _Avoid_: clarification, query
