@@ -211,47 +211,6 @@ def build_rank(runs):
     return rank
 
 
-def plain_words_warnings(plan: JsonObj, impact: ImpactMap) -> list[str]:
-    """The plan lint's words check, warnings only: the fields a report shows people (each ticket's `overview`, each
-    affected location's `area`, `component` and `expected`, each ruled-out route's `reason`, the trace's
-    `inaccessible_areas` and `uncertain_areas`) holding a code name (md.code_names), and a ticket of an analysis, plan
-    or ticket run with no overview; `impact` is the plan's impact map (impact_map.read). The technical fields
-    (`relationship`, `files`, the rest of `source_analysis`) are the plan's own record, never read here. Kept out of the
-    impact map's warnings, which the report's validation repeats into the handoff: the plan hook says these once, as
-    the plan is written."""
-    if not isinstance(plan, dict):
-        return []
-    rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
-    out = []
-    for t in plan_tickets(plan):
-        overview = core.as_text(t.get("overview")).strip()
-        if not overview and plan.get("kind") in ("analysis", "plan", "ticket"):
-            out.append(
-                f"{t['key']} has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a "
-                "user sees after it (references/planning.md)"
-            )
-        if names := md.code_names(overview):
-            out.append(f"{t['key']} overview names code ({', '.join(names)}): {rule}")
-    for x in impact.locations:
-        for field in ("area", "component", "expected"):
-            if names := md.code_names(core.as_text(x.entry.get(field))):
-                out.append(f"{x.id} {field} names code ({', '.join(names)}): {rule}")
-    for r in impact.ruled_out:
-        if names := md.code_names(r["reason"]):
-            out.append(f"ruled-out {r['route']} reason names code ({', '.join(names)}): {rule}")
-    sa = plan.get("source_analysis")
-    sa = sa if isinstance(sa, dict) else {}
-    for key in ("inaccessible_areas", "uncertain_areas"):
-        v = sa.get(key)
-        said = v if isinstance(v, list) else [v]  # one text or a list, as the report reads it
-        for n, x in enumerate(said, 1):
-            if isinstance(x, str) and (names := md.code_names(x)):
-                out.append(
-                    f"{key.replace('_areas', '').replace('_', ' ')} area {n} names code ({', '.join(names)}): {rule}"
-                )
-    return out
-
-
 def merged_cases(
     plan: JsonObj, runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = None
 ) -> list[JsonObj]:
@@ -520,63 +479,11 @@ def case_acs(c):
     return {ac_key(a) for a in ids if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()}
 
 
-def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[str]:
-    """A warning for each AC a case (merged_cases', its ticket resolved) names that its ticket doesn't list: that
-    case covers nothing. A ticket listing no AC is not checked."""
-    out, cases = [], list(cases)
-    for t in tickets:
-        have = {ac_key(ac_id(a)) for a in entries(t, "acs") if ac_id(a)}
-        for c in (c for c in cases if have and c.get("ticket") == t["key"]):
-            out += [
-                f"{c['id']} names {a}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
-                for a in sorted(case_acs(c) - have)
-            ]
-    return out
-
-
 def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
     """`ticket`'s ACs with an id that none of `cases` (its own) covers: the report's uncovered ACs and the dispatch
     gate's (ops.dispatch)."""
     covered = {a for c in cases for a in case_acs(c)}
     return [a for a in entries(ticket, "acs") if ac_id(a) and ac_key(ac_id(a)) not in covered]
-
-
-def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
-    """Each AC no case of its ticket covers, in the dispatch gate's words; the plan lint says them when plan.json is
-    written."""
-    said = lambda a: core.short(" ".join(core.as_text(a.get("text")).split()), 80) or "?"
-    return [
-        f"{t['key']} {ac_id(a)} ({said(a)}) has no case"
-        for t in plan_tickets(plan)
-        for a in uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
-    ]
-
-
-def plan_shape_warnings(plan: JsonObj) -> list[str]:
-    """The plan lint's warnings for what every check reads past: `tickets` or `cases` that is no list, a ticket with no
-    text key (it gets no verdict), `acs` that is no list, an AC with no id or one its ticket repeats (none is checked
-    as an AC)."""
-    out = [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
-           if k in plan and not isinstance(plan[k], list)]  # fmt: skip
-    tickets = plan.get("tickets")
-    for n, t in enumerate(tickets if isinstance(tickets, list) else [], 1):
-        key = t.get("key") if isinstance(t, dict) else None
-        name = key if isinstance(key, str) and key else f"ticket {n}"
-        if name != key:
-            out.append(f"{name} needs a text `key`: without one it gets no verdict and its ACs are not checked")
-        acs = t.get("acs") if isinstance(t, dict) else None
-        if acs is not None and not isinstance(acs, list):
-            out.append(f"{name}: `acs` must be a list of objects, each with its `id`: none is checked as it is")
-            continue
-        seen: set[str] = set()
-        for m, a in enumerate(acs or [], 1):
-            aid = ac_id(a) if isinstance(a, dict) else ""
-            if not aid:
-                out.append(f"{name}: AC {m} needs an `id` (AC-<n>): an AC without one is not checked")
-            elif ac_key(aid) in seen:
-                out.append(f"{name} repeats AC id {aid}")
-            seen.add(ac_key(aid))
-    return out
 
 
 def blocked_runs(cases, runs):

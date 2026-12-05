@@ -36,7 +36,7 @@ from .workspace import trace_totals as _trace_totals
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from .brief import Order
-    from .contracts import JsonObj, Marker
+    from .contracts import Marker
 
 
 # ---------- ticket keys, run folders, the run marker ----------
@@ -354,30 +354,6 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
     return given, held
 
 
-def _gate(plan: JsonObj, run: Path) -> None:
-    """The dispatch gate (ADR 0013): BadInput naming each gap that keeps a ticket plan's cases from running: an AC no
-    case of its ticket covers, then the impact map's refusals (an uncovered affected location, a saved-walk route the
-    plan leaves unaccounted, a saved walk that can't be read). A plan made before the finder (no saved walk) is gated
-    on its ACs and entries only, and told so."""
-    from . import impact_map, results
-
-    m = impact_map.read(plan, None, run)
-    gaps = results.uncovered_said(plan, results.merged_cases(plan, [], [])) + m.refusals
-    if gaps:
-        raise core.BadInput(
-            f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
-            "source_analysis.ruled_out entry (references/planning.md), then dispatch again:\n"
-            + "\n".join(f"- {g}" for g in gaps)
-            + (
-                f"\nno saved consumer finder output ({run_folder.consumers(run).relative_to(run)}): its routes are not "
-                "checked here, and "
-                "REPORT.md lists the missing output as a discovery gap"
-                if m.unchecked
-                else ""
-            )
-        )
-
-
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes its brief (run_folder.brief: target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
@@ -393,7 +369,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page)."""
     from . import brief as briefs  # its card, code map and gaps reads cost a call that dispatches nothing
-    from . import scrub
+    from . import plan_lint, scrub
 
     order = order or briefs.Order()
     run, plan = _plan_of_run(run)
@@ -409,11 +385,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
-    mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
-    if plan.get("kind") == "analysis" and mode == "ticket":
-        raise core.BadInput("dispatch: plan.json has kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first")
-    if mode == "ticket":  # ADR 0013: before anything is written
-        _gate(plan, run)
+    mode = order.mode or plan_lint.mode_of(plan)
+    plan_lint.gate(plan, run, mode)  # ADR 0013: before anything is written
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(run, page, tag)

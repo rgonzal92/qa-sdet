@@ -338,6 +338,11 @@ def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: 
     return out
 
 
+def has_cases(plan: JsonObj) -> bool:
+    """Whether a plan has test cases to gate: not an analysis (its cases come with the plan)."""
+    return plan.get("kind") != "analysis"
+
+
 def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path | None = None) -> ImpactMap:
     """The impact map of `plan`: before a run (`cases` None) from the plan's own cases; after one, `cases` are the
     merged cases with their results (a pass kept from an earlier build among them). `run_dir`, the run folder, holds the
@@ -350,7 +355,7 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     traced = isinstance(plan.get("impact_map"), list) and plan.get("kind") != "explore"
     tickets = [t for t in _dicts(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
     unchecked = traced and bool(tickets) and run_dir is not None and walk == "missing"
-    gated = plan.get("kind") != "analysis"  # an analysis has no cases yet: nothing of it is a gap
+    gated = has_cases(plan)  # an analysis has no cases yet: nothing of it is a gap
     uncovered = [x for x in locations if x.status == "uncovered"] if gated else []
     bad_walk = [_unreadable_said()] if walk == "unreadable" else []
     return ImpactMap(

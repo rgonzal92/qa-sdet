@@ -17,6 +17,7 @@ from . import (
     core,
     jira_dups,
     md,
+    plan_lint,
     report_blocks,
     report_jira,
     report_sections,
@@ -472,7 +473,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Known | None 
     audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in runs) else {}
     fr = results.folder_results(run_dir, d, _checks(runs, triaged, audited))
     kind, bugs, tickets = fr.kind, fr.bugs, results.plan_tickets(plan)
-    fr.warnings.extend(results.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
+    fr.warnings.extend(plan_lint.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     rep = Report(
         folder=_folder(run_dir, cfg, cases, bugs, d, audited, states),

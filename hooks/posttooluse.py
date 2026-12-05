@@ -148,30 +148,6 @@ def draft_match(name, text):
     )
 
 
-def may_change_cut(workspace, plan):
-    """What of plan.json's `may_change` no brief passes on to the explorer, as warnings. Found by audit: lines past the
-    limit never reached the brief's MAY CHANGE block, and the cases that needed them ended BLOCKED with no word why."""
-    extra, long = workspace.may_change_cut(plan)
-    n, chars = workspace.MAY_CHANGE_LINES, workspace.LINE_CHARS
-    out = []
-    if extra:
-        out.append(
-            f"`may_change` has {n + extra} lines: a brief passes on only the first {n}; the other {extra} are not passed "
-            "to the explorer, so a case that needs one ends BLOCKED. Merge or drop lines."
-        )
-    if long:
-        what, rest, it = (
-            ("1 `may_change` line is", "the rest of it is", "it")
-            if long == 1
-            else (f"{long} `may_change` lines are", "the rest of each is", "them")
-        )
-        out.append(
-            f"{what} over {chars} characters: a brief passes on only the first {chars}; {rest} not passed to the "
-            f"explorer. Shorten {it}."
-        )
-    return out
-
-
 def file_lint(data):
     """Problems of a draft, spec or plan.json just written or edited in a run folder, as one note; else None. A valid
     plan.json is saved to memory at once."""
@@ -206,7 +182,7 @@ def file_lint(data):
     except OSError:
         return None
     _lib()
-    from qa_sdet import audit, bug_draft, ingest, results
+    from qa_sdet import audit, bug_draft, ingest
 
     qa_out, run_name = core.qa_out_of(p.parent.parent), p.parent.parent.name
     lint_note, match_note = None, None
@@ -224,28 +200,9 @@ def file_lint(data):
         except (ValueError, RecursionError) as e:
             lint_note = f"qa-sdet: {name} is not valid JSON ({e}); Write the whole file again."
         else:
-            from qa_sdet import impact_map, workspace
+            from qa_sdet import plan_lint
 
-            warnings = []
-            cases = results.merged_cases(doc if isinstance(doc, dict) else {}, [], warnings)
-            if (
-                isinstance(doc, dict) and workspace.may_change(doc)[1]
-            ):  # an approval the tool can't read approves nothing
-                warnings.append(
-                    "`may_change` must be a list of plain lines, one change the user approved each (no `none`, no "
-                    "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
-                )
-            if isinstance(doc, dict):
-                warnings += may_change_cut(workspace, doc)
-                impact = impact_map.read(doc, None, p.parent.parent)
-                warnings += [w + "." for w in impact.warnings]
-                warnings += [w + "." for w in results.plan_shape_warnings(doc)]
-                if doc.get("kind") in ("plan", "ticket"):  # an analysis has no cases yet
-                    warnings += [
-                        w + ": dispatch refuses the plan until it has one." for w in results.uncovered_said(doc, cases)
-                    ]
-                warnings += [w + "." for w in results.unknown_acs(results.plan_tickets(doc), cases)]
-                warnings += [w + "." for w in results.plain_words_warnings(doc, impact)]
+            warnings = plan_lint.write_warnings(doc, p.parent.parent)
             lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's
                 ingest.ingest_pending(qa_out, only=p)

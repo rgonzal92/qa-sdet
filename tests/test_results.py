@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 
-from qa_sdet import impact_map, md, report, report_sections, results, run_folder, runstate
+from qa_sdet import report, report_sections, results, run_folder, runstate
 
 
 def ticket_results(plan, runs):
@@ -15,11 +15,6 @@ def ticket_results(plan, runs):
     return results.folder_results(
         "qa-out/tickets/x", {"plan": plan, "runs": list(runs), "warnings": [], "unread": []}
     ).tickets
-
-
-def plain_words(plan):
-    """results.plain_words_warnings on a plan and its impact map, as the plan hook calls it."""
-    return results.plain_words_warnings(plan, impact_map.read(plan))
 
 
 def vw(x: results.TicketVerdict):
@@ -1591,149 +1586,6 @@ class QuestionsAndStatuses(unittest.TestCase):
             )
         )
         self.assertEqual((later[0]["assumption"], later[0]["resolution_impact"]), ("x", ""))  # filled in; 3 no text
-
-
-class UnknownAcs(unittest.TestCase):
-    """results.unknown_acs, what the plan hook says at write: a case names only its ticket's ACs."""
-
-    def test_a_case_naming_an_ac_its_ticket_doesnt_list_is_named(self):
-        cases = [
-            {"id": "TC-1", "ticket": "PROJ-1", "ac": " ac-1 , AC-9"},
-            {"id": "TC-2", "ac": ["AC-2", "AC-7"]},  # a one-ticket plan: a case naming no ticket is its ticket's
-        ]
-        plan = {**PLAN1, "cases": cases}
-        said = lambda p: results.unknown_acs(results.plan_tickets(p), results.merged_cases(p, [], []))
-        self.assertEqual(
-            said(plan),
-            [
-                "TC-1 names AC-9, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
-                "TC-2 names AC-7, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
-            ],
-        )
-        no_acs = {**plan, "tickets": [{**PLAN1["tickets"][0], "acs": []}]}
-        self.assertEqual(said(no_acs), [])  # a ticket with no ACs listed: nothing to check against
-
-
-class PlainWords(unittest.TestCase):
-    """The plan lint's plain-words check (results.plain_words_warnings, what the plan hook says at write; spec #12
-    section 5): a ticket's `overview` and an affected location's `area`, `component` and `expected` are the app's words
-    a report shows people, so a source path, a source file, `.data/` or backticked code in them is named, and a plan
-    without an overview is told to write one. Warnings only: the technical fields are never read."""
-
-    OVERVIEW = "Admins pick the label. Every page shows it. Other agencies keep theirs."
-
-    @staticmethod
-    def plan(kind="plan", overview=OVERVIEW, **entry):
-        ticket = {**PLAN1["tickets"][0], **({"overview": overview} if overview is not None else {})}
-        impact = [{"id": "IMP-1", "area": "Zone list", "route": "/zones", "covering_cases": ["TC-1"], **entry}]
-        return {**PLAN1, "kind": kind, "tickets": [ticket], "impact_map": impact}
-
-    def test_code_names_are_found_and_plain_words_are_not(self):
-        for said, want in (
-            ("Limit column (src/x.js)", ["src/x.js"]),
-            ("frontend/src/widgets/summary.js and main.js", ["frontend/src/widgets/summary.js", "main.js"]),
-            ("terms.jsx, Form.tsx, app.py, Zones.cs, Zone.java, App.vue, util.ts", None),
-            ("read from .data/consumers.json", [".data/consumers.json"]),
-            ("the `patternName` helper", ["`patternName`"]),
-            ("lib/qa_sdet/results and src/state", ["lib/qa_sdet/results", "src/state"]),
-            ("traced at main@abc1234", ["main@abc1234"]),
-        ):
-            with self.subTest(said):
-                got = md.code_names(said)
-                self.assertEqual(got, want, said) if want else self.assertEqual(len(got), 7, got)
-        for plain in (
-            "Signals list (/agency/signals.html)",
-            "Shows '<chosen label> 3' and \"Plan 7\"",
-            "patternName and describeSlot",  # camelCase is no tell: it is often a product's own word
-            "Rows 3/4, Badge / dropdown, desktop/mobile",
-            "https://qa.example.com/agency/ on build 2.8.0, e.g. version 3.5",
-            "Header's fourth column reads '<label> #'; see Q1",
-            "Record 5f3e2a1b not found; colour #a1b2c3d4",  # app data, not a revision
-            "",
-            None,
-        ):
-            self.assertEqual(md.code_names(plain), [], plain)
-        self.assertEqual(md.code_names("Type `130` in src/x.js", backticks=False), ["src/x.js"])
-
-    def test_a_source_path_in_an_impact_field_or_the_overview_is_named(self):
-        self.assertEqual(plain_words(self.plan()), [])
-        said = plain_words(self.plan(component="Limit column in src/x.js"))
-        self.assertEqual(
-            said,
-            [
-                "IMP-1 component names code (src/x.js): write it in the app's own words "
-                "(references/feature-trace.md, Plain-English output rules)"
-            ],
-        )
-        plan = self.plan(overview="Pages read `terms.jsx` now.", area="Zones (.data/x)", expected="Shows main.js")
-        self.assertEqual(
-            [w.split(":")[0] for w in plain_words(plan)],
-            ["PROJ-1 overview names code (`terms.jsx`)", "IMP-1 area names code (.data/x)",
-             "IMP-1 expected names code (main.js)"],
-        )  # fmt: skip
-
-    def test_the_technical_fields_are_never_read(self):
-        plan = self.plan(
-            relationship="terms.jsx builds the term; `describeSlot` reads it",
-            files=[{"repo": "/home/you/app", "src": "frontend/src/state/terms.jsx"}],
-            layer="ui",
-        )
-        plan["source_analysis"] = {"summary": "main.js mounts it", "files": [{"src": "src/x.js"}]}
-        self.assertEqual(plain_words(plan), [])
-
-    def test_the_trace_lines_the_report_shows_are_named_too(self):
-        """REPORT.md's Affected locations shows a ruled-out route's reason and the trace's inaccessible and uncertain
-        areas (a code-named one only counted): each is read like an impact field."""
-        plan = self.plan()
-        plan["source_analysis"] = {
-            "ruled_out": [{"route": "/help", "reason": "imports Layout.jsx only"}, {"route": "/a", "reason": "no"}],
-            "inaccessible_areas": ["the billing service", "`billingApi`"],
-            "uncertain_areas": ["the cache in src/cache.js", 5],
-        }
-        self.assertEqual(
-            [w.split(":")[0] for w in plain_words(plan)],
-            ["ruled-out /help reason names code (Layout.jsx)", "inaccessible area 2 names code (`billingApi`)",
-             "uncertain area 1 names code (src/cache.js)"],
-        )  # fmt: skip
-        plan["source_analysis"] = {"ruled_out": "odd", "inaccessible_areas": "src/x.js", "uncertain_areas": None}
-        self.assertEqual(
-            [w.split(":")[0] for w in plain_words(plan)],
-            ["inaccessible area 1 names code (src/x.js)"],
-        )  # one text is read as the report reads it; a ruled_out that is no list, the impact map names
-
-    def test_a_ticket_with_no_overview_is_told_to_write_one(self):
-        want = [
-            "PROJ-1 has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a user sees "
-            "after it (references/planning.md)"
-        ]
-        for kind in ("plan", "ticket", "analysis"):  # an analysis writes the tickets from Jira too
-            for overview in (None, "", "  "):
-                self.assertEqual(plain_words(self.plan(kind, overview)), want, (kind, overview))
-        self.assertEqual(plain_words(self.plan("explore", None)), [])  # no ticket to describe
-        self.assertEqual(plain_words({"kind": "plan", "cases": []}), [])
-        self.assertEqual(plain_words("odd"), [])
-
-    def test_the_fixture_impact_plans_impact_fields_are_plain(self):
-        """tests/fixture-impact's plans, as live planners wrote them: their entries name code only in `relationship`
-        and `files`. Those written before v0.69.0 have no overview (written before the field), and some of their trace
-        lines the report shows name code (written before the rule): the lint names those, and the report only counts
-        them. Later ones say nothing the lint names."""
-        from support import ROOT
-
-        plans = sorted((ROOT / "tests/fixture-impact").glob("*-plan.json"))
-        self.assertGreater(len(plans), 5)
-        trace = 0
-        for p in plans:
-            with self.subTest(p.name):
-                plan = json.loads(p.read_text())
-                said = plain_words(plan)
-                self.assertEqual([w for w in said if w.startswith("IMP-") or " overview names" in w], [])
-                if all(t.get("overview") for t in plan["tickets"]):  # written under the plain-words rule (v0.69.0 on)
-                    self.assertEqual(said, [])
-                    continue
-                self.assertEqual(len([w for w in said if "has no overview" in w]), 1)  # the missing overview, once
-                trace += len([w for w in said if w.startswith(("ruled-out ", "inaccessible ", "uncertain "))])
-        self.assertGreater(trace, 0)
 
 
 if __name__ == "__main__":
