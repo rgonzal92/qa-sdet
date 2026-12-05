@@ -32,6 +32,7 @@ Why the guard is shaped this way: ADRs 0001–0003 in `docs/adr/`.
 
 Shared
 - `core`: config, the DB connection and schema, helpers every module uses, among them routes: a section's made-up route on a `sectionHosts` page (`section_of`, ADR 0015); the one-way tenant-scope upgrade and the DB copy before it (`backup_db`), a tenant's name as memory spells it (`tenant`, `last_tenant`, ADR 0016)
+- `source_files`: which source files may be read and how, no DB: the secret home paths (`SECRET_HOME_PATHS`, pinned by `LibMirrorsGuard`), names (`SECRET_FILE_RE`) and folders, the folders a scan skips, the file-name rules (generated, test, noise, config, backend), the walk and decode every source reader shares (`rel_files`, `decode_source`), the app shell's menu (`shell_menu`)
 - `scrub`: redaction of secrets from text, JSON and files
 - `md`: text made safe for Markdown, and for a Jira comment's paste (`jira_text`); the code names text for people must not hold (`code_names`)
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)

@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import FIX, MemBase, cli, core, git, git_repo, load_hook, run
 
-from qa_sdet import cards, codemap, ingest, memory, run_folder, scan, trace, trace_memory, usage
+from qa_sdet import cards, codemap, ingest, memory, run_folder, source_files, trace, trace_memory, usage
 
 # Synthetic test credentials for redaction verification (reviewed in .gitleaks.toml)
 SYNTH_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.sig1234567890"
@@ -188,7 +188,7 @@ class TraceMemoryCore(MemBase):
         link = repo / "src/link.py"
         link.symlink_to(outside)
         big = repo / "src/huge.js"
-        big.write_bytes(b"a" * (scan.SCAN_MAX_BYTES + 10))
+        big.write_bytes(b"a" * (source_files.MAX_FILE_BYTES + 10))
         # Commit so repo is clean? Note .env / big / link are untracked -> commit clean subset in a second repo
         clean_repo = git_repo(
             self.t / "sec_clean",
@@ -198,7 +198,7 @@ class TraceMemoryCore(MemBase):
                 "secrets.json": '{"token":"abc"}\n',
                 "cert.pem": "cert\n",
                 "config.json": '{"apiKey": "1234567890abcdef"}\n',
-                "src/huge.js": "a" * (scan.SCAN_MAX_BYTES + 10),
+                "src/huge.js": "a" * (source_files.MAX_FILE_BYTES + 10),
             },
         )
         # Add symlink in non-git copy so symlink test isn't blocked by git dirty check
@@ -766,7 +766,6 @@ class TraceCLIAndRetrieval(MemBase):
         # Usage option parsing & constant sync
         self.assertIsNone(usage.check_options("trace-save", [str(self.proj), "--stdin"]))
         self.assertIsNotNone(usage.check_options("trace-save", [str(self.proj), "--bogus"]))
-        self.assertEqual(trace_memory.MAX_FILE_BYTES, scan.SCAN_MAX_BYTES)
 
     def test_prep_trace_context_and_search_surface_prior_traces(self):
         repo = self.make_repo("retapp")

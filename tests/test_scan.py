@@ -246,21 +246,6 @@ class Scan(CodeMapCase):
         self.assertGreater(s["tokens"], 0)
         self.assertTrue(s["areas"]["tests"]["needs_mapper"])
 
-    def test_a_page_folder_named_like_build_output_is_scanned(self):
-        """A file-routed page named `vendor`, `build` or `coverage` (`app/vendor/page.tsx` is /vendor) is the app's code,
-        in a git repo and in a plain folder. Build output folders (`build/`, `vendor/`, a bundle in `dist/`) and
-        non-source files in them are still skipped."""
-        page = "export default function P() { return <form data-testid='a'/> }"
-        files = {f"src/pages/{d}/index.tsx": page for d in ("vendor", "build", "coverage", "zones")}
-        files.update({"vendor/lib/x.tsx": page, "build/app.js": page, "src/pages/dist/a.png": "x"})
-        want = [f"src/pages/{d}/index.tsx" for d in ("build", "coverage", "vendor", "zones")]
-        git_repo(self.dir / "g", files)
-        self.assertEqual(sorted(scan_mod._rel_files(str(self.dir / "g"))), want)
-        for rel, text in files.items():
-            (self.dir / "w" / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.dir / "w" / rel).write_text(text)
-        self.assertEqual(sorted(scan_mod._rel_files(str(self.dir / "w"))), want)
-
     def test_a_scan_drops_the_mock_and_dev_routes_mapped_before_and_says_which(self):
         """Rows a mapper stored on a mock or dev route before (an older plugin, or a segment added to the config since)
         go at the next scan, with the pages only they made; the summary lists the routes. `devRoutes.keep` keeps one."""

@@ -342,10 +342,10 @@ class LibMirrorsGuard(unittest.TestCase):
         for name in ("BUG-1.md", "TC-1.png", "map-1.png", "page.yml", run_folder.DATA):
             self.assertFalse(g.OWNED.fullmatch(name), name)
 
-    def test_bug_context_refuses_the_guards_secret_folders(self):  # qa-mem bug-context reads files the guard can't see
-        from qa_sdet import bug_ticket
+    def test_lib_refuses_the_guards_secret_folders(self):  # bug-context and trace-save read files the guard can't see
+        from qa_sdet import source_files
 
-        self.assertEqual(bug_ticket.SECRET_HOME_PATHS, g.SECRET_HOME_PATHS)
+        self.assertEqual(source_files.SECRET_HOME_PATHS, g.SECRET_HOME_PATHS)
 
     def test_lib_plugin_log_keeps_out_the_secrets_the_guard_masks(self):  # a Basic credential reached the log
         from qa_sdet import plugin_log as pl

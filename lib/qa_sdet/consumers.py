@@ -19,7 +19,7 @@ import sqlite3
 from collections import deque
 from pathlib import Path
 
-from . import codemap, core, run_folder, scan
+from . import codemap, core, run_folder, source_files
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -31,7 +31,6 @@ CODE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
 SHOWN = 3  # files a gap's text names before "and N more"
-_SECRET_NAME = re.compile(r"(?i)^(secrets?|credentials?)\.\w+$")  # left unread, as a trace leaves them
 # the pull request count in Jira's Development field: its summary string (`pullrequest={..., stateCount=2}`), or the
 # JSON inside it (`"pullrequest":{"overall":{"count":2, ...`)
 _PR_COUNT = re.compile(
@@ -290,7 +289,7 @@ class Index:
         return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in self.repos)
 
     def _read(self, repo: str) -> None:
-        for rel in scan._rel_files(repo):
+        for rel in source_files.rel_files(repo):
             path = os.path.normpath(os.path.join(repo, rel))
             name, folder = os.path.basename(rel), os.path.dirname(path)
             if name not in ("tsconfig.json", "jsconfig.json", "package.json") and not rel.endswith(CODE_EXTS):
@@ -304,10 +303,10 @@ class Index:
             if not _walked(rel):
                 continue
             try:
-                if os.path.getsize(path) > scan.SCAN_MAX_BYTES:
+                if os.path.getsize(path) > source_files.MAX_FILE_BYTES:
                     continue
                 with open(path, "rb") as f:
-                    self.mods[path] = parse(path, scan._decode_source(f.read()))
+                    self.mods[path] = parse(path, source_files.decode_source(f.read()))
             except OSError:
                 continue
 
@@ -906,7 +905,9 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
 
 def _test_or_noise(rel: str) -> bool:
     """A test, fixture, mock or story file, or one in a test folder, as scan classifies them."""
-    return bool(scan.TEST_NAME_RE.search(rel) or scan.NOISE_FILE_RE.search(rel) or scan._tests_path(rel))
+    return bool(
+        source_files.TEST_NAME_RE.search(rel) or source_files.NOISE_FILE_RE.search(rel) or source_files.tests_path(rel)
+    )
 
 
 def _walked(rel: str) -> bool:
@@ -914,7 +915,7 @@ def _walked(rel: str) -> bool:
     imports a component; it is no page)."""
     return (
         rel.endswith(CODE_EXTS)
-        and not (rel.endswith(".d.ts") or _SECRET_NAME.search(os.path.basename(rel)))
+        and not (rel.endswith(".d.ts") or source_files.SECRET_FILE_RE.search(os.path.basename(rel)))
         and not _test_or_noise(rel)
     )
 
@@ -924,10 +925,10 @@ def _backend_source(rel: str) -> bool:
     fixture, mock or generated file (as scan classifies them)."""
     name = rel.rsplit("/", 1)[-1]
     return (
-        os.path.splitext(name)[1].lower() in scan.BACKEND_SUFFIXES
+        os.path.splitext(name)[1].lower() in source_files.BACKEND_SUFFIXES
         and not name.endswith(".blade.php")  # a server-rendered template: scan's frontend
         and not _test_or_noise(rel)
-        and not scan.GENERATED_FILE_RE.search(name)
+        and not source_files.GENERATED_FILE_RE.search(name)
     )
 
 
@@ -935,7 +936,9 @@ def _outside_source(rel: str) -> bool:
     """A changed file outside every --repo folder that a page may show the effect of: backend source, or frontend
     source the walk would read if given its folder, not in a folder scan skips (dist, vendor) nor generated."""
     return _backend_source(rel) or (
-        _walked(rel) and not scan._skipped(rel) and not scan.GENERATED_FILE_RE.search(rel.rsplit("/", 1)[-1])
+        _walked(rel)
+        and not source_files.skipped(rel)
+        and not source_files.GENERATED_FILE_RE.search(rel.rsplit("/", 1)[-1])
     )
 
 
@@ -961,11 +964,11 @@ def pull_requests(key: str) -> int | None:
 
 # ---------- the endpoint bridge ----------
 def _server(idx: Index, path: str) -> bool:
-    """A backend file, never a frontend caller: in a server folder (scan.SERVER_PATH_RE), or one that defines routes."""
+    """A backend file, never a frontend caller: in a server folder (source_files.SERVER_PATH_RE), or one that defines routes."""
     repo = idx._repo_of(path)
     rel = os.path.relpath(path, repo).replace(os.sep, "/")
     return bool(
-        scan.SERVER_PATH_RE.search(f"/{os.path.basename(repo)}/{rel}") or _ROUTE_DEF.search(idx.mods[path].text)
+        source_files.SERVER_PATH_RE.search(f"/{os.path.basename(repo)}/{rel}") or _ROUTE_DEF.search(idx.mods[path].text)
     )
 
 

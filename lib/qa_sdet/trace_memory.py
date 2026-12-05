@@ -12,7 +12,7 @@ import sqlite3
 import stat
 from datetime import UTC, datetime
 
-from . import codemap, core, scrub
+from . import codemap, core, scrub, source_files
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -28,7 +28,6 @@ CARD_MAX_CHARS = 600
 MAX_ROUTES_PER_TRACE = 12
 MAX_TITLE = 120
 MAX_ROLE = 60
-MAX_FILE_BYTES = 400_000  # mirrors scan.SCAN_MAX_BYTES without importing scan's regexes on read paths
 PRIOR_LIMIT = 3
 PRIOR_MAX_HINTS = 6
 PRIOR_MAX_CONSUMERS = 6
@@ -45,10 +44,6 @@ _LINE_SUFFIX_RE = re.compile(r":\d[\d:-]*$")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _URL_AUTH_RE = re.compile(r"^([a-z][a-z0-9+.-]*://)[^/\s?#]*@", re.I)
 _NOT_A_RESTATEMENT = frozenset("not no never only without except unless non t".split())
-_SECRET_HOME_PATHS = (
-    ".ssh .aws .azure .config/gcloud .kube .docker .gnupg .password-store .config/gh .git-credentials "
-    ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
-).split()
 
 forget_repo_traces = codemap.forget_repo_traces  # cycle-free: codemap owns the SQL delete for codemap_forget
 
@@ -94,38 +89,6 @@ def _scrub_text(text: object, limit: int = core.MAX_TEXT) -> str:
     return " ".join(clean.split())[:limit]
 
 
-def _under(path: str, root: str) -> bool:
-    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
-
-
-def _forbidden_roots() -> tuple[str, str, str, list[str]]:
-    home = os.path.realpath(os.path.expanduser("~"))
-    data = os.path.realpath(core.DATA_DIR)
-    cfg_dir = os.path.realpath(core.CONFIG.parent)
-    secrets = [os.path.realpath(os.path.join(home, rel)) for rel in _SECRET_HOME_PATHS]
-    return home, data, cfg_dir, secrets
-
-
-def _repo_forbidden(real_repo: str, roots: tuple[str, str, str, list[str]] | None = None) -> bool:
-    home, data, cfg_dir, secrets = roots or _forbidden_roots()
-    if real_repo in ("/", home):
-        return True
-    if _under(real_repo, data) or _under(data, real_repo):
-        return True
-    if cfg_dir not in ("/", home) and _under(real_repo, cfg_dir):
-        return True
-    return any(_under(real_repo, s) or _under(s, real_repo) for s in secrets)
-
-
-def _file_forbidden(real_file: str, roots: tuple[str, str, str, list[str]] | None = None) -> bool:
-    home, data, cfg_dir, secrets = roots or _forbidden_roots()
-    if _under(real_file, data):
-        return True
-    if cfg_dir not in ("/", home) and _under(real_file, cfg_dir):
-        return True
-    return any(_under(real_file, s) for s in secrets)
-
-
 def _norm_src(raw: object) -> str:
     """Relative POSIX path with trailing :line(-line) and leading ./ stripped, or '' when invalid/unsafe."""
     s = core.as_text(raw).strip()
@@ -145,49 +108,42 @@ def _norm_src(raw: object) -> str:
     return rel
 
 
-def _has_symlink_component(real_repo: str, rel: str) -> bool:
-    cur = real_repo
-    for part in rel.split("/"):
-        cur = os.path.join(cur, part)
-        if os.path.islink(cur):
-            return True
-    return False
-
-
-def _read_anchored_bytes(
-    real_repo: str, rel: str, roots: tuple[str, str, str, list[str]] | None = None
-) -> bytes | None:
-    """Read regular non-symlink file inside `real_repo` up to MAX_FILE_BYTES, else None."""
-    if _has_symlink_component(real_repo, rel):
+def _read_anchored_bytes(real_repo: str, rel: str, roots: source_files.Roots | None = None) -> bytes | None:
+    """Read regular non-symlink file inside `real_repo` up to source_files.MAX_FILE_BYTES, else None."""
+    if source_files.has_symlink_component(real_repo, rel):
         return None
     cand = os.path.join(real_repo, *rel.split("/"))
     try:
         st = os.lstat(cand)
     except OSError:
         return None
-    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+    if not stat.S_ISREG(st.st_mode) or st.st_size > source_files.MAX_FILE_BYTES:
         return None
     real_file = os.path.realpath(cand)
-    if real_file == real_repo or not _under(real_file, real_repo) or _file_forbidden(real_file, roots):
+    if (
+        real_file == real_repo
+        or not source_files.under(real_file, real_repo)
+        or source_files.file_forbidden(real_file, roots)
+    ):
         return None
     try:
         with open(real_file, "rb") as fh:
-            data = fh.read(MAX_FILE_BYTES + 1)
+            data = fh.read(source_files.MAX_FILE_BYTES + 1)
     except OSError:
         return None
-    return None if len(data) > MAX_FILE_BYTES else data
+    return None if len(data) > source_files.MAX_FILE_BYTES else data
 
 
 def _resolve_repo_for_src(
-    raw_repo: str, rel: str, fallbacks: Sequence[str], roots: tuple[str, str, str, list[str]] | None = None
+    raw_repo: str, rel: str, fallbacks: Sequence[str], roots: source_files.Roots | None = None
 ) -> str:
     if raw_repo:
         real = os.path.realpath(os.path.expanduser(raw_repo))
-        return real if os.path.isdir(real) and not _repo_forbidden(real, roots) else ""
+        return real if os.path.isdir(real) and not source_files.repo_forbidden(real, roots) else ""
     hits = [
         fb
         for fb in fallbacks
-        if not _has_symlink_component(fb, rel) and os.path.isfile(os.path.join(fb, *rel.split("/")))
+        if not source_files.has_symlink_component(fb, rel) and os.path.isfile(os.path.join(fb, *rel.split("/")))
     ]
     return hits[0] if len(hits) == 1 else ""
 
@@ -197,15 +153,13 @@ def _anchor_files(
 ) -> tuple[list[JsonObj], dict[str, JsonObj], str]:
     """Validate, read and SHA-1 anchor up to MAX_TRACE_FILES files on disk, rejecting secret/config/symlink/oversized
     paths and skipping dirty git repos. Returns (anchored_files, repos_meta, skip_reason)."""
-    from . import scan  # write path only: keeps scan's regex compilation off read-only CLI paths
-
-    roots = _forbidden_roots()
+    roots = source_files.forbidden_roots()
     fallbacks: list[str] = []
     for r in fallback_repos:
         if not isinstance(r, str) or not r.strip():
             continue
         real = os.path.realpath(os.path.expanduser(r.strip()))
-        if os.path.isdir(real) and not _repo_forbidden(real, roots) and real not in fallbacks:
+        if os.path.isdir(real) and not source_files.repo_forbidden(real, roots) and real not in fallbacks:
             fallbacks.append(real)
 
     anchored: list[JsonObj] = []
@@ -226,12 +180,14 @@ def _anchor_files(
         real_repo = _resolve_repo_for_src(raw_repo, rel, fallbacks, roots)
         if not real_repo or (real_repo, rel) in seen:
             continue
-        if scan.SECRET_FILE_RE.search(os.path.basename(rel)):
+        if source_files.SECRET_FILE_RE.search(os.path.basename(rel)):
             continue
         data = _read_anchored_bytes(real_repo, rel, roots)
         if data is None:
             continue
-        if scan.CONFIG_FILE_RE.search(rel) and not scan._shell_menu(rel, scan._decode_source(data)):
+        if source_files.CONFIG_FILE_RE.search(rel) and not source_files.shell_menu(
+            rel, source_files.decode_source(data)
+        ):
             continue
         seen.add((real_repo, rel))
         sha1 = hashlib.sha1(data, usedforsecurity=False).hexdigest()
@@ -696,7 +652,7 @@ def check_freshness(
             if s_head and l_head and s_head != l_head:
                 head_moved = True
 
-    roots = _forbidden_roots()
+    roots = source_files.forbidden_roots()
     changed_files: list[str] = []
     for entry in stored_files:
         if not isinstance(entry, dict):

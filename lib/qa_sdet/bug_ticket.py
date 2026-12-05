@@ -22,8 +22,8 @@ from . import (
     memory,
     results,
     run_folder,
-    scan,
     scrub,
+    source_files,
     trace,
     workspace,
 )
@@ -36,11 +36,6 @@ if TYPE_CHECKING:
 
 BUG_DRAFTS_DIR = "bug-drafts"  # in core.RUN_ROOTS_ONLY: never a run folder
 SOURCE_CAP = 60_000  # characters of a source file the context carries
-SECRET_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".password-store"}
-SECRET_HOME_PATHS = (  # the guard's own list (tests/test_guard.py LibMirrorsGuard pins the two)
-    ".ssh .aws .azure .config/gcloud .kube .docker .gnupg .password-store .config/gh .git-credentials "
-    ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
-).split()
 TEXT_SUFFIXES = {".md", ".markdown", ".txt"}  # a bug report is text: never a JSON, YAML or key file
 KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 ISSUE_RE = re.compile(r"\b[A-Z][A-Z0-9_]+-\d+\b")
@@ -78,13 +73,8 @@ class StageRequest:
 # ---------- reading: bug-context
 def _read_source(path: Path) -> str:
     """A bug report's text, never a secret file, the qa-sdet config or data, or a credential folder's."""
-    real, home = Path(os.path.realpath(path)), Path.home().resolve()
-    shut = [core.DATA_DIR.resolve(), core.CONFIG.parent.resolve(), *(home / p for p in SECRET_HOME_PATHS)]
-    if (
-        scan.SECRET_FILE_RE.search(real.name)
-        or SECRET_DIRS & set(real.parts)
-        or any(real == p or p in real.parents for p in shut)
-    ):
+    real = Path(os.path.realpath(path))
+    if source_files.is_secret_path(real):
         raise core.BadInput(f"bug-context: {path} looks like a secret or qa-sdet's own file; give the bug report")
     if real.suffix.lower() not in TEXT_SUFFIXES:
         raise core.BadInput(f"bug-context: {path} is no Markdown or text file (.md, .markdown, .txt)")

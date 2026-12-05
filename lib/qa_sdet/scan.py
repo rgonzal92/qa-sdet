@@ -11,44 +11,13 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codemap, core, scrub, subagents
+from . import codemap, core, scrub, source_files, subagents
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
 
-SCAN_SKIP_DIRS = {
-    "node_modules",
-    ".git",
-    "dist",
-    "build",
-    "out",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".angular",
-    "coverage",
-    "vendor",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "target",
-    "bin",
-    "obj",
-    ".cache",
-    ".turbo",
-    "storybook-static",
-    "qa-out",
-    ".playwright-cli",
-    ".playwright-mcp",
-    ".idea",
-    ".vscode",
-}
-# folders named like a page of the app (/vendor, /build, /coverage) are routes inside these, not build output
-ROUTE_NAMED_DIRS = {"dist", "build", "out", "target", "bin", "obj", "vendor", "coverage"}
-ROUTE_ROOT_DIRS = {"app", "pages", "routes", "views", "screens"}  # where file-system routing starts
-FRONTEND_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html"}
 TEMPLATE_SUFFIXES = {
     ".cshtml",
     ".razor",
@@ -58,23 +27,10 @@ TEMPLATE_SUFFIXES = {
     ".hbs",
     ".njk",
 }  # server-rendered UI (.blade.php: name)
-BACKEND_SUFFIXES = {".py", ".java", ".kt", ".cs", ".go", ".rb", ".php"}
 SPEC_SUFFIXES = {".yaml", ".yml", ".json"}
-SOURCE_SUFFIXES = FRONTEND_SUFFIXES | TEMPLATE_SUFFIXES | BACKEND_SUFFIXES | SPEC_SUFFIXES  # (.blade.php is .php)
-# Never read: secret stores and keys (source files are judged on content; literal secrets are scrubbed at ingest).
-SECRET_FILE_RE = re.compile(
-    r"(?i)^\.env|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
-    r"properties|ini|toml|txt|xml)$|^credentials?\.(json|xml|ya?ml|ini|toml|txt)$|"
-    r"^id_(rsa|ed25519|ecdsa|dsa)|^\.(npmrc|netrc|pgpass|pypirc|dockercfg)$|^appsettings\.\w+\.json$|"
-    r"^secrets?\.(py|rb|php|go|java|kt|cs)$|^credentials?\.(py|rb|php|go)$|^wp-config\.php$"
-)
-GENERATED_FILE_RE = re.compile(
-    r"(?i)\.min\.(js|css)$|\.map$|^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|"
-    r"composer\.lock|Gemfile\.lock|poetry\.lock|Cargo\.lock)$|\.(bundle|chunk)\.js$|\.d\.ts$|"
-    r"\.generated\.|\.g\.(ts|cs)$"
-)
-TEST_WORDS = {"test", "tests", "spec", "specs", "cypress", "playwright", "selenium", "pageobject", "pageobjects", "pom"}
-TEST_NAME_RE = re.compile(r"(?i)\.(spec|test|cy|e2e|po)\.\w+$")
+SOURCE_SUFFIXES = (
+    source_files.FRONTEND_SUFFIXES | TEMPLATE_SUFFIXES | source_files.BACKEND_SUFFIXES | SPEC_SUFFIXES
+)  # (.blade.php is .php)
 TESTS_RE = re.compile(
     r"get_by_(test_id|role|label|text|placeholder|alt_text|title)\(|GetBy(TestId|Role|Label|Text|Placeholder|"
     r"AltText|Title)\(|\.Locator\(|By\.(ID|CSS_SELECTOR|XPATH|NAME|CLASS_NAME|LINK_TEXT)\b|"
@@ -111,131 +67,11 @@ PAGE_SIGNAL_RE = re.compile(
     r"\bclass\s+\w*(Page|Screen|Po|PO|Component|Dialog|Modal|Form|Panel|Section|Widget)(Object)?\b|"
     r"(?i:(^|/)(pages|pom|po|steps?|page-?objects?|e2e|cypress|playwright)/)"
 )
-NOISE_FILE_RE = re.compile(
-    r"(?i)\.(stories|story|fixtures?|mocks?)\.\w+$|(^|/)(__mocks__|mocks|__fixtures__|test-utils|"
-    r"testing)/|(^|/)setupTests\.\w+$"
-)
-SPEC_VERSION_RE = re.compile(
-    r"(?m)(?:^\s*['\"]?(openapi|swagger)['\"]?\s*:\s*['\"]?\d)|(?:[{,]\s*\"(openapi|swagger)\"\s*:\s*\"\d)"
-)
-CONFIG_FILE_RE = re.compile(
-    r"(?i)(^|/)(application|bootstrap)[\w.-]*\.(ya?ml|properties)$|(^|/)docker-compose[\w.-]*\.ya?ml$|"
-    r"(^|/)values[\w.-]*\.ya?ml$|"
-    r"\.tfvars$|(^|/)config\.(json|ya?ml)$|(^|/)(next|nuxt|vite|vue|svelte|astro|remix|webpack)\.config\.\w+$|"
-    r"(^|/)environments?/environment[\w.-]*\.ts$|(^|/)(config|configuration|settings|secrets?|"
-    r"credentials?)\.(js|ts|mjs|cjs)$|(^|/)config/(default|production|development|staging|local|test|"
-    r"custom-environment-variables)[\w.-]*\.(js|ts|mjs|cjs)$"
-)
 SECRET_CONTENT_RE = re.compile(
     r"(?m)^\s*(SECRET_KEY|INSTALLED_APPS|DATABASES)\s*=|class\s+\w+\(\s*BaseSettings\s*\)|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[a-z][\w+.-]*://[^\s:/?#'\"@]+:[^\s@'\"/?#]+@"
 )
 # Django settings, pydantic settings, keys, connection URIs with a password (mongodb://user:pass@host)
-CONFIG_SECRET_RE = re.compile(
-    r"(?:\b|(?<=[a-z])(?=[A-Z])|(?<=_))(?i:secret\w*|pass(word|wd|phrase)?|pwd|private_?key\w*|api_?key\w*|\w*token)"
-    r"['\"]?\s*[:=]\s*['\"][^'\"\s]{6,}['\"]"
-)  # in a config/ folder: a literal credential, its word alone or ending a name (jwtSecret, DB_PASSWORD)
-# where a JS/TS file is server code: a framework's API route (Next pages/api and route.ts, SvelteKit +server, Nuxt
-# server/), or a server's own folder. Elsewhere a JS server file goes to the frontend mapper, which writes page `*` rows
-SERVER_PATH_RE = re.compile(
-    r"(?i)(^|/)(server|backend|controllers?|middlewares?)/|(^|/)(pages/api/|app/(.*/)?route\.(ts|js)$|"
-    r"[^/]*\+server\.(ts|js)$)"
-)
-SCAN_MAX_BYTES = 400_000  # bigger files are generated or data, not hand-written source
-
-
-def _skipped(rel, is_dir=False):
-    """Whether a path (relative, '/'-separated) lies in a folder the scan skips (SCAN_SKIP_DIRS). Not a source file of a
-    page folder under a routing folder: `app/vendor/page.tsx` is the /vendor page, not vendor code."""
-    parts = rel.split("/") if is_dir else rel.split("/")[:-1]
-    page_code = is_dir or os.path.splitext(rel)[1] in FRONTEND_SUFFIXES
-    routed = False
-    for part in parts:
-        if part in SCAN_SKIP_DIRS and not (routed and page_code and part in ROUTE_NAMED_DIRS):
-            return True
-        routed = routed or part in ROUTE_ROOT_DIRS
-    return False
-
-
-def _rel_files(root):
-    """Relative paths of regular files under root. In a git repo: tracked and untracked-but-not-ignored files, the
-    same set incremental scans see (so ignored generated code is never mapped); otherwise a walk of the tree."""
-    listed = core.git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
-    rels = [rel.rstrip("/") for rel in (listed or "").split("\0") if rel and os.path.normpath(rel) != "."]
-    if rels:  # (nothing listed: not a repo, or a folder a parent repo ignores: walk it)
-        for rel in rels:
-            if not (rel.isprintable() and rel.encode("utf-8", "ignore").decode() == rel):
-                continue  # a name the DB can't hold: skipped (including submodules under such a dir)
-            if os.path.isdir(os.path.join(root, rel)) and not os.path.islink(os.path.join(root, rel)):
-                # (an empty, uninitialised submodule lists nothing of its own: git answers for the parent there)
-                if not _skipped(rel, True) and os.path.exists(os.path.join(root, rel, ".git")):
-                    yield from (
-                        f"{rel}/{sub}" for sub in _rel_files(os.path.join(root, rel))
-                    )  # a submodule: its own files
-            elif not _skipped(rel):
-                yield rel
-        return
-    for dirpath, dirs, files in os.walk(root):
-        routed = bool(ROUTE_ROOT_DIRS & set(os.path.relpath(dirpath, root).split(os.sep)))  # files are judged below
-        dirs[:] = [
-            d for d in dirs if (d not in SCAN_SKIP_DIRS or (routed and d in ROUTE_NAMED_DIRS)) and not d.startswith(".")
-        ]
-        for d in [d for d in dirs if os.path.exists(os.path.join(dirpath, d, ".git"))]:
-            dirs.remove(d)  # a repo inside a plain folder: its files as git lists them (its ignores hold)
-            sub = os.path.join(dirpath, d)
-            prefix = os.path.relpath(sub, root).replace(os.sep, "/")
-            if not os.path.islink(sub) and prefix.isprintable() and prefix.encode("utf-8", "ignore").decode() == prefix:
-                yield from (f"{prefix}/{rel}" for rel in _rel_files(sub))
-        for name in files:
-            rel = os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/")
-            if rel.isprintable() and rel.encode("utf-8", "ignore").decode() == rel and not _skipped(rel):
-                yield rel
-
-
-def _decode_source(data):
-    """Source text: UTF-16/32 when a BOM says so (Visual Studio can save .cs that way), else UTF-8 (BOM dropped); bytes
-    that don't decode are dropped (a Latin-1 file still classifies by its ASCII)."""
-    for bom, enc in (
-        (b"\xff\xfe\0\0", "utf-32"),
-        (b"\0\0\xfe\xff", "utf-32"),
-        (b"\xff\xfe", "utf-16"),
-        (b"\xfe\xff", "utf-16"),
-    ):
-        if data.startswith(bom):
-            return data.decode(enc, "ignore")
-    return data.decode("utf-8-sig", "ignore")
-
-
-def _tests_path(path):
-    """A test folder or file name: a whole word of a path segment (e2e, ui-tests, UiTests, __tests__, page-objects,
-    qa-automation), never letters inside a word (inspections, LatestIncidents, speedtest, signal-automation-ui)."""
-    for seg in path.split("/"):
-        words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", seg)}
-        if (
-            "e2e" in seg.lower()
-            or words & TEST_WORDS
-            or {"page", "objects"} <= words
-            or {"page", "object"} <= words
-            or ("automation" in words and (words & {"qa", "ui"} or seg.lower() == "automation"))
-        ):
-            return True
-    return False
-
-
-def _shell_menu(rel, text):
-    """The app shell's menu config (a config.json with a nav of module urls and keys). Not credentials: no secret
-    words. Not an API spec that merely has module and key properties (openapi-config.json). Not a test's stub of it
-    (cypress/fixtures/config.json, __mocks__/): its module urls would bind the shell routes instead."""
-    return (
-        rel.endswith("config.json")
-        and not _tests_path(rel)
-        and not NOISE_FILE_RE.search(f"/{rel}")
-        and '"module"' in text
-        and '"key"' in text
-        and '"nav"' in text
-        and not CONFIG_SECRET_RE.search(text)
-        and not SPEC_VERSION_RE.search(text[:4000])
-    )
 
 
 def _shell_nav_routes(nav, parent, lines, rel):
@@ -273,7 +109,7 @@ def _apply_shell_menu(con, repos):
             if area != "shell":
                 continue
             try:
-                text = _decode_source((Path(repo) / rel).read_bytes())
+                text = source_files.decode_source((Path(repo) / rel).read_bytes())
             except OSError:
                 continue
             try:
@@ -332,7 +168,7 @@ def _may_be_source(rel):
     """Whether classify_source could take a file with this path, whatever it holds: checked before a file is read (a
     repo's images and data files are never opened)."""
     name = rel.rsplit("/", 1)[-1]
-    if SECRET_FILE_RE.search(name) or GENERATED_FILE_RE.search(name):
+    if source_files.SECRET_FILE_RE.search(name) or source_files.GENERATED_FILE_RE.search(name):
         return False
     return os.path.splitext(name)[1].lower() in SOURCE_SUFFIXES
 
@@ -345,33 +181,33 @@ def classify_source(rel, text, folder=""):
     API route, frontend elsewhere."""
     name = rel.rsplit("/", 1)[-1]
     if (
-        SECRET_FILE_RE.search(name)
-        or GENERATED_FILE_RE.search(name)
-        or (CONFIG_FILE_RE.search(rel) and not _shell_menu(rel, text))
+        source_files.SECRET_FILE_RE.search(name)
+        or source_files.GENERATED_FILE_RE.search(name)
+        or (source_files.CONFIG_FILE_RE.search(rel) and not source_files.shell_menu(rel, text))
         or SECRET_CONTENT_RE.search(text[:20000])
     ):
         return None  # secret stores, generated code, config that holds credentials
-    if _shell_menu(rel, text):
+    if source_files.shell_menu(rel, text):
         return "frontend"  # the app shell's menu: maps shell page paths to module page paths
     suffix = os.path.splitext(name)[1].lower()
     if suffix in SPEC_SUFFIXES:  # only real API specs among data files (a version key), never config that holds secrets
-        return "backend" if SPEC_VERSION_RE.search(text[:4000]) else None
+        return "backend" if source_files.SPEC_VERSION_RE.search(text[:4000]) else None
     if suffix in TEMPLATE_SUFFIXES or name.endswith(".blade.php"):
         return "frontend"  # server-rendered pages: the UI lives in the template
-    if suffix not in FRONTEND_SUFFIXES | BACKEND_SUFFIXES:
+    if suffix not in source_files.FRONTEND_SUFFIXES | source_files.BACKEND_SUFFIXES:
         return None
-    if re.search(r"(^|/)config/", rel) and CONFIG_SECRET_RE.search(text):
+    if re.search(r"(^|/)config/", rel) and source_files.CONFIG_SECRET_RE.search(text):
         return None  # a config module holding credentials (config/index.js with a jwt secret)
     ui_file = _ui_file(name)
-    if TEST_NAME_RE.search(name) or (not ui_file and _tests_path(f"{folder}/{rel}")):
+    if source_files.TEST_NAME_RE.search(name) or (not ui_file and source_files.tests_path(f"{folder}/{rel}")):
         return (
             "tests" if TESTS_RE.search(text) and PAGE_SIGNAL_RE.search(f"{folder}/{rel}\n{text}") else None
         )  # specs and page objects; tests without locators, or that open no page (unit tests), teach nothing
-    if NOISE_FILE_RE.search(f"/{rel}"):
+    if source_files.NOISE_FILE_RE.search(f"/{rel}"):
         return None  # stories, mocks, fixtures, test helpers: not what users see
-    if suffix in BACKEND_SUFFIXES:
+    if suffix in source_files.BACKEND_SUFFIXES:
         return "backend" if SERVER_RE.search(text) else None
-    if not ui_file and SERVER_PATH_RE.search(f"/{folder}/{rel}"):
+    if not ui_file and source_files.SERVER_PATH_RE.search(f"/{folder}/{rel}"):
         return "backend"
     return "frontend"
 
@@ -409,7 +245,7 @@ def _scan_repo(raw, summary, repos):
     head = (core.git(repo, "rev-parse", "HEAD") or "").strip()
     head = head if core.COMMIT_RE.fullmatch(head) else ""
     scanned = {}  # rel -> [area, bytes, text]
-    for rel in _rel_files(repo):
+    for rel in source_files.rel_files(repo):
         if not _may_be_source(rel):
             continue  # images, data, docs: rejected by name, so never read
         full_path = os.path.join(repo, rel)
@@ -421,15 +257,15 @@ def _scan_repo(raw, summary, repos):
             ):
                 continue  # links (also a linked parent folder) can point out of the repo or at /dev/zero; FIFOs hang
             size = os.path.getsize(full_path)
-            if size > SCAN_MAX_BYTES:
+            if size > source_files.MAX_FILE_BYTES:
                 continue
             with open(full_path, "rb") as fh:
                 raw_bytes = fh.read()
         except OSError:
             continue
-        text = _decode_source(raw_bytes)
+        text = source_files.decode_source(raw_bytes)
         area = classify_source(rel, text, os.path.basename(repo))
-        if area == "frontend" and _shell_menu(rel, text):
+        if area == "frontend" and source_files.shell_menu(rel, text):
             area = "shell"  # written by code (_write_shell_menu), not by a mapper
         if area:
             scanned[rel] = [area, size, text, hashlib.sha1(raw_bytes, usedforsecurity=False).hexdigest()]
