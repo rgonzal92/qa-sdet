@@ -948,6 +948,13 @@ class Fixtures(BrowserBase):
     def click(self, name, role="button"):
         self.pw("click", f"getByRole('{role}', {{ name: '{name}' }})")
 
+    def test_form_saves_a_speed_over_the_max_it_states(self):
+        self.open("/form.html")
+        self.type_in("getByLabel('Zone name')", "qa-sdet-zone")
+        self.type_in("getByLabel('Speed limit (km/h)')", "131")
+        self.click("Save")
+        self.assertEqual(self.text("#msg"), 'Saved zone "qa-sdet-zone" at 131 km/h')  # planted: the page says 0-130
+
     def test_grid_draws_only_the_rows_in_view_and_a_filter_keeps_a_stale_page(self):
         self.open("/grid.html")
         self.assertEqual(self.text("#range"), "Showing 1-20 of 65")
@@ -1192,6 +1199,10 @@ class PageProbe(BrowserBase):
         self.assertEqual(res["dialog"], 'div[role=dialog] "Filters"', res)
         self.assertIn('input "Device name"', res["escaped_modal"])
         self.assertNotIn('button "Close filters"', res["escaped_modal"])
+        self.js("document.getElementById('lane-filter').focus()")
+        self.pw("press", "Escape")  # planted: it closes the dialog and leaves the focus nowhere, not on its opener
+        shown = "[document.getElementById('filters').hidden, document.activeElement.tagName].join()"
+        self.assertEqual(self.js(shown), "true,BODY")
 
 
 class ApiProbe(BrowserBase):
