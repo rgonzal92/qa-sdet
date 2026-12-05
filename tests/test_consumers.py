@@ -3,7 +3,9 @@ through their importers to the route files, with every spot it could not follow.
 answer key, tests/fixture-impact/expected-impact.json) and on small repos made here."""
 
 import json
+import os
 import subprocess
+from pathlib import Path
 from unittest import mock
 
 import report_invariants
@@ -873,6 +875,88 @@ class GraphqlAndSections(Base):
             [("/workspace", "Entry/Exit", ["src/label.ts", "src/EntryExit.tsx", "src/Panel.tsx"])],
         )
         self.assertNotIn("no-route", [u["kind"] for u in found["unresolved"]])
+
+
+class Crossing(Base):
+    """#49: consumers.cross, the one crossing from backend source to the frontend files that call it, its adapter chosen
+    by what each file is: a parsed handler's endpoints, a resolver's GraphQL operations, a .graphql document's callers.
+    On files in a temp folder and code-map rows, with no git repo."""
+
+    def index(self, files):
+        from qa_sdet import consumers
+
+        root = self.t / "src-folder"
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        return consumers.Index([os.path.realpath(root)])
+
+    def crossed(self, idx, *rels, after=None):
+        from qa_sdet import consumers
+
+        return consumers.cross(idx, [os.path.join(idx.repos[0], r) for r in rels], after)
+
+    def shown(self, idx, crossing):
+        return [(e.shown, idx.show(e.file), [idx.show(c) for c in e.callers]) for e in crossing.endpoints]
+
+    def test_a_handler_crosses_by_its_express_routes_else_the_code_maps_rows(self):
+        idx = self.index(
+            {
+                "server/zones.js": "const router = require('express').Router();\n"
+                "router.get('/api/zones', list);\nrouter.post('/api/zones', add);\nmodule.exports = router;\n",
+                "src/api.js": "export const zones = () => fetch('/api/zones');\n",
+                "src/Save.jsx": "export const Save = () => save();\n",
+            }
+        )
+        crossing = self.crossed(idx, "server/zones.js")
+        self.assertEqual(
+            self.shown(idx, crossing),
+            [("GET /api/zones", "server/zones.js", ["src/api.js"]), ("POST /api/zones", "server/zones.js", [])],
+        )
+        self.assertEqual([(s.kind, s.line) for s in crossing.uncalled_endpoints], [("endpoint", 3)])
+        self.assertEqual({idx.show(f) for f in crossing.accounted}, {"server/zones.js"})
+        self.assertEqual((crossing.uncalled_documents, crossing.whole), ([], {}))
+        root = Path(idx.repos[0])
+        map_rows(
+            root,
+            ("*", "api", "PUT /api/zones/:id", "save a zone", "server/zones.js:3"),
+            ("/zones", "api", "save", "PUT /api/zones/:id", "src/Save.jsx:1"),
+        )
+        mapped = self.crossed(idx, "server/zones.js")  # the code map's rows for the file, not its routes
+        self.assertEqual(self.shown(idx, mapped), [("PUT /api/zones/:id", "server/zones.js", ["src/Save.jsx"])])
+        self.assertEqual(mapped.uncalled_endpoints, [])
+
+    def test_a_resolver_crosses_by_the_operations_its_names_serve(self):
+        idx = self.index(GQL | {"api/Zones/secrets.cs": GraphqlAndSections.SECRET_RESOLVER})
+        crossing = self.crossed(idx, "api/Zones/ZoneQueries.cs", "api/Util/Clock.cs", "api/Zones/secrets.cs")
+        self.assertEqual(
+            self.shown(idx, crossing),
+            [("POST /graphql#GetZones", "api/Zones/ZoneQueries.cs", ["web/src/gql/zones.ts"])],
+        )
+        self.assertEqual({idx.show(f) for f in crossing.accounted}, {"api/Zones/ZoneQueries.cs"})  # nothing else read
+        self.assertEqual((crossing.uncalled_endpoints, crossing.uncalled_documents), ([], []))
+
+    def test_a_document_crosses_to_the_files_that_hold_or_call_its_operations(self):
+        idx = self.index(GQL | {"web/src/gql/schema.graphql": "type Site { id: ID }\n"})
+        crossing = self.crossed(idx, "web/src/gql/sites.graphql", "web/src/gql/schema.graphql")
+        self.assertEqual(crossing.endpoints, [])
+        self.assertEqual(
+            {idx.show(d): sorted(idx.show(c) for c in callers) for d, callers in crossing.whole.items()},
+            {"web/src/gql/sites.graphql": ["web/src/pages/Sites.tsx"]},
+        )
+        self.assertEqual({idx.show(f) for f in crossing.accounted}, {"web/src/gql/sites.graphql"})
+        self.assertEqual([idx.show(d) for d in crossing.uncalled_documents], ["web/src/gql/schema.graphql"])
+
+    def test_a_crossing_continued_crosses_a_file_once(self):
+        idx = self.index(GQL)
+        first = self.crossed(idx, "api/Zones/ZoneQueries.cs")
+        both = self.crossed(idx, "api/Zones/ZoneQueries.cs", "api/Sites/SiteQueries.cs", after=first)
+        self.assertEqual(
+            [e.shown for e in both.endpoints], ["POST /graphql#GetZones", "POST /graphql#ListSites"]
+        )  # the first's results, then this one's
+        self.assertEqual(
+            {idx.show(f) for f in both.accounted}, {"api/Zones/ZoneQueries.cs", "api/Sites/SiteQueries.cs"}
+        )
 
 
 class CommitSeeds(Base):

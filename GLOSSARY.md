@@ -44,6 +44,14 @@ _Avoid_: unknown, blind spot
 qa-sdet's own walk through the app's source, from a ticket's changed files up to the routes that use them: the cross-check on a dependency trace.
 _Avoid_: consumers, finder (alone)
 
+**Seed**:
+A file the consumer finder's walk starts from: one the planner names (or that exports an identifier the planner names), one a ticket's commits changed (with `--dirty`, one changed and not committed), or a frontend file that calls a changed `.graphql` document's operations.
+_Avoid_: start file, root
+
+**Crossing**:
+The consumer finder's step from backend source to the frontend files that call it, where the walk goes on: a handler by its endpoints, a GraphQL resolver by the operations it serves, a changed `.graphql` document by the files that use its operations.
+_Avoid_: bridge, hop
+
 **Saved walk**:
 The consumer finder's result for one ticket, kept in its run folder: the routes it reached and the places it could not follow.
 _Avoid_: consumers.json, finder output
