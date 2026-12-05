@@ -26,36 +26,33 @@ MAX_TERMS = 12  # words of the query and the tickets the lookup uses
 ROUTE_ROWS = 60  # code-map rows per candidate page
 REPO_WORKERS = 6  # bounded git probes across source folders
 TRACES_DIR = "traces"  # qa-out/traces/: saved traces, no run folder (core.RUN_ROOTS_ONLY)
-_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
-_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 # a route or endpoint as the text names it: a path or an SPA hash route (memory.ticket_context's form, without URLs)
 _ROUTE_RE = re.compile(r"(?<![\w.:/])#!?/[\w/.-]*|(?<![\w.:/])/[\w#!/.-]+")
 _FILE_RE = re.compile(r"(?<![\w./-])(?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,5}(?![\w/])")
-_PATH_WORDS = {"api", "http", "https", "www", "com"}  # in a path or URL they name no feature
+# a path a ticket gives that is a machine's, not the app's: a log, a home folder
+_LOCAL_PATH = re.compile(r"^/(?:tmp|home|usr|var|etc|opt|private|users|mnt|proc|root|srv)(?:/|$)", re.I)
+# a "file" that is a host, a version or an abbreviation: qa.example.com, 18.x, e.g
+_NOT_FILE = re.compile(
+    r"\.(?:com|org|net|io|gov|edu|co|uk|us|dev|local|internal|example)$|^\d[\d.]*\.\w+$|^[a-z]\.[a-z]$", re.I
+)
 
 
 # ---------- the words and routes a query names ----------
 def extract_terms(text: str) -> list[str]:
-    """The words a lookup uses, the most said first (then in order): each name whole and in its parts
-    ('SpeedZoneForm' -> speedzoneform, speed, zone, form; 'zone_limits' -> zone, limits; '/api/admin/stats' ->
-    admin, stats), 3+ letters, no stop word; at most MAX_TERMS."""
-    counts: dict[str, int] = {}
-    for tok in _WORD_RE.findall(str(text)):
-        for w in dict.fromkeys([tok.lower()] + [p.lower() for p in _CAMEL_RE.findall(tok)]):
-            if len(w) >= 3 and not w.isdigit() and w not in memory.STOP_WORDS and w not in _PATH_WORDS:
-                counts[w] = counts.get(w, 0) + 1
-    return sorted(counts, key=lambda w: -counts[w])[:MAX_TERMS]  # sorted is stable: ties keep the text's order
+    """The words a lookup uses (memory.terms): each name whole and in its parts, at most MAX_TERMS."""
+    return memory.terms(text, MAX_TERMS)
 
 
 def named_routes(text: str) -> list[str]:
     """The routes and endpoint paths the text names ('/form.html', '#/zones', '/api/admin/stats'), normalized."""
-    return list(dict.fromkeys(core.norm_route(m.rstrip(".,;:!?")) for m in _ROUTE_RE.findall(str(text))))
+    found = (m.rstrip(".,;:!?") for m in _ROUTE_RE.findall(str(text)))
+    return list(dict.fromkeys(core.norm_route(m) for m in found if not _LOCAL_PATH.match(m)))
 
 
 def named_files(text: str) -> list[str]:
     """The source files the text names, relative or bare ('src/shared/AgencyLabel.tsx', 'zones.js'); a path starting
     with '/' is a route (named_routes)."""
-    return list(dict.fromkeys(_FILE_RE.findall(str(text))))
+    return list(dict.fromkeys(f for f in _FILE_RE.findall(str(text)) if not _NOT_FILE.search(f)))
 
 
 # ---------- source folders ----------

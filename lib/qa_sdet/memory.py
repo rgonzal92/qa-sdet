@@ -118,23 +118,37 @@ fixed issue ticket story bug bugs test tests when after before while""".split()
 )
 
 
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+_PATH_WORDS = {"api", "http", "https", "www", "com"}  # in a path or URL they name no feature
+OPEN_QUESTIONS = 10  # open questions ticket_context hands a plan
+
+
+def terms(text, limit=12):
+    """The words a lookup uses, the most said first (then in order): each name whole and in its parts
+    ('SpeedZoneForm' -> speedzoneform, speed, zone, form; 'zone_limits' -> zone, limits; '/api/admin/stats' ->
+    admin, stats), 3+ letters, no stop word; at most `limit`. A name's parts count once per time it is said."""
+    counts = {}
+    for tok in _WORD_RE.findall(str(text)):
+        for w in dict.fromkeys([tok.lower()] + [p.lower() for p in _CAMEL_RE.findall(tok)]):
+            if len(w) >= 3 and not w.isdigit() and w not in STOP_WORDS and w not in _PATH_WORDS:
+                counts[w] = counts.get(w, 0) + 1
+    return sorted(counts, key=lambda w: -counts[w])[:limit]  # sorted is stable: ties keep the text's order
+
+
 def ticket_context(con, text, n=8):
     """What memory knows that a ticket's text points at: {terms, candidate_routes: [{route, name, why}], relevant_facts
     (each with its day and build, a page's newest first, `*` = from an older build), relevant_bugs (status kept)}.
     Routes the text names count most, then routes whose facts, bugs or code-map rows match its words (stemmed); capped,
     so a plan starts from a short list instead of every route and bug."""
-    words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", str(text))]
-    counts = {}
-    for w in words:
-        if w not in STOP_WORDS:
-            counts[w] = counts.get(w, 0) + 1
-    terms = sorted(counts, key=lambda w: -counts[w])[:12]
+    words = terms(text)
     names = {x["route"]: x["name"] or "" for x in con.execute("SELECT route, name FROM pages WHERE route != '*'")}
     # a route as the ticket names it: a path, a URL of the app, an SPA hash route; a sentence's full stop is no part
     said = re.findall(r"https?://[^\s<>()\[\]{}|'\"`]+|(?<![\w.:/])#!?/[\w/.-]*|(?<![\w.:/])/[\w#!/.-]+", str(text))
     named = {core.norm_route(m.rstrip(".,;:!?")) for m in said} & set(names)
-    pairs = cards.fts_query(list(itertools.combinations(terms, 2)), []) if len(terms) > 1 else None
-    facts, bug_rows = (_search(con, pairs), _search_bugs(con, pairs)) if pairs else ([], [])  # 2+ of the ticket's words
+    groups = list(itertools.combinations(words, 2)) if len(words) > 1 else [words] if words else []
+    pairs = cards.fts_query(groups, []) if groups else None  # 2+ of the ticket's words; its one word if it has one
+    facts, bug_rows = (_search(con, pairs), _search_bugs(con, pairs)) if pairs else ([], [])
     score, why = {}, {}
     shell_of = {m: s for s, (_, m) in codemap.module_bindings(con).items()}  # a module page counts for its shell route
 
@@ -152,15 +166,15 @@ def ticket_context(con, text, n=8):
         add(f["page"], 2, "facts")
     for b in bug_rows:
         add(b["page"], 2, "bugs")
-    stems = {stem for t in terms if (stem := t.rstrip("s"))}  # 'SSS' leaves no stem (found by audit)
+    stems = {stem for t in words if (stem := t.rstrip("s"))}  # 'SSS' leaves no stem (found by audit)
     # found live: a page whose code map repeats one common word of the ticket in many rows outranked the page the
     # ticket was about: a word counts once for a page, however many of its rows hold it (a shell route's and its
     # module page's rows are one page's)
     for page, its_words in _code_words(con, stems, shell_of).items():
         add(page, len(its_words), "code map")
     ranked = sorted(score, key=lambda r: (-score[r], r))[:n]
-    if terms and ranked:  # on the routes the ticket points at, one of its words is enough
-        one = cards.fts_query([[w] for w in terms], [])
+    if words and ranked:  # on the routes the ticket points at, one of its words is enough
+        one = cards.fts_query([[w] for w in words], [])
         top = sorted({p for r in ranked[:3] for p in codemap.page_group(con, r)})  # a shell route's module page too
         seen_f, seen_b = {f["id"] for f in facts}, {b["hash"] for b in bug_rows}
         facts += [x for x in _search(con, one, pages=top) if x["id"] not in seen_f]
@@ -172,18 +186,38 @@ def ticket_context(con, text, n=8):
     # found live: two facts that said the opposite reached a planner with nothing to tell the newer one, and the plan
     # trusted the wrong one: a page's facts together, the newest first, each with its day and build
     shown = sorted(sorted(facts[:15], key=lambda x: x["ts"] or "", reverse=True), key=lambda x: x["page"])
+    # the user's own app-wide facts hold on every page: they come along whatever the ticket's words
+    seen = {x["id"] for x in shown}
+    pinned = [
+        x
+        for x in con.execute(
+            f"SELECT id,page,kind,text,ts,build,{core.scope_column(con, 'facts')},0 AS stale FROM facts "
+            "WHERE page='*' AND pinned=1 ORDER BY ts DESC LIMIT 5"
+        )
+        if x["id"] not in seen
+    ]
     keys = {k.upper() for k in re.findall(r"\b[A-Z][A-Z0-9]+-\d+\b", str(text))}
+    on = {p for r in ranked for p in codemap.page_group(con, r)}  # a decision or question on a candidate page
+    stem_hits = lambda *texts: len({w.rstrip("s") for t in texts for w in core.norm(t or "").split()} & stems)
     decisions = [
         x
         for x in con.execute(
             f"SELECT text, answer, ticket, page, {core.scope_column(con, 'questions')} FROM questions "
             "WHERE status='resolved' ORDER BY last_seen DESC LIMIT 200"
         )
-        if (x["ticket"] or "").upper() in keys
-        or len({w.rstrip("s") for w in core.norm(x["text"]).split()} & stems) >= 2
+        if (x["ticket"] or "").upper() in keys or x["page"] in on or stem_hits(x["text"], x["answer"]) >= 2
     ][:10]
+    open_questions = [
+        f"#{x['id']} {x['page']}: {cards.scope_label(x['scope'])}{x['text']}"
+        + (f" ({x['ticket']})" if x["ticket"] else "")
+        for x in con.execute(
+            f"SELECT id, text, ticket, page, {core.scope_column(con, 'questions')} FROM questions "
+            "WHERE status='open' ORDER BY last_seen DESC LIMIT 200"
+        )
+        if (x["ticket"] or "").upper() in keys or x["page"] in on
+    ][:OPEN_QUESTIONS]
     return {
-        "terms": terms,
+        "terms": words,
         "patterns": [cards.pattern_line(g) for g in cards.bug_patterns(con)[:3]],
         "decisions": [
             f"{cards.scope_label(x['scope'])}{x['text']} → {x['answer'] or '(answered)'}"
@@ -191,13 +225,14 @@ def ticket_context(con, text, n=8):
             for x in decisions
         ],
         "candidate_routes": [{"route": r, "name": names[r], "why": ", ".join(why[r])} for r in ranked],
-        "relevant_facts": [
-            f"{x['page']} [{x['kind']}] {cards.scope_label(x['scope'])}{x['text']}"
+        "relevant_facts": [  # with its id: a plan's memory_corrections names the fact the source contradicts
+            f"{x['page']} [{x['kind']}] #{x['id']} {cards.scope_label(x['scope'])}{x['text']}"
             + (" *" if x["stale"] else "")
             + f" ({(x['ts'] or '')[:10] or 'no date'}, build {x['build'] or core.UNKNOWN})"
-            for x in shown
+            for x in [*pinned, *shown]
         ],
         "relevant_bugs": [cards.bug_line(x, True) for x in bug_rows[:15]],
+        "open_questions": open_questions,
     }
 
 

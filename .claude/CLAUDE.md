@@ -54,7 +54,7 @@ Memory DB
 - `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`, a plan's confirmed affected locations with their files and prep's `suggested_locations` (by route or file, each its own freshness)
 - `coverage`: what a page's checks covered, the queries the card and `gaps`/`blindspots` share (each over `routes`, None for every page, one SQL either way): coverage on a build and the checks carried over to it (`page_coverage`, `carried_since`), FIXED bugs' re-checks and the settled ones, unvisited states, unexercised endpoints, untested code rules, a page's last visit and the source files git says changed since (`source_changes`, `Sources`)
 - `cards`: `card`, and the page-knowledge helpers the other readers share (the tenant filter and `[tenant: X]` label, ADR 0016)
-- `memory`: `search`, `patterns`, `bug-match`, `bug-sync` (Jira's word read), `stale`, questions, facts, the signal baseline
+- `memory`: `search`, `patterns`, `bug-match`, `bug-sync` (Jira's word read), `stale`, questions, facts, the signal baseline, the words a lookup uses (`terms`, camelCase split; trace's too) and what memory knows that a ticket points at (`ticket_context`: candidate routes, facts with their ids, pinned app-wide facts, decisions, open questions)
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
 - `ingest`: `ingest` (a run file, or the hooks' folders: a marked fact's tenant scope, the last tenant), `init-status`
 

@@ -420,6 +420,9 @@ class TraceContext(Base):
         )
         self.assertEqual(trace.extract_terms("rows rows zone rows")[:2], ["rows", "zone"])  # the most said first
         self.assertEqual(trace.named_routes("open /form.html, then #/zones. Or https://x"), ["/form.html", "/#/zones"])
+        t = "On qa.example.com since v1.2.3, node 18.x, e.g. a log at /tmp/run/x.log or /home/you/a.txt; see src/App.tsx"
+        self.assertEqual(trace.named_files(t), ["src/App.tsx"])  # no domain, version, abbreviation or local path
+        self.assertEqual(trace.named_routes(t + " on /zones"), ["/zones"])
 
     def test_source_bundle_seeds_sharing_pages_from_named_and_extra_routes(self):
         con = core.connect()

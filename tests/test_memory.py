@@ -130,9 +130,9 @@ class Retrieval(MemBase):
         self.assertEqual(
             ctx["relevant_facts"],
             [
-                "/form [note] Group North: Mixed is unchecked (2026-11-28, build 1.1)",
-                "/form [note] Group North is labelled Mixed * (2026-11-23, build 1.0)",
-                "/signals [note] Signal 12 sits in group North * (2026-11-24, build 1.0)",
+                "/form [note] #3 Group North: Mixed is unchecked (2026-11-28, build 1.1)",
+                "/form [note] #1 Group North is labelled Mixed * (2026-11-23, build 1.0)",
+                "/signals [note] #2 Signal 12 sits in group North * (2026-11-24, build 1.0)",
             ],
         )
 
@@ -151,7 +151,7 @@ class Retrieval(MemBase):
         self.assertIn("- [rule] Signal 12 sits in group North *", cards.card(self.con, "/signals"))
         self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] #1 Signal 12 sits in group North *")
         self.assertIn(
-            "/signals [rule] Signal 12 sits in group North * (2026-11-20, build 1.0)",
+            "/signals [rule] #1 Signal 12 sits in group North * (2026-11-20, build 1.0)",
             memory.ticket_context(self.con, "Signal 12 sits in group North")["relevant_facts"],
         )
         self.assertEqual(  # the user's own fact stays current, as on the card
@@ -588,6 +588,41 @@ class SignalBaseline(MemBase):
 class TicketContextReads(MemBase):
     """ticket_context's reads: one word of the ticket finds a fact on a top route however many other facts hold it,
     and its code-map words are matched as core.norm splits them."""
+
+    def test_one_word_camel_case_pinned_app_wide_facts_page_decisions_and_open_questions(self):
+        """Roadmap 1.2: a one-word ticket still searches; a camelCase name finds its parts; a pinned app-wide fact
+        always comes along; facts carry their #id for memory_corrections; decisions match by page and answer; open
+        questions on the candidate routes or the ticket come along, capped."""
+        ingest.ingest(self.con, run(route="/zones", facts=[{"kind": "rule", "text": "Corridor limit is per zone"}]))
+        ctx = memory.ticket_context(self.con, "Corridor")  # one word
+        self.assertEqual([x["route"] for x in ctx["candidate_routes"]], ["/zones"])
+        fid = self.con.execute("SELECT id FROM facts WHERE text LIKE 'Corridor%'").fetchone()[0]
+        self.assertTrue(any(x.startswith(f"/zones [rule] #{fid} Corridor") for x in ctx["relevant_facts"]))
+        ctx = memory.ticket_context(self.con, "CorridorLimitBadge breaks")  # camelCase: corridor, limit
+        self.assertIn("corridor", ctx["terms"])
+        self.assertEqual(ctx["candidate_routes"][0]["route"], "/zones")
+        qa_mem("remember", "*", "rule", "Every date shows in UTC")
+        self.assertTrue(any("Every date shows in UTC" in x for x in memory.ticket_context(self.con, "Corridor")
+                            ["relevant_facts"]))  # fmt: skip
+        with self.con:
+            self.con.execute(
+                "INSERT INTO questions(page, text, status, answer, last_seen) VALUES "
+                "('/zones', 'Which unit?', 'resolved', 'Kilometres', 't'), "
+                "('*', 'May exports include drafts?', 'resolved', 'Drafts stay out of the corridor limit', 't'), "
+                "('/zones', 'Is 0 a valid limit?', 'open', NULL, 't'), "
+                "('/other', 'Unrelated?', 'open', NULL, 't'), "
+                "('*', 'Who signs off?', 'open', NULL, 't')"
+            )
+            self.con.execute("UPDATE questions SET ticket='PROJ-7' WHERE text='Who signs off?'")
+        ctx = memory.ticket_context(self.con, "Corridor limit PROJ-7")
+        self.assertTrue(any(x.startswith("Which unit? → Kilometres") for x in ctx["decisions"]), ctx["decisions"])
+        self.assertTrue(
+            any("stay out of the corridor" in x for x in ctx["decisions"]), ctx["decisions"]
+        )  # by its answer
+        open_q = ctx["open_questions"]
+        self.assertTrue(any("/zones: Is 0 a valid limit?" in x for x in open_q), open_q)
+        self.assertTrue(any("Who signs off? (PROJ-7)" in x for x in open_q), open_q)
+        self.assertFalse(any("Unrelated" in x for x in open_q))
 
     def test_a_fact_on_a_top_route_is_found_past_many_on_other_pages(self):
         with self.con:
