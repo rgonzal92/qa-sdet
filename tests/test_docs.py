@@ -1200,3 +1200,18 @@ class Docs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanLintPointsAtDocs(unittest.TestCase):
+    """The plan lint's quality warnings send the planner to planning.md: what they name must be there."""
+
+    def test_the_defect_fix_rule_risks_and_evidence_labels_are_documented(self):
+        from qa_sdet import plan_lint
+
+        planning = (ROOT / "references/planning.md").read_text()
+        self.assertIn("**Defect fix**", planning)
+        self.assertIn("`defect_analysis`", planning)
+        self.assertIn("`risk_ids`", planning)
+        for label in plan_lint.EVIDENCE:
+            self.assertIn(f"`{label}`", planning)
+        self.assertIn("**Defect fix**:", (ROOT / "GLOSSARY.md").read_text())

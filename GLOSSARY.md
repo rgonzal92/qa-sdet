@@ -244,6 +244,9 @@ The screenshots, videos and logs that show a case result or a bug.
 **Bug ticket**:
 A Jira issue made from a bug draft, a report or a description, created only after the user approves it word for word.
 
+**Defect fix**:
+An inbound ticket that fixes a defect (`issue_type` Bug or Defect): its plan reproduces the intended behavior, varies the trigger and checks the sibling paths of its root cause (`defect_analysis`). Not a **Bug ticket**, which qa-sdet files outbound.
+
 **Duplicate**:
 A Jira issue that already describes the same underlying behavior as a new bug. A resolved one seen again is a regression instead.
 
