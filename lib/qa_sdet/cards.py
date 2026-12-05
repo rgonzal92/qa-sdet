@@ -45,45 +45,6 @@ def endpoint_ref(stored):
     return (m, path) if path and re.fullmatch(codemap.HTTP_METHODS, m) else ("", str(stored or ""))
 
 
-def _frame(locator):
-    """The frame a locator names, ready to go in front of another one."""
-    return locators.canonical_frame(locator[: locator.rindex(locators.FRAME_MARK) + len(locators.FRAME_MARK)])
-
-
-def _frame_line(con, route, own=()):
-    """The card's FRAME line ([] when no fresh locator of any page names a frame): the frame to put in front of a locator
-    that lacks one. `own` are the frames this page's fresh locators name, newest first. An app shell draws its pages in
-    one iframe, so the frame the most pages name wins, this page's own on a tie: a page's only framed locators may sit
-    in a second frame it opens beside that one (a panel, a chat)."""
-    pages = {f: {route} for f in own}
-    for x in locators.framed_elsewhere(con, route):
-        pages.setdefault(_frame(x["locator"]), set()).add(x["page"])
-    if not pages:  # after a deploy no locator is fresh yet: the frame the newest framed one sat in
-        x = locators.newest_framed(con)
-        if not x:
-            return []
-        return [
-            f"FRAME: no locator confirmed on this build names a frame; the newest that does (build {x['build']}) sat "
-            f"in one: try `{_frame(x['locator'])}` in front of a locator that lacks it (a FROM CODE one too)"
-        ]
-    frame = max(pages, key=lambda f: len(pages[f]))  # a tie: this page's own, then the one seen last
-    if frame in own:
-        return [
-            f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it (a FROM CODE one too)"
-        ]
-    n = len(pages[frame])
-    loads, tip = (
-        f"{n} other page{'s load' if n > 1 else ' loads'}",
-        "in front of a locator that lacks it (a FROM CODE one too)",
-    )
-    if own:
-        return [
-            f"FRAME: {loads} in a frame: try `{frame}` {tip}; only if that matches nothing, `{own[0]}`, which locators "
-            "of this page name"
-        ]
-    return [f"FRAME: no locator of this page names a frame yet; {loads} in one: try `{frame}` {tip}"]
-
-
 def scope_label(scope):
     """'[tenant: X] ', put in front of the text of a fact or a decision that holds for tenant X only (ADR 0016); '' for
     every tenant's."""
@@ -218,142 +179,29 @@ def _card_questions(con, r, ids, tickets, exclude=()):
     return out
 
 
-LOCATORS_SHOWN, LOCATORS_CHARS = 20, 2000  # a LOCATORS line's cap: the rest are named by their count
-
-
-def _frame_rank(locator, top=0):
-    """0 framed by the frame's id or name, or found outside every frame (top), 1 by its place among the shown frames,
-    2 no frame: the lower works more."""
-    return (0 if top else 2) if locators.FRAME_MARK not in locator else int(locators.by_place(locator))
-
-
-def _as_written(x):
-    """Whether a card row runs as written: it names its frame, or run-cases found it outside every frame."""
-    return locators.FRAME_MARK in x["locator"] or bool(x["top"])
-
-
-def _newest_first(rows):
-    """One element saved under several names, in either quotes, behind its frame spelled two ways (a crawl's and
-    `generate-locator`'s) or without it, is one locator: the one that names its frame best, the newest on a tie. Found
-    live: the explorer ran a frameless twin "as written" and it matched nothing. The ones that carry their frame come
-    first: in an app shell a page sits in an iframe, and a locator without it fails as given."""
-    best = {}
-    rows = [x for x in rows if not locators.locator_issue(x["locator"])]  # newest first; none an older version saved
-    top = {x["locator"] for x in rows if x["top"]}  # a shell's control beside the frame's: two entries
-    for x in rows:
-        k = (x["locator"] in top, locators.bare_locator(x["locator"]))
-        if k not in best or _frame_rank(x["locator"], x["top"]) < _frame_rank(best[k]["locator"], best[k]["top"]):
-            best[k] = x
-    return sorted(best.values(), key=lambda x: not _as_written(x))  # stable: newest first
-
-
-def _forms(locator):
-    """A locator as the code map may write it: without the frame, its CSS in locator('…') or called on `page.`."""
-    return {locator, locators.canonical_locator(locator), locators.frame_tail(locator), locators.bare_locator(locator)}
-
-
-def _locator_entries(rows):
-    """`name=locator` of the newest rows within the line's cap (locators stay whole: a cut one is useless), and the
-    note of the ones left out."""
-    locs, size = [], 0
-    for x in rows:
-        entry = f"{core.short(x['name'], 40)}={x['locator']}"
-        if len(locs) >= LOCATORS_SHOWN or size + len(entry) > LOCATORS_CHARS:
-            break
-        locs.append(entry)
-        size += len(entry)
-    more = f" (+{len(rows) - len(locs)} more verified: `find '<name>'` gives a ref)" if len(rows) > len(locs) else ""
-    return locs, more
-
-
-def _card_locators(con, current, r, b):
-    """LOCATORS, and with it the locators confirmed (FROM CODE leaves every one out, printed or not) and the frames they
-    name. A shell route and the module page it mounts are one page (codemap.page_group), as in confirmed_locators: the
-    other one's count when memory saw it on `b`. After a deploy, the ones the last build confirmed come next, to try
-    first: a run marks them stale on a new build until it confirms them again."""
-    out = []
-    shown, own = set(), []
-    if current:
-        group = [r] + [
-            p
-            for p in sorted(codemap.page_group(con, r) - {r})
-            if (x := con.execute("SELECT build FROM pages WHERE route=?", (p,)).fetchone())
-            and x[0] in (b, core.UNKNOWN)
-        ]
-        # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
-        rows = _newest_first(locators.fresh(con, group, "name,locator,top"))
-        for x in rows:
-            shown |= _forms(x["locator"])
-        locs, more = _locator_entries(rows)
-        if locs:
-            # as `generate-locator` prints it: locator('iframe[name="module"]').contentFrame().getByTestId('save')
-            own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if locators.FRAME_MARK in x["locator"]))
-            n = sum(_as_written(x) for x in rows[: len(locs)])  # they come first
-            # a frameless one beside framed ones may be older than the frame: not to run as written
-            sep = "; unframed (add FRAME if inside iframe): " if 0 < n < len(locs) else ""  # none after the last one
-            out.append("LOCATORS (fresh): " + "; ".join(locs[:n]) + sep + "; ".join(locs[n:]) + more)
-    out += _prior_locators(con, r, current, shown)
-    return out, shown, own
-
-
-def _prior_locators(con, r, current, shown):
-    """LOCATORS (seen on build X): the page's locators of the newest build before the one deployed now, when a deploy
-    left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones. They join
-    `shown`."""
-    group = sorted(codemap.page_group(con, r) | {r})
-    rows = locators.seen(con, group, stale_only=current)
-    rows = [x for x in rows if not _forms(x["locator"]) & shown]
-    if not rows:
-        return []
-    build = rows[0]["build"]
-    rows = _newest_first([x for x in rows if x["build"] == build])
-    for x in rows:
-        shown |= _forms(x["locator"])
-    locs, more = _locator_entries(rows)
-    on = f"build {build}" if build and build != core.UNKNOWN else "an earlier build"
-    return [f"LOCATORS (seen on {on}; try first — a miss means re-find, not a bug): " + "; ".join(locs) + more]
-
-
-def _card_screen(con, r, b, shown, ids):
+def _card_screen(con, loc: locators.CardLocators, ids):
     """SAME SCREEN: the fresh locators and the facts runs saved under the route pattern this page is a tab of
     (codemap.screen_of), apart from the page's own: what another tab showed is not fresh here. Found live: one screen
     kept 48 confirmed locators and 7 facts under its pattern, and a tab's card listed those locators as unconfirmed
-    code, without their frame. The locators listed join `shown`, so FROM CODE leaves them out. A pattern page last
-    seen on another build than `b` gives no locator, and its facts carry the stale mark."""
-    pattern = codemap.screen_of(con, r)
+    code, without their frame. A pattern page last seen on another build than the one deployed now gives no locator
+    (locators.card_locators), and its facts carry the stale mark."""
+    pattern, current = loc.screen, loc.screen_current
     if not pattern:
         return []
-    seen = con.execute("SELECT build FROM pages WHERE route=?", (pattern,)).fetchone()
-    # as on the pattern's own card: what a run saw on another build than the one deployed now is not fresh
-    current = bool(seen) and seen["build"] in (b, core.UNKNOWN)
-    rows = locators.fresh(con, [pattern]) if current else []
-    locs, size, left = [], 0, 0
-    for x in rows:
-        forms = _forms(x["locator"])
-        if forms & shown or locators.locator_issue(x["locator"]):
-            continue
-        entry = f"{core.short(x['name'], 40)}={x['locator']}"
-        if len(locs) >= 12 or size + len(entry) > 1200:
-            left += 1
-            continue
-        locs.append(entry)
-        shown |= forms
-        size += len(entry)
     where, args = tenant_filter(con)
     facts = con.execute(  # a stale one stays, marked, as on the pattern's own card
         f"SELECT id,kind,text,stale,scope FROM facts WHERE page=?{where} ORDER BY stale, CASE WHEN kind IN "
         "('rule','validation','flow','api','precondition') THEN 0 ELSE 1 END, ts DESC LIMIT 8",
         (pattern, *args),
     ).fetchall()
-    if not locs and not facts:
+    if not loc.screen_line and not facts:
         return []
-    more = f" (+{left} more: qa-mem locators '{pattern}')" if left else ""
     return (
         [
             f"SAME SCREEN, saved under {pattern} (this page is one of its tabs; another tab may have shown these: "
             "confirm it here before you rely on it):"
         ]
-        + ([f"- locators: {'; '.join(locs)}{more}"] if locs else [])
+        + ([loc.screen_line] if loc.screen_line else [])
         + [
             f"- [{f['kind']}] {scope_label(f['scope'])}{f['text']}"
             + (f" #{f['id']}" if ids else "")
@@ -432,7 +280,7 @@ def _current_build(con, pg):
     return core.meta(con, "build") or pg["build"]
 
 
-def _card_code(con, pg, src: Sources, shown, focus_words, caps: codemap.Caps, skip=None):
+def _card_code(con, pg, src: Sources, listed, focus_words, caps: codemap.Caps, skip=None):
     """FROM CODE (ranked by `focus_words`, capped by `caps`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
     checks carried over since `src.since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT
     APPLICABLE) and UNTESTED TARGETS."""
@@ -443,7 +291,7 @@ def _card_code(con, pg, src: Sources, shown, focus_words, caps: codemap.Caps, sk
     out += codemap.codemap_block(
         con,
         r,
-        lambda v: v in shown or locators.bare_locator(v) in shown,
+        listed,
         first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed,
         focus_words=focus_words,
         caps=caps,
@@ -598,7 +446,7 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
             f"NO CARD for '{q}': first visit. Untried heuristics: {', '.join(untried)}\n"
             + "".join(
                 f"{x}\n"
-                for x in [try_first(untried, ranked), not_applicable(skip), *_frame_line(con, ""), *trace_lines]
+                for x in [try_first(untried, ranked), not_applicable(skip), *locators.frame_line(con, ""), *trace_lines]
                 if x
             )
             + tip
@@ -635,11 +483,10 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
     route_lines = _card_routes(con, r)
     out += fact_lines
     out += _card_questions(con, r, ids, opts.tickets, opts.exclude_decisions)
-    lines, shown, own = _card_locators(con, current, r, b)
-    out += lines
-    out += _frame_line(con, r, own)
-    out += _card_screen(con, r, b, shown, ids)
-    out += _card_code(con, pg, src, shown, focus_words, caps, skip)
+    loc = locators.card_locators(con, r, b, current)
+    out += loc.lines
+    out += _card_screen(con, loc, ids)
+    out += _card_code(con, pg, src, loc.listed, focus_words, caps, skip)
     out += trace_memory.card_trace_block(
         con, r, focus_words=fts_words, existing_texts=[*fact_lines, *route_lines], ids=ids
     )

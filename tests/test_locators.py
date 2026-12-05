@@ -617,6 +617,33 @@ class Memory(MemBase):
         self.assertEqual(self.names(), [])
         self.assertEqual(locators.fresh(self.con, []), [])
 
+    def test_a_card_lists_the_best_framed_spelling_first_and_its_frame(self):
+        by_id = "locator('iframe[name=\"module\"]').contentFrame().getByTestId('save')"
+        by_place = "locator('iframe:visible').nth(0).contentFrame().getByTestId('save')"
+        for name, loc in (("Save", by_id), ("Save here", by_place), ("Close", "getByTestId('close')")):
+            locators.save(self.con, "/form", [{"name": name, "locator": loc}], "1.0", core.now(), False)
+        got = locators.card_locators(self.con, "/form", "1.0", True)
+        self.assertEqual(
+            got.lines,
+            [
+                f"LOCATORS (fresh): Save={by_id}; unframed (add FRAME if inside iframe): Close=getByTestId('close')",
+                "FRAME: this page loads in a frame: put `locator('iframe[name=\"module\"]').contentFrame().` in front "
+                "of a locator that lacks it (a FROM CODE one too)",
+            ],
+        )
+        self.assertTrue(got.listed("page.getByTestId('save')"))  # as the code map may write it
+        self.assertFalse(got.listed("getByTestId('other')"))
+        self.assertEqual((got.screen, got.screen_line), ("", ""))
+
+    def test_after_a_deploy_a_card_lists_the_last_builds_locators_to_try_first(self):
+        locators.save(self.con, "/form", [{"name": "Save", "locator": "getByTestId('save')"}], "1.0", core.now(), False)
+        locators.mark_stale(self.con, "/form")
+        got = locators.card_locators(self.con, "/form", "2.0", True)
+        self.assertEqual(
+            got.lines[0],
+            "LOCATORS (seen on build 1.0; try first — a miss means re-find, not a bug): Save=getByTestId('save')",
+        )
+
     def test_a_page_keeps_its_freshest_locators(self):
         items = [{"name": f"L{n:03}", "locator": f"getByTestId('l{n}')"} for n in range(core.MAX_LOCATORS + 5)]
         locators.save(self.con, "/form", items, "1.0", core.now(), keep_old=False)

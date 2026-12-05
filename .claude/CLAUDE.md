@@ -47,9 +47,9 @@ Shared
 - `digest`: `plugin-log export`, the anonymizer
 
 Memory DB
-- `locators`: everything about a locator: its text rules (canonical spelling, frame, whether it lasts), the run's auto-locator side file, saving a page's locators in memory, the freshness rule and every read of them, `locators`
 - `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED), the reads several modules share (`bugs`, the sync JQL), DB path relocation (`move_paths`)
 - `codemap`: the stored code map, `code`, `codemap-forget`
+- `locators`: everything about a locator: its text rules (canonical spelling, frame, whether it lasts), the run's auto-locator side file, saving a page's locators in memory, the freshness rule and every read of them, `locators`, and what a page card shows of them (`card_locators`: LOCATORS, FRAME, the SAME SCREEN locators)
 - `scan`: the source classifier, `codemap-scan`
 - `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap; backend source it can't read, or source outside the --repo folders, is a gap too) up through frontend importers to route files, a backend handler (a seed, or reached from a changed service) across its endpoints to their frontend callers, read-only; `--save` keeps it in the run folder, the saved walk `impact_map` reads)
 - `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`, a plan's confirmed affected locations with their files and prep's `suggested_locations` (by route or file, each its own freshness)
