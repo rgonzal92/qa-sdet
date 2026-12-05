@@ -248,8 +248,9 @@ def merged_cases(
     out, seen = [], set()
     plan_cases = entries(plan, "cases")
     plan_ids = {str(p["id"]) for p in plan_cases if valid_id(p.get("id"))}
-    keys = [t["key"] for t in plan_file.tickets(plan)]
-    canon = {k.strip().upper(): k for k in keys}
+    tickets = plan_file.tickets(plan)
+    keys = [t["key"] for t in tickets]
+    canon = {plan_file.key(t): t["key"] for t in tickets}
     repeated = {}  # id -> the tickets of every plan case under it: which one a result belongs to can't be told
     for n, c in enumerate(plan_cases + [c for c in results.values() if str(c["id"]) not in plan_ids]):
         cid = str(c["id"]) if valid_id(c.get("id")) else ""  # a numeric id 0 is still an id; bool/list is not

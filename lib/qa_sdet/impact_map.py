@@ -313,9 +313,7 @@ def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: 
     read; a traced plan with no saved walk."""
     out, coded = [], 0
     for path, said in GAP_SOURCES.items():
-        node: Any = plan
-        if callable(path):
-            node = path(plan)
+        node: Any = path(plan) if callable(path) else plan
         for key in () if callable(path) else path:
             node = node.get(key) if isinstance(node, dict) else None
         for x in _texts(node):
