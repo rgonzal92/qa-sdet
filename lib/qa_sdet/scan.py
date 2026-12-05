@@ -28,8 +28,14 @@ TEMPLATE_SUFFIXES = {
     ".njk",
 }  # server-rendered UI (.blade.php: name)
 SPEC_SUFFIXES = {".yaml", ".yml", ".json"}
+GRAPHQL_SUFFIXES = {".graphql", ".gql"}  # a schema (SDL) is backend; an operation file is the frontend's, not mapped
+SDL_RE = re.compile(r"^\s*(?:extend\s+)?(?:type\s+(?:Query|Mutation|Subscription)\b|schema\s*\{)", re.M)
 SOURCE_SUFFIXES = (
-    source_files.FRONTEND_SUFFIXES | TEMPLATE_SUFFIXES | source_files.BACKEND_SUFFIXES | SPEC_SUFFIXES
+    source_files.FRONTEND_SUFFIXES
+    | TEMPLATE_SUFFIXES
+    | source_files.BACKEND_SUFFIXES
+    | SPEC_SUFFIXES
+    | GRAPHQL_SUFFIXES
 )  # (.blade.php is .php)
 TESTS_RE = re.compile(
     r"get_by_(test_id|role|label|text|placeholder|alt_text|title)\(|GetBy(TestId|Role|Label|Text|Placeholder|"
@@ -59,13 +65,18 @@ SERVER_RE = re.compile(  # a server signal in a backend-language file: a route, 
     r"\bmongoose\.(Schema|model)\b|new\s+Schema\(|sequelize\.define|\bDataTypes\.|@(Column|Entity|"
     r"PrimaryGeneratedColumn)\b|@prisma/client|\bknex\.schema|\(\s*req\s*,\s*res\b|\breq\.(body|params|query)\b|"
     r"module\.exports\s*=\s*\{?\s*\w*(Controller|Service|Model|Repository)|"
-    r"\bpydantic\b|\bcon(int|str|float)\(|@(validator|field_validator)\b"  # pydantic limits without Field(...)
+    r"\bpydantic\b|\bcon(int|str|float)\(|@(validator|field_validator)\b|"  # pydantic limits without Field(...)
+    r"\[(Query|Mutation|Subscription|ExtendObject|Object)Type\b|\bOperationTypeNames\.|\[GraphQLName\b|"  # C# GraphQL
+    r"\b(Object|InputObject|Interface)GraphType\b|\bObjectType<|\bHotChocolate\b|@(Query|Mutation|Schema)Mapping\b|"
+    r"\[Authorize\b|@PreAuthorize\b|"  # who may call it
+    r"\bclass\s+\w+(Service|Handler|Validator|Resolver)\b"  # the business rules a page shows the effect of
 )
 # a test file that opens a page: a spec or page object, not a component's unit test (which reads locators too)
 PAGE_SIGNAL_RE = re.compile(
     r"\.goto\(|GotoAsync\(|GoToUrl\(|cy\.visit\(|\bnavigate(To)?\(|driver\.get\(|browser\.url\(|"
     r"\bclass\s+\w*(Page|Screen|Po|PO|Component|Dialog|Modal|Form|Panel|Section|Widget)(Object)?\b|"
-    r"(?i:(^|/)(pages|pom|po|steps?|page-?objects?|e2e|cypress|playwright)/)"
+    r"(?i:(^|/)(pages|pom|po|steps?|page-?objects?|e2e|cypress|playwright)/)|"
+    r"\bfrom\s+['\"][^'\"]*\b(pom|fixtures?)\b[^'\"]*['\"]|\.extend\(\s*\{"  # a spec a fixture takes to its page
 )
 SECRET_CONTENT_RE = re.compile(
     r"(?m)^\s*(SECRET_KEY|INSTALLED_APPS|DATABASES)\s*=|class\s+\w+\(\s*BaseSettings\s*\)|"
@@ -190,6 +201,8 @@ def classify_source(rel, text, folder=""):
     if source_files.shell_menu(rel, text):
         return "frontend"  # the app shell's menu: maps shell page paths to module page paths
     suffix = os.path.splitext(name)[1].lower()
+    if suffix in GRAPHQL_SUFFIXES:
+        return "backend" if SDL_RE.search(text) and not source_files.NOISE_FILE_RE.search(f"/{rel}") else None
     if suffix in SPEC_SUFFIXES:  # only real API specs among data files (a version key), never config that holds secrets
         return "backend" if source_files.SPEC_VERSION_RE.search(text[:4000]) else None
     if suffix in TEMPLATE_SUFFIXES or name.endswith(".blade.php"):

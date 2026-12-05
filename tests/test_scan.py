@@ -90,6 +90,67 @@ class Classify(unittest.TestCase):
         # elsewhere a JS server file goes to the frontend mapper, which writes its endpoints as page `*` rows
         self.assertEqual(scan_mod.classify_source("routes/zones.js", "router.post('/api/zones', h)", "api"), "frontend")
 
+    def test_graphql_rbac_services_and_sdl_are_backend(self):
+        """Roadmap 2.4: a C# GraphQL backend (HotChocolate, GraphQL.NET), FluentValidation, [Authorize] and
+        @PreAuthorize, C#/Java service, handler, validator and resolver classes, and a .graphql schema."""
+        self.areas(
+            [
+                (
+                    "Api/Zones/ZoneQueries.cs",
+                    "[ExtendObjectType(OperationTypeNames.Query)]\npublic class ZoneQueries {}",
+                ),
+                ("Api/Zones/ZoneType.cs", "public class ZoneType : ObjectType<Zone> { }"),
+                ("Api/Zones/ZoneGraph.cs", "public class ZoneGraph : ObjectGraphType<Zone> { }"),
+                ("Api/Zones/Named.cs", '[GraphQLName("zone")]\npublic class Named {}'),
+                ("Api/Zones/Admin.cs", '[Authorize(Roles = "admin")]\npublic class Admin {}'),
+                ("src/main/java/ZoneApi.java", "@PreAuthorize(\"hasRole('ADMIN')\")\npublic void save() {}"),
+                ("src/main/java/ZoneGraph.java", "@QueryMapping\npublic List<Zone> zones() { return all; }"),
+                ("Domain/ZoneService.cs", "public class ZoneService { public void Save(Zone z) {} }"),
+                ("src/main/java/ZoneHandler.java", "public class ZoneHandler { }"),
+                ("Domain/ZoneValidator.cs", "public sealed class ZoneValidator { }"),
+                ("schema/schema.graphql", "type Query {\n  zones: [Zone!]!\n}\n"),
+                ("schema/zones.gql", "schema { query: Query }\n"),
+            ],
+            "backend",
+        )
+        self.areas(
+            [
+                ("web/src/gql/zones.graphql", "query GetZones {\n  zones { id }\n}\n"),  # an operation: the frontend's
+                ("Domain/Zone.cs", "public class Zone { public int Id { get; set; } }"),
+                ("tests/ZoneServiceTests.cs", "public class ZoneServiceTests { [Fact] public void Saves() {} }"),
+                ("schema/__mocks__/schema.graphql", "type Query { a: Int }"),  # a mock schema
+            ],
+            None,
+        )
+
+    def test_page_objects_and_fixture_navigated_specs_need_no_goto(self):
+        """brain #32: the e2e repo's page objects sit in pom/ and its specs reach pages through a root fixture."""
+        self.areas(
+            [
+                ("pom/ZonesPage.ts", "export class Zones { save = () => this.page.getByTestId('save') }"),
+                (
+                    "tests/zones.spec.ts",
+                    "import { test } from '../fixtures';\ntest('a', async ({ zones }) => {\n"
+                    "  await zones.page.getByTestId('save').click();\n});",
+                ),
+                (
+                    "tests/limits.spec.ts",
+                    "import { test } from '../pom/fixture';\ntest('b', async ({ page }) => page.getByTestId('x'));",
+                ),
+                (
+                    "tests/setup.spec.ts",
+                    "const test = base.extend({ zones: async ({ page }, use) => use(page) });\n"
+                    "test('c', async ({ zones }) => zones.getByTestId('x'));",
+                ),
+            ],
+            "tests",
+        )
+        self.assertIsNone(
+            scan_mod.classify_source(
+                "tests/math.spec.ts", "import { test } from '../fixtures';\ntest('d', () => expect(add(1, 2)).toBe(3));"
+            )
+        )  # no locator call
+
     def test_test_files_need_a_locator_call_and_a_page_they_open(self):
         self.areas(
             [

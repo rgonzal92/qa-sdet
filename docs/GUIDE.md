@@ -549,7 +549,7 @@ qa-mem code /settings
 qa-mem code --repos
 ```
 
-**`qa-mem codemap-scan [--full] [--out DIR] <source folder>...`** — Picks which source files to map and splits them into chunks, into the project's `qa-out/init/` (its `init_dir`) unless `--out` names a folder. `qa-init` runs it.
+**`qa-mem codemap-scan [--full] [--out DIR] <source folder>...`** — Picks which source files to map and splits them into chunks, into the project's `qa-out/init/` (its `init_dir`) unless `--out` names a folder. `qa-init` runs it. A backend-language file is mapped when it shows a server signal (a route, request validation, a GraphQL resolver or type, an `[Authorize]` or `@PreAuthorize` rule, a service, handler, validator or resolver class), a `.graphql` file when it is a schema, and a test file when it has a locator call and opens a page (a `goto`, a page object such as `pom/`, or a fixture that takes it there).
 ```
 qa-mem codemap-scan ~/work/traffic-ui
 ```

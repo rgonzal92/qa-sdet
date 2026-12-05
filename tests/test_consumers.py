@@ -662,6 +662,17 @@ class GraphqlAndSections(Base):
         plain = walk(self, "api/Util/Clock.cs", "--repo", str(app))  # no GraphQL in it: a seed the walk can't read
         self.assertEqual((plain["routes"], [u["kind"] for u in plain["unresolved"]]), ([], ["seed"]))
 
+    def test_a_codegen_generated_file_is_walked_though_scan_skips_it(self):
+        files = {
+            k.replace("gql/zones.ts", "gql/zones.generated.ts"): v.replace("'../gql/zones'", "'../gql/zones.generated'")
+            for k, v in GQL.items()
+        }
+        found = walk(self, "api/Zones/ZoneQueries.cs", "--repo", str(self.repo(files, name="app")))
+        self.assertEqual(
+            self.routes(found),
+            {"/zones": ["api/Zones/ZoneQueries.cs", "web/src/gql/zones.generated.ts", "web/src/pages/Zones.tsx"]},
+        )
+
     def test_a_ticket_commit_to_a_resolver_reaches_its_page(self):
         app = self.repo(GQL, name="app")
         (app / "api/Zones/ZoneQueries.cs").write_text(GQL["api/Zones/ZoneQueries.cs"].replace("null", "Zone.All"))
