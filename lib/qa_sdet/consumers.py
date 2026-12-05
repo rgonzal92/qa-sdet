@@ -498,6 +498,27 @@ def _read_codemap(sql: str) -> list[tuple]:
         con.close()
 
 
+def _shown_at() -> dict[str, list[str]]:
+    """{module route: the shell routes the app shows it at}, from the code map's shell menu rows as memory reads them
+    (codemap.module_bindings: a shell route and its module route are one page); {} with no memory DB or one that can't
+    be read."""
+    try:
+        con = core.connect_ro()
+    except (sqlite3.Error, OSError):
+        return {}
+    if con is None:
+        return {}
+    try:
+        out: dict[str, list[str]] = {}
+        for shell, (_, module) in sorted(codemap.module_bindings(con).items()):
+            out.setdefault(module, []).append(shell)
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
 def _row_file(repo: str, file: str, repos: Sequence[str]) -> tuple[str, int | None] | None:
     """(the file a code-map row names, absolute, or '' when it names none; its line) for a row in the --repo folders,
     else None."""
@@ -1572,10 +1593,11 @@ def _uncommitted_backend(idx: Index, files: Sequence[str], after: Crossing) -> t
 def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool = False) -> JsonObj:
     """`consumers`: the walk from the seeds (files and identifiers, the files a ticket's commits changed, and with
     `dirty` the uncommitted ones) over the change's folders (real paths: the --repo folders, then the sibling repos that
-    joined them), as JSON: `routes` (each reached route with its component, file and chain), `shells`, `endpoints` (each
-    endpoint a seed or reached handler serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with
-    a one-line `text`), `seeds`, `routers` and, with a ticket, `ticket` (its commits and Jira's pull request count) and
-    `siblings`. Same seeds, same source: same output."""
+    joined them), as JSON: `routes` (each reached route with its component, file and chain, and `shown_at` when the app
+    shell shows it at routes of its own), `shells`, `endpoints` (each endpoint a seed or reached handler serves, with
+    its frontend `callers`), `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and,
+    with a ticket, `ticket` (its commits and Jira's pull request count) and `siblings`. Same seeds, same source: same
+    output."""
     idx = Index(change.folders)
     ticket = change.key
     route_files, routers, spots = routes(idx)
@@ -1676,6 +1698,10 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
 
     heads = {r: m["head"] for r, m in trace_memory.live_repo_meta(change.folders).items() if m.get("head")}
     sib = change.siblings
+    shown_at = _shown_at()
+    for reached_route in out_routes:
+        if shells_of := shown_at.get(core.norm_route(reached_route["route"])):
+            reached_route["shown_at"] = list(shells_of)
     return (
         {
             "repos": list(change.folders),

@@ -242,8 +242,8 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     """The plan lint's quality part, warnings only (the gate never reads them, ADR 0013), each silent on a plan that
     doesn't use what it checks: a gated plan's case with no steps, expected, priority or route; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
     case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
-    correction; the saved walk of another ticket or of an older HEAD; two cases alike; a Defect fix with no
-    defect_analysis."""
+    correction; a page named by its module route where the saved walk gives its shell route; the saved walk of another
+    ticket or of an older HEAD; two cases alike; a Defect fix with no defect_analysis."""
     cases = [c for c in raw if isinstance(c, dict)] if isinstance(raw := plan.get("cases"), list) else []
     tickets = plan_file.tickets(plan)
     return (
@@ -335,6 +335,7 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
     data, why = run_folder.read(run_folder.consumers(run_dir))
     if why or not isinstance(data, dict):
         return out
+    out += _module_routes(plan, data.get("routes"), tickets)
     ticket = t if isinstance(t := data.get("ticket"), dict) else {}
     keys = [t["key"] for t in tickets]
     if ticket.get("key") and keys and ticket["key"] not in keys:
@@ -351,6 +352,34 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
             out.append(
                 f"the saved walk is older than the HEAD of {', '.join(moved)}: run qa-mem consumers again with --save"
             )
+    return out
+
+
+def _module_routes(plan: JsonObj, walked: object, tickets: list[JsonObj]) -> list[str]:
+    """Each module route of a page the saved walk reached (one with `shown_at`) that an AC, case, impact entry or
+    ruled-out line of the plan names it by: a plan names a page by the route the app shows it at, its shell route (the
+    one dispatch opens and run files name). Only a warning: the impact map counts either route as the page's."""
+    shells = {}
+    for r in walked if isinstance(walked, list) else []:
+        if isinstance(r, dict) and (at := impact_map.shown_at(r)):
+            shells.setdefault(core.norm_route(r.get("route")), at)
+    if not shells:
+        return []
+    items = [(f"{t['key']} {results.ac_id(a) or 'AC'}", a) for t in tickets for a in plan_file.entries(t, "acs")]
+    items += [(core.as_text(x.get("id")) or "a case", x) for x in plan_file.entries(plan, "cases")]
+    items += [(core.as_text(x.get("id")) or "an impact_map entry", x) for x in plan_file.entries(plan, "impact_map")]
+    items += [("a ruled_out line", x) for x in plan_file.entries(plan.get("source_analysis"), "ruled_out")]
+    named: dict[str, list[str]] = {}
+    for name, x in items:
+        if (route := core.norm_route(x.get("route"))) in shells and name not in named.get(route, []):
+            named.setdefault(route, []).append(name)
+    out = []
+    for route, names in named.items():
+        who = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        out.append(
+            f"{who} name{'s' * (len(names) == 1)} {route}, the module route of a page the app shows at "
+            f"{' and '.join(shells[route])}: write {' or '.join(shells[route])}"
+        )
     return out
 
 

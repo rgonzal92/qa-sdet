@@ -313,6 +313,32 @@ class SavedWalk(Base):
         m = impact_map.read(self.plan(source_analysis={"ruled_out": ruled}), None, self.folder(self.WALK))
         self.assertEqual((m.unaccounted, m.warnings, m.refusals), ([], [], []))
 
+    def test_a_route_is_accounted_for_by_a_shell_route_it_is_shown_at(self):  # #59, behaviour change 1
+        walk = {
+            "routes": [
+                {"route": "/m/zones", "component": "Zones", "shown_at": ["/traffic/zones/", "/ops/zones"]},
+                {"route": "/m/stats", "component": "Stats"},
+            ]
+        }
+        d = self.folder(walk)
+        ac = [{"id": "AC-1", "text": "Saves 0-130", "route": "/traffic/zones"}]
+        location = [{"id": "IMP-1", "area": "Zone list", "route": "/ops/zones", "covering_cases": []}]
+        ruled = {"ruled_out": [{"route": "/traffic/zones", "reason": "shows the total only"}]}
+        stats = {"route": "/m/stats", "reason": "shows the count of zones only"}
+        for what, more in (
+            ("an AC", {"tickets": [{**PLAN1["tickets"][0], "acs": ac}]}),
+            ("a location", {"impact_map": location, "cases": []}),
+            ("a ruled-out line", {"source_analysis": ruled}),
+        ):
+            with self.subTest(what):
+                plan = self.plan(**more)
+                sa = plan.setdefault("source_analysis", {})
+                sa["ruled_out"] = [*sa.get("ruled_out", []), stats]
+                m = impact_map.read(plan, None, d)
+                self.assertEqual(m.unaccounted, [])
+        m = impact_map.read(self.plan(source_analysis={"ruled_out": [stats]}), None, d)
+        self.assertEqual(m.refusals, [self.unaccounted("/m/zones", "Zones")])  # its module route, said as before
+
     def test_a_ruled_out_entry_without_a_route_or_a_reason_rules_nothing_out(self):
         ruled = [
             {"route": "/billing", "reason": " "},

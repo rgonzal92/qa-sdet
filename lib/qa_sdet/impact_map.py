@@ -220,8 +220,9 @@ def _ruled_out(plan: JsonObj) -> list[JsonObj]:
 def _unaccounted(
     plan: JsonObj, locations: list[Location], ruled: list[JsonObj], routes: list[JsonObj]
 ) -> list[JsonObj]:
-    """Each saved-walk route that is neither a location's route, an AC's route (the ticket's own page) nor ruled out:
-    its first `routes` entry, the route normalized."""
+    """Each saved-walk route that is neither a location's route, an AC's route (the ticket's own page) nor ruled out,
+    and nor is any shell route it is shown at (`shown_at`: one page, the route a plan names): its first `routes` entry,
+    the route normalized."""
     known = (
         {x.route for x in locations}
         | {
@@ -234,10 +235,16 @@ def _unaccounted(
     out = []
     for r in routes:
         route = core.norm_route(r["route"])
-        if route and route not in known:
+        if route and route not in known and not known & set(shown_at(r)):
             known.add(route)
             out.append({**r, "route": route})
     return out
+
+
+def shown_at(route: JsonObj) -> list[str]:
+    """The shell routes a saved-walk route entry says the app shows it at (`shown_at`), normalized; [] for none."""
+    said = route.get("shown_at")
+    return [r for r in (core.norm_route(x) for x in said if isinstance(x, str)) if r] if isinstance(said, list) else []
 
 
 def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:

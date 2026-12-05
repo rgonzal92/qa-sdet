@@ -672,6 +672,89 @@ class FileClasses(Base):
             self.assertFalse(consumers._outside_source(rel), rel)
 
 
+MODULE = {  # a mounted module's own router: the app shell shows /m/zones at /traffic/zones (its menu, in the code map)
+    "src/main.tsx": "import { AppRoutes } from './AppRoutes';\nrender(<AppRoutes />);\n",
+    "src/AppRoutes.tsx": (
+        "import { Route, Routes } from 'react-router-dom';\n"
+        "import { Zones } from './pages/Zones';\n"
+        "import { Stats } from './pages/Stats';\n"
+        "export const AppRoutes = () => (\n  <Routes>\n"
+        '    <Route path="/m/zones" element={<Zones />} />\n'
+        '    <Route path="/m/stats" element={<Stats />} />\n'
+        "  </Routes>\n);\n"
+    ),
+    "src/pages/Zones.tsx": "import { max } from '../lib/limits';\nexport const Zones = () => max;\n",
+    "src/pages/Stats.tsx": "import { max } from '../lib/limits';\nexport const Stats = () => max;\n",
+    "src/lib/limits.ts": "export const max = 130;\n",
+}
+MENU_ROW = ("/traffic/zones", "route", "Zones", "module m1 at /m/zones", "public/config.json:3")  # the shell menu's
+
+
+class ShellRoutes(Base):
+    """#59: a shell route and its module route are one page. The saved walk says, on each route it reached, the shell
+    routes the app shows it at (`shown_at`, from the code map's `module <id> at <route>` rows), and a plan that names a
+    page by its shell route accounts for the module route the walk reached."""
+
+    def setUp(self):
+        super().setUp()
+        (self.t / "web").mkdir()
+        self.web = git_repo(self.t / "web", MODULE)
+
+    def walked(self, *args):
+        return walk(self, "src/lib/limits.ts", "--repo", str(self.web), *args)
+
+    def test_each_reached_route_names_the_shell_routes_the_app_shows_it_at(self):  # change 1
+        before = {r["route"]: r for r in self.walked()["routes"]}
+        self.assertEqual(sorted(before), ["/m/stats", "/m/zones"])
+        self.assertNotIn("shown_at", before["/m/zones"])  # no code map: no shell route
+        map_rows(self.web, MENU_ROW)
+        after = {r["route"]: r for r in self.walked()["routes"]}
+        self.assertEqual(after["/m/zones"]["shown_at"], ["/traffic/zones"])
+        self.assertNotIn("shown_at", after["/m/stats"])  # a route no menu shows has none
+
+    def test_a_plan_naming_the_shell_route_passes_the_lint_and_the_gate_with_no_ruled_out_module_route(self):
+        """The issue's fixture case: a code map with `module m1 at /m/zones` on /traffic/zones, a saved walk that
+        reaches /m/zones, and a plan that names /traffic/zones (behaviour change 1)."""
+        from qa_sdet import plan_lint
+
+        map_rows(self.web, MENU_ROW)
+        ticket = {"key": "PROJ-1", "summary": "Speed limit", "overview": "The speed limit is now 130."}
+        ticket["acs"] = [{"id": "AC-1", "text": "Saves 0-130", "route": "/traffic/zones"}]
+        plan = {
+            "kind": "plan",
+            "tickets": [ticket],
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "ticket": "PROJ-1",
+                    "ac": "AC-1",
+                    "title": "Speed 130 saves",
+                    "priority": "High",
+                    "route": "/traffic/zones",
+                    "steps": ["Type 130", "Click Save"],
+                    "expected": "Saved",
+                    "impact_ids": ["IMP-1"],
+                },
+            ],
+            "impact_map": [
+                {
+                    "id": "IMP-1",
+                    "area": "Zone list",
+                    "component": "Speed column",
+                    "route": "/traffic/zones",
+                    "expected": "Shows 130",
+                    "covering_cases": ["TC-1"],
+                },
+            ],
+            "source_analysis": {"ruled_out": [{"route": "/m/stats", "reason": "shows the count of zones only"}]},
+        }
+        d = self.rundir("2026-12-05-PROJ-1-speed", plan=plan)
+        self.walked("--save", str(d))
+        self.assertEqual(plan_lint.refusals(plan, d), [])
+        plan_lint.gate(plan, d, "ticket")
+        self.assertEqual(plan_lint.write_warnings(plan, d), [])
+
+
 GQL = {  # an Apollo app on one /graphql endpoint (single operations) and its C# GraphQL backend
     "web/src/routes.tsx": "import { Zones } from './pages/Zones';\nimport { Sites } from './pages/Sites';\n"
     "export const routes = [{ path: '/zones', element: <Zones /> }, { path: '/sites', element: <Sites /> }];\n",

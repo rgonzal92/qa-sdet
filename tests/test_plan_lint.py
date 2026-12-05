@@ -330,6 +330,33 @@ class Quality(Base):
         git(repo, "commit", "-q", "--allow-empty", "-m", "later")
         self.assertTrue(any(w.startswith("the saved walk is older than the HEAD of") for w in self.lint(BVA, walk)))
 
+    def test_a_page_named_by_its_module_route_is_told_its_shell_route(self):  # #59, behaviour change 2
+        walk = {
+            "routes": [
+                {"route": "/m/zones", "component": "Zones", "shown_at": ["/traffic/zones"]},
+                {"route": "/m/stats", "component": "Stats"},  # shown at no shell route: its own route is the one
+            ],
+            "unresolved": [],
+        }
+        plan = json.loads(json.dumps(BVA))
+        plan["cases"][0]["route"] = "/m/zones/"
+        plan["impact_map"] = [{"id": "IMP-1", "area": "Zones", "route": "/m/zones", "covering_cases": []}]
+        plan["source_analysis"] = {"ruled_out": [{"route": "/m/stats", "reason": "shows the count only"}]}
+        said = [w for w in self.lint(plan, walk) if "/m/" in w]
+        self.assertEqual(
+            said,
+            [
+                "TC-1 and IMP-1 name /m/zones, the module route of a page the app shows at "
+                "/traffic/zones: write /traffic/zones"
+            ],
+        )
+        plan["cases"][0]["route"] = plan["impact_map"][0]["route"] = "/traffic/zones"
+        self.assertEqual([w for w in self.lint(plan, walk) if "/m/" in w], [])
+        plan["impact_map"][0]["route"] = "/m/zones"
+        d = self.rundir("2026-12-05-PROJ-7", plan=plan)
+        run_folder.consumers(d).write_text(json.dumps(walk))
+        self.assertFalse([r for r in plan_lint.refusals(plan, d) if "write /traffic/zones" in r])  # nothing refuses
+
     def test_the_lint_says_them_once_as_sentences_and_the_gate_never_reads_them(self):
         plan = dict(BVA, cases=[dict(c, priority="") for c in BVA["cases"]])
         d = self.rundir("2026-12-05-PROJ-7", plan=plan)

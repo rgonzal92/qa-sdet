@@ -306,6 +306,14 @@ _Avoid_: database, history
 One screen of the app, named by its route. A section is a page too, named by its made-up route.
 _Avoid_: screen, view
 
+**Shell route**:
+The route at which an app shell, from its own menu, shows a page a mounted module serves: the route users open, `dispatch` opens and a plan names the page by. A shell route and its module route are one page.
+_Avoid_: alias, menu route
+
+**Module route**:
+The route a mounted module's own router gives a page the app shell shows at a shell route. The consumer finder reaches the module route; the saved walk lists its shell routes beside it.
+_Avoid_: module path, inner route
+
 **Section**:
 One screen inside an app that does not change the URL, named by its click path under a host page. A screen picked from the host page's tree of a record's screens is a section; a tab, dialog or step that opens inside one screen is a page state.
 _Avoid_: subpage
