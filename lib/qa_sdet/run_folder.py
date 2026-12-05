@@ -25,7 +25,7 @@ if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj
 
 
-DATA = ".data"  # the tool's own files in a run folder; the guard spells it too (it imports nothing from lib)
+DATA = ".data"  # the tool's own files in a run folder; spelled only here (the guard names only a page file's name)
 CLOSED = ("COMPLETED", "BLOCKED")  # a run file status `qa-mem finish --close` leaves: its explorer is done
 SLUG = r"[\w.-]+"  # a page's slug: one file-name word (workspace.route_slug writes it; '/.well-known' keeps its dot)
 _SLUG_RE = re.compile(SLUG)

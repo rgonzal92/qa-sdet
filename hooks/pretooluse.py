@@ -2,7 +2,7 @@
 of the guard is not even loaded for it (about 22 ms, and a guard crash can't deny it). For QA work it runs guard.py as
 an imported module, so Python reuses its cached bytecode instead of recompiling the guard on every tool call. This
 folder goes on sys.path itself: with PYTHONSAFEPATH set, Python leaves it off, the import fails, and a failed hook
-lets every command through."""
+sends the call to Claude Code's own check (ADR 0017: no broad allow rule runs it unchecked)."""
 
 import json
 import os
