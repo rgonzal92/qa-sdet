@@ -16,6 +16,7 @@ from support import (
     PLAN,
     PLAN1,
     PLAN1_ANSWERED,
+    ROOT,
     RUN1,
     RUN_FORM,
     RUN_LIST,
@@ -28,7 +29,19 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import cards, core, impact_map, inbox, ingest, report, report_blocks, report_sections, run_folder
+from qa_sdet import (
+    cards,
+    core,
+    impact_map,
+    inbox,
+    ingest,
+    jira_dups,
+    report,
+    report_blocks,
+    report_sections,
+    results,
+    run_folder,
+)
 
 RUN1_FAIL = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
 
@@ -1541,6 +1554,23 @@ class Details(Rendering):
             r,
         )
         self.assertIn("[screenshot](evidence/BUG-1.png) (not highlighted)", r)
+
+    def test_every_reader_of_the_duplicate_check_reads_it_through_load_dups(self):
+        lib = ROOT / "lib/qa_sdet"
+        files = {p.name: p.read_text() for p in lib.glob("*.py")}
+        self.assertEqual({n for n, t in files.items() if "run_folder.jira_dups(" in t}, {"jira_dups.py"})
+        self.assertEqual(files["jira_dups.py"].count("run_folder.jira_dups("), 2)  # load_dups, save_dups_v2
+        self.assertEqual({n for n, t in files.items() if re.search(r"\bFolder\(", t)}, {"report.py"})
+        d, _ = self.folder(  # the folder the report builds holds load_dups' entries, a v1 file's too
+            "2026-11-23-PROJ-1",
+            PLAN1_ANSWERED,
+            [("form", RUN1)],
+            {run_folder.jira_dups: json.dumps({"BUG-1": [{"key": "PROJ-77", "summary": "Similar"}]})},
+        )
+        folder = report._folder(d, {}, [], [], results.load_run(d), {}, {})
+        self.assertEqual(list(folder.dups), ["BUG-1"])
+        self.assertIsInstance(folder.dups["BUG-1"], jira_dups.DupSearchResult)
+        self.assertEqual(folder.dups["BUG-1"].to_dict(), jira_dups.load_dups(d)["BUG-1"].to_dict())
 
     def test_v2_unassessed_lifecycles_and_incomplete_warnings_stay_in_handoff_only(self):
         bug = {

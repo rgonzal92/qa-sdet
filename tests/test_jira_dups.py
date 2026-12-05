@@ -42,6 +42,11 @@ def _view_item(key, summary, **extra):
     return {"key": key, "fields": fields}
 
 
+def _search(signals, options):
+    """A duplicate search's entry as `.data/jira-dups.json` keeps it."""
+    return jira_dups.search_duplicates(signals, options).to_dict()
+
+
 class JiraHelpers(unittest.TestCase):
     """Canonical Jira lifecycle classification and search-response diagnostics in qa_sdet.jira."""
 
@@ -465,7 +470,7 @@ class SearchAndEnrichment(unittest.TestCase):
         sig = jira_dups.extract_signals("# Speed limit accepts 131 on zone form")
         opts = jira_dups.SearchOptions(projects=("PROJ",), exclude_keys=("PROJ-1",), acli="/usr/bin/acli")
         with fake_acli(answer):
-            res = jira_dups.search_duplicates(sig, opts)
+            res = _search(sig, opts)
 
         self.assertEqual(res["status"], "complete")
         self.assertFalse(res["truncated"])
@@ -505,7 +510,7 @@ class SearchAndEnrichment(unittest.TestCase):
         sig = jira_dups.extract_signals("# Zone max ceiling")
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
         with fake_acli(fake_few_hits):
-            res = jira_dups.search_duplicates(sig, opts)
+            res = _search(sig, opts)
         self.assertEqual(res["status"], "complete")
         self.assertIn("untyped_fallback", [q["purpose"] for q in res["queries"]])
         self.assertEqual(res["items"][0]["key"], "PROJ-88")
@@ -521,7 +526,7 @@ class SearchAndEnrichment(unittest.TestCase):
             return done(0, out=json.dumps(_view_item("PROJ-89", "Incident on zones", issuetype="Incident")))
 
         with fake_acli(fake_no_bug_type):
-            res2 = jira_dups.search_duplicates(sig, opts)
+            res2 = _search(sig, opts)
         self.assertEqual(res2["status"], "partial")  # primary queries errored, fallback succeeded
         self.assertIn("untyped_fallback", [q["purpose"] for q in res2["queries"]])
         self.assertEqual(res2["items"][0]["key"], "PROJ-89")
@@ -579,7 +584,7 @@ class SearchAndEnrichment(unittest.TestCase):
         sig = jira_dups.extract_signals("# Speed limit accepts 131")
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
         with fake_acli(fake_dup_link):
-            res = jira_dups.search_duplicates(sig, opts)
+            res = _search(sig, opts)
         by_key = {it["key"]: it for it in res["items"]}
         self.assertIn("PROJ-50", by_key)
         self.assertIn("PROJ-12", by_key)
@@ -608,24 +613,24 @@ class SearchAndEnrichment(unittest.TestCase):
             results_map = jira_dups.search_batch(sigs, opts)
         self.assertEqual(view_calls, ["PROJ-70"])  # viewed ONCE for all 3 drafts!
         for bid in ("BUG-1", "BUG-2", "BUG-3"):
-            self.assertEqual(results_map[bid]["items"][0]["key"], "PROJ-70")
-            self.assertTrue(results_map[bid]["items"][0]["enriched"])
+            self.assertEqual(results_map[bid].to_dict()["items"][0]["key"], "PROJ-70")
+            self.assertTrue(results_map[bid].to_dict()["items"][0]["enriched"])
 
     def test_failure_and_incompleteness_matrix(self):
         sig = jira_dups.extract_signals("# Speed accepts 131")
 
         # 1. no_acli -> skipped
         with fake_acli(installed=False):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",)))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",)))
         self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_acli"))
 
         # 2. no_project -> skipped
-        res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=(), acli="/usr/bin/acli"))
+        res = _search(sig, jira_dups.SearchOptions(projects=(), acli="/usr/bin/acli"))
         self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_project"))
 
         # 3. no_terms -> skipped
         empty_sig = jira_dups.extract_signals("")
-        res = jira_dups.search_duplicates(empty_sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        res = _search(empty_sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_terms"))
 
         # 4. auth 401 -> failed + short-circuits Q4 & Phase 2 + prints login guidance
@@ -636,7 +641,7 @@ class SearchAndEnrichment(unittest.TestCase):
             return done(1, err="HTTP 401 Unauthorized: not logged in")
 
         with fake_acli(fake_auth):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
         self.assertIn("acli jira auth login", " ".join(res["errors"]))
         self.assertFalse(any(c[1:4] == ["jira", "workitem", "view"] for c in auth_calls))
@@ -644,18 +649,18 @@ class SearchAndEnrichment(unittest.TestCase):
 
         # 5. permission 403 -> failed
         with fake_acli(returns=done(1, err="HTTP 403 Forbidden")):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
         self.assertTrue(res["errors"])
 
         # 6. timeout / network error -> failed
         with fake_acli(subprocess.TimeoutExpired(["acli"], 60)):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
 
         # 7. soft JSON error envelope on exit 0 -> failed (NEVER complete with 0 hits!)
         with fake_acli(returns=done(0, out=json.dumps({"errorMessages": ["JQL syntax error"]}))):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
         self.assertIn("JQL syntax error", " ".join(res["errors"]))
 
@@ -669,7 +674,7 @@ class SearchAndEnrichment(unittest.TestCase):
             return done(0, out=json.dumps(_view_item("PROJ-70", "Speed bug")))
 
         with fake_acli(fake_truncated):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "partial")
         self.assertTrue(res["truncated"])
 
@@ -680,7 +685,7 @@ class SearchAndEnrichment(unittest.TestCase):
             return done(1, err="HTTP 503 Service Unavailable")
 
         with fake_acli(fake_view_fail):
-            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+            res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "partial")
         self.assertFalse(res["items"][0]["enriched"])
         self.assertIn("503", res["items"][0]["enrich_error"])
@@ -719,7 +724,7 @@ Payload persists 131 without validation error.
         sig = jira_dups.extract_signals(draft)
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
         with fake_acli(fake_context_match):
-            res = jira_dups.search_duplicates(sig, opts)
+            res = _search(sig, opts)
         self.assertEqual(res["status"], "complete")
         self.assertEqual([x["key"] for x in res["items"]], ["PROJ-88"])
         self.assertIn("open_context", res["items"][0]["matched_queries"])
@@ -729,25 +734,181 @@ Payload persists 131 without validation error.
         sig = jira_dups.extract_signals("# Completely novel defect on /billing")
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
         with fake_acli(returns=done(0, out="[]")):
-            res = jira_dups.search_duplicates(sig, opts)
+            res = _search(sig, opts)
         self.assertEqual(res["status"], "complete")
         self.assertFalse(res["truncated"])
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["items"], [])
 
 
+class Candidate(unittest.TestCase):
+    """A candidate's two reads (a search item, a Jira view), its merge, its JSON and its words."""
+
+    def test_a_search_item_read_and_merged_with_another_querys_hit(self):
+        token = "Bearer " + "abcdefghij" * 3
+        item = _search_item("proj-7", f"  Speed \n saved   Authorization: {token} ", priority="Medium")
+        item["fields"]["updated"] = "2026-11-20T10:00:00.000+0000"
+        first = jira_dups.DupCandidate.from_search(item, "open_core")
+        self.assertEqual(first.key, "PROJ-7")
+        self.assertNotIn(token, first.summary)
+        self.assertTrue(first.summary.startswith("Speed saved Authorization: "), first.summary)
+        self.assertEqual(
+            (first.lifecycle, first.status, first.issuetype, first.priority, first.updated),
+            ("open", "Open", "Bug", "Medium", "2026-11-20"),
+        )
+        self.assertEqual((first.matched_queries, first.enriched), (("open_core",), False))
+        self.assertIsNone(jira_dups.DupCandidate.from_search({"fields": {"summary": "no key"}}, "open_core"))
+
+        other = jira_dups.DupCandidate(
+            key="PROJ-7",
+            summary="Another summary",
+            status="Closed",
+            lifecycle="resolved_fixed",
+            priority="High",
+            labels=("zones",),
+            matched_queries=("resolved_bugs", "open_core"),
+            enriched=True,
+        )
+        merged = first.merged(other)  # this one's fields where it has them, the other's where it has none
+        self.assertEqual((merged.summary, merged.status, merged.lifecycle), (first.summary, "Open", "open"))
+        self.assertEqual((merged.priority, merged.labels, merged.enriched), ("Medium", ("zones",), True))
+        self.assertEqual(merged.matched_queries, ("open_core", "resolved_bugs"))
+        self.assertEqual(jira_dups.DupCandidate(key="PROJ-7").merged(other).lifecycle, "resolved_fixed")
+
+    def test_a_jira_view_read_keeps_what_the_search_found_where_the_view_has_none(self):
+        found = jira_dups.DupCandidate(
+            key="PROJ-7",
+            summary="From the search",
+            priority="Low",
+            matched_queries=("open_core",),
+        )
+        view = _view_item(
+            "PROJ-7",
+            "",
+            labels=["zones"],
+            components=["speed-ui"],
+            description="x" * 1200,
+            status="Closed",
+            cat="done",
+            resolution="Fixed",
+        )
+        del view["fields"]["priority"]
+        got = found.read_view(view)
+        self.assertEqual(
+            (got.key, got.summary, got.priority, got.issuetype), ("PROJ-7", "From the search", "Low", "Bug")
+        )
+        self.assertEqual((got.labels, got.components, got.updated), (("zones",), ("speed-ui",), "2026-11-28"))
+        self.assertEqual((got.lifecycle, got.resolution, got.enriched), ("resolved_fixed", "Fixed", True))
+        self.assertEqual(got.description, "x" * 1000 + "…")
+        self.assertEqual(got.matched_queries, ("open_core",))
+
+    def test_its_json_is_every_field_once_and_reads_back(self):
+        hit = jira_dups.DupCandidate(
+            key="PROJ-7", summary="s", labels=("a",), issuelinks=({"key": "PROJ-1"},), matched_queries=("q",)
+        )
+        saved = hit.to_dict()
+        self.assertEqual(
+            list(saved),
+            [
+                "key",
+                "summary",
+                "status",
+                "status_category",
+                "resolution",
+                "lifecycle",
+                "issuetype",
+                "priority",
+                "labels",
+                "components",
+                "updated",
+                "description",
+                "issuelinks",
+                "matched_queries",
+                "enriched",
+            ],
+        )  # enrich_error only when there is one
+        self.assertEqual((saved["labels"], saved["issuelinks"]), (["a"], [{"key": "PROJ-1"}]))
+        self.assertEqual(jira_dups.DupCandidate.from_dict(saved).to_dict(), saved)
+        failed = core.replace(hit, enrich_error="HTTP 503")
+        self.assertEqual(list(failed.to_dict())[-1], "enrich_error")
+        self.assertEqual(jira_dups.DupCandidate.from_dict(failed.to_dict()).to_dict(), failed.to_dict())
+
+        read = jira_dups.DupCandidate.from_dict  # a saved hit, read leniently
+        self.assertIsNone(read({"summary": "no key"}))
+        self.assertIsNone(read("PROJ-9"))
+        odd = read(
+            {"key": " proj-9 ", "labels": ["a", 3], "issuelinks": ["x", {"key": "P-1"}], "updated": "2026-11-20T1"}
+        )
+        self.assertEqual((odd.key, odd.labels, odd.issuelinks), ("PROJ-9", ("a",), ({"key": "P-1"},)))
+        self.assertEqual((odd.updated, odd.lifecycle, odd.enriched), ("2026-11-20", "open", False))
+
+    def test_one_table_words_the_badge_and_the_handoff_of_each_lifecycle(self):
+        for fields, badge, said in (
+            (
+                {"lifecycle": "open", "status": "In Progress"},
+                "open, In Progress",
+                "possible duplicate (open, In Progress)",
+            ),
+            ({"lifecycle": "open"}, "open", "possible duplicate (open)"),
+            (
+                {"lifecycle": "resolved_fixed", "status": "Closed", "resolution": "Fixed", "updated": "2026-11-20"},
+                "resolved/Fixed, 2026-11-20",
+                "possible regression (resolved/Fixed, 2026-11-20)",
+            ),
+            ({"lifecycle": "resolved_fixed"}, "resolved/fixed", "possible regression (resolved/fixed)"),
+            (
+                {"lifecycle": "resolved_rejected", "status": "Done", "resolution": "Won't Do", "updated": "2026-11-10"},
+                "prior closed/Won't Do, 2026-11-10",
+                "prior closed bug (resolved/Won't Do, 2026-11-10)",
+            ),
+            (
+                {"lifecycle": "resolved_rejected", "status": "Done"},
+                "prior closed/Done",
+                "prior closed bug (resolved/Done)",
+            ),
+            (
+                {"lifecycle": "resolved_other", "resolution": "Works as Designed", "updated": "2026-11-05"},
+                "closed/Works as Designed, 2026-11-05",
+                "closed candidate (Works as Designed, 2026-11-05)",
+            ),
+            ({"lifecycle": "resolved_other"}, "closed/other", "closed candidate (closed)"),
+            ({"lifecycle": "unheard_of"}, "closed/other", "closed candidate (closed)"),
+        ):
+            hit = jira_dups.DupCandidate(key="PROJ-7", summary="Speed saves 131", **fields)
+            advice = jira_dups.LIFECYCLES.get(fields["lifecycle"], jira_dups.LIFECYCLES["resolved_other"]).advice
+            with self.subTest(**fields):
+                self.assertEqual(hit.badge(), badge)
+                self.assertEqual(hit.handoff(), f"{said}: PROJ-7 Speed saves 131 ({advice})")
+        self.assertEqual(
+            [lc.advice for lc in jira_dups.LIFECYCLES.values()],
+            [
+                "check it before filing",
+                "reopen/comment or file linked regression",
+                "check prior decision before filing",
+                "check resolution before filing",
+            ],
+        )
+        story = jira_dups.DupCandidate(key="PROJ-7", summary="Speed | max\nsaved", issuetype="Story")
+        self.assertEqual(story.badge(), "Story, open")
+        self.assertEqual(
+            story.handoff(), r"possible duplicate (open): [Story] PROJ-7 Speed \| max saved (check it before filing)"
+        )
+        fixed = jira_dups.DupCandidate(key="PROJ-7", summary="Speed", lifecycle="resolved_fixed", issuetype="Story")
+        self.assertEqual(fixed.handoff(legacy=True), "possible duplicate: PROJ-7 Speed (check it before filing)")
+
+
 class CacheAndAssessments(Base):
-    """v1 legacy compatibility, v2 cache round-trip, merging, usability checks, and assessment recording."""
+    """The cache entry: v1 legacy compatibility, its JSON, merging, usability checks, and assessment recording."""
 
     def test_v1_legacy_read_compatibility_and_malformed_entries(self):
         d = self.rundir("PROJ-1")
         legacy = {"BUG-1": [{"summary": "no key"}, "PROJ-9", {"key": "PROJ-77", "summary": "Similar"}]}
         run_folder.jira_dups(d).write_text(json.dumps(legacy))
         loaded = jira_dups.load_dups(d)
-        self.assertEqual(loaded["BUG-1"]["version"], 1)
-        self.assertEqual(loaded["BUG-1"]["status"], "legacy")
-        self.assertEqual([x["key"] for x in loaded["BUG-1"]["items"]], ["PROJ-77"])
-        self.assertFalse(jira_dups.is_usable_cache(loaded["BUG-1"], "PROJ"))
+        self.assertEqual(loaded["BUG-1"].version, 1)
+        self.assertEqual(loaded["BUG-1"].status, "legacy")
+        self.assertEqual([x.key for x in loaded["BUG-1"].items], ["PROJ-77"])
+        self.assertFalse(loaded["BUG-1"].usable_for("PROJ"))
 
     def test_v2_round_trip_is_usable_cache_and_merge_entry(self):
         d = self.rundir("PROJ-1")
@@ -774,19 +935,25 @@ class CacheAndAssessments(Base):
             ],
             "assessment": None,
         }
-        jira_dups.save_dups_v2(d, {"BUG-1": e1})
+        entry = jira_dups.DupSearchResult.from_dict
+        jira_dups.save_dups_v2(d, {"BUG-1": entry(e1)})
         loaded = jira_dups.load_dups(d)
-        self.assertTrue(jira_dups.is_usable_cache(loaded["BUG-1"], "PROJ"))
-        self.assertFalse(jira_dups.is_usable_cache(loaded["BUG-1"], "OTHER"))
-        self.assertFalse(jira_dups.is_usable_cache({**e1, "status": "failed"}, "PROJ"))
-        self.assertFalse(jira_dups.is_usable_cache({**e1, "status": "skipped"}, "PROJ"))
+        saved = json.loads(run_folder.jira_dups(d).read_text())
+        self.assertEqual(saved, {"version": 2, "bugs": {"BUG-1": loaded["BUG-1"].to_dict()}})
+        self.assertEqual(list(saved["bugs"]["BUG-1"]), list(e1))  # the entry's 11 keys, in order
+        self.assertEqual(saved["bugs"]["BUG-1"]["items"], [entry(e1).items[0].to_dict()])
+        self.assertTrue(loaded["BUG-1"].usable_for("PROJ"))
+        self.assertFalse(loaded["BUG-1"].usable_for("OTHER"))
+        self.assertFalse(entry({**e1, "status": "failed"}).usable_for("PROJ"))
+        self.assertFalse(entry({**e1, "status": "skipped"}).usable_for("PROJ"))
         # Complete with 0 items is usable; non-empty unenriched is NOT usable
-        self.assertTrue(jira_dups.is_usable_cache({**e1, "items": []}, "PROJ"))
+        self.assertTrue(entry({**e1, "items": []}).usable_for("PROJ"))
         self.assertFalse(
-            jira_dups.is_usable_cache({**e1, "items": [{"key": "PROJ-70", "summary": "x", "enriched": False}]}, "PROJ")
+            entry({**e1, "items": [{"key": "PROJ-70", "summary": "x", "enriched": False}]}).usable_for("PROJ")
         )
 
-        # Merging expansion results keeps prior hits & queries and adds new ones
+        # Merging expansion results keeps prior hits & queries and adds new ones; a hit both found keeps the enriched
+        # one, with both searches' queries
         e2 = {
             "version": 2,
             "status": "complete",
@@ -813,14 +980,17 @@ class CacheAndAssessments(Base):
                     "lifecycle": "open",
                     "matched_queries": ["agent_expansion_open"],
                     "enriched": True,
-                }
+                },
+                {"key": "PROJ-70", "summary": "Seen again", "matched_queries": ["agent_expansion_open"]},
             ],
             "assessment": None,
         }
-        merged = jira_dups.merge_entry(loaded["BUG-1"], e2)
-        self.assertEqual([x["key"] for x in merged["items"]], ["PROJ-70", "PROJ-88"])
-        self.assertEqual(len(merged["queries"]), 2)
-        self.assertEqual(merged["status"], "complete")
+        merged = loaded["BUG-1"].merged(entry(e2))
+        self.assertEqual([x.key for x in merged.items], ["PROJ-70", "PROJ-88"])
+        self.assertEqual(merged.items[0].summary, "Speed over limit")
+        self.assertEqual(merged.items[0].matched_queries, ("open_core", "agent_expansion_open"))
+        self.assertEqual(len(merged.queries), 2)
+        self.assertEqual((merged.status, merged.checked_at), ("complete", "2026-12-02T22:01:00Z"))
 
         # Merging a skipped follow-up search degrades honestly to partial instead of silently claiming complete
         e_skip = {
@@ -836,26 +1006,34 @@ class CacheAndAssessments(Base):
             "items": [],
             "assessment": None,
         }
-        degraded = jira_dups.merge_entry(merged, e_skip)
-        self.assertEqual(degraded["status"], "partial")
-        self.assertEqual([x["key"] for x in degraded["items"]], ["PROJ-70", "PROJ-88"])
-        self.assertTrue(any("follow-up search skipped (no_acli)" in err for err in degraded["errors"]), degraded)
+        degraded = merged.merged(entry(e_skip))
+        self.assertEqual(degraded.status, "partial")
+        self.assertEqual([x.key for x in degraded.items], ["PROJ-70", "PROJ-88"])
+        self.assertTrue(any("follow-up search skipped (no_acli)" in err for err in degraded.errors), degraded.errors)
+
+        # A failed search is replaced by the next one, and keeps its assessment
+        verdict = {"verdict": "related_distinct", "match": "", "reason": "r", "assessed_at": "2026-12-02T22:03:00Z"}
+        failed = entry({**e_skip, "status": "failed", "assessment": verdict})
+        again = failed.merged(entry(e2))
+        self.assertEqual([x.key for x in again.items], ["PROJ-88", "PROJ-70"])
+        self.assertEqual(again.assessment.to_dict(), verdict)
 
     def test_record_assessment_validation_and_scrubbing(self):
         d = self.rundir("PROJ-1")
         token = "Bearer " + "abcdefghij" * 3
-        entry = jira_dups.record_assessment(
+        assessed = jira_dups.record_assessment(
             d, "BUG-1", "confirmed_duplicate", match="proj-70", reason=f"same bug Authorization: {token}"
         )
-        self.assertEqual(entry["assessment"]["verdict"], "confirmed_duplicate")
-        self.assertEqual(entry["assessment"]["match"], "PROJ-70")
-        self.assertNotIn(token, entry["assessment"]["reason"])
-        self.assertEqual(jira_dups.load_dups(d)["BUG-1"]["assessment"]["match"], "PROJ-70")
+        self.assertEqual(assessed.verdict, "confirmed_duplicate")
+        self.assertEqual(assessed.match, "PROJ-70")
+        self.assertNotIn(token, assessed.reason)
+        self.assertEqual(jira_dups.load_dups(d)["BUG-1"].assessment.to_dict(), assessed.to_dict())
+        self.assertEqual(list(assessed.to_dict()), ["verdict", "match", "reason", "assessed_at"])
 
         # related_distinct allows empty match or valid key
-        entry2 = jira_dups.record_assessment(d, "BUG-2", "related_distinct", reason="different route and error")
-        self.assertEqual(entry2["assessment"]["verdict"], "related_distinct")
-        self.assertEqual(entry2["assessment"]["match"], "")
+        assessed2 = jira_dups.record_assessment(d, "BUG-2", "related_distinct", reason="different route and error")
+        self.assertEqual(assessed2.verdict, "related_distinct")
+        self.assertEqual(assessed2.match, "")
 
         # Invalid verdict or missing/bad match rejected
         with self.assertRaises(core.BadInput):

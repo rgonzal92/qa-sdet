@@ -19,6 +19,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true); importin
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Callable, Iterable, Mapping
     from dataclasses import dataclass as record
+    from dataclasses import replace
     from typing import Any
 
     from .contracts import JsonObj
@@ -27,7 +28,8 @@ else:
     def record(cls):
         """What `dataclasses.dataclass` is to the type checker, without its import (6 ms on every call): the class's
         annotations name its fields, and it gets an __init__ that takes each of them, by position or by name. A class
-        value is the field's default. Fields only: no comparison, no repr, no field(), no inheritance."""
+        value is the field's default. Its values are vars(record), in field order. Fields only: no comparison, no
+        repr, no field(), no inheritance."""
         names = tuple(cls.__annotations__)
         defaults = {n: getattr(cls, n) for n in names if hasattr(cls, n)}
         if any(isinstance(v, (list, dict, set)) for v in defaults.values()):
@@ -43,10 +45,18 @@ else:
             missing = [n for n in names if n not in given and n not in defaults]
             if missing:
                 raise TypeError(f"{cls.__name__} needs {', '.join(missing)}")
-            vars(self).update({**defaults, **given})
+            vars(self).update({n: given[n] if n in given else defaults[n] for n in names})
 
         cls.__init__ = __init__
         return cls
+
+    def replace(rec, /, **changes):
+        """What `dataclasses.replace` is to the type checker: a copy of a record with the fields `changes` names
+        changed, without its import. An unknown field is refused."""
+        values = vars(rec)
+        if unknown := changes.keys() - values.keys():
+            raise TypeError(f"{type(rec).__name__} has no field {', '.join(sorted(unknown))}")
+        return type(rec)(**{**values, **changes})
 
 
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()

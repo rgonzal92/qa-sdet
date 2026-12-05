@@ -10,11 +10,11 @@ import json
 import re
 from pathlib import Path
 
-from . import bug_draft, bug_memory, core, jira, plan_file, results, run_folder, scrub, workspace
+from . import bug_draft, bug_memory, core, jira, md, plan_file, results, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
     from .contracts import JsonObj
@@ -170,90 +170,333 @@ class SearchOptions:
 
 
 @core.record
-class DupCandidate:
-    """One candidate Jira ticket surfaced by duplicate discovery."""
+class Lifecycle:
+    """How the dup-check badge and the handoff word a candidate in one Jira lifecycle (jira.classify_jira_state)."""
 
-    key: str
-    summary: str = ""
-    status: str = ""
-    status_category: str = ""
-    resolution: str = ""
-    lifecycle: str = "open"
-    issuetype: str = ""
-    priority: str = ""
-    labels: tuple[str, ...] = ()
-    components: tuple[str, ...] = ()
-    updated: str = ""
-    description: str = ""
-    issuelinks: tuple[JsonObj, ...] = ()
-    matched_queries: tuple[str, ...] = ()
-    enriched: bool = False
-    enrich_error: str = ""
+    closed: bool  # its state is its resolution and the day it last changed, not its status
+    badge: str  # the badge's word before the state: `prior closed` in `prior closed/Won't Do, 2026-11-10`
+    badge_else: str  # the badge's state when Jira gave neither resolution nor status
+    label: str  # what the handoff says it may be to the bug: `possible regression`
+    shown: str  # the handoff's word before the state, '' for none: `resolved` in `(resolved/Fixed, 2026-11-20)`
+    shown_else: str  # the handoff's state when Jira gave neither resolution nor status
+    advice: str  # what the handoff says to do with it
+
+
+LIFECYCLES = {  # a lifecycle Jira gives no other is resolved_other
+    "open": Lifecycle(False, "open", "", "possible duplicate", "open", "", "check it before filing"),
+    "resolved_fixed": Lifecycle(
+        True,
+        "resolved",
+        "fixed",
+        "possible regression",
+        "resolved",
+        "fixed",
+        "reopen/comment or file linked regression",
+    ),
+    "resolved_rejected": Lifecycle(
+        True,
+        "prior closed",
+        "rejected",
+        "prior closed bug",
+        "resolved",
+        "rejected",
+        "check prior decision before filing",
+    ),
+    "resolved_other": Lifecycle(
+        True, "closed", "other", "closed candidate", "", "closed", "check resolution before filing"
+    ),
+}
+
+
+def _summary(text: object) -> str:
+    """A Jira summary as a candidate keeps it: one line, scrubbed, at most 200 characters."""
+    return scrub.redact(" ".join(str(text or "").split()))[:200]
+
+
+def _json(values: Mapping[str, Any]) -> JsonObj:
+    """A record's values as JSON: a tuple is a list."""
+    return {n: list(v) if isinstance(v, tuple) else v for n, v in values.items()}
+
+
+@core.record
+class DupCandidate:
+    """One candidate Jira ticket surfaced by duplicate discovery: read from a search item (from_search) and a Jira
+    view (read_view), merged with another query's hit (merged), kept in `.data/jira-dups.json` (to_dict, from_dict)
+    and worded by its lifecycle (badge, handoff)."""
+
+    key: str  # the Jira key, upper-case
+    summary: str = ""  # one line, scrubbed, at most 200 characters
+    status: str = ""  # Jira's status name
+    status_category: str = ""  # Jira's status category key: new, indeterminate, done
+    resolution: str = ""  # Jira's resolution name
+    lifecycle: str = "open"  # a key of LIFECYCLES (jira.classify_jira_state)
+    issuetype: str = ""  # Bug, Story, Incident, ...
+    priority: str = ""  # Jira's priority name
+    labels: tuple[str, ...] = ()  # from its view, scrubbed, at most 10
+    components: tuple[str, ...] = ()  # from its view, scrubbed, at most 10
+    updated: str = ""  # the day it last changed, YYYY-MM-DD
+    description: str = ""  # from its view, as text, scrubbed, at most DESCRIPTION_CAP characters and an ellipsis
+    issuelinks: tuple[JsonObj, ...] = ()  # from its view, trimmed (jira.trim_links) and scrubbed
+    matched_queries: tuple[str, ...] = ()  # the queries that found it: a purpose, `stdin`, `duplicate_link:<KEY>`
+    enriched: bool = False  # read from its own Jira view
+    enrich_error: str = ""  # why its view failed; written only when it did
+
+    @classmethod
+    def from_search(cls, item: JsonObj, purpose: str) -> DupCandidate | None:
+        """A search item's candidate, found by the query `purpose`; None for an item with no key."""
+        key = str(item.get("key") or "").strip().upper()
+        if not key:
+            return None
+        fields = f if isinstance(f := item.get("fields"), dict) else item
+        lifecycle, status, category, resolution = jira.classify_jira_state(
+            fields.get("status"), fields.get("resolution")
+        )
+        return cls(
+            key=key,
+            summary=_summary(fields.get("summary")),
+            status=status,
+            status_category=category,
+            resolution=resolution,
+            lifecycle=lifecycle,
+            issuetype=jira.field_name(fields.get("issuetype")),
+            priority=jira.field_name(fields.get("priority")),
+            updated=str(fields.get("updated") or "")[:10],
+            matched_queries=(purpose,),
+        )
+
+    def read_view(self, data: JsonObj) -> DupCandidate:
+        """This candidate as its Jira view (`workitem view`'s answer) gives it, enriched: the view's fields, and this
+        one's summary, type, priority and day where the view has none."""
+        fields = f if isinstance(f := data.get("fields"), dict) else data
+        lifecycle, status, category, resolution = jira.classify_jira_state(
+            fields.get("status"), fields.get("resolution")
+        )
+        raw_desc = fields.get("description")
+        desc = jira.adf_text(raw_desc) if isinstance(raw_desc, dict) else str(raw_desc or "")
+        desc = scrub.redact(re.sub(r"\n{3,}", "\n\n", desc).strip())
+        return DupCandidate(
+            key=self.key,
+            summary=_summary(fields.get("summary") or self.summary),
+            status=status,
+            status_category=category,
+            resolution=resolution,
+            lifecycle=lifecycle,
+            issuetype=jira.field_name(fields.get("issuetype")) or self.issuetype,
+            priority=jira.field_name(fields.get("priority")) or self.priority,
+            labels=tuple(scrub.redact(str(x)) for x in (fields.get("labels") or []) if isinstance(x, str))[:10],
+            components=tuple(
+                scrub.redact(jira.field_name(x)) for x in (fields.get("components") or []) if jira.field_name(x)
+            )[:10],
+            updated=str(fields.get("updated") or self.updated)[:10],
+            description=desc[:DESCRIPTION_CAP] + "…" if len(desc) > DESCRIPTION_CAP else desc,
+            issuelinks=tuple(scrub.redact_json(jira.trim_links(fields.get("issuelinks")))),
+            matched_queries=self.matched_queries,
+            enriched=True,
+        )
+
+    def merged(self, other: DupCandidate) -> DupCandidate:
+        """This candidate with another query's hit on the same ticket: each field this one lacks taken from `other`,
+        its lifecycle too when this one has no status, and both hits' queries once."""
+        mine, theirs = vars(self), vars(other)
+        return core.replace(
+            self,
+            **{
+                **{n: mine[n] or theirs[n] for n in mine},
+                "lifecycle": self.lifecycle if self.status else other.lifecycle,
+                "matched_queries": tuple(dict.fromkeys([*self.matched_queries, *other.matched_queries])),
+            },
+        )
+
+    def to_dict(self) -> JsonObj:
+        """The candidate as `.data/jira-dups.json` keeps it: each field, `enrich_error` only when there is one."""
+        out = _json(vars(self))
+        if not self.enrich_error:
+            del out["enrich_error"]
+        return out
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> DupCandidate | None:
+        """A saved candidate read back (a v2 entry's item, or a v1 list's); None for one with no key."""
+        if not isinstance(raw, dict) or not raw.get("key"):
+            return None
+        key = str(raw["key"]).strip().upper()
+        if not key:
+            return None
+        texts = lambda name: tuple(str(x) for x in (raw.get(name) or []) if isinstance(x, str))
+        return cls(
+            key=key,
+            summary=_summary(raw.get("summary")),
+            status=str(raw.get("status") or ""),
+            status_category=str(raw.get("status_category") or ""),
+            resolution=str(raw.get("resolution") or ""),
+            lifecycle=str(raw.get("lifecycle") or "open"),
+            issuetype=str(raw.get("issuetype") or ""),
+            priority=str(raw.get("priority") or ""),
+            labels=texts("labels"),
+            components=texts("components"),
+            updated=str(raw.get("updated") or "")[:10],
+            description=str(raw.get("description") or ""),
+            issuelinks=tuple(x for x in (raw.get("issuelinks") or []) if isinstance(x, dict)),
+            matched_queries=texts("matched_queries"),
+            enriched=bool(raw.get("enriched", False)),
+            enrich_error=str(raw.get("enrich_error") or ""),
+        )
+
+    def _state(self, word: str, otherwise: str, text: Callable[[object], str] = str) -> str:
+        """Its lifecycle state in words, each Jira value through `text`: `open, In Progress`, `resolved/Fixed,
+        2026-11-20`; `otherwise` for a closed one with neither resolution nor status."""
+        status, resolution, day = text(self.status), text(self.resolution), text(self.updated[:10])
+        if not self._lifecycle().closed:
+            return word + (f", {status}" if status else "")
+        return (f"{word}/" if word else "") + (resolution or status or otherwise) + (f", {day}" if day else "")
+
+    def _lifecycle(self) -> Lifecycle:
+        return LIFECYCLES.get(self.lifecycle or "open", LIFECYCLES["resolved_other"])
+
+    def badge(self) -> str:
+        """Its lifecycle in a few words, for dup-check's summary: `open, In Progress`, `Story, resolved/Fixed, 2026-11-20`."""
+        lc = self._lifecycle()
+        kind = f"{self.issuetype}, " if self.issuetype and self.issuetype.lower() != "bug" else ""
+        return kind + self._state(lc.badge, lc.badge_else)
+
+    def handoff(self, *, legacy: bool = False) -> str:
+        """Its line in the handoff, Markdown-safe: what it may be to the bug, its state, and what to do. `legacy`: an
+        entry of a v1 file, which knew no state."""
+        hit = f"{md.one_line(self.key)} {md.one_line(self.summary)}"
+        if legacy:
+            lc = LIFECYCLES["open"]
+            return f"{lc.label}: {hit} ({lc.advice})"
+        lc, kind = self._lifecycle(), md.one_line(self.issuetype)
+        tag = f"[{kind}] " if kind and kind.lower() != "bug" else ""
+        return f"{lc.label} ({self._state(lc.shown, lc.shown_else, md.one_line)}): {tag}{hit} ({lc.advice})"
 
 
 @core.record
 class DupAssessment:
-    """An operator/agent behavioral triage verdict recorded for a bug draft."""
+    """A behavioral triage verdict recorded for a bug draft (`dup-check --assess`): what record_assessment writes and
+    the handoff reads."""
 
-    verdict: str
-    match: str = ""
-    reason: str = ""
-    assessed_at: str = ""
+    verdict: str  # one of ASSESSMENT_VERDICTS
+    match: str = ""  # the Jira key it matches, upper-case; '' for related_distinct with none
+    reason: str = ""  # why, scrubbed, at most REASON_CAP characters
+    assessed_at: str = ""  # when it was recorded (core.now)
+
+    def to_dict(self) -> JsonObj:
+        return _json(vars(self))
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> DupAssessment | None:
+        """A saved assessment read back; None for none."""
+        if not isinstance(raw, dict):
+            return None
+        return cls(**{n: str(raw.get(n) or "") for n in vars(cls(verdict=""))})  # each field, as text
 
 
 @core.record
 class DupSearchResult:
-    """Complete result of one defect duplicate check."""
+    """One defect's duplicate check: the cache entry `.data/jira-dups.json` keeps under the bug's id."""
 
-    status: str
-    checked_at: str = ""
-    project: str = ""
-    excluded_keys: tuple[str, ...] = ()
-    truncated: bool = False
-    errors: tuple[str, ...] = ()
-    skip_reason: str = ""
-    queries: tuple[JsonObj, ...] = ()
-    items: tuple[JsonObj, ...] = ()
-    assessment: JsonObj | None = None
+    status: str  # complete, partial, failed or skipped; legacy for a v1 entry
+    checked_at: str = ""  # when it searched (core.now)
+    project: str = ""  # the Jira projects it searched, comma-separated
+    excluded_keys: tuple[str, ...] = ()  # the plan's own tickets, never a candidate
+    truncated: bool = False  # a search had more hits than it read
+    errors: tuple[str, ...] = ()  # the searches' and the views' errors, scrubbed
+    skip_reason: str = ""  # why it did not search: no_acli, no_project, no_terms, disabled
+    queries: tuple[JsonObj, ...] = ()  # each query run: purpose, jql, count, limit, truncated, error
+    items: tuple[DupCandidate, ...] = ()  # its candidates, enriched first, at most MAX_CANDIDATES
+    assessment: DupAssessment | None = None  # the verdict recorded for the bug, if any
+    version: int = 2  # its file format; 1 for an entry of a v1 file, which keeps that number when saved again
+
+    def to_dict(self) -> JsonObj:
+        """The entry as `.data/jira-dups.json` keeps it: its version first, then each field."""
+        rest = {n: v for n, v in vars(self).items() if n != "version"}
+        return {
+            "version": self.version,
+            **_json(rest),
+            "items": [c.to_dict() for c in self.items],
+            "assessment": self.assessment.to_dict() if self.assessment else None,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> DupSearchResult:
+        """A saved entry read back: a v2 one, or a v1 list of hits (`[{key, summary}]`); anything else is an empty v1
+        one."""
+        if isinstance(raw, list):
+            return cls(status="legacy", items=_candidates(raw), version=1)
+        if not (isinstance(raw, dict) and ("status" in raw or "items" in raw)):
+            return cls(status="legacy", version=1)
+        version = 1 if raw.get("version") == 1 or raw.get("status") == "legacy" else 2
+        texts = lambda name: tuple(str(x) for x in (raw.get(name) or []) if isinstance(x, str))
+        return cls(
+            status=str(raw.get("status") or ("legacy" if version == 1 else "complete")),
+            checked_at=str(raw.get("checked_at") or ""),
+            project=str(raw.get("project") or ""),
+            excluded_keys=texts("excluded_keys"),
+            truncated=bool(raw.get("truncated", False)),
+            errors=texts("errors"),
+            skip_reason=str(raw.get("skip_reason") or ""),
+            queries=tuple(q for q in (raw.get("queries") or []) if isinstance(q, dict)),
+            items=_candidates(raw.get("items") or []),
+            assessment=DupAssessment.from_dict(raw.get("assessment")),
+            version=version,
+        )
+
+    def merged(self, addition: DupSearchResult) -> DupSearchResult:
+        """This entry with a follow-up search's `addition` (dup-check --search): both searches' hits (of one ticket
+        found by both, the enriched one, with both its queries), queries and errors. An entry with no search to keep
+        (v1, failed or skipped) is replaced by `addition`, keeping its assessment."""
+        if self.version != 2 or self.status in ("failed", "skipped"):
+            return core.replace(addition, assessment=addition.assessment or self.assessment)
+        by_key: dict[str, DupCandidate] = {}
+        for hit in [*self.items, *addition.items]:
+            prev = by_key.get(hit.key)
+            if prev is None:
+                by_key[hit.key] = hit
+                continue
+            winner = hit if hit.enriched and not prev.enriched else prev
+            both = tuple(dict.fromkeys([*prev.matched_queries, *hit.matched_queries]))
+            by_key[hit.key] = core.replace(winner, matched_queries=both)
+        queries = (*self.queries, *addition.queries)
+        skipped = (
+            [f"follow-up search skipped ({addition.skip_reason})"]
+            if addition.status == "skipped" and addition.skip_reason
+            else []
+        )
+        errors = tuple(dict.fromkeys([*self.errors, *addition.errors, *skipped]))
+        truncated = self.truncated or addition.truncated
+        items = tuple(by_key.values())[:MAX_CANDIDATES]
+        if not any(not q.get("error") for q in queries):
+            status = "failed"
+        elif errors or truncated or any(c.enrich_error for c in items):
+            status = "partial"
+        else:
+            status = "complete"
+        return DupSearchResult(
+            status=status,
+            checked_at=addition.checked_at or self.checked_at or core.now(),
+            project=addition.project or self.project,
+            excluded_keys=tuple(dict.fromkeys([*self.excluded_keys, *addition.excluded_keys])),
+            truncated=truncated,
+            errors=errors,
+            queries=queries,
+            items=items,
+            assessment=addition.assessment or self.assessment,
+        )
+
+    def usable_for(self, project: str) -> bool:
+        """Whether bug-context may show this entry instead of searching `project`: a v2 search that completed (or
+        partly) over that project, with enriched hits or none."""
+        if self.version != 2 or self.status not in ("complete", "partial"):
+            return False
+        want = str(project or "").strip().upper()
+        if want and want not in {p.strip().upper() for p in self.project.split(",") if p.strip()}:
+            return False
+        return not self.items or any(c.enriched for c in self.items)
 
 
-def _candidate_dict(c: DupCandidate) -> JsonObj:
-    out: JsonObj = {
-        "key": c.key,
-        "summary": c.summary,
-        "status": c.status,
-        "status_category": c.status_category,
-        "resolution": c.resolution,
-        "lifecycle": c.lifecycle,
-        "issuetype": c.issuetype,
-        "priority": c.priority,
-        "labels": list(c.labels),
-        "components": list(c.components),
-        "updated": c.updated,
-        "description": c.description,
-        "issuelinks": list(c.issuelinks),
-        "matched_queries": list(c.matched_queries),
-        "enriched": c.enriched,
-    }
-    if c.enrich_error:
-        out["enrich_error"] = c.enrich_error
-    return out
-
-
-def _result_dict(r: DupSearchResult) -> JsonObj:
-    return {
-        "version": 2,
-        "status": r.status,
-        "checked_at": r.checked_at,
-        "project": r.project,
-        "excluded_keys": list(r.excluded_keys),
-        "truncated": r.truncated,
-        "errors": list(r.errors),
-        "skip_reason": r.skip_reason,
-        "queries": list(r.queries),
-        "items": list(r.items),
-        "assessment": r.assessment,
-    }
+def _candidates(raw: Sequence[Any]) -> tuple[DupCandidate, ...]:
+    return tuple(c for x in raw if (c := DupCandidate.from_dict(x)) is not None)
 
 
 # ---------- signal extraction ----------
@@ -631,28 +874,6 @@ def build_fallback_query(
 
 
 # ---------- Phase 1 discovery + Phase 2 selective enrichment ----------
-def _candidate_from_search(item: JsonObj, purpose: str) -> DupCandidate | None:
-    key = str(item.get("key") or "").strip().upper()
-    if not workspace.KEY_RE.fullmatch(key):
-        return None
-    fields = f if isinstance(f := item.get("fields"), dict) else item
-    lifecycle, st_name, st_cat, res_name = jira.classify_jira_state(fields.get("status"), fields.get("resolution"))
-    summary = scrub.redact(" ".join(str(fields.get("summary") or "").split()))[:200]
-    return DupCandidate(
-        key=key,
-        summary=summary,
-        status=st_name,
-        status_category=st_cat,
-        resolution=res_name,
-        lifecycle=lifecycle,
-        issuetype=jira.field_name(fields.get("issuetype")),
-        priority=jira.field_name(fields.get("priority")),
-        updated=str(fields.get("updated") or "")[:10],
-        matched_queries=(purpose,),
-        enriched=False,
-    )
-
-
 def _run_search_query(acli: str, query: SearchQuery, exclude_set: set[str]) -> tuple[JsonObj, list[DupCandidate], str]:
     """Execute one read-only `acli jira workitem search` with default fields (never rejected updated/resolution)."""
     data, err = jira.acli_json(
@@ -679,8 +900,8 @@ def _run_search_query(acli: str, query: SearchQuery, exclude_set: set[str]) -> t
     for raw in raw_items:
         if not isinstance(raw, dict):
             continue
-        cand = _candidate_from_search(raw, query.purpose)
-        if cand is not None and cand.key not in exclude_set:
+        cand = DupCandidate.from_search(raw, query.purpose)
+        if cand is not None and workspace.KEY_RE.fullmatch(cand.key) and cand.key not in exclude_set:
             cands.append(cand)
     rec = {
         "purpose": query.purpose,
@@ -693,28 +914,10 @@ def _run_search_query(acli: str, query: SearchQuery, exclude_set: set[str]) -> t
     return rec, cands, ""
 
 
-def _merge_candidate(existing: DupCandidate | None, incoming: DupCandidate) -> DupCandidate:
-    if existing is None:
-        return incoming
-    matched = tuple(dict.fromkeys([*existing.matched_queries, *incoming.matched_queries]))
-    return DupCandidate(
-        key=existing.key,
-        summary=existing.summary or incoming.summary,
-        status=existing.status or incoming.status,
-        status_category=existing.status_category or incoming.status_category,
-        resolution=existing.resolution or incoming.resolution,
-        lifecycle=existing.lifecycle if existing.status else incoming.lifecycle,
-        issuetype=existing.issuetype or incoming.issuetype,
-        priority=existing.priority or incoming.priority,
-        labels=existing.labels or incoming.labels,
-        components=existing.components or incoming.components,
-        updated=existing.updated or incoming.updated,
-        description=existing.description or incoming.description,
-        issuelinks=existing.issuelinks or incoming.issuelinks,
-        matched_queries=matched,
-        enriched=existing.enriched or incoming.enriched,
-        enrich_error=existing.enrich_error or incoming.enrich_error,
-    )
+def _add_found(cands: dict[str, DupCandidate], found: Sequence[DupCandidate]) -> None:
+    """A query's hits added to `cands`, by key: a ticket another query found too is merged with its earlier hit."""
+    for c in found:
+        cands[c.key] = prior.merged(c) if (prior := cands.get(c.key)) else c
 
 
 def _rank_key(cand: DupCandidate, signal_tokens: set[str]) -> tuple[int, int, int, str]:
@@ -751,55 +954,14 @@ def _select_shortlist(cands: Mapping[str, DupCandidate], signals: DefectSignals)
 def _apply_view(
     cand: DupCandidate | None, key: str, data: JsonObj | None, err: str | None, tag: str = ""
 ) -> DupCandidate:
-    matched = tuple(dict.fromkeys([*(cand.matched_queries if cand else ()), *([tag] if tag else [])]))
+    """`cand` (key `key`, None when no search found it) after its `workitem view`: read from the view, or kept with
+    why the view failed; `tag`, a query to add to its matched ones (a duplicate link followed to it)."""
+    base = cand or DupCandidate(key=key)
+    matched = tuple(dict.fromkeys([*base.matched_queries, *([tag] if tag else [])]))
     if err or not isinstance(data, dict):
-        base = cand or DupCandidate(key=key, matched_queries=matched)
-        return DupCandidate(
-            key=base.key,
-            summary=base.summary,
-            status=base.status,
-            status_category=base.status_category,
-            resolution=base.resolution,
-            lifecycle=base.lifecycle,
-            issuetype=base.issuetype,
-            priority=base.priority,
-            labels=base.labels,
-            components=base.components,
-            updated=base.updated,
-            description=base.description,
-            issuelinks=base.issuelinks,
-            matched_queries=matched,
-            enriched=False,
-            enrich_error=scrub.redact(err or "failed to view work item"),
-        )
-    fields = f if isinstance(f := data.get("fields"), dict) else data
-    lifecycle, st_name, st_cat, res_name = jira.classify_jira_state(fields.get("status"), fields.get("resolution"))
-    summary = scrub.redact(" ".join(str(fields.get("summary") or (cand.summary if cand else "")).split()))[:200]
-    raw_desc = fields.get("description")
-    desc_text = jira.adf_text(raw_desc) if isinstance(raw_desc, dict) else str(raw_desc or "")
-    desc_clean = scrub.redact(re.sub(r"\n{3,}", "\n\n", desc_text).strip())
-    if len(desc_clean) > DESCRIPTION_CAP:
-        desc_clean = desc_clean[:DESCRIPTION_CAP] + "…"
-    labels = tuple(scrub.redact(str(x)) for x in (fields.get("labels") or []) if isinstance(x, str))[:10]
-    comps = tuple(scrub.redact(jira.field_name(x)) for x in (fields.get("components") or []) if jira.field_name(x))[:10]
-    links = tuple(scrub.redact_json(jira.trim_links(fields.get("issuelinks"))))
-    return DupCandidate(
-        key=key,
-        summary=summary,
-        status=st_name,
-        status_category=st_cat,
-        resolution=res_name,
-        lifecycle=lifecycle,
-        issuetype=jira.field_name(fields.get("issuetype")) or (cand.issuetype if cand else ""),
-        priority=jira.field_name(fields.get("priority")) or (cand.priority if cand else ""),
-        labels=labels,
-        components=comps,
-        updated=str(fields.get("updated") or (cand.updated if cand else ""))[:10],
-        description=desc_clean,
-        issuelinks=links,
-        matched_queries=matched,
-        enriched=True,
-    )
+        why = scrub.redact(err or "failed to view work item")
+        return core.replace(base, matched_queries=matched, enriched=False, enrich_error=why)
+    return core.replace(base.read_view(data), matched_queries=matched)
 
 
 def _dup_link_targets(cands: Mapping[str, DupCandidate], exclude_set: set[str]) -> list[tuple[str, str]]:
@@ -825,31 +987,27 @@ def _dup_link_targets(cands: Mapping[str, DupCandidate], exclude_set: set[str]) 
     return targets
 
 
-def _skipped_result(reason: str, projects: tuple[str, ...], excludes: tuple[str, ...]) -> JsonObj:
-    return _result_dict(
-        DupSearchResult(
-            status="skipped",
-            checked_at=core.now(),
-            project=",".join(projects),
-            excluded_keys=excludes,
-            skip_reason=reason,
-        )
+def _skipped_result(reason: str, projects: tuple[str, ...], excludes: tuple[str, ...]) -> DupSearchResult:
+    return DupSearchResult(
+        status="skipped",
+        checked_at=core.now(),
+        project=",".join(projects),
+        excluded_keys=excludes,
+        skip_reason=reason,
     )
 
 
 def _failed_auth_result(
     auth_err: str, projects: tuple[str, ...], excludes: tuple[str, ...], queries: list[JsonObj]
-) -> JsonObj:
+) -> DupSearchResult:
     msg = f"Jira authentication failed ({scrub.redact(auth_err)}): run `acli jira auth login`"
-    return _result_dict(
-        DupSearchResult(
-            status="failed",
-            checked_at=core.now(),
-            project=",".join(projects),
-            excluded_keys=excludes,
-            errors=(msg,),
-            queries=tuple(queries),
-        )
+    return DupSearchResult(
+        status="failed",
+        checked_at=core.now(),
+        project=",".join(projects),
+        excluded_keys=excludes,
+        errors=(msg,),
+        queries=tuple(queries),
     )
 
 
@@ -860,7 +1018,7 @@ def _finalize_draft(
     cands: dict[str, DupCandidate],
     ordered_keys: list[str],
     linked_keys: list[str],
-) -> JsonObj:
+) -> DupSearchResult:
     errors = [q["error"] for q in q_recs if q.get("error")]
     succeeded = sum(1 for q in q_recs if not q.get("error"))
     truncated = any(bool(q.get("truncated")) for q in q_recs)
@@ -878,21 +1036,19 @@ def _finalize_draft(
         status = "partial"
     else:
         status = "complete"
-    return _result_dict(
-        DupSearchResult(
-            status=status,
-            checked_at=core.now(),
-            project=",".join(projects),
-            excluded_keys=excludes,
-            truncated=truncated,
-            errors=all_errors,
-            queries=tuple(q_recs),
-            items=tuple(_candidate_dict(c) for c in kept),
-        )
+    return DupSearchResult(
+        status=status,
+        checked_at=core.now(),
+        project=",".join(projects),
+        excluded_keys=excludes,
+        truncated=truncated,
+        errors=all_errors,
+        queries=tuple(q_recs),
+        items=tuple(kept),
     )
 
 
-def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOptions) -> dict[str, JsonObj]:
+def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOptions) -> dict[str, DupSearchResult]:
     """Run context-aware Jira duplicate discovery & enrichment across a batch of defects using one bounded pool
     (max_workers=6) and cross-draft `workitem view` deduplication."""
     from concurrent.futures import ThreadPoolExecutor
@@ -901,7 +1057,7 @@ def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOpti
     excludes = _clean_excludes(options.exclude_keys)
     exclude_set = set(excludes)
     acli = options.acli or jira.acli_path() or ""
-    out: dict[str, JsonObj] = {}
+    out: dict[str, DupSearchResult] = {}
     if not signals_by_id:
         return out
     if not acli:
@@ -914,16 +1070,7 @@ def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOpti
     opt_extra = tuple(p for p in (escape_jql_phrase(x) for x in options.extra_searches) if p)
     for bid, sig in signals_by_id.items():
         if opt_extra:
-            merged_extra = tuple(dict.fromkeys([*sig.extra_terms, *opt_extra]))
-            sig = DefectSignals(
-                title=sig.title,
-                title_terms=sig.title_terms,
-                area_terms=sig.area_terms,
-                error_signatures=sig.error_signatures,
-                endpoint_tokens=sig.endpoint_tokens,
-                symptom_terms=sig.symptom_terms,
-                extra_terms=merged_extra,
-            )
+            sig = core.replace(sig, extra_terms=tuple(dict.fromkeys([*sig.extra_terms, *opt_extra])))
         effective_sigs[bid] = sig
         qs = build_queries(sig, projects, excludes, extra_only=options.extra_only)
         if not qs:
@@ -948,8 +1095,7 @@ def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOpti
                 q_err_kinds[bid].append(kind)
                 if kind == "auth" and not auth_err:
                     auth_err = rec["error"]
-            for c in found:
-                cands[bid][c.key] = _merge_candidate(cands[bid].get(c.key), c)
+            _add_found(cands[bid], found)
         if auth_err:
             for bid in planned:
                 out[bid] = _failed_auth_result(auth_err, projects, excludes, q_recs[bid])
@@ -971,8 +1117,7 @@ def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOpti
                 q_err_kinds[bid].append(kind)
                 if kind == "auth" and not auth_err:
                     auth_err = rec["error"]
-            for c in found:
-                cands[bid][c.key] = _merge_candidate(cands[bid].get(c.key), c)
+            _add_found(cands[bid], found)
         if auth_err:
             for bid in planned:
                 out[bid] = _failed_auth_result(auth_err, projects, excludes, q_recs[bid])
@@ -1038,79 +1183,14 @@ def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOpti
     return out
 
 
-def search_duplicates(signals: DefectSignals, options: SearchOptions) -> JsonObj:
+def search_duplicates(signals: DefectSignals, options: SearchOptions) -> DupSearchResult:
     """Run context-aware Jira duplicate discovery & enrichment for a single defect."""
     return search_batch({"_single": signals}, options)["_single"]
 
 
-# ---------- v2 persistence, v1 compatibility, merging & assessments ----------
-def _clean_item(raw: Any) -> JsonObj | None:
-    if not isinstance(raw, dict) or not raw.get("key"):
-        return None
-    key = str(raw["key"]).strip().upper()
-    if not key:
-        return None
-    out: JsonObj = {
-        "key": key,
-        "summary": scrub.redact(" ".join(str(raw.get("summary") or "").split()))[:200],
-        "status": str(raw.get("status") or ""),
-        "status_category": str(raw.get("status_category") or ""),
-        "resolution": str(raw.get("resolution") or ""),
-        "lifecycle": str(raw.get("lifecycle") or "open"),
-        "issuetype": str(raw.get("issuetype") or ""),
-        "priority": str(raw.get("priority") or ""),
-        "labels": [str(x) for x in (raw.get("labels") or []) if isinstance(x, str)],
-        "components": [str(x) for x in (raw.get("components") or []) if isinstance(x, str)],
-        "updated": str(raw.get("updated") or "")[:10],
-        "description": str(raw.get("description") or ""),
-        "issuelinks": [x for x in (raw.get("issuelinks") or []) if isinstance(x, dict)],
-        "matched_queries": [str(x) for x in (raw.get("matched_queries") or []) if isinstance(x, str)],
-        "enriched": bool(raw.get("enriched", False)),
-    }
-    if raw.get("enrich_error"):
-        out["enrich_error"] = str(raw["enrich_error"])
-    return out
-
-
-def normalize_entry(raw: Any) -> JsonObj:
-    """Normalize a v2 entry or legacy v1 list (`[{key, summary}]`) into a uniform dict."""
-    if isinstance(raw, list):
-        items = [c for x in raw if (c := _clean_item(x)) is not None]
-        return {
-            "version": 1,
-            "status": "legacy",
-            "checked_at": "",
-            "project": "",
-            "excluded_keys": [],
-            "truncated": False,
-            "errors": [],
-            "skip_reason": "",
-            "queries": [],
-            "items": items,
-            "assessment": None,
-        }
-    if isinstance(raw, dict) and ("status" in raw or "items" in raw):
-        items = [c for x in (raw.get("items") or []) if (c := _clean_item(x)) is not None]
-        assess = raw.get("assessment") if isinstance(raw.get("assessment"), dict) else None
-        ver = 1 if raw.get("version") == 1 or raw.get("status") == "legacy" else 2
-        return {
-            "version": ver,
-            "status": str(raw.get("status") or ("legacy" if ver == 1 else "complete")),
-            "checked_at": str(raw.get("checked_at") or ""),
-            "project": str(raw.get("project") or ""),
-            "excluded_keys": [str(k) for k in (raw.get("excluded_keys") or []) if isinstance(k, str)],
-            "truncated": bool(raw.get("truncated", False)),
-            "errors": [str(e) for e in (raw.get("errors") or []) if isinstance(e, str)],
-            "skip_reason": str(raw.get("skip_reason") or ""),
-            "queries": [q for q in (raw.get("queries") or []) if isinstance(q, dict)],
-            "items": items,
-            "assessment": assess,
-        }
-    return normalize_entry([])
-
-
-def load_dups(run_dir: str | Path) -> dict[str, JsonObj]:
-    """Read `<run-folder>/.data/jira-dups.json` (v2 or legacy v1) into `{BUG-n: normalized_entry}`."""
+# ---------- v2 persistence, v1 compatibility & assessments ----------
+def load_dups(run_dir: str | Path) -> dict[str, DupSearchResult]:
+    """Read `<run-folder>/.data/jira-dups.json` (v2 or legacy v1) into `{BUG-n: entry}`."""
     raw, _ = run_folder.read(run_folder.jira_dups(run_dir))
     if not isinstance(raw, dict):
         return {}
@@ -1118,84 +1198,22 @@ def load_dups(run_dir: str | Path) -> dict[str, JsonObj]:
         bugs = raw.get("bugs")
         if not isinstance(bugs, dict):
             return {}
-        return {str(bid): normalize_entry(val) for bid, val in bugs.items() if isinstance(bid, str)}
-    return {str(bid): normalize_entry(val) for bid, val in raw.items() if isinstance(bid, str)}
+        return {str(bid): DupSearchResult.from_dict(val) for bid, val in bugs.items() if isinstance(bid, str)}
+    return {str(bid): DupSearchResult.from_dict(val) for bid, val in raw.items() if isinstance(bid, str)}
 
 
-def save_dups_v2(run_dir: str | Path, entries: Mapping[str, JsonObj]) -> JsonObj:
+def save_dups_v2(run_dir: str | Path, entries: Mapping[str, DupSearchResult]) -> JsonObj:
     """Persist v2 duplicate records into `<run-folder>/.data/jira-dups.json`, preserving unrelated bug entries."""
-    existing = load_dups(run_dir)
-    for bid, val in entries.items():
-        existing[str(bid)] = normalize_entry(val)
-    doc: JsonObj = {"version": 2, "bugs": existing}
+    kept = load_dups(run_dir)
+    kept.update((str(bid), entry) for bid, entry in entries.items())
+    doc: JsonObj = {"version": 2, "bugs": {bid: entry.to_dict() for bid, entry in kept.items()}}
     core.write(run_folder.jira_dups(run_dir), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
     return doc
 
 
-def is_usable_cache(entry: JsonObj | None, project: str) -> bool:
-    """True only for v2 entries with status complete/partial, matching project, and enriched items (or 0 hits)."""
-    if not isinstance(entry, dict):
-        return False
-    if entry.get("version") != 2 or entry.get("status") not in ("complete", "partial"):
-        return False
-    want = str(project or "").strip().upper()
-    if want:
-        have = {p.strip().upper() for p in str(entry.get("project") or "").split(",") if p.strip()}
-        if want not in have:
-            return False
-    items = entry.get("items") or []
-    return not items or any(bool(it.get("enriched")) for it in items if isinstance(it, dict))
-
-
-def merge_entry(existing: JsonObj | None, addition: JsonObj) -> JsonObj:
-    """Merge follow-up `--search` expansion results into an existing entry without losing prior hits or queries."""
-    if not existing or existing.get("version") != 2 or existing.get("status") in ("failed", "skipped"):
-        base = normalize_entry(addition)
-        if existing and isinstance(existing.get("assessment"), dict) and base.get("assessment") is None:
-            base["assessment"] = existing["assessment"]
-        return base
-    old, new = normalize_entry(existing), normalize_entry(addition)
-    by_key: dict[str, JsonObj] = {}
-    order: list[str] = []
-    for item in [*old["items"], *new["items"]]:
-        k = item["key"]
-        if k not in by_key:
-            by_key[k] = dict(item)
-            order.append(k)
-        else:
-            prev = by_key[k]
-            merged_mq = list(dict.fromkeys([*prev.get("matched_queries", []), *item.get("matched_queries", [])]))
-            winner = dict(item) if item.get("enriched") and not prev.get("enriched") else dict(prev)
-            winner["matched_queries"] = merged_mq
-            by_key[k] = winner
-    queries = [*old["queries"], *new["queries"]]
-    extra_errs = (
-        [f"follow-up search skipped ({new['skip_reason']})"]
-        if new.get("status") == "skipped" and new.get("skip_reason")
-        else []
-    )
-    errors = list(dict.fromkeys([*old["errors"], *new["errors"], *extra_errs]))
-    truncated = bool(old["truncated"] or new["truncated"])
-    succeeded = sum(1 for q in queries if not q.get("error"))
-    items = [by_key[k] for k in order[:MAX_CANDIDATES]]
-    enrich_errs = [it for it in items if it.get("enrich_error")]
-    status = "failed" if succeeded == 0 else ("partial" if (errors or truncated or enrich_errs) else "complete")
-    return {
-        "version": 2,
-        "status": status,
-        "checked_at": new["checked_at"] or old["checked_at"] or core.now(),
-        "project": new["project"] or old["project"],
-        "excluded_keys": list(dict.fromkeys([*old["excluded_keys"], *new["excluded_keys"]])),
-        "truncated": truncated,
-        "errors": errors,
-        "skip_reason": "",
-        "queries": queries,
-        "items": items,
-        "assessment": new["assessment"] or old["assessment"],
-    }
-
-
-def record_assessment(run_dir: str | Path, bug_id: str, verdict: str, match: str = "", reason: str = "") -> JsonObj:
+def record_assessment(
+    run_dir: str | Path, bug_id: str, verdict: str, match: str = "", reason: str = ""
+) -> DupAssessment:
     """Validate and persist a behavioral duplicate assessment onto `<run-folder>/.data/jira-dups.json`."""
     bid = str(bug_id or "").strip().upper()
     if not BUG_ID_RE.fullmatch(bid):
@@ -1210,57 +1228,22 @@ def record_assessment(run_dir: str | Path, bug_id: str, verdict: str, match: str
         raise core.BadInput(f"dup-check: --match is not a Jira key: {match!r}")
     clean_reason = scrub.redact(" ".join(str(reason or "").split()))[:REASON_CAP]
     existing = load_dups(run_dir).get(bid)
-    entry: JsonObj = (
+    entry = (
         existing
-        if existing and existing.get("version") == 2
-        else {
-            "version": 2,
-            "status": "complete",
-            "checked_at": core.now(),
-            "project": "",
-            "excluded_keys": [],
-            "truncated": False,
-            "errors": [],
-            "skip_reason": "",
-            "queries": [],
-            "items": list(existing["items"]) if existing else [],
-            "assessment": None,
-        }
+        if existing and existing.version == 2
+        else DupSearchResult(status="complete", checked_at=core.now(), items=existing.items if existing else ())
     )
-    entry["assessment"] = {
-        "verdict": v,
-        "match": m,
-        "reason": clean_reason,
-        "assessed_at": core.now(),
-    }
-    save_dups_v2(run_dir, {bid: entry})
-    return entry
+    assessed = DupAssessment(verdict=v, match=m, reason=clean_reason, assessed_at=core.now())
+    save_dups_v2(run_dir, {bid: core.replace(entry, assessment=assessed)})
+    return assessed
 
 
 # ---------- human-readable summary ----------
-def candidate_badge(item: Mapping[str, Any]) -> str:
-    """Short lifecycle label for CLI summaries and Stage 1 known_bugs."""
-    lc = str(item.get("lifecycle") or "open")
-    st = str(item.get("status") or "")
-    res = str(item.get("resolution") or "")
-    upd = str(item.get("updated") or "")[:10]
-    kind = str(item.get("issuetype") or "")
-    prefix = f"{kind}, " if kind and kind.lower() != "bug" else ""
-    if lc == "open":
-        return f"{prefix}open{', ' + st if st else ''}"
-    if lc == "resolved_fixed":
-        return f"{prefix}resolved/{res or st or 'fixed'}{', ' + upd if upd else ''}"
-    if lc == "resolved_rejected":
-        return f"{prefix}prior closed/{res or st or 'rejected'}{', ' + upd if upd else ''}"
-    return f"{prefix}closed/{res or st or 'other'}{', ' + upd if upd else ''}"
-
-
-def format_summary(label: str, entry: Mapping[str, Any], *, handoff_hint: bool = True) -> str:
+def format_summary(label: str, entry: DupSearchResult, *, handoff_hint: bool = True) -> str:
     """Format one duplicate-check result for concise CLI output."""
-    st = str(entry.get("status") or "complete")
-    items = entry.get("items") or []
+    st = entry.status or "complete"
     if st == "skipped":
-        why = str(entry.get("skip_reason") or "skipped")
+        why = entry.skip_reason or "skipped"
         detail = {
             "no_acli": "acli is not installed",
             "no_project": "no Jira project key (plan ticket or jiraProject in config)",
@@ -1269,22 +1252,20 @@ def format_summary(label: str, entry: Mapping[str, Any], *, handoff_hint: bool =
         }.get(why, why)
         return f"{label}: not checked against Jira ({detail})"
     if st == "failed":
-        why = "; ".join(str(e) for e in (entry.get("errors") or [])) or "search failed"
+        why = "; ".join(entry.errors) or "search failed"
         return f"{label}: duplicate check failed ({why})"
     note = ""
     if st == "partial":
         reasons = []
-        if entry.get("truncated"):
+        if entry.truncated:
             reasons.append("truncated")
-        if entry.get("errors"):
-            reasons.append("; ".join(str(e) for e in entry["errors"][:2]))
+        if entry.errors:
+            reasons.append("; ".join(entry.errors[:2]))
         note = f" [partial: {', '.join(reasons) or 'incomplete'}]"
     tail = "; qa-mem report --handoff shows them above its filing command" if handoff_hint else ""
-    lines = [f"{label}: {len(items)} possible duplicate(s) saved ({st}){note}{tail}"]
-    for it in items:
-        if not isinstance(it, dict) or not it.get("key"):
-            continue
-        lines.append(f"  [{candidate_badge(it)}] {it['key']} {it.get('summary') or ''}".rstrip())
+    lines = [f"{label}: {len(entry.items)} possible duplicate(s) saved ({st}){note}{tail}"]
+    for it in entry.items:
+        lines.append(f"  [{it.badge()}] {it.key} {it.summary}".rstrip())
     return "\n".join(lines)
 
 
@@ -1339,49 +1320,26 @@ def save_dups(run_dir, found):
     for bid, data in found.items():
         soft_err = jira.search_error(data)
         if soft_err:
-            entries[bid] = _result_dict(
-                DupSearchResult(
-                    status="failed", checked_at=core.now(), excluded_keys=tuple(own), errors=(scrub.redact(soft_err),)
-                )
+            entries[bid] = DupSearchResult(
+                status="failed", checked_at=core.now(), excluded_keys=tuple(own), errors=(scrub.redact(soft_err),)
             )
             continue
         raw_items = jira.items(data)
         truncated = jira.search_truncated(data, len(raw_items), 0)
         kept = []
         for x in raw_items:
-            if not isinstance(x, dict) or not x.get("key"):
+            hit = DupCandidate.from_search(x, "stdin") if isinstance(x, dict) else None
+            if hit is None or hit.key in own_set:
                 continue
-            key = str(x.get("key")).strip().upper()
-            if not key or key in own_set:
-                continue
-            f = fd if isinstance(fd := x.get("fields"), dict) else x
-            lifecycle, st_name, st_cat, res_name = jira.classify_jira_state(f.get("status"), f.get("resolution"))
-            kept.append(
-                _candidate_dict(
-                    DupCandidate(
-                        key=key,
-                        summary=scrub.redact(" ".join(str(f.get("summary") or "").split()))[:200],
-                        status=st_name,
-                        status_category=st_cat,
-                        resolution=res_name,
-                        lifecycle=lifecycle,
-                        issuetype=jira.field_name(f.get("issuetype")),
-                        priority=jira.field_name(f.get("priority")),
-                        updated=str(f.get("updated") or "")[:10],
-                        matched_queries=("stdin",),
-                    )
-                )
-            )
+            kept.append(hit)
             if len(kept) >= 10:
                 break
-        entries[bid] = _result_dict(
-            DupSearchResult(
-                status="partial" if truncated else "complete",
-                checked_at=core.now(),
-                excluded_keys=tuple(own),
-                truncated=truncated,
-                items=tuple(kept),
-            )
+        entries[bid] = DupSearchResult(
+            status="partial" if truncated else "complete",
+            checked_at=core.now(),
+            excluded_keys=tuple(own),
+            truncated=truncated,
+            items=tuple(kept),
         )
     save_dups_v2(run_dir, entries)
     return entries
@@ -1432,7 +1390,8 @@ def dup_check_all(run_dir, *, as_json=False):
     )
     save_dups_v2(run, entries)
     if as_json:
-        return json.dumps({"version": 2, "bugs": entries}, indent=1, ensure_ascii=False), True
+        doc = {"version": 2, "bugs": {bid: e.to_dict() for bid, e in entries.items()}}
+        return json.dumps(doc, indent=1, ensure_ascii=False), True
     lines = [format_summary(bid, entries[bid]) for bid in signals_map]
     return "\n".join(lines), True
 
@@ -1462,9 +1421,7 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
         extra_searches=searches,
     )
     existing = load_dups(run).get(bid)
-    extra_only = bool(
-        searches and existing and existing.get("version") == 2 and existing.get("status") in ("complete", "partial")
-    )
+    extra_only = bool(searches and existing and existing.version == 2 and existing.status in ("complete", "partial"))
     res = search_duplicates(
         sig,
         SearchOptions(
@@ -1475,20 +1432,19 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
             extra_only=extra_only,
         ),
     )
-    merged = merge_entry(existing, res)
+    merged = existing.merged(res) if existing else res
     save_dups_v2(run, {bid: merged})
     if as_json:
-        return json.dumps(merged, indent=1, ensure_ascii=False)
+        return json.dumps(merged.to_dict(), indent=1, ensure_ascii=False)
     return format_summary(bid, merged)
 
 
 def dup_assess(run_dir, bug_id, verdict, *, match="", reason=""):
     """`qa-mem dup-check <run-folder> <BUG-n> --assess <verdict> [--match <KEY>] [--reason '<why>']`: persist assessment."""
-    entry = record_assessment(run_dir, bug_id, verdict, match=match, reason=reason)
-    a = entry["assessment"]
-    ref = f" ({a['match']})" if a["match"] else ""
-    why = f" — {a['reason']}" if a["reason"] else ""
-    return f"{bug_id.upper()}: recorded {a['verdict']}{ref}{why}"
+    a = record_assessment(run_dir, bug_id, verdict, match=match, reason=reason)
+    ref = f" ({a.match})" if a.match else ""
+    why = f" — {a.reason}" if a.reason else ""
+    return f"{bug_id.upper()}: recorded {a.verdict}{ref}{why}"
 
 
 def dup_query(query, *, jira_project="", exclude=(), searches=(), enrich=True, as_json=False):
@@ -1517,7 +1473,7 @@ def dup_query(query, *, jira_project="", exclude=(), searches=(), enrich=True, a
         ),
     )
     if as_json:
-        return json.dumps(res, indent=1, ensure_ascii=False)
+        return json.dumps(res.to_dict(), indent=1, ensure_ascii=False)
     return format_summary("query", res, handoff_hint=False)
 
 
@@ -1550,7 +1506,8 @@ def for_bug_context(
             "assessment": None,
         }
     cached = run.get("cached_duplicates") if run else None
-    if not searches and projects and isinstance(cached, dict) and all(is_usable_cache(cached, p) for p in projects):
+    entry = DupSearchResult.from_dict(cached) if isinstance(cached, dict) else None
+    if not searches and projects and isinstance(cached, dict) and entry and all(map(entry.usable_for, projects)):
         return scrub.redact_json(
             {
                 **cached,
@@ -1559,7 +1516,7 @@ def for_bug_context(
                 "why": "; ".join(cached.get("errors") or []) if cached.get("status") == "partial" else "",
             }
         )
-    res = search_duplicates(
+    found = search_duplicates(
         signals,
         SearchOptions(
             projects=projects,
@@ -1569,8 +1526,8 @@ def for_bug_context(
         ),
     )
     if (
-        res["status"] == "skipped"
-        and res["skip_reason"] == "no_acli"
+        found.status == "skipped"
+        and found.skip_reason == "no_acli"
         and isinstance(cached, dict)
         and cached.get("items")
     ):
@@ -1583,14 +1540,9 @@ def for_bug_context(
                 "why": "no acli (showing cached hits)",
             }
         )
-    if isinstance(cached, dict) and isinstance(cached.get("assessment"), dict) and res.get("assessment") is None:
+    res = found.to_dict()
+    if isinstance(cached, dict) and isinstance(cached.get("assessment"), dict) and res["assessment"] is None:
         res["assessment"] = cached["assessment"]
-    st = res["status"]
-    why = (
-        res.get("skip_reason") or ""
-        if st == "skipped"
-        else "; ".join(res.get("errors") or [])
-        if st in ("failed", "partial")
-        else ""
-    )
+    st = found.status
+    why = found.skip_reason if st == "skipped" else "; ".join(found.errors) if st in ("failed", "partial") else ""
     return scrub.redact_json({**res, "searched": st in ("complete", "partial"), "cached": False, "why": why})

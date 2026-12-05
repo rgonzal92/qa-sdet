@@ -57,7 +57,7 @@ class Folder:
     bugs: list[JsonObj]  # the bugs of its run files
     cfg: JsonObj  # the qa-sdet config
     states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it, at filing)
-    dups: dict[str, Any]  # the saved Jira duplicate hits, by bug id
+    dups: dict[str, jira_dups.DupSearchResult]  # the saved Jira duplicate checks, by bug id (jira_dups.load_dups)
     audit: dict[str, Any]  # the audit of each bug's draft and spec
 
 
@@ -265,74 +265,41 @@ def filing_doubt(b, folder: Folder):
     return next((p for _, p in folder.audit.get(bid, []) if p.startswith(audit.DOUBTS)), "")
 
 
-def _dup_entry(folder: Folder, bid: str) -> JsonObj | None:
-    """Normalized v2/v1 duplicate-check entry for `bid` in `folder.dups`, or None when absent."""
-    if not bid or not isinstance(folder.dups, dict) or bid not in folder.dups:
-        return None
-    raw = folder.dups[bid]
-    if isinstance(raw, dict) and "status" in raw and "items" in raw:
-        return raw
-    return jira_dups.normalize_entry(raw)
+def _dup_entry(folder: Folder, bid: str) -> jira_dups.DupSearchResult | None:
+    """The saved duplicate check of bug `bid`, or None when absent."""
+    return folder.dups.get(bid) if bid else None
 
 
-def _dup_lines(entry: JsonObj | None) -> list[str]:
+def _assessment(folder: Folder, bid: str) -> jira_dups.DupAssessment | None:
+    """The duplicate verdict recorded for bug `bid` (dup-check --assess), if any."""
+    entry = _dup_entry(folder, bid)
+    return entry.assessment if entry else None
+
+
+def _dup_lines(entry: jira_dups.DupSearchResult | None) -> list[str]:
     """Handoff-only bullets for saved Jira duplicate candidates, incomplete-search warnings, and distinct verdicts."""
     if entry is None:
         return []
-    status = str(entry.get("status") or "")
-    if status == "legacy" or entry.get("version") == 1:
-        return [
-            f"- possible duplicate: {md.one_line(x['key'])} {md.one_line(x.get('summary'))} (check it before filing)"
-            for x in entry.get("items") or []
-            if isinstance(x, dict) and x.get("key")
-        ]
+    if entry.status == "legacy" or entry.version == 1:
+        return [f"- {hit.handoff(legacy=True)}" for hit in entry.items]
     lines: list[str] = []
-    if status in ("failed", "skipped"):
-        why = "; ".join(str(e) for e in (entry.get("errors") or [])) or str(entry.get("skip_reason") or "unknown")
+    if entry.status in ("failed", "skipped"):
+        why = "; ".join(entry.errors) or entry.skip_reason or "unknown"
         lines.append(f"- duplicate check not completed ({md.one_line(why)}): verify in Jira before filing")
-    elif status == "partial" or entry.get("truncated"):
-        parts = (["truncated"] if entry.get("truncated") else []) + [str(e) for e in (entry.get("errors") or [])[:2]]
+    elif entry.status == "partial" or entry.truncated:
+        parts = (["truncated"] if entry.truncated else []) + list(entry.errors[:2])
         lines.append(
             f"- duplicate check partial ({md.one_line('; '.join(parts) or 'incomplete')}): "
             "additional matches may exist in Jira; verify before filing"
         )
-    assess = entry.get("assessment") if isinstance(entry.get("assessment"), dict) else None
-    if assess and assess.get("verdict"):
-        if assess["verdict"] == "related_distinct":
-            match = md.one_line(assess.get("match") or "")
-            reason = md.one_line(assess.get("reason") or "")
+    assess = entry.assessment
+    if assess and assess.verdict:
+        if assess.verdict == "related_distinct":
+            match, reason = md.one_line(assess.match), md.one_line(assess.reason)
             who = f"distinct from {match}" if match else "no duplicate found"
             lines.append(f"- duplicate check: {who}" + (f" ({reason})" if reason else ""))
         return lines
-    for x in entry.get("items") or []:
-        if not isinstance(x, dict) or not x.get("key"):
-            continue
-        lc = str(x.get("lifecycle") or "open")
-        key, summary = md.one_line(x["key"]), md.one_line(x.get("summary") or "")
-        st, res = md.one_line(x.get("status") or ""), md.one_line(x.get("resolution") or "")
-        upd = md.one_line(str(x.get("updated") or "")[:10])
-        kind = md.one_line(x.get("issuetype") or "")
-        ktag = f"[{kind}] " if kind and kind.lower() != "bug" else ""
-        if lc == "open":
-            lines.append(
-                f"- possible duplicate (open{', ' + st if st else ''}): {ktag}{key} {summary} (check it before filing)"
-            )
-        elif lc == "resolved_fixed":
-            lines.append(
-                f"- possible regression (resolved/{res or st or 'fixed'}{', ' + upd if upd else ''}): "
-                f"{ktag}{key} {summary} (reopen/comment or file linked regression)"
-            )
-        elif lc == "resolved_rejected":
-            lines.append(
-                f"- prior closed bug (resolved/{res or st or 'rejected'}{', ' + upd if upd else ''}): "
-                f"{ktag}{key} {summary} (check prior decision before filing)"
-            )
-        else:
-            lines.append(
-                f"- closed candidate ({res or st or 'closed'}{', ' + upd if upd else ''}): "
-                f"{ktag}{key} {summary} (check resolution before filing)"
-            )
-    return lines
+    return lines + [f"- {hit.handoff()}" for hit in entry.items]
 
 
 def bug_todo(b, folder: Folder, doubt=""):
@@ -350,12 +317,9 @@ def bug_todo(b, folder: Folder, doubt=""):
     bid = str(b.get("id") or "")
     draft = bug_draft.file(run_dir, bid)
     if cls == "confirmed" and bid and draft.is_file():
-        entry = _dup_entry(folder, bid)
-        assess = (
-            entry.get("assessment") if isinstance(entry, dict) and isinstance(entry.get("assessment"), dict) else None
-        )
+        assess = _assessment(folder, bid)
         if assess:
-            verdict, match = str(assess.get("verdict") or ""), md.one_line(assess.get("match") or "")
+            verdict, match = assess.verdict, md.one_line(assess.match)
             if verdict == "confirmed_duplicate" and match:
                 return f"Duplicate of {match} (comment if new evidence applies): {what}"
             if verdict == "regression" and match:
@@ -412,13 +376,10 @@ def _filing(b, owners, folder: Folder, doubt):
         say = f"already in Jira as {known} ({md.one_line(status)}): add this draft there as a comment with the block below."
         cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
     else:
-        entry = _dup_entry(folder, bid)
-        assess = (
-            entry.get("assessment") if isinstance(entry, dict) and isinstance(entry.get("assessment"), dict) else None
-        )
-        verdict = str(assess.get("verdict") or "") if assess else ""
-        match = str(assess.get("match") or "").strip().upper() if assess else ""
-        reason = md.one_line(assess.get("reason") or "") if assess else ""
+        assess = _assessment(folder, bid)
+        verdict = assess.verdict if assess else ""
+        match = assess.match.strip().upper() if assess else ""
+        reason = md.one_line(assess.reason) if assess else ""
         why = f" ({reason})" if reason else ""
         if verdict == "confirmed_duplicate" and match:
             say = f"confirmed duplicate of {match}{why}: do not file a new bug; add this draft as a comment if new evidence applies."

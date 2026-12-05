@@ -80,6 +80,32 @@ class Record(unittest.TestCase):
             a.label = b.label = "later"
             self.assertEqual(vars(a), vars(b))
 
+    def test_its_values_are_in_field_order(self):  # what a record's JSON is written from (jira_dups)
+        for ours, real in self.each():
+            a, b = ours(label="x", height=4, width=3), real(label="x", height=4, width=3)
+            self.assertEqual(list(vars(a).items()), list(vars(b).items()))
+
+
+class Replace(unittest.TestCase):
+    """`core.replace`: what `dataclasses.replace` is, without its import."""
+
+    def test_a_copy_with_the_fields_given_changed(self):
+        ours, real = canvas(core.record), canvas(dataclasses.dataclass)
+        a, b = ours(3, 4, "x"), real(3, 4, "x")
+        for changes in ({}, {"label": "y"}, {"width": 5, "scale": 2.0}):
+            with self.subTest(changes=changes):
+                got = core.replace(a, **changes)
+                self.assertIsNot(got, a)
+                self.assertIs(type(got), ours)
+                self.assertEqual(list(vars(got).items()), list(vars(dataclasses.replace(b, **changes)).items()))
+        self.assertEqual(vars(a), {"width": 3, "height": 4, "label": "x", "scale": 1.0})  # the record itself kept
+
+    def test_an_unknown_field_is_refused(self):
+        ours, real = canvas(core.record), canvas(dataclasses.dataclass)
+        for replace, rec in ((core.replace, ours(3, 4)), (dataclasses.replace, real(3, 4))):
+            with self.subTest(replace=replace.__module__), self.assertRaises(TypeError):
+                replace(rec, depth=1)
+
 
 if __name__ == "__main__":
     unittest.main()

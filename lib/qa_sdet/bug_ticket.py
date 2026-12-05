@@ -141,7 +141,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
         "entry": scrub.redact_json(entry),
         "failed_cases": scrub.redact_json(failed),
         "tickets": [t["key"] for t in plan_file.tickets(d["plan"])],
-        "cached_duplicates": scrub.redact_json(dups),
+        "cached_duplicates": scrub.redact_json(dups.to_dict()) if dups else None,
     }
     return out, _attachments(files), warnings
 
