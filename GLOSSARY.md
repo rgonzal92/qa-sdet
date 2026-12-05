@@ -53,7 +53,7 @@ A route the consumer finder reached that the plan places outside the change's ef
 _Avoid_: excluded route, ignored route
 
 **Plan lint**:
-The warnings qa-sdet gives while a plan is written, about its cases, approved changes, impact map and the words it shows people. A warning never stops a run.
+The warnings qa-sdet gives while a plan is written, about its cases, approved changes, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
 _Avoid_: plan check, plan validation
 
 **Dispatch gate**:
@@ -129,7 +129,7 @@ How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
 _Avoid_: status
 
 **Attempt**:
-One try by an explorer at a page. When the page is dispatched again, the earlier attempt's results are merged into the new run file, so nothing it found is lost. A run file is the attempt's whose brief gave it its run id.
+One try by an explorer at a page. When the page is dispatched again, the earlier attempt's results are merged into the new run file, so nothing it found is lost.
 _Avoid_: retry, prior run
 
 **Stop condition**:
@@ -200,14 +200,14 @@ _Avoid_: limit, limitation
 How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
 
 **Report**:
-The stakeholder document for one run folder: the outcome, what the ticket changes, its acceptance criteria and affected locations, the cases and their results, bugs, questions and what was not covered, in the app's own words. It holds no commands, source paths, revisions or code names: what a dependency trace found reaches it only as conclusions. A page outside the affected locations appears by its route. It and the Jira comment may use familiar industry words (defect, error, QA Status, INCONCLUSIVE, NOT EXECUTED) that the glossary otherwise avoids.
+The stakeholder document for one run folder: the outcome, what the ticket changes, its acceptance criteria and affected locations, the cases and their results, bugs, questions and what was not covered, in the app's own words. It holds no commands, source paths, revisions or code names: what a dependency trace found reaches it only as conclusions. A page outside the affected locations appears by its route. It and the Jira comment may use familiar industry words (defect, error, INCONCLUSIVE, NOT EXECUTED; the Jira comment also QA Status) that the glossary otherwise avoids.
 _Avoid_: summary
 
 **Jira comment**:
 A report's short form for the ticket's readers, posted by the user: the QA Status, each acceptance criterion's result, the affected locations verified, what failed or was blocked, bugs and open questions. Before a run it says the plan is ready and what must be answered first, never a verdict.
 
 **Handoff**:
-The tester's own to-do list after a report: bugs to file, the Jira comment to post, what to check first.
+The user's own to-do list after a report: bugs to file, the Jira comment to post, what to check first.
 _Avoid_: next steps
 
 ### Problems
@@ -245,7 +245,7 @@ The screenshots, videos and logs that show a case result or a bug.
 A Jira issue made from a bug draft, a report or a description, created only after the user approves it word for word.
 
 **Defect fix**:
-An inbound ticket that fixes a defect (`issue_type` Bug or Defect): its plan reproduces the intended behavior, varies the trigger and checks the sibling paths of its root cause (`defect_analysis`). Not a **Bug ticket**, which qa-sdet files outbound.
+An inbound ticket that fixes a bug (a Jira Bug or Defect): its plan reproduces the intended behavior, varies the trigger and checks the sibling paths of its root cause. Not a **Bug ticket**, which qa-sdet files outbound.
 
 **Duplicate**:
 A Jira issue that already describes the same underlying behavior as a new bug. A resolved one seen again is a regression instead.
@@ -283,7 +283,7 @@ One screen of the app, named by its route. A section is a page too, named by its
 _Avoid_: screen, view
 
 **Section**:
-One screen inside an app that does not change the URL, named by its click path under a host page: `<host route>#/section/<group>/<title path>`, the titles as shown, lower case, a space as `-`, a title's own slash as `%2F`. A screen picked from the host page's tree of a record's screens is a section; a tab, dialog or step that opens inside one screen is a page state.
+One screen inside an app that does not change the URL, named by its click path under a host page. A screen picked from the host page's tree of a record's screens is a section; a tab, dialog or step that opens inside one screen is a page state.
 _Avoid_: subpage
 
 **Page state**:
@@ -300,7 +300,7 @@ Everything memory knows about one page, shown at once.
 Something known about a page or the whole app: a rule, flow, API, validation or note. Facts the user pins never go stale.
 
 **Tenant**:
-One of the separate sets of data an app keeps, one for each client it serves, that a tester may switch between in the app. A run records the one it ran on, and memory keeps the newest run's as the last tenant. Two names that differ only in case or spaces are one tenant.
+One of the separate sets of data an app keeps, one for each client it serves, that a user may switch between in the app. A run records the one it ran on, and memory keeps the newest run's as the last tenant. Two names that differ only in case or spaces are one tenant.
 _Avoid_: customer, account, organization
 
 **Scope**:

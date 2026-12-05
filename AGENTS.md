@@ -6,7 +6,7 @@ qa-sdet is a Claude Code plugin and Pi package. Its skills plan tests from Jira 
 
 | Path | What it holds |
 |---|---|
-| `skills/` | one folder per slash command; `skills/<name>/SKILL.md` is the procedure the main session follows |
+| `skills/` | one folder per slash command; `skills/<name>/SKILL.md` is the procedure the coordinator follows |
 | `agents/` | the subagents the skills start: `qa-explorer`, `qa-mapper` |
 | `references/` | procedures and formats that skills and agents read when a step needs them (table below); `references/upload-fixtures/` holds the three files the explorer uploads |
 | `lib/` | `lib/qa_sdet/`, the code behind `qa-mem`; `lib/qa_sdet/usage.py` holds the command table, `COMMANDS` |
@@ -45,7 +45,7 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 | `ticket-stages.md` | `qa-plan`, `qa-run`, `qa-verify` | a ticket's two workflows (Plan: analyze with the dependency trace, plan and cases; Execute and report: execute, the discovery review, report and handoff): what each stage reads, writes and refuses |
 | `run-setup.md` | `qa-verify`, `qa-run`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
 | `planning.md` | `qa-plan`, `qa-run`, `qa-verify`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, the impact map, a plan from a description |
-| `jira.md` | `qa-plan`, `qa-verify` | reading a ticket |
+| `jira.md` | `qa-plan`, `qa-verify`, `qa-run`, `qa-bug` | reading a ticket; the duplicate check's rubric |
 | `jira-bug-ticket.md` | `qa-bug` | writing a bug ticket, its attachments, the review and approval |
 | `playwright-cli-tips.md` | `qa-explorer`, explore mode | browser recipes, evidence images, probes, browser conditions |
 | `ticket-tips.md` | `qa-explorer`, ticket mode | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |
