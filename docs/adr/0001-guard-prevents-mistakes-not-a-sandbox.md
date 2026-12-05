@@ -9,7 +9,7 @@ The PreToolUse guard exists to stop a QA agent's mistakes (a Jira write, a host 
 
 The reason for "no decision" (confirmed by the maintainer, 2026-12-03): denying every unreadable form made the explorer slow and refused normal command idioms; that friction outweighed the extra coverage for a tool that only prevents mistakes.
 
-## Amendment (2026-12-04): the guard denies consequences only; partly built (#36)
+## Amendment (2026-12-04): the guard denies consequences only; built in v0.75.0–v0.77.0 (#38–#40)
 
 Built in v0.75.0 (#38): a `qa-mem`, `playwright-cli` or `acli` call the guard can't read, and another program naming one, go to Claude Code's check; a held command runs only as one plain command. Built in #39: the explorer's part (below); it writes anywhere in `qa-out/` but on a file `qa-mem` owns, live run or not.
 
