@@ -26,7 +26,7 @@ Start from a concrete entry: a route, an endpoint, a symbol, a `prior_traces` en
 - **Reusing `prior_traces` (`memory.prior_traces` / `source.prior_traces`):** Each prior trace carries a live disk-SHA1 `freshness` status and is a static hint, never a requirement or a substitute for reading changed code:
   - `fresh`: reuse its summary, flow, consumers and hints to avoid redundant cold discovery, while still reading the files touched by this ticket/question (and checking for newly added consumers when `head_moved` is `true`);
   - `changed`: re-read `changed_files` first before trusting any other field;
-  - `aging`, `stale`, `unverified` or `branch_mismatch`: treat only as a starting clue and verify from live source.
+  - `aging`, `stale` or `unverified`, or any trace with `branch_mismatch` true: treat only as a starting clue and verify from live source.
 
 Batch independent `Grep`, `Glob` and `Read` calls in one turn instead of one file per turn (each turn re-reads the conversation, so fewer turns is faster and cheaper): search across route/component, API handler, schema/migration and test directories in the same turn, then `Read` the matched files together. Give content `Grep` calls a source glob or type (`glob: "**/*.{ts,tsx}"`, `type: "py"`) so secret files stay out of them. Wait until those source reads finish before drafting test cases, `impact_map` entries or Feature Guide sections.
 
@@ -70,7 +70,7 @@ A plan (not `--trace`, not `--no-trace`) follows the change past its own page be
   1. **Explicitly in ticket** — directly named by the ticket's description, ACs or comments.
   2. **Implicitly affected** — other components, pages, forms, filters, tables, exports or workflows expected to reflect the changed value, label, rule or behavior (including stale hardcoded copies).
   3. **Credible targeted regression** — existing functionality relying on the modified logic, data, contract or shared state with a plausible risk of breaking.
-  4. **Unrelated technical coincidence** — pages or features merely sharing a generic UI primitive, layout wrapper, button/dropdown shell, framework helper, vendor library or unrelated client with no behavioral dependency on this change. **Stop tracing this branch; keep it out of `impact_map`, and record a finder route it rules out in `source_analysis.ruled_out`.**
+  4. **Unrelated technical coincidence** — pages or features merely sharing a generic UI primitive, layout wrapper, button/dropdown shell, framework helper, vendor library or unrelated client with no behavioral dependency on this change. **Stop tracing this branch; keep it out of `impact_map`, and record a saved-walk route it rules out in `source_analysis.ruled_out`.**
   5. **Out-of-scope finding** — a pre-existing defect, security issue or improvement spotted while reading source outside this ticket's scope. **Record it under `source_analysis.out_of_scope_findings`; never silently expand `impact_map` or `cases`.**
 - **Visited set.** Note each place once with how it was reached; a place reached again adds its new relationship, never a second entry. A chain that comes back to a place already on it is a cycle: one `circular` entry and one line in `source_analysis.circular_dependencies`.
 - **Context-aware stopping cues.** Stop a branch when further hops reach only generic primitives, unrelated features or low-signal links — never a depth cap or case limit. Keep the visited set to places a tester could notice; list unconfirmed links in `uncertain_areas`.

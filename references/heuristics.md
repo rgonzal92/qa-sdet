@@ -28,6 +28,6 @@ Domain ideas (record under the nearest ID): impossible numbers (a part above its
 - UNEXERCISED ENDPOINTS: calls unseen on this build: trigger from the page (writes are changes) and check answers, or add `not_tested`.
 
 ## Done
-Every given case has a status besides NOT_RUN, fixed bugs are re-checked, and every UNTRIED heuristic and UNTESTED TARGETS label has a `coverage` entry or `not_tested` line (why it doesn't apply, or needed change: `needs_setup`). Entries try to break it (never happy-path) with `target` as written. `[server]` rule: lift the page limit and submit through the form, or `qa-mem api-probe`. With `FOCUS:`, applies only to the charter; others get `not_tested`, category `heuristic`, text `outside the charter`.
+Every given case has a result besides NOT_RUN, fixed bugs are re-checked, and every UNTRIED heuristic and UNTESTED TARGETS label has a `coverage` entry or `not_tested` line (why it doesn't apply, or needed change: `needs_setup`). Entries try to break it (never happy-path) with `target` as written. `[server]` rule: lift the page limit and submit through the form, or `qa-mem api-probe`. With `FOCUS:`, applies only to the charter; others get `not_tested`, category `heuristic`, text `outside the charter`.
 
 Stop early (`diminishing_returns`) on a read-only page (no form/write: one `not_tested` per form heuristic, category `heuristic`, `read-only page`), or when every CHANGED SINCE LAST VISIT, PREVIOUSLY FIXED, UNTESTED TARGETS and UNVISITED STATES line is done/`not_tested` and the last 2 heuristics found nothing.

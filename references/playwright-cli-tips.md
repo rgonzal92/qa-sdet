@@ -95,7 +95,7 @@ playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('<
 Its total is the range it prints (`41-60 of 65`): a row is missing only after a search or a scroll to it. Find a cell by its column attribute (`[col-id="speed"]`), never its place or `nth`.
 
 ## Server-boundary probes (no secrets read)
-The server must hold each limit the page enforces (`max`, `required`, a `<select>` list, a disabled button). Never `curl` (no sign-in); the guard denies an `eval` that sends with `fetch`, `XMLHttpRequest` or `sendBeacon`.
+The server must hold each limit the page enforces (`max`, `required`, a `<select>` list, a disabled button). Never `curl` (no sign-in); the guard denies an `eval` that writes via `fetch`, `XMLHttpRequest` or `sendBeacon`.
 
 **1. Lift the page's checks, then send through the UI** (a change): lift them, type the value (past `max`, a decimal, `   `, past `maxlength`; a `<select>`: `select` the added value), click the real Save:
 ```
