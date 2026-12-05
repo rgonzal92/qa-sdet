@@ -664,7 +664,73 @@ class CommitSeeds(Base):
         self.assertEqual((found["ticket"]["key"], found["ticket"]["pull_requests"]), ("PROJ-7", None))
         self.assertEqual((found["seeds"], found["unresolved"]), ([], []))
         self.assertEqual(self.acli_calls(), [])  # a local commit names it: Jira is not asked
-        self.assertEqual(self.git_verbs(), {"ls-files", "log"})  # the source's files, the commits: reads only
+        self.assertEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # files, commits, their lines: reads
+
+    STORE = {
+        "src/routes.tsx": "import { A } from './A';\nimport { B } from './B';\n"
+        "export const routes = [{ path: '/a', element: <A /> }, { path: '/b', element: <B /> }];\n",
+        "src/A.tsx": "import { alpha } from './store';\nexport const A = () => alpha();\n",
+        "src/B.tsx": "import { beta } from './store';\nexport const B = () => beta();\n",
+        "src/store.ts": "import { base } from './base';\n\nconst shared = base;\n\nexport function alpha() {\n  return shared + 1;\n}\n\n"
+        "export const beta = () => {\n  return 2;\n};\n\nexport type Row = { id: number };\n",
+        "src/base.ts": "export const base = 1;\n",
+    }
+
+    def store(self):
+        (self.t / "app").mkdir()
+        return git_repo(self.t / "app", self.STORE)
+
+    def edit(self, app, old, new):
+        f = app / "src/store.ts"
+        f.write_text(f.read_text().replace(old, new))
+
+    def test_a_commit_that_changes_one_export_climbs_only_to_the_pages_that_import_it(self):
+        app = self.store()
+        self.edit(app, "shared + 1", "shared + 2")
+        self.commit("PROJ-9 alpha adds two", {}, repo=app)
+        found = self.walk("--ticket", "PROJ-9", "--repo", str(app))
+        self.assertEqual(self.routes(found), {"/a": ["src/store.ts", "src/A.tsx"]})
+        self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha"]})
+        self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # reads only
+
+    def test_module_code_types_or_a_file_changed_since_the_commit_taint_every_export(self):
+        app = self.store()
+        for key, old, new in (
+            ("PROJ-10", "const shared = base;", "const shared = base * 2;"),  # module code every export may use
+            ("PROJ-11", "id: number", "id: string"),  # a type
+            ("PROJ-12", "import { base } from './base';", "import { base } from './base.ts';"),  # an import alone
+        ):
+            self.edit(app, old, new)
+            self.commit(f"{key} change", {}, repo=app)
+            with self.subTest(key=key):
+                found = self.walk("--ticket", key, "--repo", str(app))
+                self.assertEqual(sorted(self.routes(found)), ["/a", "/b"])
+                self.assertNotIn("changed_exports", found["ticket"])
+        self.edit(app, "return 2;", "return 3;")
+        self.commit("PROJ-13 beta", {}, repo=app)
+        self.edit(app, "shared + 1", "shared + 5")  # not committed: the file is no longer the commit's
+        self.assertEqual(sorted(self.routes(self.walk("--ticket", "PROJ-13", "--repo", str(app)))), ["/a", "/b"])
+        self.commit("PROJ-14 alpha", {}, repo=app)
+        self.edit(app, "return 3;", "return 4;")
+        self.commit("PROJ-14 beta too", {}, repo=app)  # two commits of the key change the file: every export
+        self.assertEqual(sorted(self.routes(self.walk("--ticket", "PROJ-14", "--repo", str(app)))), ["/a", "/b"])
+
+    def test_the_chunker_gives_one_export_only_what_is_surely_its_own(self):
+        from qa_sdet import consumers
+
+        text = (
+            "export const a = 1, b = 2;\n"  # 1: two names
+            "export const x =\n  make(1);\n"  # 2-3: one statement over two lines
+            "export default {\n  y: 1,\n};\n"  # 4-6: the default
+            "export { a as c };\n"  # 7: an export list
+            "export async function* gen() {\n  yield `}\n{`;\n}\n"  # 8-11: braces in a template string
+        )
+        kinds = [(first, last, kind) for first, last, kind, _ in consumers._chunks(text)]
+        self.assertEqual(kinds, [(1, 1, ""), (2, 3, "x"), (4, 6, "default"), (7, 7, ""), (8, 11, "gen")])
+        mod = consumers.parse("/r/s.ts", text)
+        self.assertEqual(consumers._changed_exports(mod, [(3, 1), (10, 1)]), {"x", "gen"})
+        self.assertIsNone(consumers._changed_exports(mod, [(3, 1), (1, 1)]))  # one line is two names'
+        self.assertIsNone(consumers._changed_exports(mod, [(7, 0)]))  # a deletion between two statements
 
     def test_a_ticket_that_changes_only_backend_source_is_a_change_not_read_gap(self):
         self.commit(
@@ -748,7 +814,9 @@ class CommitSeeds(Base):
         self.assertEqual(  # the backend file outside the folder is no seed, but the plan knows it was not read
             [(u["kind"], u["files"]) for u in found["unresolved"]], [("change-not-read", ["mono/api/views.py"])]
         )
-        self.assertEqual(self.git_verbs(), {"ls-files", "log", "rev-parse"})  # where the folder sits: reads only
+        self.assertEqual(
+            self.git_verbs(), {"ls-files", "log", "rev-parse", "show", "diff"}
+        )  # where the folder sits: reads only
 
     def test_a_ticket_that_changes_only_files_outside_a_repo_subfolder_is_a_change_not_read_gap(self):
         mono = self.t / "mono"

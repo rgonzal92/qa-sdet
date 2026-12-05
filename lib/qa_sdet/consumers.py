@@ -874,6 +874,114 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
     return seeds, listed, spots
 
 
+# a top-level statement's first line: an import, or an export and what it exports
+_TOP_IMPORT = re.compile(r"import\b")
+_TOP_EXPORT = re.compile(
+    r"export\s+(default\b\s*)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    r"(function\b\s*\*?|class\b|const\b|let\b|var\b|enum\b|interface\b|type\b)?\s*([A-Za-z_$][\w$]*)?"
+)
+_GOES_ON = tuple(".?:+-*/&|,=)]}>")  # a line at the top level that carries on the statement above it
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def _chunks(text: str) -> list[list]:
+    """[first line, last line, what] of each top-level statement of a parsed file's text (comments gone, strings kept):
+    what it exports (one name, 'default'), 'import', or '' for anything else (module code, a type, an export list, a
+    statement whose end can't be told): a change there may reach every export."""
+    out: list[list] = []
+    depth, quote = 0, ""
+    for n, line in enumerate(text.split("\n"), 1):
+        top = depth == 0 and not quote
+        if top and line[:1].strip() and not line.startswith((")", "]", "}")):
+            m = _TOP_EXPORT.match(line)
+            kind = "import" if _TOP_IMPORT.match(line) else ""
+            if m and m.group(2) not in ("interface", "type") and (m.group(1) or (m.group(2) and m.group(3))):
+                kind = "default" if m.group(1) else m.group(3)
+            out.append([n, n, kind, bool(m and m.group(2) in ("const", "let", "var"))])
+        elif out and line.strip():
+            out[-1][1] = n
+            if top and not line.lstrip().startswith(_GOES_ON) and not out[-1][0] == n - 1 == 0:
+                prev = text.split("\n")[n - 2].rstrip() if n > 1 else ""
+                if not prev.endswith(("=", "(", ",", "=>", "?", ":", "&&", "||", "+")):
+                    out[-1][2] = ""  # a second statement at the top level: no longer one export's
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if quote:
+                if c == "\\":
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c in "'\"`":
+                quote = c
+            elif c in "{([":
+                depth += 1
+            elif c in "})]":
+                depth = max(depth - 1, 0)
+            elif c == "," and depth == 0 and out and out[-1][3]:
+                out[-1][2] = ""  # `export const a = 1, b = 2`: two names
+            i += 1
+        quote = quote if quote == "`" else ""  # a '...' or "..." string ends with its line
+    return out
+
+
+def _changed_exports(mod: Mod, spans: Sequence[tuple[int, int]]) -> set[str] | None:
+    """The names a file exports whose own top-level statements hold every changed line (spans: (first new line,
+    count), count 0 a deletion after that line); None when any change may reach every export: module code, a type,
+    an import alone, a deletion between statements, a Vue/Svelte or CommonJS file."""
+    if mod.path.endswith((".vue", ".svelte")) or mod.commonjs or not spans:
+        return None
+    chunks = _chunks(mod.text)
+    blank = {n for n, line in enumerate(mod.text.split("\n"), 1) if not line.strip()}
+    owner = lambda n: next((ch[2] for ch in chunks if ch[0] <= n <= ch[1]), None)
+    names: set[str] = set()
+    for first, count in spans:
+        if count == 0:  # lines deleted after `first`: both its neighbours must be one export's
+            kinds = {owner(first), owner(first + 1)}
+            if len(kinds) != 1 or kinds & {None, "", "import"}:
+                return None
+            names |= kinds  # type: ignore[arg-type]
+            continue
+        for n in range(first, first + count):
+            kind = owner(n)
+            if kind is None and n in blank:
+                continue
+            if not kind:
+                return None
+            names |= set() if kind == "import" else {kind}
+    return names or None
+
+
+def _hunks(repo: str, sha: str, prefix: str, rels: Sequence[str]) -> dict[str, list[tuple[int, int]]]:
+    """{file relative to the folder: its changed new-side lines (first, count)} of one commit's diff of `rels`; a file
+    git gave no plain hunk for (a merge's combined diff, a binary) is not in it."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    diff = core.git(repo, "show", "--no-show-signature", "--no-renames", "--unified=0", "--format=", sha, "--", *rels)
+    for part in (diff or "").split("\n+++ ")[1:]:
+        head, _, body = part.partition("\n")
+        name = head[2:] if head.startswith("b/") else ""
+        if name.startswith(prefix) and (spans := [(int(a), int(b or 1)) for a, b in _HUNK.findall(body)]):
+            out[name[len(prefix) :]] = spans
+    return out
+
+
+def _narrowed(idx: Index, repo: str, c: KeyCommit, files: dict[str, str]) -> dict[str, set[str]]:
+    """{file: the exports the commit changed} of the commit's files ({file: name in the folder}) still as the commit
+    left them (`git diff` against the working tree names none of them), each changing only whole exports."""
+    rels = sorted(files.values())
+    since = core.git(repo, "diff", "--name-only", "--no-renames", c.sha, "--", *rels)
+    if since is None:
+        return {}
+    moved = {n[len(c.prefix) :] for n in since.split("\n") if n.startswith(c.prefix)}
+    still = [r for r in rels if r not in moved]
+    hunks = _hunks(repo, c.sha, c.prefix, still) if still else {}  # no path: git would show the whole commit
+    out = {}
+    for f, rel in files.items():
+        if rel in still and rel in hunks and (names := _changed_exports(idx.mods[f], hunks[rel])):
+            out[f] = names
+    return out
+
+
 def _key_commits(repo: str, key: str) -> list[KeyCommit] | None:
     """Each commit on HEAD whose message names `key` as a whole word, any case, newest first: one read-only `git log`,
     and for a folder inside a larger repository one `git rev-parse` once a commit names the key; [] outside git, None
@@ -935,6 +1043,7 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
     outside_files: set[str] = set()  # of the unread, those outside every --repo folder
     frontend = False  # one of them is frontend source (outside the folders): not all are backend
     unknown: list[str] = []  # the --repo folders whose history git could not read
+    by_file: dict[str, list[tuple[str, KeyCommit, str]]] = {}  # seed -> each (folder, commit, name) that changed it
     for repo in idx.repos:
         if (found := _key_commits(repo, key)) is None:
             unknown.append(repo)
@@ -944,6 +1053,9 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             in_repo = {os.path.normpath(os.path.join(repo, r)): r for r in c.inside}
             files = [p for p in in_repo if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
+            for f in files:
+                if f in idx.mods:
+                    by_file.setdefault(f, []).append((repo, c, in_repo[f]))
             for f in files:
                 if _backend_source(idx.show(f)) or (f not in idx.mods and _outside_source(idx.show(f))):
                     # backend source, or frontend source the walk has no file for (deleted, too large to read)
@@ -958,6 +1070,16 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             entry = commits.setdefault(c.sha, {"commit": c.sha[:12], "subject": c.subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
             entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
+    changed: dict[str, set[str]] = {}  # a file one commit changed in whole exports alone: those seed it, not every one
+    per_commit: dict[tuple[str, str], dict[str, str]] = {}
+    for f, made in by_file.items():
+        if len(made) == 1:  # two commits: the older one's lines are not the file's now
+            repo, c, rel = made[0]
+            per_commit.setdefault((repo, c.sha), {})[f] = rel
+    commit_of = {(repo, c.sha): c for made in by_file.values() for repo, c, _ in made}
+    for (repo, sha), named in per_commit.items():
+        changed |= _narrowed(idx, repo, commit_of[(repo, sha)], named)
+    seeds |= changed
     # a commit names it: the change is local, Jira is not asked; nor when a history is unread (its commits are unknown)
     prs = None if commits or unknown else pull_requests(key)
     spots = [
@@ -989,7 +1111,12 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             f"{'it affects' if n == 1 else 'they affect'} are not searched"
         )
         spots.append(Spot("change-not-read", key, None, text, {"files": names}))
-    return seeds, {"key": key, "commits": list(commits.values()), "pull_requests": prs}, spots
+    block: JsonObj = {"key": key, "commits": list(commits.values()), "pull_requests": prs}
+    if changed:
+        block["changed_exports"] = {
+            idx.show(f): sorted(v) for f, v in sorted(changed.items(), key=lambda x: idx.show(x[0]))
+        }
+    return seeds, block, spots
 
 
 def _test_or_noise(rel: str) -> bool:
