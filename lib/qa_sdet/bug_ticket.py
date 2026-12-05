@@ -125,22 +125,22 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
     """(the run's part of the context, its attachments, the audit's warnings) of a draft in <run-folder>/bugs/."""
     run, bid = draft.parent.parent, draft.stem
     d = results.load_run(run)
+    merged = results.folder_results(run, d, judged=False)  # the bug its sightings make, and the merged cases
     parsed = bug_draft.parse(text)
     said = parsed.title.lower()
-    bugs = [b for _, r in d["runs"] for b in results.entries(r, "bugs")]
-    entry = next((b for b in bugs if run_folder.bug_id(b) == bid), None) or next(
-        (b for b in bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
+    entry = next((b for b in merged.bugs if b["id"] == bid), None) or next(
+        (b for b in merged.bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
     )
-    failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
+    failed = results.bug_cases({**entry, "id": bid}, merged.cases)
     dups = jira_dups.load_dups(run).get(bid)
-    warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(parsed, d["plan"])]
+    warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(parsed, d.plan)]
     files = [run / rel for rel, _ in bug_draft.evidence(run, {"id": bid, "evidence": entry.get("evidence")})]
     out = {
         "run_dir": str(run.resolve()),
         "bug": bid,
         "entry": scrub.redact_json(entry),
         "failed_cases": scrub.redact_json(failed),
-        "tickets": [t["key"] for t in plan_file.tickets(d["plan"])],
+        "tickets": [t["key"] for t in plan_file.tickets(d.plan)],
         "cached_duplicates": scrub.redact_json(dups.to_dict()) if dups else None,
     }
     return out, _attachments(files), warnings

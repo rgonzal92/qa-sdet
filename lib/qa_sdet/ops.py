@@ -323,7 +323,7 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
     this page)."""
     from . import results
 
-    now = results.now_build(results.load_run(run)["runs"]) if earlier is not None else None
+    now = results.now_build(results.load_run(run).runs) if earlier is not None else None
     if case_ids is not None:
         have = [_flat(c.get("id")) for c in cases]
         if not case_ids or set(case_ids) - set(have):
@@ -511,12 +511,14 @@ def _log_run_summary(root, run, lines):
             bugs = b if isinstance(b := doc.get("bugs"), list) else []
             audit_n = 0
             if bugs:
-                from . import audit
+                from . import audit, results
 
-                loaded = {
-                    "plan": plan_file.load(rdir),
-                    "runs": [(run_folder.run_file(rdir, slug).name, doc)],
-                }
+                loaded = results.FolderRead(
+                    plan=plan_file.load(rdir),
+                    runs=[(run_folder.run_file(rdir, slug).name, doc)],
+                    warnings=[],
+                    unread=[],
+                )
                 audit_n = sum(len(v) for v in audit.audit_bugs(rdir, loaded=loaded).values())
             fields |= {
                 "mode": doc.get("mode") or "",

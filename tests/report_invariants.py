@@ -240,7 +240,7 @@ def _check_locations(rep, found, drafts):
     after a run, its status; each `n of m verified.` and each comment's count of verified locations (after a run) or
     covered ones (before) is the map's."""
     ran = rep.ran
-    m = impact_map.read(rep.d["plan"], rep.fr.cases if ran else None, rep.run_dir)
+    m = impact_map.read(rep.d.plan, rep.fr.cases if ran else None, rep.run_dir)
     decided, issues = {x.id: x for x in m.locations}, []
     for t in rep.tickets or [None]:
         key = t["key"] if t and rep.multi else None
@@ -277,11 +277,11 @@ def _check_outcome(rep, text, statuses):
     """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed or Close; a run
     gives both, a folder with nothing run neither."""
     outcome, disposition = _status(text)
-    ran = rep.fr.kind not in ("analysis", "plan") and (rep.d["runs"] or rep.d["unread"])
+    ran = rep.fr.kind not in ("analysis", "plan") and (rep.d.runs or rep.d.unread)
     issues = [] if outcome and (disposition or not ran) else ["the status line gives no Outcome or no Recommended"]
     if not ran and outcome not in (report_sections.NOT_TESTED_YET, report_sections.NOT_PLANNED_YET):
         issues.append(f"nothing ran, yet the status line says {outcome}")
-    asked = results.testing_of(rep.d["plan"], (), [])  # read from the plan again, not from the renderer's record
+    asked = results.testing_of(rep.d.plan, (), [])  # read from the plan again, not from the renderer's record
     blocking = any(results.open_blocking(t["key"], asked) for t in rep.tickets)
     unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
     if (blocking or unsure) and (outcome == "Passed" or disposition == "close"):
@@ -317,12 +317,12 @@ def _read(run_dir):
     """The run folder as these checks read it, again: its load, the signals and audit the report reads beside it
     (report._checks), its results (results.folder_results), its tickets and each one's Jira comment file."""
     d = results.load_run(run_dir)
-    tickets = plan_file.tickets(d["plan"])
+    tickets = plan_file.tickets(d.plan)
     names = {t["key"]: "jira-comment.txt" if len(tickets) == 1 else f"jira-comment-{t['key']}.txt" for t in tickets}
     _, baseline = report._db_report_context()
-    tri, triaged, changed = report._triage(run_dir, d["runs"], core.config(), baseline)
-    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in d["runs"]) else {}
-    fr = results.folder_results(run_dir, d, report._checks(d["runs"], triaged, audited))
+    tri, triaged, changed = report._triage(run_dir, d.runs, core.config(), baseline)
+    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
+    fr = results.folder_results(run_dir, d, report._checks(d.runs, triaged, audited))
     return SimpleNamespace(
         d=d,
         fr=fr,

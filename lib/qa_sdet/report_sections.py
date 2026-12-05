@@ -235,7 +235,7 @@ def _case_bug_names(rep: Report, c):
     return [
         b["id"] if b.get("id") else md.cell(bug_draft.name(b, rep.folder.run_dir) or "untitled")
         for b in rep.folder.bugs
-        if results.bug_refs(b) & results.case_bugs(c)
+        if results.bug_cases(b, [c])
     ]
 
 
@@ -789,7 +789,7 @@ RESULTS_HEAD = ("Case", "Checks", "AC / location", "Result", "Evidence")
 
 # ---------- Defects: each bug, then the browser errors no bug explains
 def _found_by(rep: Report, b):
-    return [c for c in all_cases(rep) if results.bug_refs(b) & results.case_bugs(c)]
+    return results.bug_cases(b, all_cases(rep))
 
 
 def _root_cause(draft: bug_draft.Draft):

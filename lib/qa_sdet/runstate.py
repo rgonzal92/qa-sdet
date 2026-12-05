@@ -127,7 +127,7 @@ def _run_state(run_dir):
     if not run_folder.plan(run_dir).is_file():
         return None
     d = results.load_run(run_dir)
-    plan, runs = d["plan"], d["runs"]
+    plan, runs = d.plan, d.runs
     if not plan:
         return None
     tickets = [t["key"] for t in plan_file.tickets(plan)]
@@ -144,7 +144,7 @@ def _run_state(run_dir):
                 case_build[str(x["id"])] = core.norm_build(x["build"]) if isinstance(x.get("build"), str) else b
     routes = {core.norm_route(c.get("route")) for c in cases if "://" not in str(c.get("route") or "")}
     incomplete, completed = _route_progress(cases, runs, _shell_routes(sorted(routes - {""})))
-    trusted = results.pass_trust(cases, runs, tickets, d["unread"])
+    trusted = results.pass_trust(cases, runs, tickets, d.unread)
     retest, passed = _retest_lists(cases, trusted, case_build, builds)
     zero_exec = (
         bool(runs)
@@ -180,7 +180,7 @@ def qa_verdicts_by_key(qa_out, keys):
     found = {}
     for p in dirs:
         d = results.load_run(p)
-        tickets = plan_file.tickets(d["plan"])
+        tickets = plan_file.tickets(d.plan)
         matching = [t for t in tickets if plan_file.key(t) in keys and plan_file.key(t) not in found]
         if tickets and not matching:
             continue  # nothing here for the search: its results are never worked out

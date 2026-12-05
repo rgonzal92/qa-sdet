@@ -419,9 +419,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
     head = (
         f"{'#' * level} {bug_name(b, run_dir, plain=True)} ({md.one_line(severity(b) + (', ' + cls if cls else ''))})"
     )
-    found = [
-        c for c in folder.cases if results.bug_refs(b) & results.case_bugs(c)
-    ]  # the case that failed on it, and its AC
+    found = results.bug_cases(b, folder.cases)  # the case that failed on it, and its AC
     where = [
         f"Page {md.one_line(b['route'])}" if b.get("route") else "",
         "found by "
@@ -605,7 +603,7 @@ def location_said(x: Location, bugs):
     (no case on its page)."""
     if x.status == "failed":
         failed = [c for c in x.cases if c.get("status") == "FAIL"]
-        named = [results.bug_ref(b) for b in bugs if any(results.bug_refs(b) & results.case_bugs(c) for c in failed)]
+        named = [results.bug_ref(b) for b in bugs if results.bug_cases(b, failed)]
         return "Failed", ", ".join(named) or ", ".join(f"{disp_id(c['id'])} failed" for c in failed)
     word = LOCATION_WORD[x.status]
     if x.status in ("blocked", "not verified") and x.cases:

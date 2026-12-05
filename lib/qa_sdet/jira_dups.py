@@ -1346,11 +1346,12 @@ def save_dups(run_dir, found):
 
 
 def _draft_signals_map(run, d, *, skip_linked=True):
-    """Collect `{BUG-n: DefectSignals}` for unfiled CONFIRMED drafts in `run`."""
+    """Collect `{BUG-n: DefectSignals}` for unfiled CONFIRMED drafts in `run` (`d`, its load_run): each merged bug,
+    with the merged cases that name it."""
     linked = _linked_bug_hashes() if skip_linked else set()
-    merged_cases = results.merged_cases(d["plan"], d["runs"])
+    merged = results.folder_results(run, d, judged=False)
     signals_map = {}
-    for b in results.run_bugs(d["runs"]):
+    for b in merged.bugs:
         bid = str(b.get("id") or "")
         draft = bug_draft.file(run, bid)
         if (
@@ -1360,7 +1361,7 @@ def _draft_signals_map(run, d, *, skip_linked=True):
             or _is_linked_in_memory(b, linked)
         ):
             continue
-        failed = [c for c in merged_cases if bid in results.case_bugs(c)]
+        failed = results.bug_cases(b, merged.cases)
         text = bug_draft.load(draft)
         signals_map[bid] = extract_signals(
             text,
@@ -1377,7 +1378,7 @@ def dup_check_all(run_dir, *, as_json=False):
     `.data/jira-dups.json`."""
     run = Path(run_dir).resolve()
     cfg, d = core.config(), results.load_run(run)
-    tickets = [plan_file.key(t) for t in plan_file.tickets(d["plan"])]
+    tickets = [plan_file.key(t) for t in plan_file.tickets(d.plan)]
     projects = run_projects(tickets, cfg)
     signals_map = _draft_signals_map(run, d, skip_linked=True)
     if not signals_map:
@@ -1407,11 +1408,11 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
     if not draft.is_file():
         raise core.BadInput(f"dup-check: no bug draft at {draft}")
     cfg, d = core.config(), results.load_run(run)
-    tickets = [plan_file.key(t) for t in plan_file.tickets(d["plan"])]
+    tickets = [plan_file.key(t) for t in plan_file.tickets(d.plan)]
     projects = run_projects(tickets, cfg)
-    bugs = results.run_bugs(d["runs"])
-    entry_bug = next((b for b in bugs if str(b.get("id") or "") == bid), None)
-    failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
+    folder = results.folder_results(run, d, judged=False)  # the bug its sightings make, and the merged cases
+    entry_bug = next((b for b in folder.bugs if b["id"] == bid), None)
+    failed = results.bug_cases(entry_bug or {"id": bid}, folder.cases)
     text = bug_draft.load(draft)
     sig = extract_signals(
         text,

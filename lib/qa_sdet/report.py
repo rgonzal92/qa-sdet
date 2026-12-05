@@ -372,9 +372,9 @@ def _folder(run_dir, cfg, cases, bugs, d, audited, states):
     dups = jira_dups.load_dups(run_dir)
     return report_blocks.Folder(
         run_dir=run_dir,
-        date=_run_date(run_dir, d["plan"]),
-        plan=d["plan"],
-        keys=[t["key"] for t in plan_file.tickets(d["plan"])],
+        date=_run_date(run_dir, d.plan),
+        plan=d.plan,
+        keys=[t["key"] for t in plan_file.tickets(d.plan)],
         cases=cases,
         bugs=bugs,
         cfg=cfg,
@@ -445,10 +445,10 @@ def _checks(runs, triaged, audited):
     )
 
 
-def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Known | None = None) -> Report:
+def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None) -> Report:
     """The Report record of a folder `d` (results.load_run's read of it): each run file's signals triaged once (`known`:
     _triage's), the memory DB opened read-only once, then its results decided once (results.folder_results)."""
-    plan, runs = d["plan"], d["runs"]
+    plan, runs = d.plan, d.runs
     states, baseline = _db_report_context()
     tri, triaged, changed = _triage(run_dir, runs, cfg, baseline, known)
     audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in runs) else {}
@@ -471,7 +471,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Known | None 
         changed=changed,
         run_abs=run_dir.resolve(),
         warnings=fr.warnings,
-        unread=list(d["unread"]),
+        unread=list(d.unread),
         prior_all=fr.prior,
         questions=fr.questions,
         reasons=fr.reasons,
@@ -553,7 +553,7 @@ def validate_report_artifacts(
 def render_report_bundle(
     run_dir: str | Path,
     cfg: JsonObj | None = None,
-    loaded: dict[str, Any] | None = None,
+    loaded: results.FolderRead | None = None,
     known: Known | None = None,
 ) -> tuple[str, dict[str, str], str]:
     """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: one
@@ -569,7 +569,7 @@ def render_report_bundle(
 
 
 def render_report_parts(
-    run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None
+    run_dir: str | Path, cfg: JsonObj | None = None, loaded: results.FolderRead | None = None
 ) -> tuple[str, dict[str, str]]:
     """(REPORT.md text, {Jira comment file name: text}): render_report_bundle without the handoff."""
     text, drafts, _ = render_report_bundle(run_dir, cfg, loaded)
@@ -580,17 +580,17 @@ def render_report(run_dir: str | Path) -> str:
     return render_report_bundle(run_dir)[0]
 
 
-def render_handoff(run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None) -> str:
+def render_handoff(run_dir: str | Path, cfg: JsonObj | None = None, loaded: results.FolderRead | None = None) -> str:
     """The operator handoff of a folder (what `qa-mem report --handoff` prints), rendered without writing anything."""
     return render_report_bundle(run_dir, cfg, loaded)[2]
 
 
-def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tuple[str, str, str, int, str]:
+def run_summary(run_dir: str | Path, loaded: results.FolderRead | None = None) -> tuple[str, str, str, int, str]:
     """(date, kind, verdict text, bug count, label) for the qa-out/README.md index: the label is `KEY — summary` for a
     one-ticket plan (a ticket's folder), else the folder's name. `loaded`: results.load_run's read of it, when the
     caller has one."""
     d = results.load_run(run_dir) if loaded is None else loaded
-    plan, runs = d["plan"], d["runs"]
+    plan, runs = d.plan, d.runs
     fr = results.folder_results(run_dir, d, judged=False)  # its verdicts, cases and bugs alone
     kind, cases, tickets = fr.kind, fr.cases, plan_file.tickets(plan)
     if kind == "analysis":
@@ -664,8 +664,8 @@ def _write_history(run_dir, d, notices):
     never fails the report."""
     f = run_folder.history(run_dir)
     try:
-        plan, runs = d["plan"], d["runs"]
-        if plan_file.kind(plan) != "ticket" or not (runs or d["unread"]) or f.parent.is_symlink() or f.is_symlink():
+        plan, runs = d.plan, d.runs
+        if plan_file.kind(plan) != "ticket" or not (runs or d.unread) or f.parent.is_symlink() or f.is_symlink():
             return  # nothing ran yet, or a link: never written through
         fr = results.folder_results(run_dir, d, judged=False)  # its verdicts and cases alone
         date, build = _history_stamp(run_dir, runs)

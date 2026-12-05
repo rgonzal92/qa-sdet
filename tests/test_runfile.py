@@ -858,8 +858,8 @@ class Finish(Closing):
         self.ready(bugs=[{"route": "/form", "title": "t", "draft_path": "bugs/BUG-1.md"}])
         self.qa("finish", browser=Browser())
         loaded = results.load_run(self.d)
-        self.assertEqual((loaded["unread"], loaded["warnings"]), ([], []))
-        self.assertEqual([name for name, _ in loaded["runs"]], ["run-form.json"])
+        self.assertEqual((loaded.unread, loaded.warnings), ([], []))
+        self.assertEqual([name for name, _ in loaded.runs], ["run-form.json"])
         code, out, err = cli("ingest", str(self.f))
         self.assertEqual(code, 0, out + err)
 

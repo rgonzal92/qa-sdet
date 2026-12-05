@@ -12,7 +12,6 @@ from .plan_file import entries
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable, Sequence
-    from typing import Any
 
     from .contracts import AcStatus, JsonObj, ReasonKind, Verdict
     from .impact_map import ImpactMap, Location
@@ -63,9 +62,18 @@ def given_cases(run_dir: str | Path, slug: str) -> list[str]:
     ]
 
 
-def load_run(run_dir: str | Path) -> dict[str, Any]:
-    """{'plan': {...}, 'runs': [(file name, run dict)], 'warnings': [...], 'unread': [run file names that couldn't be
-    read: verdict() blocks on them]}; missing pieces are simply absent."""
+@core.record
+class FolderRead:
+    """A run folder as load_run reads it: its plan and its run files, and what could not be read."""
+
+    plan: JsonObj  # .data/plan.json; {} when it is missing or not an object
+    runs: list[tuple[str, JsonObj]]  # (file name, run) of each run file that reads as an object, oldest first
+    warnings: list[str]  # what reading them found
+    unread: list[str]  # the run files that couldn't be read: verdict() blocks on them
+
+
+def load_run(run_dir: str | Path) -> FolderRead:
+    """The run folder `run_dir` read once (FolderRead); missing pieces are simply absent."""
     warnings, unread = [], []
     plan, why = plan_file.read(run_dir)
     if why and why != "missing":
@@ -96,14 +104,14 @@ def load_run(run_dir: str | Path) -> dict[str, Any]:
         if plan.get("kind") == kind:  # a plan with no kind was told so at write (plan_lint)
             warnings.append(f"plan.json has kind `{kind}`, but this folder has test runs: read as a ticket run")
         plan = {**plan, "kind": read_as}
-    return {"plan": plan or {}, "runs": runs, "warnings": warnings, "unread": unread}
+    return FolderRead(plan=plan or {}, runs=runs, warnings=warnings, unread=unread)
 
 
-def unread_plan_key(p: str | Path, d: dict[str, Any]) -> str:
+def unread_plan_key(p: str | Path, d: FolderRead) -> str:
     """The key of a ticket's own folder (qa-out/tickets/<KEY>-<slug>/ or <KEY>/, `d` its load_run) that ran but whose
     plan.json gives no ticket a verdict (it can't be read): that ticket's newest run is BLOCKED, and no older folder's
     verdict stands in for it."""
-    ran_unread = (d["runs"] or d["unread"]) and not plan_file.tickets(d["plan"])
+    ran_unread = (d.runs or d.unread) and not plan_file.tickets(d.plan)
     return workspace.ticket_folder_key(Path(p).name) if ran_unread else ""
 
 
@@ -381,6 +389,13 @@ def bug_refs(b):
     return {x for x in (str(b.get("id") or ""), h) if x}
 
 
+def bug_cases(b, cases):
+    """Those of `cases` that name bug `b` in their `bug` (case_bugs): by its BUG-n id or, for a known bug, its
+    12-character hash (bug_refs). Every reader asks this, so a case naming its bug by hash counts everywhere."""
+    refs = bug_refs(b)
+    return [c for c in cases if refs & case_bugs(c)]
+
+
 def bug_tags(b):
     """The ticket keys a bug's `ticket` names, upper-cased: one key, or several ("S-1, S-2", a list)."""
     t = b.get("ticket")
@@ -516,9 +531,7 @@ def pass_trust(cases, runs, tickets, unread):
             c["status"] == "PASS"
             and not unread
             and not _blocked_runs([c], runs)
-            and not any(
-                (rt and rt in (b.get("route"), b.get("target"))) or bug_refs(b) & case_bugs(c) for b in serious[tkey(c)]
-            )
+            and not any((rt and rt in (b.get("route"), b.get("target"))) or bug_cases(b, [c]) for b in serious[tkey(c)])
         )
 
     return trusted
@@ -1017,7 +1030,7 @@ def _ac_result(ac: JsonObj, s: Scope, bugs: list[JsonObj], testing: Testing) -> 
         out.gap = "no case"
         return out
     now = [c for c in covering if not c.get("prior")]
-    linked = [b for b in bugs if any(bug_refs(b) & case_bugs(c) for c in covering)]
+    linked = [b for b in bugs if bug_cases(b, covering)]
     failed, serious = [c for c in now if c.get("status") == "FAIL"], [b for b in linked if is_serious(b)]
     if failed or serious:
         out.status, out.failed, out.bugs = "Not Met", [str(c["id"]) for c in failed], serious
@@ -1179,22 +1192,22 @@ class FolderResults:
 
 
 def folder_results(
-    run_dir: str | Path, d: dict[str, Any], checks: Checks | None = None, judged: bool = True
+    run_dir: str | Path, d: FolderRead, checks: Checks | None = None, judged: bool = True
 ) -> FolderResults:
     """The FolderResults of the run folder `run_dir`, `d` its load_run (not changed); `checks`: what the report's own
     reads found (its signals, its audit), else none. `judged` False, for a caller that reads only the verdicts,
     outcomes, cases and bugs (the inbox, the run index, history): the impact map and the evidence images are not read,
     and no AC status, location, gap or folder reason is worked out (the impact map is empty)."""
-    plan, runs = d["plan"], d["runs"]
+    plan, runs = d.plan, d.runs
     kind = (
-        plan_file.kind(plan, bool(runs or d["unread"]))
+        plan_file.kind(plan, bool(runs or d.unread))
         if plan
         else str((runs[0][1].get("mode") if runs else "") or "explore")
     )
-    warnings = list(d["warnings"])
+    warnings = list(d.warnings)
     cases, bugs = merged_cases(plan, runs, warnings), run_bugs(runs, warnings)
     ran = kind not in ("analysis", "plan")
-    unread = d["unread"] if ran else ()
+    unread = d.unread if ran else ()
     impact = impact_map.read(plan, cases if ran and (runs or unread) else None, run_dir) if judged else None
     testing = testing_of(plan, runs if ran else (), cases, unread, run_dir if judged else None, checks, impact)
     plan_ts = plan_file.tickets(plan)
@@ -1398,7 +1411,7 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
             hash_of = lambda b: bug_refs({"hash": b.get("hash")})
             listed = {run_folder.bug_id(b) for b in entries(new, "bugs")} - {""}
             hashes = set().union(*map(hash_of, entries(new, "bugs")))
-            named = lambda b, cs: any(case_bugs(c) & bug_refs({**b, "id": run_folder.bug_id(b)}) for c in cs)
+            named = lambda b, cs: bool(bug_cases({**b, "id": run_folder.bug_id(b)}, cs))
             same_build = core.norm_build(new.get("build")) == core.norm_build(old.get("build"))
             carried = [
                 b

@@ -152,8 +152,8 @@ def audit_bugs(run_dir, loaded=None, triaged=None):
     signals.triage_signals}): what the report read already."""
     run_dir = Path(run_dir)
     loaded = results.load_run(run_dir) if loaded is None else loaded
-    unapproved = _unapproved_pages(run_dir, loaded["runs"], triaged)
-    return _audited(run_dir, loaded["runs"], loaded.get("plan"), unapproved)
+    unapproved = _unapproved_pages(run_dir, loaded.runs, triaged)
+    return _audited(run_dir, loaded.runs, loaded.plan, unapproved)
 
 
 def _audited(run_dir, runs, plan, unapproved):

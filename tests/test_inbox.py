@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, fake_acli
 
-from qa_sdet import bug_memory, core, inbox, run_folder, runstate, workspace
+from qa_sdet import bug_memory, core, inbox, results, run_folder, runstate, workspace
 
 
 class Inbox(Base):
@@ -365,7 +365,7 @@ class Inbox(Base):
             self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
         own.rename(own.with_name("PROJ-1-speed-limit-form"))  # named by its title: still the ticket's own folder
         self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
-        d = {"runs": [("form", {})], "unread": [], "plan": []}
+        d = results.FolderRead(plan=[], runs=[("form", {})], warnings=[], unread=[])
         for name, key in (("PROJ-1-speed-limit-form", "PROJ-1"), ("2026-11-24-PROJ-1", ""), ("plan-1", "")):
             self.assertEqual(inbox.unread_plan_key(self.proj / "qa-out" / name, d), key, name)
 

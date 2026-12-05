@@ -18,7 +18,7 @@ def run_state(d):
 def ticket_results(plan, runs):
     """Each plan ticket's TicketVerdict, as folder_results reads a folder with this plan and these run files."""
     return results.folder_results(
-        "qa-out/tickets/x", {"plan": plan, "runs": list(runs), "warnings": [], "unread": []}
+        "qa-out/tickets/x", results.FolderRead(plan=plan, runs=list(runs), warnings=[], unread=[])
     ).tickets
 
 
@@ -456,9 +456,9 @@ class FolderResultsEntry(unittest.TestCase):
     """folder_results: a run folder's results worked out once, for every report that prints them."""
 
     def read(self, plan, runs=(), unread=(), name="qa-out/tickets/PROJ-1-login"):
-        d = {"plan": plan, "runs": list(runs), "warnings": ["w"], "unread": list(unread)}
+        d = results.FolderRead(plan=plan, runs=list(runs), warnings=["w"], unread=list(unread))
         fr = results.folder_results(name, d)
-        self.assertEqual(d["warnings"], ["w"])  # the caller's read is left as it was
+        self.assertEqual(d.warnings, ["w"])  # the caller's read is left as it was
         return fr
 
     def test_the_kind_is_the_plans_else_the_first_runs_mode_else_explore(self):
@@ -743,7 +743,7 @@ class MergedCases(Base):
             ],
         }
         d = results.load_run(self.rundir(plan=plan, runs=[("a", older), ("b", newer)]))
-        cases = results.merged_cases(d["plan"], d["runs"])
+        cases = results.merged_cases(d.plan, d.runs)
         self.assertEqual(
             [(c["id"], c["status"], c["actual"]) for c in cases],
             [("TC-1", "FAIL", "131 saved"), ("TC-2", "PASS", ""), ("TC-3", "PASS", "")],
@@ -1072,7 +1072,7 @@ class CarryPrior(Rendering):
             [("TC-1", "PASS", "2026-11-20"), ("TC-2", "FAIL", None)],
         )
         loaded = results.load_run(f.parent.parent)
-        self.assertEqual((loaded["unread"], [n for n, _ in loaded["runs"]]), ([], ["run-form.json"]))
+        self.assertEqual((loaded.unread, [n for n, _ in loaded.runs]), ([], ["run-form.json"]))
 
     def test_the_merge_waits_for_the_run_files_lock(self):
         """#22: every write of a run file takes its lock. carry_prior wrote without it at dispatch, in the stop hook and
@@ -1123,7 +1123,7 @@ class CarryPrior(Rendering):
 
         self.assertEqual(run_folder.load(d, "a")["change_approvals"], {"created zone qa-sdet-zone-1": ["zones"]})
         loaded = results.load_run(d)
-        self.assertEqual(results.now_build(loaded["runs"]), "1.1")
+        self.assertEqual(results.now_build(loaded.runs), "1.1")
         self.assertEqual(results.folder_results(d, loaded).tickets["PROJ-1"].v, "BLOCKED")
         self.assertEqual(
             time.strftime("%Y-%m-%d", time.gmtime(run_folder.run_file(d, "a").stat().st_mtime)), "2026-11-20"
@@ -1526,6 +1526,26 @@ class ReSightedDraft(Rendering):
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
         )
         self.assertEqual([(b["route"], b.get("seen_on")) for b in bugs], [("/form", ["/list", "/list"])])
+
+
+class BugCases(unittest.TestCase):
+    """A bug's cases, decided once (results.bug_cases): the cases whose `bug` names its BUG-n id or, for a known bug,
+    its 12-character hash."""
+
+    def test_a_case_names_its_bug_by_id_by_hash_or_both(self):
+        h = "61e2ff0fb387"
+        cases = [
+            {"id": "TC-1", "bug": "BUG-2"},
+            {"id": "TC-2", "bug": h.upper()},
+            {"id": "TC-3", "bug": f"see BUG-2, {h}"},
+            {"id": "TC-4", "bug": "BUG-21, 61e2ff0fb388"},  # another bug, another hash
+            {"id": "TC-5"},
+        ]
+        ids = lambda b: [c["id"] for c in results.bug_cases(b, cases)]
+        self.assertEqual(ids({"id": "BUG-2", "hash": h}), ["TC-1", "TC-2", "TC-3"])
+        self.assertEqual(ids({"id": "BUG-2"}), ["TC-1", "TC-3"])
+        self.assertEqual(ids({"hash": f"#{h}aaaa"}), ["TC-2", "TC-3"])  # a longer hash: its first 12 characters
+        self.assertEqual(ids({"id": "BUG-9", "hash": ""}), [])
 
 
 class QuestionsAndStatuses(unittest.TestCase):

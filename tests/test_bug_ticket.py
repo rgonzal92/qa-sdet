@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PLAN1, RUN1, Base, cli, core, fake_acli
+from support import PLAN1, RUN1, Base, cli, core, done, fake_acli
 
-from qa_sdet import bug_ticket, run_folder
+from qa_sdet import bug_ticket, jira_dups, results, run_folder
 
 TICKET = """# Speed field accepts 131
 
@@ -379,6 +379,56 @@ class Context(Base):
             f.write_text("SECRET=1")
             with self.subTest(name), self.assertRaisesRegex(core.BadInput, "secret"):
                 self.context(file=f)
+
+
+class TheMergedBug(Base):
+    """bug-context and dup-check read a draft's bug and its failed cases from the folder's merged results
+    (results.folder_results): the bug its sightings make, and every case that names it, by its id or its hash."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", jiraProject="PROJ")
+        bug = {"title": "Speed accepts 131", "symptom": "131 saved", "classification": "CONFIRMED"}
+        drafted = {**bug, "route": "/form", "severity": "MEDIUM", "draft_path": "bugs/BUG-1.md"}
+        self.h = results.stored_hash(drafted)[:12]
+        seen = {**bug, "route": "/list", "severity": "HIGH", "hash": self.h}  # re-sighted by its hash, no draft
+        plan = {**PLAN1, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        form = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"}]}
+        lst = {**RUN1, "target": "/list", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "131", "bug": self.h}]}
+        runs = [("form", {**form, "bugs": [drafted]}), ("list", {**lst, "bugs": [seen]})]
+        self.d = self.rundir("PROJ-1", plan=plan, runs=runs)
+        (self.d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\n**Route:** /form\n\n## Actual\n131 saved.\n")
+
+    def test_bug_context_reads_the_merged_bug_and_every_case_naming_it(self):
+        code, out, err = cli("bug-context", str(self.proj), "--run", str(self.d), "--bug", "BUG-1", "--no-dup-check")
+        self.assertEqual(code, 0, err)
+        run = json.loads(out)["run"]
+        self.assertEqual([c["id"] for c in run["failed_cases"]], ["TC-1", "TC-2"])  # TC-2 names it by its hash
+        self.assertEqual(run["entry"]["severity"], "HIGH")  # the highest of its sightings
+        self.assertEqual(run["entry"]["seen_on"], ["/list", "/list"])
+        self.assertTrue(run["entry"]["hash"].startswith(self.h), run["entry"])
+
+    def test_dup_check_and_bug_context_search_jira_with_the_same_bug_and_cases(self):
+        searched = []
+        real = jira_dups.extract_signals
+
+        def spy(*args, **kw):
+            searched.append((kw["entry"], [c["id"] for c in kw["failed_cases"]]))
+            return real(*args, **kw)
+
+        with mock.patch.object(jira_dups, "extract_signals", spy), fake_acli(returns=done(0, out="[]")):
+            for argv in (
+                ("dup-check", str(self.d), "--all", "--no-report"),
+                ("dup-check", str(self.d), "BUG-1", "--search", "zone ceiling"),
+                ("bug-context", str(self.proj), "--run", str(self.d), "--bug", "BUG-1"),
+            ):
+                with self.subTest(argv=argv[:3]):
+                    code, _, err = cli(*argv)
+                    self.assertEqual(code, 0, err)
+        self.assertEqual([cases for _, cases in searched], [["TC-1", "TC-2"]] * 3)
+        entries = [entry for entry, _ in searched]
+        self.assertEqual(entries[0]["severity"], "HIGH")
+        self.assertEqual(entries[1:], entries[:1] * 2)
 
 
 class Cli(Staging):

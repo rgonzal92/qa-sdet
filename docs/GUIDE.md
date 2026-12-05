@@ -414,7 +414,7 @@ qa-mem locators /settings
 
 ### 7.3 Bugs
 
-**`qa-mem bug-context <project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) [--route <route>] [--jira-project <KEY>] [--search <text>]... [--no-dup-check]`** — `qa-bug`'s read: the bug's source, its run's data, audit warnings, memory matches, the Jira config, context-aware Jira duplicates (open and recently resolved, with enriched descriptions and 1-hop `Duplicate` links; `--jira-project` overrides `jiraProject`; repeatable `--search` adds synonym queries), and the files to attach. Writes nothing.
+**`qa-mem bug-context <project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) [--route <route>] [--jira-project <KEY>] [--search <text>]... [--no-dup-check]`** — `qa-bug`'s read: the bug's source, its run's data (the bug as its sightings merge it: highest severity, the pages it was seen on, its hash; and every case naming it by BUG-n or hash, the cases `dup-check` searches with too), audit warnings, memory matches, the Jira config, context-aware Jira duplicates (open and recently resolved, with enriched descriptions and 1-hop `Duplicate` links; `--jira-project` overrides `jiraProject`; repeatable `--search` adds synonym queries), and the files to attach. Writes nothing.
 
 **`qa-mem bug-stage <project> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... [--priority <name>] [--bug-hash <hash>]`** — Scrubs a ticket's Markdown (first line `# <summary>`), takes local file links out, converts it to Jira's format and stages it owner-only in `qa-out/bug-drafts/` with its `approval_hash`. `--discard <staged.json>` removes one you declined.
 

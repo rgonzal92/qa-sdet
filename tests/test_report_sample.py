@@ -523,7 +523,7 @@ class Sample(Rendering):
             if drafts:
                 out.append(((d / "REPORT.md").read_text(), drafts, bool(list(run_folder.run_files(d)))))
         for d, r in (self.impact(), self.impact_run()):
-            out.append((r, report_invariants.drafts_of(d), bool(results.load_run(d)["runs"])))
+            out.append((r, report_invariants.drafts_of(d), bool(results.load_run(d).runs)))
         self.assertEqual([ran for *_, ran in out].count(False), 2, out)  # the plan folder's and the traced plan's
         return out
 
