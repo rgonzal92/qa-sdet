@@ -10,7 +10,7 @@ import re
 import sqlite3
 from datetime import datetime
 
-from . import cards, codemap, core, gaps, jira, memory, scrub, trace_memory, workspace
+from . import cards, codemap, core, gaps, jira, memory, scrub, source_files, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -74,12 +74,15 @@ def repo_info(path: str | Path, sources: Sequence[str], rows: int = 0) -> JsonOb
 
 
 def explicit_repos(repos: Iterable[str]) -> list[str]:
-    """The --repo folders as real paths; BadInput for one that is no folder (a typo must not trace nothing)."""
-    out = []
+    """The --repo folders as real paths; BadInput for one that is no folder (a typo must not trace nothing), or one
+    never read as source: /, home, qa-sdet's data or config, a credential folder (source_files.repo_forbidden)."""
+    out, roots = [], source_files.forbidden_roots()
     for r in repos:
         real = os.path.realpath(os.path.expanduser(r))
         if not os.path.isdir(real):
             raise core.BadInput(f"--repo: not a folder: {r}")
+        if source_files.repo_forbidden(real, roots):
+            raise core.BadInput(f"--repo: never read as source (home, qa-sdet's data or config, credentials): {r}")
         out.append(real)
     return out
 

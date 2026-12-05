@@ -27,7 +27,7 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
-CODE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
 SHOWN = 3  # files a gap's text names before "and N more"
@@ -37,8 +37,14 @@ _PR_COUNT = re.compile(
     r"\bpullrequest=\{[^{}]*?\bstateCount=(\d+)|\"pullrequest\"\s*:\s*\{\s*\"overall\"\s*:\s*\{[^{}]*?\"count\"\s*:\s*(\d+)"
 )
 
-# tokens the import regexes must not look inside: comments (dropped, newlines kept) and strings (kept as they are)
-_TOKENS = re.compile(r"//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`", re.S)
+# tokens the import regexes must not look inside: comments (dropped, newlines kept), strings (kept as they are) and
+# regex literals (a quote, backtick or brace inside one is no string or block: `/["'`{]/`), read as a regex only after
+# a character or `return` that can't end an operand, so `a / b / c` stays a division
+_TOKENS = re.compile(
+    r"//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`"
+    r"|(?P<pre>(?:[=(,:;!&|?{}\[]|\breturn)\s*)(?P<re>/(?![/*])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[A-Za-z]*)",
+    re.S,
+)
 _SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script\b[^>]*>", re.S | re.I)  # as a browser ends it: `</script x>` too
 _NOT_AFTER = r"(?<![\w$.])"  # a keyword, not a property (`x.import`) or part of a name
 _IMPORT = re.compile(_NOT_AFTER + r"import\s+([\w$\s{},*]+?)\s*\bfrom\s*(['\"])([^'\"\n]+)\2")
@@ -55,9 +61,14 @@ _EXPORT_DECL = re.compile(
 _EXPORT_DEFAULT = re.compile(_NOT_AFTER + r"export\s+default\b(?:\s+([A-Za-z_$][\w$]*)\s*;?\s*$)?", re.M)
 _EXPORT_LIST = re.compile(_NOT_AFTER + r"export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from\b)")
 _COMMONJS = re.compile(r"\bmodule\.exports\b|" + _NOT_AFTER + r"exports\.[\w$]+\s*=")
+# a function that returns a dynamic import: `() => import(`, `async () => import(`, `() => { return import(`,
+# `function () { return import(` (what lazy() and the like wrap; a `.then(...)` after it keeps the file the page)
+_RETURNS_IMPORT = (
+    r"(?:(?:async\s*)?\(\s*\)\s*=>\s*(?:\{\s*return\s+)?|(?:async\s+)?function\s*\(\s*\)\s*\{\s*return\s+)"
+    r"import\s*\(\s*"
+)
 _LAZY_CONST = re.compile(
-    _NOT_AFTER
-    + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)*\(\s*\)\s*=>\s*import\s*\(\s*(['\"])([^'\"\n]+)\2"
+    _NOT_AFTER + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)*" + _RETURNS_IMPORT + r"(['\"])([^'\"\n]+)\2"
 )
 # a router: a file named for routes, or one that builds a router; its entries, an object's or a <Route>'s
 _ROUTER_NAME = re.compile(r"(?i)rout")
@@ -67,9 +78,14 @@ _ROUTER_MARK = re.compile(
 )
 _OBJ_PATH = re.compile(r"\bpath\s*:\s*(['\"`])([^'\"`\n]*)\1")
 _OBJ_LAZY = re.compile(
-    r"\b(?:component|Component|loadComponent|lazy|element)\s*:\s*(?:[\w$.]+\s*\(\s*)?\(\s*\)\s*=>\s*"
-    r"import\s*\(\s*(['\"])([^'\"\n]+)\1"
+    r"\b(?:component|Component|loadComponent|lazy|element)\s*:\s*(?:[\w$.]+\s*\(\s*)?"
+    + _RETURNS_IMPORT
+    + r"(['\"])([^'\"\n]+)\1"
 )
+_OBJ_INDEX = re.compile(r"\bindex\s*:\s*true\b")  # an index route: its parent's path
+_OBJ_CHILDREN = re.compile(r"\bchildren\s*:\s*\[")
+_JSX_ELEMENT = re.compile(r"\belement\s*=\s*\{")
+_JSX_INDEX = re.compile(r"(?<![\w$-])index(?:\s*=\s*\{\s*true\s*\})?(?=[\s/>])")
 _OBJ_ELEMENT = re.compile(r"\belement\s*:")
 _TAG = re.compile(r"<\s*([A-Za-z_$][\w$.]*)")
 _FALLBACK = re.compile(r"\bfallback\s*=\s*\{[^{}]*\}")  # Suspense's placeholder: never the page
@@ -83,9 +99,7 @@ _CUSTOM_NAV = re.compile(
     r"""\baddEventListener\s*\(\s*['"](?:hashchange|popstate)['"]|\bon(?:hashchange|popstate)\s*="""
 )
 _JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
-_JSX_COMPONENT = re.compile(
-    r"\belement\s*=\s*\{\s*<\s*([A-Za-z_$][\w$.]*)|\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}"
-)
+_JSX_COMPONENT = re.compile(r"\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}")
 # the endpoint bridge: an express-style route a handler defines (scan.SERVER_RE's receivers); a frontend string, the
 # call it is the first argument of (`fetch(`, `api.post(`) and that call's options (`{ method: 'PUT' }`)
 _ROUTE_DEF = re.compile(
@@ -168,7 +182,15 @@ def _strip(src: str, path: str) -> str:
             parts += ["\n" * src.count("\n", last, m.start(1)), m.group(1)]
             last = m.end(1)
         src = "".join(parts) + "\n" * src.count("\n", last)
-    return _TOKENS.sub(lambda m: m.group() if m.group()[0] in "'\"`" else "\n" * m.group().count("\n"), src)
+    return _TOKENS.sub(_token, src)
+
+
+def _token(m: re.Match) -> str:
+    """What _strip keeps of a token: a string as it is, a regex literal as a 0 after what preceded it, a comment's
+    newlines."""
+    if m.group("re"):
+        return m.group("pre") + "0"
+    return m.group() if m.group()[0] in "'\"`" else "\n" * m.group().count("\n")
 
 
 def _items(braces: str) -> list[tuple[str, str]]:
@@ -259,7 +281,8 @@ def _json(path: str) -> dict:
     """A tsconfig, jsconfig or package.json, comments and trailing commas allowed; {} when unreadable."""
     try:
         text = _TOKENS.sub(
-            lambda m: m.group() if m.group()[0] == '"' else "", Path(path).read_text(encoding="utf-8", errors="replace")
+            lambda m: m.group() if m.group()[0] == '"' else m.group("pre") or "",
+            Path(path).read_text(encoding="utf-8", errors="replace"),
         )
         data = json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
     except (OSError, ValueError):
@@ -510,16 +533,74 @@ def _spans(text: str) -> list[tuple[int, int]]:
     return out if not stack else []
 
 
-def _page(window: str) -> str | None:
-    """The page an object route's `element: <X ...>` names: past Suspense and the like, never their fallback; None for
-    a redirect, a layout's Outlet or no element."""
+def _close(text: str, i: int, pairs: str = "{}") -> int:
+    """Where the bracket opened just before `i` closes (the index of its closing one), past strings; len(text) when it
+    never does."""
+    depth, quote, opener, closer = 1, "", pairs[0], pairs[1]
+    while i < len(text):
+        c = text[i]
+        if quote:
+            quote = "" if c == quote else quote
+            i += 2 if c == "\\" and quote else 1
+            continue
+        if c in "'\"`":
+            quote = c
+        elif c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return i
+
+
+def _expr_end(text: str, i: int) -> int:
+    """Where the object property's value starting at `i` ends: the next `,` or `}` outside brackets and strings."""
+    depth, quote = 0, ""
+    while i < len(text):
+        c = text[i]
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"`":
+            quote = c
+        elif c in "{([":
+            depth += 1
+        elif c in "})]":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif c == "," and depth == 0:
+            return i
+        i += 1
+    return i
+
+
+def _pick_page(element: str, bindings: dict[str, tuple[str, str]]) -> str | None:
+    """The page a route's element names: past every wrapper around it (Suspense, guards, layouts: the innermost
+    component wins, a lazily imported one first), never a fallback or an HTML tag; None for a redirect or a layout's
+    Outlet alone."""
+    tags = [t for t in _TAG.findall(_FALLBACK.sub("", element)) if t not in _WRAPPERS and (t[0].isupper() or "." in t)]
+    if not tags or tags[0] in _NO_PAGE:
+        return None
+    tags = [t for t in tags if t not in _NO_PAGE]
+    lazy = [t for t in tags if bindings.get(t.split(".")[0], ("", ""))[1] == LAZY]
+    return (lazy or tags)[-1] if tags else None
+
+
+def _page(window: str, bindings: dict[str, tuple[str, str]] | None = None) -> str | None:
+    """The page an object route's `element: <X ...>` names (_pick_page); None for a redirect, a layout's Outlet or
+    no element."""
     m = _OBJ_ELEMENT.search(window)
     if not m:
         return None
-    for name in _TAG.findall(_FALLBACK.sub("", window[m.end() :])):
-        if name not in _WRAPPERS:
-            return None if name in _NO_PAGE else name
-    return None
+    return _pick_page(window[m.end() : _expr_end(window, m.end())], bindings or {})
+
+
+def _without_children(body: str) -> str:
+    """A route object's own text: its `children: [...]` cut out, wherever it sits (an element after it counts)."""
+    c = _OBJ_CHILDREN.search(body)
+    return body[: c.start()] + body[_close(body, c.end(), "[]") + 1 :] if c else body
 
 
 def _entries(mod: Mod) -> list[tuple[str, str]]:
@@ -545,11 +626,26 @@ def _entries(mod: Mod) -> list[tuple[str, str]]:
         base = full(routes[max(parents, key=lambda p: p[0])]).rstrip("/")
         return f"{base}/{path}" if path else base or "/"
 
+    def pick(window: str) -> str | None:
+        if c := _OBJ_LAZY.search(window):
+            return c.group(2)
+        if _OBJ_ELEMENT.search(window):
+            return _page(window, mod.bindings)
+        for regex, group in ((_OBJ_STRING, 2), (_OBJ_NAME, 1)):
+            if c := regex.search(window):
+                return c.group(group)
+        return None
+
+    for x in _OBJ_INDEX.finditer(text):  # { index: true, element: ... }: the page at its parent's own path
+        inside = [sp for sp in spans if sp[0] < x.start() < sp[1]]
+        sp = min(inside, key=lambda sp: sp[1] - sp[0]) if inside else None
+        around = [p for p in routes if sp and p[0] < sp[0] and sp[1] < p[1]]
+        if sp and sp not in routes and around and (page := pick(_without_children(text[sp[0] + 1 : sp[1]]))):
+            out.append((full(routes[max(around, key=lambda p: p[0])]), page))
     for i, m in enumerate(starts):
         sp = own[m.start()]
         if sp:
-            body = text[sp[0] + 1 : sp[1]]
-            window = body[: c.start()] if (c := re.search(r"\bchildren\s*:", body)) else body
+            window = _without_children(text[sp[0] + 1 : sp[1]])
         else:
             lo = text.rfind("{", 0, m.start())
             hi = min(
@@ -558,18 +654,8 @@ def _entries(mod: Mod) -> list[tuple[str, str]]:
                 if x >= 0
             )
             window = text[lo + 1 if lo >= 0 else m.start() : hi]
-        if c := _OBJ_LAZY.search(window):
-            out.append((full(m), c.group(2)))
-            continue
-        if _OBJ_ELEMENT.search(window):
-            page = _page(window)
-            if page:
-                out.append((full(m), page))
-            continue
-        for regex, group in ((_OBJ_STRING, 2), (_OBJ_NAME, 1)):
-            if c := regex.search(window):
-                out.append((full(m), c.group(group)))
-                break
+        if page := pick(window):
+            out.append((full(m), page))
     parents: list[str | None] = []  # the path of each <Route> tag still open around the next one
     for m in _JSX_ROUTE_TAG.finditer(text):
         if m.group(1):  # </Route>
@@ -577,13 +663,16 @@ def _entries(mod: Mod) -> list[tuple[str, str]]:
             continue
         end = _tag_end(text, m.end())
         tag = text[m.end() : end]
-        p, c = _JSX_PATH.search(tag), _JSX_COMPONENT.search(tag)
+        p, c, el = _JSX_PATH.search(tag), _JSX_COMPONENT.search(tag), _JSX_ELEMENT.search(tag)
         path = p.group(2) if p else None
         base = next((x for x in reversed(parents) if x is not None), None)
+        if path is None and base is not None and _JSX_INDEX.search(tag):  # <Route index element=...>: its parent's
+            path = ""
         if path is not None and base is not None and not path.startswith("/"):
             path = f"{base.rstrip('/')}/{path}" if path else base
-        if path is not None and c:
-            out.append((path, c.group(1) or c.group(2)))
+        comp = _pick_page(tag[el.end() : _close(tag, el.end())], mod.bindings) if el else c.group(1) if c else None
+        if path is not None and comp:
+            out.append((path, comp))
         if not tag.rstrip().endswith("/"):  # an open tag: its children nest under its path
             parents.append(path)
     return out
@@ -1124,6 +1213,14 @@ def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
     return out
 
 
+def _app_of(idx: Index, path: str) -> str:
+    """The app a file belongs to: the nearest folder above it with a package.json, else its --repo folder."""
+    here, top = os.path.dirname(path), idx._repo_of(path) if idx.inside(path) else ""
+    while here and here not in idx.packages and here != top and os.path.dirname(here) != here:
+        here = os.path.dirname(here)
+    return here
+
+
 def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonObj:
     """`consumers`: the walk from the seeds (files and identifiers, and with a `ticket` key the files its commits
     changed) over the --repo folders (real paths), as JSON: `routes` (each reached route with its component, file and
@@ -1165,6 +1262,8 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
     reached = set(taint)
     spots += seed_spots + endpoint_spots + _gaps(idx, reached - handlers)
     spots = [s for s in spots if s.kind != "custom-router" or s.file in reached]  # only a chooser the change reaches
+    apps = {_app_of(idx, f) for f in reached}  # a route another app of a monorepo names is no gap of this change
+    spots = [s for s in spots if s.kind != "route-component" or _app_of(idx, s.file) in apps]
     out_routes = []
     for f in sorted(reached & set(route_files)):
         chain = [idx.show(x) for x in _chain(taint, f)]

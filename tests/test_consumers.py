@@ -493,6 +493,107 @@ DEV_FIELD = (
 )
 
 
+class RouterPrecision(Base):
+    """Roadmap 2.1: the real router failures (58 route-component gaps over 7 runs): a page wrapped in guards and
+    layouts, a lazy import with .then, an index route, an element after children, JSX index routes, and gaps from a
+    sibling app the change never reaches."""
+
+    repo = SmallRepos.repo
+    routes = SmallRepos.routes
+
+    def test_wrapped_lazy_index_and_late_element_routes_name_their_pages(self):
+        label = "import { useLabel } from '../state/label';\n"
+        files = {
+            "src/App.tsx": "import { useRoutes } from 'react-router-dom';\nimport { routes } from './routes';\n"
+            "export const App = () => useRoutes(routes);\n",
+            "src/routes.tsx": "import { lazy, Suspense } from 'react';\nimport { AuthGuard } from './guards/AuthGuard';\n"
+            "import Layout from './Layout';\nimport Home from './pages/Home';\n"
+            "const Signals = lazy(() => import('./pages/Signals').then((m) => ({ default: m.SignalsPage })));\n"
+            "const Reports = React.lazy(async () => import('./pages/Reports'));\n"
+            "const Audit = lazy(() => { return import('./pages/Audit'); });\n"
+            "export const routes = [\n"
+            "  { path: '/agency', children: [\n"
+            '      { index: true, element: <AuthGuard role="admin"><Suspense fallback={<Spinner />}><Home /></Suspense></AuthGuard> },\n'
+            "      { path: 'signals', element: <AuthGuard><Signals /></AuthGuard> },\n"
+            "    ], element: <Layout /> },\n"
+            "  { path: '/reports', element: <AuthGuard><Layout><Reports /></Layout></AuthGuard> },\n"
+            "  { path: '/audit', element: <AuthGuard><div className=\"page\"><Audit /></div></AuthGuard> },\n"
+            "];\n",
+            "src/guards/AuthGuard.tsx": "export const AuthGuard = ({ children }) => children;\n",
+            "src/Layout.tsx": "import { useLabel } from './state/label';\nexport default function Layout() { return useLabel(); }\n",
+            "src/pages/Signals.tsx": label + "export function SignalsPage() { return useLabel(); }\n",
+            "src/pages/Reports.tsx": label + "export default function Reports() { return useLabel(); }\n",
+            "src/pages/Audit.tsx": label + "export default function Audit() { return useLabel(); }\n",
+            "src/pages/Home.tsx": label + "export default function Home() { return useLabel(); }\n",
+            "src/state/label.ts": "export const useLabel = () => 'Zone';\n",
+        }
+        found = walk(self, "src/state/label.ts", "--repo", str(self.repo(files)))
+        self.assertEqual(
+            sorted((r["route"], r["file"]) for r in found["routes"]),
+            [
+                ("/agency", "src/Layout.tsx"),
+                ("/agency", "src/pages/Home.tsx"),
+                ("/agency/signals", "src/pages/Signals.tsx"),
+                ("/audit", "src/pages/Audit.tsx"),
+                ("/reports", "src/pages/Reports.tsx"),
+            ],
+        )
+        self.assertEqual([u for u in found["unresolved"] if u["kind"] in ("route-component", "no-route")], [])
+
+    def test_jsx_routes_unwrap_guards_and_index_routes_take_their_parents_path(self):
+        files = {
+            "src/AppRoutes.tsx": "import { Routes, Route } from 'react-router-dom';\nimport { RequireAuth } from './RequireAuth';\n"
+            "import { Dash } from './Dash';\nimport { Zones } from './Zones';\n"
+            "export const AppRoutes = () => (<Routes>\n"
+            '  <Route path="/app">\n'
+            "    <Route index element={<RequireAuth><Dash /></RequireAuth>} />\n"
+            "    <Route path=\"zones\" element={<RequireAuth roles={['a']}><Zones /></RequireAuth>} />\n"
+            "  </Route>\n</Routes>);\n",
+            "src/RequireAuth.tsx": "export const RequireAuth = ({ children }) => children;\n",
+            "src/Dash.tsx": "import { n } from './n';\nexport const Dash = () => n;\n",
+            "src/Zones.tsx": "import { n } from './n';\nexport const Zones = () => n;\n",
+            "src/n.ts": "export const n = 1;\n",
+        }
+        found = walk(self, "src/n.ts", "--repo", str(self.repo(files)))
+        self.assertEqual(
+            sorted((r["route"], r["file"]) for r in found["routes"]),
+            [("/app", "src/Dash.tsx"), ("/app/zones", "src/Zones.tsx")],
+        )
+
+    def test_a_sibling_apps_unresolved_route_is_no_gap_of_a_change_it_never_reaches(self):
+        files = {
+            "apps/a/package.json": '{"name": "a"}\n',
+            "apps/a/src/routes.tsx": "export const routes = [{ path: '/ghost', element: <Ghost /> }];\n",
+            "apps/b/package.json": '{"name": "b"}\n',
+            "apps/b/src/routes.tsx": "import { Zones } from './Zones';\nexport const routes = [{ path: '/zones', element: <Zones /> }];\n",
+            "apps/b/src/Zones.tsx": "import { n } from './n';\nexport const Zones = () => n;\n",
+            "apps/b/src/n.ts": "export const n = 1;\n",
+            "apps/a/src/n.ts": "export const m = 1;\n",
+        }
+        web = self.repo(files)
+        found = walk(self, "apps/b/src/n.ts", "--repo", str(web))
+        self.assertEqual(self.routes(found), {"/zones": ["apps/b/src/n.ts", "apps/b/src/Zones.tsx"]})
+        self.assertEqual([u["kind"] for u in found["unresolved"]], [])
+        other = walk(self, "apps/a/src/n.ts", "--repo", str(web))  # a change inside app a: its gap is the walk's
+        self.assertIn("route-component", [u["kind"] for u in other["unresolved"]])
+
+    def test_mts_files_regex_literals_and_forbidden_repo_folders(self):
+        files = {
+            "src/routes.tsx": "import { Zones } from './Zones';\nconst brace = /\\{/;\nconst tick = /`/;\n"
+            "export const routes = [{ path: '/zones', element: <Zones /> }];\nconst q = /[\"']/g;\n",
+            "src/Zones.tsx": "const quote = /[\"`]/;\nimport { n } from './n.mjs';\nexport const Zones = () => n;\n",
+            "src/n.mts": "export const n = 1;\n",
+        }
+        found = walk(self, "src/n.mts", "--repo", str(self.repo(files)))
+        self.assertEqual(self.routes(found), {"/zones": ["src/n.mts", "src/Zones.tsx"]})
+        data = self.t / "data"  # qa-sdet's own data folder is never read as a repo
+        data.mkdir(exist_ok=True)
+        with mock.patch.dict("os.environ", {"QA_SDET_DATA": str(data)}):
+            code, _, err = cli("consumers", "x", "--repo", str(data))
+        self.assertEqual(code, 2)
+        self.assertIn("--repo", err)
+
+
 class CommitSeeds(Base):
     """`--ticket KEY`: the commits on HEAD whose message names the key seed the walk with the files they changed; with
     none, Jira's Development field (a read-only acli view) tells a change that is not in the local source (a discovery
