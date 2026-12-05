@@ -532,6 +532,26 @@ class InboxSync(Base):
         self.assertIn("PROJ-80", sync[sync.index("--jql") + 1])
         self.assertIn("bug-sync:", out)
 
+    def test_searches_never_ask_for_fields_only_a_view_gives(self):
+        """`acli jira workitem search --fields` refuses resolution, fixVersions, issuelinks, components and parent, and
+        issuetype is a view's: the inbox search and bug-sync ask only what a search gives."""
+        from support import run
+
+        from qa_sdet import ingest
+
+        self.config(jiraKeyPrefix="PROJ", inboxJql="project = PROJ")
+        con = core.connect()
+        ingest.ingest(con, run(bugs=[{"route": "/form", "title": "t", "symptom": "s"}]))
+        con.close()
+        self.assertEqual(cli("bug-status", core.bug_hash("/form", "s"), "FILED", "PROJ-80")[0], 0)
+        calls = []
+        with fake_acli(self.fake(calls)):
+            self.assertEqual(cli("inbox", str(self.proj))[0], 0)
+        asked = [set(c[c.index("--fields") + 1].split(",")) for c in calls if "--fields" in c]
+        self.assertEqual(len(asked), 2)  # the inbox search, bug-sync
+        view_only = {"issuetype", "issuelinks", "resolution", "fixVersions", "components", "parent"}
+        self.assertEqual([f & view_only for f in asked], [set(), set()])
+
     def test_no_acli_or_a_signed_out_one_stops_with_what_to_do(self):
 
         from support import done
