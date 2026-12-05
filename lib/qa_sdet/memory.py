@@ -519,42 +519,31 @@ def _search_bugs(con, q, pages=None):
     ).fetchall()
 
 
-DONE_STATUSES = jira.DONE_STATUSES
-REJECTED_RESOLUTIONS = jira.REJECTED_RESOLUTIONS
-FIXED_RESOLUTIONS = jira.FIXED_RESOLUTIONS
-_spelled = jira.spelled
-REJECTED = jira.REJECTED
-REJECTION_WORDS = jira.REJECTION_WORDS
-_says_rejected = jira.says_rejected
-FIXED = jira.FIXED
-
-
-def _jira_str(v):
-    return str(v.get("name") or v.get("value") or "") if isinstance(v, dict) else str(v or "")
-
-
 BUG_SYNC_WORKERS = 6
 
 
-def _view_resolution(key):
-    """A single Done item's resolution via read-only `acli jira workitem view` (acli rejects `resolution` on `search`):
-    '' when it has none, None when it couldn't be read (no acli, auth, timeout, odd output)."""
-    import subprocess
+def _view_resolution(acli, key):
+    """A done item's resolution, read with jira's view (acli rejects `resolution` on `search`): '' when it has none,
+    None when it couldn't be read (acli failed or timed out, an error reply even on exit 0, odd output)."""
+    data, err = jira.view_workitem(acli, key, "resolution", timeout=20)
+    if err:
+        return None
+    fields = f if isinstance(f := data.get("fields"), dict) else {}
+    return jira.field_name(fields.get("resolution")).strip()
 
-    acli = jira.acli_path()
+
+def _view_resolutions(keys):
+    """{key: _view_resolution} of the done items a search gave no resolution, read at once and before the write lock
+    (acli takes up to 20 s each); all None without acli."""
+    acli = jira.acli_path() if keys else None
     if not acli:
-        return None
-    try:
-        r = jira.acli_run([acli, "jira", "workitem", "view", key, "--fields", "resolution", "--json"], timeout=20)
-        if r.returncode != 0:
-            return None
-        data = json.loads(r.stdout)
-        if not isinstance(data, dict):
-            return None
-        fields = f if isinstance(f := data.get("fields"), dict) else {}
-        return _jira_str(fields.get("resolution")).strip()
-    except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
-        return None
+        return dict.fromkeys(keys)
+    if len(keys) == 1:
+        return {keys[0]: _view_resolution(acli, keys[0])}
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(BUG_SYNC_WORKERS, len(keys))) as pool:
+        return dict(zip(keys, pool.map(_view_resolution, itertools.repeat(acli), keys), strict=True))
 
 
 def stale_unverified(con: sqlite3.Connection, build: str) -> None:
@@ -591,9 +580,7 @@ def set_build(con: sqlite3.Connection, build: str) -> None:
 def bug_sync(con, data):
     """Sync FILED bugs with read-only Jira search JSON: Done with a fixed resolution (or none, in a known done status)
     -> FIXED; any other resolution, a rejected status, or a status of the team's own with no resolution -> triage."""
-    if isinstance(data, dict):
-        data = next((data[k] for k in ("issues", "workItems", "values") if isinstance(data.get(k), list)), None)
-    if not isinstance(data, list):
+    if not jira.has_items(data):
         raise core.BadInput("bug-sync: expected a list of Jira items (or an object with issues / workItems / values)")
     filed = {}
     for r in bug_memory.filed(con):
@@ -601,60 +588,42 @@ def bug_sync(con, data):
     if not filed:
         return "no FILED bugs with a Jira key to sync"
     fixed, triage, unread, unchanged = [], [], [], 0
-    done_items = []  # (key, st_name, has_res, inline_res) in input order, before the write lock
-    keys_needing_view = []
-    seen_view = set()
-    for it in data:
+    done_items = []  # (key, status, whether the search gave a resolution, the resolution) in input order
+    for it in jira.items(data):
         if not isinstance(it, dict):
             continue
         key = str(it.get("key") or "").strip().upper()
         if key not in filed:
             continue
         fields = f if isinstance(f := it.get("fields"), dict) else {}
-        st_obj = fields.get("status") if fields.get("status") is not None else it.get("status")
-        st_name = _jira_str(st_obj).strip()
-        cat = st_obj.get("statusCategory") if isinstance(st_obj, dict) else None
-        cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
-        # as jira.classify_jira_state reads it: a rejected status with no category is closed too
-        is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES or (not cat_key and _says_rejected(st_name))
-        if not is_done:
+        status = fields.get("status") if fields.get("status") is not None else it.get("status")
+        if jira.classify_jira_state(status)[0] == "open":
             unchanged += len(filed[key])
             continue
-        has_res = "resolution" in fields or "resolution" in it
-        res_obj = fields.get("resolution") if "resolution" in fields else it.get("resolution")
-        inline_res = _jira_str(res_obj).strip() if has_res else None
-        if not has_res and key not in seen_view:
-            seen_view.add(key)
-            keys_needing_view.append(key)
-        done_items.append((key, st_name, has_res, inline_res))
-    if len(keys_needing_view) > 1:
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=min(BUG_SYNC_WORKERS, len(keys_needing_view))) as pool:
-            viewed = dict(zip(keys_needing_view, pool.map(_view_resolution, keys_needing_view), strict=True))
-    elif len(keys_needing_view) == 1:
-        viewed = {keys_needing_view[0]: _view_resolution(keys_needing_view[0])}
-    else:
-        viewed = {}
-    closed = []  # (key, status, resolution) of each done item, read before the write lock (acli takes up to 20 s)
-    for key, st_name, has_res, inline_res in done_items:
-        res_name = inline_res if has_res else viewed[key]
-        if res_name is None:  # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed
+        given = "resolution" in fields or "resolution" in it
+        res = fields.get("resolution") if "resolution" in fields else it.get("resolution")
+        done_items.append((key, status, given, res))
+    viewed = _view_resolutions(list(dict.fromkeys(item[0] for item in done_items if not item[2])))
+    closed = []  # (key, lifecycle, status, resolution) of each done item, read before the write lock
+    for key, status, given, res in done_items:
+        # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed or answered an error
+        if not given and (res := viewed[key]) is None:
             unread.append(key)
             continue
-        closed.append((key, st_name, res_name))
+        lifecycle, st_name, _, res_name = jira.classify_jira_state(status, res)
+        closed.append((key, lifecycle, st_name, res_name))
     with con:
-        for key, st_name, res_name in closed:
+        for key, lifecycle, st_name, res_name in closed:
             # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
-            how = st_name if _says_rejected(st_name) else res_name or st_name
-            if _says_rejected(how):
+            if lifecycle == "resolved_rejected":
+                how = st_name if jira.says_rejected(st_name) else res_name
                 for b in filed[key]:
                     triage.append(
                         f"- {b['hash']} {key} ({b['page']}) closed as {how} -> qa-mem bug-status {b['hash']} INVALID"
                     )
                 continue
             # a resolution of the team's own, or none in a status of the team's own: fixed or rejected? the user says
-            if not (_spelled(res_name) in FIXED if res_name else st_name.lower() in DONE_STATUSES):
+            if lifecycle == "resolved_other":
                 said = res_name or f"{st_name} with no resolution"
                 for b in filed[key]:
                     triage.append(

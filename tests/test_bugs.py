@@ -10,10 +10,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import MemBase, core, run
+from support import MemBase, core, done, fake_acli, run
 from support import cli as qa_mem
 
 from qa_sdet import bug_memory, cards, cli, ingest, memory, run_folder, scrub
+
+
+def resolution_view(name):
+    """acli's answer to `workitem view <key> --fields resolution --json` for an item resolved as `name`."""
+    return done(0, out=json.dumps({"key": "PROJ-1", "fields": {"resolution": {"name": name}}}))
+
+
+def acli_down():
+    """A failed acli call: signed out."""
+    return done(1, err="401 Unauthorized")
 
 
 class Bugs(MemBase):
@@ -417,24 +427,25 @@ class BugSync(MemBase):
         locked = []
         one_writer = threading.Lock()  # bug_sync reads resolutions in threads: the stand-in writers must not race
 
-        def view(key):  # another qa-mem process writes while acli runs
+        def view(argv, **kw):  # another qa-mem process writes while acli runs
+            key = argv[4]
             with one_writer, contextlib.closing(sqlite3.connect(core.db_path(), timeout=0)) as other:
                 try:
                     other.execute("BEGIN IMMEDIATE")
                     other.rollback()
                 except sqlite3.OperationalError as e:
                     locked.append((key, str(e)))
-            return {"PROJ-51": "Fixed", "PROJ-52": None}[key]
+            return {"PROJ-51": resolution_view("Fixed"), "PROJ-52": acli_down()}[key]
 
         items = [
             {"key": "PROJ-50", "fields": {"status": done, "resolution": {"name": "Fixed"}}},
             {"key": "PROJ-51", "fields": {"status": done}},
             {"key": "PROJ-52", "fields": {"status": done}},
         ]
-        with mock.patch.object(memory, "_view_resolution", side_effect=view) as viewed:
+        with fake_acli(view) as viewed:
             out = memory.bug_sync(self.con, items)
         self.assertEqual(locked, [])
-        self.assertEqual(sorted(c.args[0] for c in viewed.call_args_list), ["PROJ-51", "PROJ-52"])
+        self.assertEqual(sorted(c.args[0][4] for c in viewed.call_args_list), ["PROJ-51", "PROJ-52"])
         statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
         self.assertEqual([statuses[h] for h in (h_fixed, h_viewed, h_unread)], ["FIXED", "FIXED", "FILED"])
         self.assertIn("Marked FIXED (2;", out)
@@ -596,34 +607,23 @@ class BugSync(MemBase):
             )
 
     def test_bug_sync_fetches_resolution_via_view_when_search_omits_it(self):
-        import subprocess
-
-        from support import done
-
         h_dup = self.add_bug("/form", "dup bug", "FILED", "PROJ-20")
         search_out = json.dumps(
             [{"key": "PROJ-20", "fields": {"status": {"name": "Done", "statusCategory": {"key": "done"}}}}]
         )
-        view_out = json.dumps({"key": "PROJ-20", "fields": {"resolution": {"name": "Duplicate"}}})
-        with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", return_value=done(0, out=view_out)) as mrun,
-        ):
+        with fake_acli(returns=resolution_view("Duplicate")) as acli:
             code, out, err = qa_mem("bug-sync", stdin=search_out)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("closed as Duplicate", out)
         self.assertEqual(self.con.execute("SELECT status FROM bugs WHERE hash=?", (h_dup,)).fetchone()[0], "FILED")
         self.assertEqual(
-            mrun.call_args[0][0],
+            acli.call_args.args[0],
             ["/usr/bin/acli", "jira", "workitem", "view", "PROJ-20", "--fields", "resolution", "--json"],
         )
+        self.assertEqual(acli.call_args.kwargs["timeout"], 20)
 
     def test_a_resolution_that_cannot_be_read_leaves_the_bug_filed(self):
         """A failed lookup is no 'Fixed' resolution: a Won't Do / Duplicate must not become FIXED because acli failed."""
-        import subprocess
-
-        from support import done
-
         h = self.add_bug("/form", "dup bug", "FILED", "PROJ-20")
         h_ok = self.add_bug("/list", "fixed bug", "FILED", "PROJ-21")
         search_out = json.dumps(
@@ -635,10 +635,7 @@ class BugSync(MemBase):
                 },
             ]
         )
-        with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", return_value=done(1, err="401")),
-        ):
+        with fake_acli(returns=acli_down()):
             code, out, err = qa_mem("bug-sync", stdin=search_out)
         self.assertEqual((code, err), (0, ""))
         statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
@@ -646,6 +643,26 @@ class BugSync(MemBase):
         self.assertIn("PROJ-20", out.split("couldn't read", 1)[1])
         self.assertEqual(statuses[h_ok], "FIXED")  # Done with an empty resolution, read fine: fixed, as before
         self.assertIsNotNone(self.con.execute("SELECT fixed_ts FROM bugs WHERE hash=?", (h_ok,)).fetchone()[0])
+
+    def test_an_error_reply_to_the_resolution_view_leaves_the_bug_filed(self):
+        """Found by the architecture review (#45): acli can answer an error object with exit 0. It was read as "no
+        resolution", so a Done item in a known done status became FIXED, a Won't Do among them. It is unread."""
+        h = self.add_bug("/form", "dup bug", "FILED", "PROJ-20")
+        search = [{"key": "PROJ-20", "fields": {"status": {"name": "Done", "statusCategory": {"key": "done"}}}}]
+        error = done(0, out=json.dumps({"errorMessages": ["Issue does not exist or you do not have permission"]}))
+        with fake_acli(returns=error):
+            out = memory.bug_sync(self.con, search)
+        self.assertEqual(self.con.execute("SELECT status FROM bugs WHERE hash=?", (h,)).fetchone()[0], "FILED")
+        self.assertIn("Left FILED, couldn't read the resolution of PROJ-20", out)
+        self.assertNotIn("Marked FIXED", out)
+
+    def test_no_acli_leaves_a_missing_resolution_unread(self):
+        h = self.add_bug("/form", "dup bug", "FILED", "PROJ-20")
+        search = [{"key": "PROJ-20", "fields": {"status": {"name": "Done", "statusCategory": {"key": "done"}}}}]
+        with fake_acli(installed=False):
+            out = memory.bug_sync(self.con, search)
+        self.assertEqual(self.con.execute("SELECT status FROM bugs WHERE hash=?", (h,)).fetchone()[0], "FILED")
+        self.assertIn("couldn't read the resolution of PROJ-20", out)
 
     def test_bug_sync_reads_missing_resolutions_concurrently_deduped_and_in_input_order(self):
         import threading
@@ -668,11 +685,12 @@ class BugSync(MemBase):
             "PROJ-106": None,
         }
 
-        def fake_view(key):
+        def fake_view(argv, **kw):
+            key = argv[4]
             with lock:
                 seen_calls.append(key)
             barrier.wait()
-            return answers[key]
+            return acli_down() if answers[key] is None else resolution_view(answers[key])
 
         items = [
             {"key": "PROJ-101", "fields": {"status": done_st}},
@@ -683,7 +701,7 @@ class BugSync(MemBase):
             {"key": "PROJ-106", "fields": {"status": done_st}},
             {"key": "PROJ-101", "fields": {"status": done_st}},  # duplicate key in payload: view called once
         ]
-        with mock.patch.object(memory, "_view_resolution", side_effect=fake_view):
+        with fake_acli(fake_view):
             out = memory.bug_sync(self.con, items)
         self.assertEqual(sorted(seen_calls), ["PROJ-101", "PROJ-102", "PROJ-103", "PROJ-104", "PROJ-106"])
         self.assertEqual(seen_calls.count("PROJ-101"), 1)
@@ -702,7 +720,7 @@ class BugSync(MemBase):
         done_st = {"name": "Done", "statusCategory": {"key": "done"}}
         h = self.add_bug("/p1", "single bug", "FILED", "PROJ-201")
         with (
-            mock.patch.object(memory, "_view_resolution", return_value="Fixed") as viewed,
+            fake_acli(returns=resolution_view("Fixed")) as viewed,
             mock.patch("concurrent.futures.ThreadPoolExecutor", side_effect=AssertionError("pool not needed")),
         ):
             out = memory.bug_sync(self.con, [{"key": "PROJ-201", "fields": {"status": done_st}}])
