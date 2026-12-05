@@ -419,11 +419,13 @@ class FocusRanked(CodeMapCase):
         )
         self.assertNotIn("more rules and endpoints", brief)
 
-    def test_code_tokens_split_camel_kebab_and_snake_case(self):
-        self.assertLessEqual({"task", "dialog", "name", "input"}, codemap._code_tokens("TaskDialog-nameInput"))
-        self.assertLessEqual({"html", "editor", "save"}, codemap._code_tokens("HTMLEditor_save"))
-        self.assertLessEqual({"action", "dialog", "dropdown"}, codemap._code_tokens("ActionDialog-dropdown"))
-        self.assertEqual(codemap._focus_stems(["the", "Tasks", "should", "show", "Dialogs", "of"]), {"task", "dialog"})
+    def test_a_focus_word_matches_camel_kebab_and_snake_case_and_filler_matches_nothing(self):
+        self.tasks_page()
+        self.rows("/tasks", "locator", ("Save", "getByTestId('HTMLEditor_save')"))
+        tried = lambda focus: self.line(cards.card(self.con, "/tasks", focus=focus), "- locators to try: ")
+        self.assertEqual(tried("html editor saves")[0], "Save=getByTestId('HTMLEditor_save')")
+        self.assertEqual(tried("the Tasks should show Dialogs of")[0], "Name input=getByTestId('TaskDialog-nameInput')")
+        self.assertEqual(tried("the should show of"), self.line(cards.card(self.con, "/tasks"), "- locators to try: "))
 
 
 class SharedEndpoints(CodeMapCase):

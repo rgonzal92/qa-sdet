@@ -3,6 +3,7 @@ map's rows and the stored transitions; and what cards and gaps show from them. H
 
 import json
 import unittest
+from unittest import mock
 
 from support import MemBase, cli, core
 
@@ -338,7 +339,7 @@ class EndpointIndex(GraphCase):
     """codemap_rows and sharing_pages find an endpoint's other spellings through a bucket of the path's tail."""
 
     def test_every_pair_of_one_endpoint_shares_its_tail(self):
-        pairs = [(a, b) for a in PATHS for b in PATHS if codemap._same_endpoint(a, b)]
+        pairs = [(a, b) for a in PATHS for b in PATHS if codemap.same_call(("", a), ("", b))]
         self.assertIn(("v1/zones", "zones"), pairs)
         self.assertNotIn(("v1/zones", "v2/zones"), pairs)  # not transitive: a bucket is only a shortlist
         self.assertNotIn(("api/:id", ":id"), pairs)
@@ -351,7 +352,7 @@ class EndpointIndex(GraphCase):
             self.row("*", "api", f"{method} /{path}".strip(), "handler", f"routes/{i}.js", area="backend")
             self.row("*", "rule", f"POST /{path} name", "required", f"routes/{i}.js", area="backend")
         self.calls("/page", "GET /api/v1/zones", "POST /v2/zones", "/api/:id", "DELETE /rest/zones")
-        called = codemap._called(self.con.execute("SELECT kind, label, value FROM codemap WHERE page='/page'"))
+        called = codemap.group_calls(self.con, {"/page"})
         want = []
         for x in self.con.execute(
             "SELECT page,kind,label,value,file,repo,area,src FROM codemap WHERE page='*' ORDER BY kind, label"
@@ -413,10 +414,19 @@ class Lookups(MemBase):
     """The reads every card and gaps call repeats (measured on a 120-page DB: gaps 641 → 164 ms)."""
 
     def test_an_endpoint_is_parsed_once_whatever_the_value_holds(self):
-        codemap._api_ref.cache_clear()
-        for _ in range(3):
-            self.assertEqual(codemap.api_ref("POST /api/zones/{id:int}"), ("POST", "api/zones/:id"))
-        self.assertEqual(codemap._api_ref.cache_info().misses, 1)
+        import re
+        import types
+
+        parsed = []
+        counting = types.SimpleNamespace(**{**vars(re), "match": lambda *a, **k: parsed.append(a) or re.match(*a, **k)})
+        text = f"POST /api/zones-{id(self)}/{{id:int}}"  # a text no other test parsed in this process
+        with mock.patch.object(codemap, "re", counting):
+            self.assertEqual(codemap.api_ref(text), ("POST", f"api/zones-{id(self)}/:id"))
+            once = len(parsed)
+            for _ in range(2):
+                self.assertEqual(codemap.api_ref(text), ("POST", f"api/zones-{id(self)}/:id"))
+        self.assertGreater(once, 0)
+        self.assertEqual(len(parsed), once)
         self.assertEqual(codemap.api_ref(["GET /api/x"]), codemap.api_ref("['GET /api/x']"))  # a JSON value: its text
         self.assertEqual(codemap.api_ref(None), ("", ""))
 

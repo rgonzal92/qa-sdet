@@ -652,7 +652,7 @@ class Docs(unittest.TestCase):
             run_folder.run_file(run, "f").write_text(
                 json.dumps({"target": "/f", "cases": [{"id": "TC-1", "status": "FAIL"}]})
             )
-            entry = runstate._run_state(run)["retest_cases"][0]
+            entry = runstate.plan_find(core.project_of(run), run_dir=run)["latest_run"]["retest_cases"][0]
         self.assertFalse({"steps", "expected"} & set(entry))
         self.assertNotIn("## Retest from an older folder", text("references/planning.md"))
         for f in ("references/planning.md", "references/ticket-stages.md", "skills/qa-run/SKILL.md", "docs/GUIDE.md"):

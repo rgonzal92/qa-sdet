@@ -86,7 +86,7 @@ class JiraDraft(Rendering):
                     self.assertIn("The build is unknown in this run: confirm", r)
                 self.assertIn("PROJ-1 ⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
                 # a partial --retest must not carry a pass this verdict didn't trust
-                self.assertEqual(runstate._run_state(d)["passed_cases"], [])
+                self.assertEqual(runstate.plan_find(core.project_of(d), run_dir=d)["latest_run"]["passed_cases"], [])
                 for f in run_folder.run_files(d):
                     f.unlink()
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}

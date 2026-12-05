@@ -2,6 +2,7 @@
 Hints from source, never requirements."""
 
 import json
+import re
 import unittest
 
 from support import FIX, CodeMapCase, git, git_repo
@@ -496,9 +497,15 @@ class Apply(CodeMapCase):
     def test_long_file_field_is_fast(self):
         import time as _t
 
+        repo = git_repo(self.dir / "ui", {"src/Form.jsx": "<input data-testid='a'/>"})
+        self.scan(repo)
+        huge = "a" * 200000 + ":" + "1:" * 50000
+        self.write_map("frontend", [{"page": "/form", "kind": "locator", "label": "A", "value": "#a", "file": huge}])
         t0 = _t.time()
-        codemap._row_src("/r", "a" * 200000 + ":" + "1:" * 50000)
+        ingest.ingest_pending(self.out)  # the file isn't in the scan: the map is parked, read fast
         self.assertLess(_t.time() - t0, 1)
+        self.assertTrue(ingest.PARKED)
+        ingest.PARKED.clear()
 
     def test_codemap_behind_runs_unique_repo_commits_concurrently_and_respects_git_slow(self):
         import threading
@@ -521,12 +528,13 @@ class Apply(CodeMapCase):
             core.set_meta(self.con, f"codemap_commit:frontend:{ui}", sha_ui)
             core.set_meta(self.con, f"codemap_commit:tests:{ui}", sha_ui)  # same (repo, commit): one git call
             core.set_meta(self.con, f"codemap_commit:tests:{e2e}", sha_e2e)
-        rows = [
-            {"repo": str(api), "area": "backend"},
-            {"repo": str(ui), "area": "frontend"},
-            {"repo": str(ui), "area": "tests"},
-            {"repo": str(e2e), "area": "tests"},
-        ]
+        with self.con:
+            for n, (repo, area) in enumerate([(api, "backend"), (ui, "frontend"), (ui, "tests"), (e2e, "tests")]):
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("/r", "rule", f"r{n}", "v", "x.js:1", str(repo), area, core.now(), "x.js"),
+                )
+        behind = lambda: re.match(r"CODE MAP /r \((.*); hints from source", codemap.code(self.con, "/r")).group(1)
         real_git, real_meta = core.git, core.meta
         barrier = threading.Barrier(3, timeout=3)
         lock = threading.Lock()
@@ -546,7 +554,7 @@ class Apply(CodeMapCase):
             mock.patch.object(core, "meta", side_effect=wrapped_meta),
             mock.patch.object(core, "git", side_effect=synced_git),
         ):
-            note = codemap._codemap_behind(self.con, rows)
+            note = behind()
         self.assertEqual(set(meta_threads), {threading.main_thread()})
         self.assertEqual(sorted(git_calls), sorted([str(api), str(e2e), str(ui)]))
         self.assertEqual(
@@ -558,7 +566,7 @@ class Apply(CodeMapCase):
             mock.patch.object(core, "GIT_SLOW", [str(api)]),
             mock.patch.object(core, "git", side_effect=AssertionError("git should not be called")),
         ):
-            slow_note = codemap._codemap_behind(self.con, rows)
+            slow_note = behind()
         self.assertEqual(slow_note, f"api {sha_api[:7]}; e2e {sha_e2e[:7]}; ui {sha_ui[:7]}")
 
 
