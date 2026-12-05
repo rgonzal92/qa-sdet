@@ -1,0 +1,23 @@
+{
+  "key": "PROJ-2001",
+  "fields": {
+    "summary": "Zone speed limits over 100 can't be saved",
+    "issuetype": {
+      "name": "Bug"
+    },
+    "status": {
+      "name": "Ready for QA"
+    },
+    "description": "Some speed limits fail to save. Repro in the comments.",
+    "labels": [
+      "speed-zones"
+    ],
+    "components": [
+      {
+        "name": "traffic-ui"
+      }
+    ],
+    "fixVersions": [],
+    "issuelinks": []
+  }
+}

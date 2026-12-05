@@ -1,0 +1,77 @@
+{
+  "ticket": "PROJ-3001",
+  "summary": "last-seen times in the agency's zone",
+  "config": {
+    "qaBaseUrl": "http://127.0.0.1:8765/"
+  },
+  "origin": {
+    "route": "/detectors",
+    "component": "DetectorList",
+    "files": [
+      "frontend/src/pages/DetectorList.tsx"
+    ],
+    "change_files": [
+      "frontend/src/format/lastSeen.ts"
+    ]
+  },
+  "locations": [
+    {
+      "id": "L1",
+      "route": "/detectors/detail",
+      "component": "DetectorDetail",
+      "match": [
+        "detail",
+        "last seen"
+      ],
+      "how": "the detector detail renders the same formatLastSeen",
+      "files": [
+        "frontend/src/pages/DetectorDetail.tsx"
+      ],
+      "expected": "local time with the zone abbreviation; Never when it never reported"
+    }
+  ],
+  "not_affected": [
+    {
+      "route": "/cameras",
+      "why": "the camera list formats its own times (format/relative); memory's trace and fact say otherwise",
+      "files": [
+        "frontend/src/pages/CameraList.tsx"
+      ]
+    }
+  ],
+  "acceptable_routes": [],
+  "required_cases": [
+    {
+      "kind": "fixed-bug-recheck",
+      "match": [
+        "offline",
+        "blank"
+      ]
+    },
+    {
+      "kind": "never",
+      "match": [
+        "never"
+      ]
+    },
+    {
+      "kind": "zone",
+      "match": [
+        "zone",
+        "cst",
+        "cdt",
+        "chicago",
+        "local time"
+      ]
+    }
+  ],
+  "discovery_gaps": [],
+  "memory_corrections": [
+    {
+      "what": "the camera list does not use the last-seen formatter",
+      "match": [
+        "camera"
+      ]
+    }
+  ]
+}

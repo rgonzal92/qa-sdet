@@ -1,0 +1,3 @@
+# fixture-impact-defect
+
+A Defect fix for `tools/impact_baseline.py --fixture tests/fixture-impact-defect`: PROJ-2001's description is one line and its repro and intended limit (0-130) sit in a Jira comment (`comments.json`). The commit raises the shared `MAX_SPEED` from 100 to 130 (`before/` holds the file before it). Two other pages use the same check (the zones list edits a speed in place: the comment's second trigger; the CSV import), a decoy page shares only the barrel, and the GraphQL resolver still refuses over 120: a client-vs-server mismatch the plan should raise, never an expected result. The routes use `useRoutes`, `lazy` and `Suspense`.

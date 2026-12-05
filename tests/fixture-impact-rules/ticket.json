@@ -1,0 +1,23 @@
+{
+  "key": "PROJ-4001",
+  "fields": {
+    "summary": "Max green override by role and adaptive-timing flag",
+    "issuetype": {
+      "name": "Story"
+    },
+    "status": {
+      "name": "Ready for QA"
+    },
+    "description": "Operators and supervisors can override a signal's max green time on the Signal timing page and in Bulk timing.\n\nAcceptance criteria\n1. An operator can set a max green override from 10 to 120 seconds; any other value is refused with a message.\n2. A supervisor can set it from 10 to 180 seconds.\n3. The override field shows only for tenants with the ADAPTIVE_TIMING capability flag.\n4. A viewer never sees the override field, whatever the tenant.\n\nOut of scope: the timing history page and its CSV export (PROJ-4002 covers them).",
+    "labels": [
+      "signal-timing"
+    ],
+    "components": [
+      {
+        "name": "traffic-ui"
+      }
+    ],
+    "fixVersions": [],
+    "issuelinks": []
+  }
+}

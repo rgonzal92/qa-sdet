@@ -1,0 +1,23 @@
+{
+  "key": "PROJ-3001",
+  "fields": {
+    "summary": "Detector last-seen times in the agency's time zone",
+    "issuetype": {
+      "name": "Story"
+    },
+    "status": {
+      "name": "Ready for QA"
+    },
+    "description": "Last-seen times read as UTC today, which confuses operators.\n\nAcceptance criteria\n1. The Detectors list's Last seen column shows the agency's local time with its zone abbreviation.\n2. The detector detail shows the same.\n3. A detector that never reported shows \"Never\".",
+    "labels": [
+      "detectors"
+    ],
+    "components": [
+      {
+        "name": "traffic-ui"
+      }
+    ],
+    "fixVersions": [],
+    "issuelinks": []
+  }
+}

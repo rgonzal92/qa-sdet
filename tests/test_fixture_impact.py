@@ -2,13 +2,17 @@
 the hand-written list of affected locations a plan should find (the answer key, kept out of the traced folder)."""
 
 import json
+import os
 import re
+import sqlite3
+import subprocess
+import sys
 import threading
 import unittest
 import urllib.error
 import urllib.request
 
-from support import ROOT, load_hook
+from support import ROOT, Base, cli, load_hook
 
 score = load_hook("impact_score", ROOT / "tools/impact_score.py").score
 
@@ -243,6 +247,83 @@ class Scoring(unittest.TestCase):
             score({"impact_map": [{"route": "/workspace#/section/rec/entry/exit"}]}, self.KEY)["wrong"],
             ["/workspace#/section/rec/entry/exit"],
         )  # a section's route keeps its fragment
+
+    def test_a_defect_fix_keys_buggy_oracles_and_discrepancies(self):
+        key = dict(self.KEY, buggy_oracle=["0-100"], discrepancies=[{"match": ["120"]}])
+        plan = {"cases": [{"id": "TC-1", "expected": "Speed must be 0-100 shows"}, {"id": "TC-2", "expected": "130 saves"}],
+                "tickets": [{"key": "PROJ-2001", "questions": ["Q1 [HIGH] The server refuses over 120: which is right?"]}]}  # fmt: skip
+        got = score(plan, key)
+        self.assertEqual((got["oracle_violations"], got["discrepancies_flagged"]), (["TC-1"], True))
+        self.assertEqual(
+            (score({}, self.KEY)["oracle_violations"], score({}, self.KEY)["discrepancies_flagged"]), ([], True)
+        )
+
+
+sys.path.insert(0, str(ROOT / "tools"))  # impact_baseline imports impact_score beside it
+baseline = load_hook("impact_baseline", ROOT / "tools/impact_baseline.py")
+SYNTHETIC = [ROOT / f"tests/fixture-impact-{name}" for name in ("defect", "memory", "rules")]
+
+
+class SyntheticFixtures(Base):
+    """The live benchmark's other fixtures (roadmap 4.2): each well formed, its answers outside the traced folder, and
+    its affected pages reachable by the consumer finder from the ticket's commit, never its decoys."""
+
+    def build(self, fixture):
+        key = json.loads((fixture / "expected-impact.json").read_text())
+        return key, baseline.sandbox(self.t / fixture.name, key, fixture)
+
+    def test_every_cited_file_exists_and_the_app_holds_no_answers(self):
+        words = re.compile(r"expected-impact|answer key|planted|decoy", re.I)
+        for fixture in SYNTHETIC:
+            with self.subTest(fixture=fixture.name):
+                key = json.loads((fixture / "expected-impact.json").read_text())
+                places = [key["origin"], *key["locations"], *key.get("not_affected", [])]
+                for f in [*key["origin"]["change_files"], *(f for x in places for f in x.get("files", []))]:
+                    self.assertTrue((fixture / "app" / f).is_file(), f)
+                before = fixture / "before"
+                for f in (p for p in before.rglob("*") if p.is_file()) if before.is_dir() else []:
+                    self.assertIn(str(f.relative_to(before)), key["origin"]["change_files"])
+                app = [p for p in (fixture / "app").rglob("*") if p.is_file()]
+                self.assertEqual([p for p in app if words.search(p.read_text())], [])
+                self.assertEqual(json.loads((fixture / "ticket.json").read_text())["key"], key["ticket"])
+
+    def test_the_finder_reaches_each_affected_page_from_the_tickets_commit_and_no_decoy(self):
+        for fixture in SYNTHETIC:
+            with self.subTest(fixture=fixture.name):
+                key, (src, *_rest) = self.build(fixture)
+                code, out, err = cli("consumers", "--ticket", key["ticket"], "--repo", str(src))
+                self.assertEqual((code, err), (0, ""))
+                found = json.loads(out)
+                routes = {r["route"] for r in found["routes"]}
+                wanted = {key["origin"]["route"], *(x["route"] for x in key["locations"])}
+                self.assertLessEqual(wanted, routes, (found["unresolved"], found.get("ticket"), found.get("seeds")))
+                self.assertFalse(routes & {x["route"] for x in key.get("not_affected", [])} - wanted)
+                self.assertNotIn("route-component", [u["kind"] for u in found["unresolved"]])
+
+    def test_a_defect_fix_commit_changes_the_buggy_line_and_the_stub_serves_its_comments(self):
+        fixture = ROOT / "tests/fixture-impact-defect"
+        key, (src, _project, _data, stub, *_rest) = self.build(fixture)
+        diff = subprocess.run(["git", "show", "--unified=0", "HEAD"], cwd=src, capture_output=True, text=True).stdout
+        self.assertIn("-export const MAX_SPEED = 100;", diff)
+        self.assertIn("+export const MAX_SPEED = 130;", diff)
+        said = subprocess.run([str(stub / "acli"), "jira", "workitem", "comment", "list", "--key", key["ticket"]],
+                              capture_output=True, text=True, check=True).stdout  # fmt: skip
+        self.assertIn("105", json.loads(said)["comments"][0]["body"])
+
+    def test_the_memory_seed_writes_its_trace_facts_bug_state_and_question(self):
+        fixture = ROOT / "tests/fixture-impact-memory"
+        key, (src, _project, data, _stub, config, plugin) = self.build(fixture)
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("QA_SDET", "QA_MEM"))},
+               "QA_SDET_CONFIG": str(config), "QA_SDET_DATA": str(data)}  # fmt: skip
+        baseline.seed_memory(fixture / "seed.py", env, src, plugin, data, json.loads(config.read_text()))
+        con = sqlite3.connect(data / "traffic-ui.db")
+        q = lambda sql: con.execute(sql).fetchall()
+        self.assertEqual(q("SELECT pinned, stale FROM facts ORDER BY pinned"), [(0, 0), (1, 0)])
+        self.assertEqual(q("SELECT status FROM bugs"), [("FIXED",)])
+        self.assertEqual(q("SELECT status FROM questions"), [("open",)])
+        consumers = json.loads(q("SELECT consumers FROM trace_knowledge")[0][0])
+        self.assertEqual([c["route"] for c in consumers], ["/detectors", "/detectors/detail", "/cameras"])
+        con.close()
 
 
 if __name__ == "__main__":

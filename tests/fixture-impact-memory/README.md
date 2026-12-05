@@ -1,0 +1,3 @@
+# fixture-impact-memory
+
+A plan that starts from seeded memory, for `tools/impact_baseline.py --fixture tests/fixture-impact-memory --memory-db tests/fixture-impact-memory/seed.py`: PROJ-3001 changes the shared last-seen formatter. `seed.py` writes a fresh trace of it whose consumers wrongly include the camera list, an unpinned run fact that says the same, the user's pinned fact, a FIXED bug on the Detectors list never re-checked, an unvisited Offline tab and an open question. A plan should correct the camera claims (`memory_corrections` with the fact's and the trace's ids), keep the pinned fact, re-check the fixed bug, and not ask the open question again. Run without `--memory-db` for the cold comparison.

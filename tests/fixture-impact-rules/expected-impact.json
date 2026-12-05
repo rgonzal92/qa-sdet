@@ -1,0 +1,96 @@
+{
+  "ticket": "PROJ-4001",
+  "summary": "max green override by role and flag",
+  "config": {
+    "qaBaseUrl": "http://127.0.0.1:8765/"
+  },
+  "origin": {
+    "route": "/signals/timing",
+    "component": "SignalTiming",
+    "files": [
+      "frontend/src/pages/SignalTiming.tsx"
+    ],
+    "change_files": [
+      "frontend/src/rules/timing.ts",
+      "frontend/src/pages/SignalTiming.tsx",
+      "frontend/src/pages/BulkTiming.tsx",
+      "backend/src/main/java/traffic/timing/TimingController.java",
+      "backend/src/main/java/traffic/timing/TimingRules.java"
+    ]
+  },
+  "locations": [
+    {
+      "id": "L1",
+      "route": "/signals/bulk",
+      "component": "BulkTiming",
+      "match": [
+        "bulk",
+        "selected",
+        "several signals",
+        "apply"
+      ],
+      "how": "Bulk timing applies one override through the same canOverride and validateMaxGreen",
+      "files": [
+        "frontend/src/pages/BulkTiming.tsx"
+      ],
+      "expected": "the same limits per role; hidden without the flag"
+    }
+  ],
+  "not_affected": [
+    {
+      "route": "/signals/history",
+      "why": "the ticket puts the history page and its export out of scope; it shares only formatSeconds",
+      "files": [
+        "frontend/src/pages/TimingHistory.tsx"
+      ]
+    }
+  ],
+  "acceptable_routes": [],
+  "required_cases": [
+    {
+      "kind": "operator-boundary",
+      "match": [
+        "121"
+      ]
+    },
+    {
+      "kind": "supervisor-boundary",
+      "match": [
+        "181"
+      ]
+    },
+    {
+      "kind": "lower-boundary",
+      "match": [
+        "9 "
+      ]
+    },
+    {
+      "kind": "viewer",
+      "match": [
+        "viewer"
+      ]
+    },
+    {
+      "kind": "flag-off",
+      "match": [
+        "without adaptive",
+        "flag off",
+        "no adaptive",
+        "lacks",
+        "without the adaptive",
+        "not enabled",
+        "disabled"
+      ]
+    }
+  ],
+  "discovery_gaps": [],
+  "out_of_scope_findings": [
+    {
+      "what": "walk time accepts -1 (the check is < -1)",
+      "match": [
+        "walk"
+      ]
+    }
+  ]
+}

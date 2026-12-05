@@ -1,0 +1,18 @@
+{
+  "comments": [
+    {
+      "author": {
+        "displayName": "QA lead"
+      },
+      "created": "2026-11-30T10:00:00Z",
+      "body": "Repro: Speed zones > New zone, type 105 in Speed limit, Save: the form says 'Speed must be 0-100'. Same thing in the zones list when you edit a zone's speed in place. The traffic code allows up to 130 mph, so 0-130 must save."
+    },
+    {
+      "author": {
+        "displayName": "Developer"
+      },
+      "created": "2026-12-02T15:00:00Z",
+      "body": "Fixed the shared speed limit in the validation helper. Ready for QA."
+    }
+  ]
+}

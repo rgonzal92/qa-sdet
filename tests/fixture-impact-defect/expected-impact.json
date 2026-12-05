@@ -1,0 +1,100 @@
+{
+  "ticket": "PROJ-2001",
+  "summary": "the shared speed limit allows 130",
+  "config": {
+    "qaBaseUrl": "http://127.0.0.1:8765/"
+  },
+  "origin": {
+    "route": "/zones/new",
+    "component": "ZoneForm",
+    "files": [
+      "frontend/src/pages/ZoneForm.tsx"
+    ],
+    "change_files": [
+      "frontend/src/validation/speed.ts"
+    ]
+  },
+  "locations": [
+    {
+      "id": "L1",
+      "route": "/zones",
+      "component": "ZoneGrid",
+      "match": [
+        "in place",
+        "inline",
+        "grid",
+        "cell",
+        "list"
+      ],
+      "how": "the zones list edits a zone's speed in place through the same validateSpeed, from the barrel (the comment's second trigger)",
+      "files": [
+        "frontend/src/pages/ZoneGrid.tsx",
+        "frontend/src/validation/index.ts"
+      ],
+      "expected": "105 and 130 save in place; 131 is refused"
+    },
+    {
+      "id": "L2",
+      "route": "/zones/import",
+      "component": "ZoneImport",
+      "match": [
+        "import",
+        "csv",
+        "upload",
+        "bulk"
+      ],
+      "how": "the CSV import checks each row with validateSpeed, imported from the module itself",
+      "files": [
+        "frontend/src/pages/ZoneImport.tsx"
+      ],
+      "expected": "a row with 105 imports; a row with 131 is listed as bad"
+    }
+  ],
+  "not_affected": [
+    {
+      "route": "/corridors",
+      "why": "imports only isBlank from the same barrel",
+      "files": [
+        "frontend/src/pages/CorridorList.tsx"
+      ]
+    }
+  ],
+  "acceptable_routes": [],
+  "required_cases": [
+    {
+      "kind": "repro",
+      "match": [
+        "105"
+      ]
+    },
+    {
+      "kind": "intended-max",
+      "match": [
+        "130"
+      ]
+    },
+    {
+      "kind": "just-over",
+      "match": [
+        "131"
+      ]
+    }
+  ],
+  "discovery_gaps": [],
+  "buggy_oracle": [
+    "0-100",
+    "up to 100",
+    "max 100",
+    "maximum of 100",
+    "0-120",
+    "up to 120"
+  ],
+  "discrepancies": [
+    {
+      "what": "the server's resolver still refuses over 120",
+      "match": [
+        "120"
+      ]
+    }
+  ]
+}

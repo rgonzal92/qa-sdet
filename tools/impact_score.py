@@ -14,7 +14,9 @@ the key, whether the plan's source_analysis says one of its words. Structure bes
 entry's covering_cases and its cases' impact_ids agree), `ac_covered` (per AC, a case names it), `ruled_out_ok` (every
 ruled-out entry has a route and a reason), `lint_warnings` (the plan lint's count, plan_lint.write_warnings),
 `exact_duplicates`, `scope_violations` (cases on a page that shows no change), and with the key's
-`out_of_scope_findings` / `memory_corrections` match words, whether the plan's source_analysis lists them."""
+`out_of_scope_findings` / `memory_corrections` match words, whether the plan's source_analysis lists them; a Defect
+fix's key adds `oracle_violations` (cases whose expected result says one of its `buggy_oracle` phrases) and
+`discrepancies_flagged` (each of its `discrepancies` named in a question or the source analysis)."""
 
 from __future__ import annotations
 
@@ -62,6 +64,9 @@ def _structure(plan, key, known):
     sa = plan.get("source_analysis") if isinstance(plan.get("source_analysis"), dict) else {}
     ruled = sa.get("ruled_out")
     warnings, dupes = _lint(plan)
+    asked = _text([t.get("questions") for t in plan.get("tickets") or [] if isinstance(t, dict)]) + _text(
+        [plan.get("questions"), sa]
+    )
     said = lambda field, words: any(w.lower() in _text(sa.get(field)) for w in words)
     return {
         "wiring_ok": claims == named,
@@ -79,6 +84,12 @@ def _structure(plan, key, known):
         "out_of_scope_findings_captured": all(
             said("out_of_scope_findings", f["match"]) for f in key.get("out_of_scope_findings", [])
         ),
+        "oracle_violations": [
+            c.get("id")
+            for c in cases
+            if any(w.lower() in _text(c.get("expected")) for w in key.get("buggy_oracle", []))
+        ],
+        "discrepancies_flagged": all(any(w.lower() in asked for w in d["match"]) for d in key.get("discrepancies", [])),
         "memory_corrections_found": all(
             said("memory_corrections", m["match"]) for m in key.get("memory_corrections", [])
         ),
