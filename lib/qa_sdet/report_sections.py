@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from . import bug_draft, core, md, results, scrub, signals, workspace
+from . import bug_draft, core, md, plan_file, results, scrub, signals, workspace
 from .report_blocks import (
     CASE_WORD,
     DRIFT_UNSAID,
@@ -29,7 +29,6 @@ from .report_blocks import (
     criteria,
     disp_id,
     filing_doubt,
-    flat_value,
     is_plain_screenshot,
     jira_of,
     kept_said,
@@ -43,7 +42,6 @@ from .report_blocks import (
     severity,
     verified_said,
 )
-from .report_blocks import texts as _texts
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -540,7 +538,7 @@ def _ac_label(rep: Report, t, r: results.AcResult):
 def derived_basis(c):
     """Why a case checks something no requirement states (a Derived expectation, GLOSSARY), else '': `code` (it says
     "(from code)"), `assumption, Q1` (its text sends to an open question) or `regression` (its technique or category)."""
-    said = " ".join(core.as_text(x) for x in (c.get("title"), c.get("expected")))
+    said = " ".join(plan_file.text(x) for x in (c.get("title"), c.get("expected")))
     asked = list(dict.fromkeys(q.upper() for q in re.findall(r"\bsee (q\d+)\b", said, re.I)))
     tags = {" ".join(core.as_text(c.get(k)).lower().split()) for k in ("technique", "category")}
     return ", ".join(
@@ -574,7 +572,7 @@ def ticket_section(rep: Report, t):
         rows.append(
             (
                 disp_id(r.id) or "(no id)",
-                " ".join(core.as_text(r.ac.get("text")).split()) or "—",
+                plan_file.text(r.ac.get("text")) or "—",
                 id_list(covering) or "—",
                 ac_result(r),
             )
@@ -582,7 +580,7 @@ def ticket_section(rep: Report, t):
     rows += [
         (
             f"Derived ({basis})",
-            " ".join(core.as_text(c.get("title")).split()) or "untitled",
+            plan_file.text(c.get("title")) or "untitled",
             disp_id(c["id"]),
             _case_result(rep, c),
         )
@@ -591,9 +589,7 @@ def ticket_section(rep: Report, t):
     ]
     keep = [0, 1] + ([2] if has_cases else []) + ([3] if ran else [])
     head = ("AC", "Acceptance criterion", "Cases", "Result")
-    said = overview(t, rep.folder.plan, rep.single) or (
-        sentence(" ".join(core.as_text(t.get("summary")).split())) if rep.multi else ""
-    )
+    said = overview(t, rep.folder.plan, rep.single) or (sentence(plan_file.text(t.get("summary"))) if rep.multi else "")
     blocks = [md.paragraph(said)] if said else []  # beside other tickets, the heading gives only its key
     blocks += [table([head[k] for k in keep], [[r[k] for k in keep] for r in rows])] if rows else []
     return blocks
@@ -604,7 +600,7 @@ def explored_section(rep: Report, t):
     of The ticket."""
     if rep.tickets or t is not None or not (rep.runs or rep.folder.plan.get("objective")):
         return []
-    blocks = [md.paragraph(x)] if (x := " ".join(core.as_text(rep.folder.plan.get("objective")).split())) else []
+    blocks = [md.paragraph(x)] if (x := plan_file.text(rep.folder.plan.get("objective"))) else []
     pages = [
         f"{r.get('target') or name} ({' '.join(core.as_text(r.get('status') or 'no status').split()).lower()})"
         + (f": {sentence(said)}" if (said := " ".join(core.as_text(r.get("summary")).split())) else "")
@@ -643,11 +639,11 @@ def affected_section(rep: Report, t):
     rows = []
     for x in items:
         e = x.entry
-        what = flat_value(e.get("expected")) + (f" ({c})" if (c := flat_value(e.get("context"))) else "")
+        what = plan_file.text(e.get("expected")) + (f" ({c})" if (c := plan_file.text(e.get("context"))) else "")
         cases = id_list([c["id"] for c in x.cases]) or ("left out" if x.status == "excluded" else "none")
         result = location_result(rep, x)
         rows.append(
-            [flat_value(e.get("area")) or "—", flat_value(e.get("component")) or "—", what or "—", cases]
+            [plan_file.text(e.get("area")) or "—", plan_file.text(e.get("component")) or "—", what or "—", cases]
             + ([_bold(result) if x.status == "failed" else result] if ran else [])
         )
     if rows:
@@ -714,15 +710,15 @@ def _case_block(rep: Report, c):
     meta = [md.one_line(c["priority"]) if c.get("priority") else "", md.one_line(_ac_or_place(rep, c))]
     head = " ".join(x for x in (fmt_case_id(c["id"]), md.heading(c.get("title") or "")) if x)
     blocks = [f"### {' · '.join(x for x in (head, *meta) if x)}"]
-    blocks += [f"*Why:* {md.cell(why)}"] if (why := flat_value(c.get("rationale"))) else []
-    blocks += [f"*Preconditions:* {md.cell(pre)}"] if (pre := flat_value(c.get("prerequisites"))) else []
+    blocks += [f"*Why:* {md.cell(why)}"] if (why := plan_file.text(c.get("rationale"))) else []
+    blocks += [f"*Preconditions:* {md.cell(pre)}"] if (pre := plan_file.text(c.get("prerequisites"))) else []
     steps = c.get("steps")
-    if isinstance(steps, list) and _texts(steps):
-        blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(_texts(steps), 1)))
+    if isinstance(steps, list) and plan_file.texts(steps):
+        blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(plan_file.texts(steps), 1)))
     elif steps and not isinstance(steps, (list, dict)):
         blocks.append(md.paragraph(steps))
     said = []
-    if expected := " ".join(core.as_text(c.get("expected")).split()):
+    if expected := plan_file.text(c.get("expected")):
         source = " ".join(core.as_text(c.get("expected_source")).split())
         said.append(
             f"**Expected:** {md.cell(sentence(expected))}" + (f" (source: {md.cell(source)})" if source else "")
@@ -751,7 +747,7 @@ def _test_data(rep: Report, t):
     """The test data and setup the cases use, once: the ticket's `test_data`, then the plan's env (role, test data,
     flags, dependencies, initial state), scrubbed of secrets."""
     env = _dict(rep.folder.plan.get("env"))
-    said = _texts(_dict(t.get("plan")).get("test_data")) if t is not None else []
+    said = plan_file.texts(_dict(t.get("plan")).get("test_data")) if t is not None else []
     if t is None or t is rep.tickets[0]:
         said += [
             f"{label}: {v}"
@@ -763,7 +759,7 @@ def _test_data(rep: Report, t):
                 ("Depends on", "dependencies"),
                 ("Starting state", "initial_state"),
             )
-            if (v := flat_value(env.get(key)))
+            if (v := plan_file.text(env.get(key)))
         ]
     return scrub.redact(" ".join("; ".join(said).split()))
 
@@ -777,7 +773,7 @@ def cases_section(rep: Report, t):
         rows = [
             (
                 md.Raw(fmt_case_id(c["id"])),
-                " ".join(core.as_text(c.get("title")).split()) or "untitled",
+                plan_file.text(c.get("title")) or "untitled",
                 _ac_or_place(rep, c) or "—",
                 _bold(case_word(c)) if c["status"] == "FAIL" else case_word(c),
                 _case_evidence(rep, c),
@@ -841,7 +837,7 @@ def defect_blocks(rep: Report, b, owners):
     blocks += [bullets(lines)] if lines else []
     if draft.steps:
         blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(draft.steps, 1)))
-    elif found and _texts(found[0].get("steps")):
+    elif found and plan_file.texts(found[0].get("steps")):
         blocks.append(f"Steps: as {fmt_case_id(found[0]['id'])}.")
     ran = [c for c in all_cases(rep) if c["status"] in ("PASS", "FAIL", "QUESTION", "BLOCKED")]
     cited = {rel for c in ran for rel in _case_files(run_dir, c)}  # linked in its case's row already
@@ -906,7 +902,11 @@ def not_covered(rep: Report):
     """What this testing did not establish, one plain line each (display ids, unescaped)."""
     tag = lambda t: f"{t['key']}: " if rep.multi else ""
     out = [NOTHING_RAN] if unrun(rep) and (rep.folder.plan or rep.runs) else []
-    out += [f"Out of scope: {tag(t)}{x}" for t in rep.tickets for x in _texts(_dict(t.get("plan")).get("out_of_scope"))]
+    out += [
+        f"Out of scope: {tag(t)}{x}"
+        for t in rep.tickets
+        for x in plan_file.texts(_dict(t.get("plan")).get("out_of_scope"))
+    ]
     items = [x for _, r in rep.runs for x in results.not_tested(r)]
     out += [f"Out of scope: {x}" for cat, x in items if cat == "out_of_scope"]
     out += [f"Not done on purpose (safety): {x}" for cat, x in items if cat == "safety"]
@@ -952,8 +952,10 @@ def not_covered(rep: Report):
         elif x.status == "uncovered" and rep.kind != "analysis":
             out.append(f"{place(x.entry)}: no case on its page and no reason it is left out.")
     for lead in results.leads(rep.runs)[:10]:
-        what = " ".join(y for y in (lead["route"], flat_value(lead.get("target"))) if y)
-        out.append(sentence(f"Not followed up: {what}" + (f": {r}" if (r := flat_value(lead.get("reason"))) else "")))
+        what = " ".join(y for y in (lead["route"], plan_file.text(lead.get("target"))) if y)
+        out.append(
+            sentence(f"Not followed up: {what}" + (f": {why}" if (why := plan_file.text(lead.get("reason"))) else ""))
+        )
     return out
 
 

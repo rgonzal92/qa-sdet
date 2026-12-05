@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, bug_draft, core, evidence, jira_dups, md, results, run_folder, scrub, workspace
+from . import audit, bug_draft, core, evidence, jira_dups, md, plan_file, results, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -598,19 +598,6 @@ def case_sort_key(c):
     return (0, m.group(1).upper(), int(m.group(2)), "") if m else (1, "", 0, s)
 
 
-def texts(v):
-    """A plan field written as one text or a list of them, as a list of non-empty texts."""
-    items = v if isinstance(v, list) else [v]
-    return [" ".join(core.as_text(x).split()) for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
-
-
-def flat_value(v):
-    """A plan value on one line: a list joined, an object as `key: value` pairs; '' for none."""
-    if isinstance(v, dict):
-        return "; ".join(f"{k}: {flat_value(x)}" for k, x in v.items() if flat_value(x))
-    return "; ".join(texts(v))
-
-
 def criteria(n):
     return f"{n} acceptance criteri{'on' if n == 1 else 'a'}"
 
@@ -631,13 +618,13 @@ def cover_said(n_cases, n_ac, acs, n_items, covered):
 def overview(t, plan, single):
     """What the ticket changes, why and what a user sees: its `overview`, else (one ticket, whose summary is the title)
     the plan's objective; '' when neither says it."""
-    said = " ".join(core.as_text(t.get("overview")).split())
-    return said or (" ".join(core.as_text(plan.get("objective")).split()) if single else "")
+    said = plan_file.text(t.get("overview"))
+    return said or (plan_file.text(plan.get("objective")) if single else "")
 
 
 def place(x):
     """An affected location (its impact_map entry) named for a person: `Schedule, Weekday schedule list`."""
-    return ", ".join(y for y in (flat_value(x.get("area")), flat_value(x.get("component"))) if y) or x["id"]
+    return ", ".join(y for y in (plan_file.text(x.get("area")), plan_file.text(x.get("component"))) if y) or x["id"]
 
 
 LOCATION_WORD: dict[LocationStatus, str] = {
@@ -765,5 +752,5 @@ def kept_said(c, builds=()):
 
 def case_question(c):
     """`What should TC-4 (Sort by name) expect?`: the question an inconclusive case leaves."""
-    title = " ".join(core.as_text(c.get("title")).split()) if c else ""
+    title = plan_file.text(c.get("title")) if c else ""
     return f"What should {disp_id(c['id'] if c else '')}" + (f" ({title})" if title else "") + " expect?"

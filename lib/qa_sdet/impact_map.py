@@ -68,18 +68,11 @@ class ImpactMap:
     refusals: list[str]  # the dispatch gate's impact part: each uncovered location, unaccounted route, unreadable walk
 
 
-def _one_line(v: object) -> str:
-    """A plan text, or a list of them, on one line."""
-    items = v if isinstance(v, list) else [v]
-    return "; ".join(" ".join(core.as_text(x).split()) for x in items if core.as_text(x).strip())
-
-
 def _texts(v: object) -> list[str]:
     """A plan field written as one text or a list of them, as a list of non-empty texts; an item written as an object
     (a structured memory correction, ADR 0018) is its `text`."""
     items = v if isinstance(v, list) else [v]
-    items = [x.get("text") if isinstance(x, dict) else x for x in items]
-    return [" ".join(core.as_text(x).split()) for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
+    return plan_file.texts([x.get("text") if isinstance(x, dict) else x for x in items])
 
 
 def _sentence(text: str) -> str:
@@ -113,7 +106,7 @@ def _on_route(route: str, case: JsonObj) -> bool:
 
 
 def _ruled(x: object) -> bool:
-    return isinstance(x, dict) and bool(core.norm_route(x.get("route"))) and bool(core.as_text(x.get("reason")).strip())
+    return isinstance(x, dict) and bool(core.norm_route(x.get("route"))) and bool(plan_file.text(x.get("reason")))
 
 
 def _ruled_out_said(plan: JsonObj) -> object:
@@ -141,7 +134,7 @@ def _saved_walk(run_dir: str | Path | None) -> tuple[WalkState, list[JsonObj], l
 
 # ---------- each finding's one wording: the lint and the gate say it alike
 def _short(v: object, n: int) -> str:
-    return core.short(" ".join(core.as_text(v).split()), n)
+    return core.short(plan_file.text(v), n)
 
 
 def _uncovered_said(x: Location) -> str:
@@ -185,7 +178,7 @@ def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ra
     route, named = core.norm_route(x.get("route")), _named(x)
     known = [i for i in dict.fromkeys(named) if i in own]
     on = [by_id[i] for i in known if _on_route(route, by_id[i])]
-    excluded = _one_line(x.get("exclusion_reason"))
+    excluded = plan_file.text(x.get("exclusion_reason"))
     return Location(
         entry=x,
         id=str(x["id"]),
@@ -217,7 +210,7 @@ def _ruled_out(plan: JsonObj) -> list[JsonObj]:
     without both rules nothing out."""
     said = _ruled_out_said(plan)
     return [
-        {"route": core.norm_route(x["route"]), "reason": " ".join(core.as_text(x["reason"]).split())}
+        {"route": core.norm_route(x["route"]), "reason": plan_file.text(x["reason"])}
         for x in (said if isinstance(said, list) else [])
         if _ruled(x)
     ]
@@ -280,7 +273,7 @@ def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
                 )
             if iid not in _impact_ids(own[tc]):
                 out.append(f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree")
-        component = core.as_text(x.get("component")).strip()
+        component = plan_file.text(x.get("component"))
         if several_components(component):
             out.append(
                 f"{iid}{f' ({loc.route})' if loc.route else ''} names several components ({component}): give each one "

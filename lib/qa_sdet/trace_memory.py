@@ -12,7 +12,7 @@ import sqlite3
 import stat
 from datetime import UTC, datetime
 
-from . import codemap, core, scrub, source_files
+from . import codemap, core, plan_file, scrub, source_files
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -502,8 +502,8 @@ def _plan_hints_and_consumers(
             ev = core.as_text(entry.get("evidence")).strip().lower()
             if ev not in VERIFIED_EVIDENCE:
                 continue
-            area = core.as_text(entry.get("area")).strip()
-            rel = core.as_text(entry.get("relationship")).strip()
+            area = plan_file.text(entry.get("area"))
+            rel = plan_file.text(entry.get("relationship"))
             route = core.as_text(entry.get("route")).strip()
             layer = core.as_text(entry.get("layer")).strip()
             if not area:
@@ -516,7 +516,7 @@ def _plan_hints_and_consumers(
                     "route": route,
                     "layer": layer,
                     "relationship": rel,
-                    "component": core.as_text(entry.get("component")).strip(),
+                    "component": plan_file.text(entry.get("component")),
                     "files": entry["files"] if isinstance(entry.get("files"), list) else [],
                 }
             )

@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import codemap, core, impact_map
+from . import codemap, core, impact_map, plan_file
 from .workspace import LINE_CHARS, may_change, read_rules
 from .workspace import dicts as _dicts
 from .workspace import flat as _flat
@@ -196,7 +196,7 @@ def _ticket_focus(job: Job):
     their first words but filler)."""
     parts = [job.order.focus or ""]
     parts += [_flat(c.get("title")) for c in job.given]
-    parts += [_flat(c.get("expected")) for c in job.given]
+    parts += [plan_file.text(c.get("expected")) for c in job.given]
     for c in job.given:
         steps = c.get("steps")
         parts += [_flat(x) for x in steps] if isinstance(steps, list) else [_flat(steps)]
@@ -259,10 +259,10 @@ IMPACT_LINES = 8  # a ticket brief's Impact focus lines at most
 def _impact_line(x: JsonObj) -> str:
     """One affected location: its kind and risk, area and component, what a user should see there (before the
     relationship, which a long line loses first)."""
-    tags = ", ".join(y for y in (_flat(x.get("dependency_kind")), _flat(x.get("risk"))) if y)
-    where = ", ".join(y for y in (_flat(x.get("area")), _flat(x.get("component"))) if y)
-    expected = _flat(x.get("expected"))
-    said = [where, f"expect: {expected}" if expected else "", _flat(x.get("relationship"))]
+    tags = ", ".join(y for y in (plan_file.text(x.get("dependency_kind")), plan_file.text(x.get("risk"))) if y)
+    where = ", ".join(y for y in (plan_file.text(x.get("area")), plan_file.text(x.get("component"))) if y)
+    expected = plan_file.text(x.get("expected"))
+    said = [where, f"expect: {expected}" if expected else "", plan_file.text(x.get("relationship"))]
     return core.short(f"- {x['id']} [{tags}]: " + " — ".join(y for y in said if y), LINE_CHARS)
 
 
@@ -278,11 +278,6 @@ def _brief_impact(job: Job):
         if x.route == page or given & {str(c.get("id")) for c in x.cases}
     ]
     return ["", "## Impact focus (route dependencies to watch)", *lines[:IMPACT_LINES]] if lines else []
-
-
-def _flat_list(v):
-    """One line from a string or a list of scalars ('; '-joined); '' for empty, None or a dict."""
-    return "; ".join(x for x in (_flat(i) for i in v) if x) if isinstance(v, list) else _flat(v)
 
 
 def _plan_questions(job: Job):
@@ -330,15 +325,14 @@ def _brief_cases(job: Job):
             out += [
                 f"- {_flat(c.get('id'))}"
                 + (f" [{_flat(c['priority'])}]" if c.get("priority") else "")
-                + f" ({', '.join(x for x in (_flat(c.get('ticket')), _flat(c.get('ac'))) if x)}) {_flat(c.get('title'))}"
+                + f" ({', '.join(x for x in (_flat(c.get('ticket')), plan_file.text(c.get('ac'))) if x)}) {_flat(c.get('title'))}"
             ]
-            if prereq := _flat_list(c.get("prerequisites")):
+            if prereq := plan_file.text(c.get("prerequisites")):
                 out.append(core.short(f"  Prerequisites: {prereq}", LINE_CHARS))
-            if why := _flat(c.get("rationale")):
+            if why := plan_file.text(c.get("rationale")):
                 out.append(core.short(f"  Why: {why}", LINE_CHARS))
-            out += [f"  {i}. {x}" for i, x in enumerate(steps, 1)] + (
-                [f"  Expected: {_flat(c.get('expected'))}"] if c.get("expected") else []
-            )
+            expected = plan_file.text(c.get("expected"))
+            out += [f"  {i}. {x}" for i, x in enumerate(steps, 1)] + ([f"  Expected: {expected}"] if expected else [])
         keys = {_flat(c.get("ticket")).upper() for c in cases}
         acs = [
             (_flat(t.get("key")), a)
@@ -351,7 +345,7 @@ def _brief_cases(job: Job):
 
             # found live: an explorer given one case checked three more AC of its ticket, all listed alike
             own = {(_flat(c.get("ticket")).upper(), a) for c in cases for a in results.case_acs(c)}
-            line = lambda k, a: f"- {k} {_flat(a.get('id'))}: {_flat(a.get('text'))}"
+            line = lambda k, a: f"- {k} {_flat(a.get('id'))}: {plan_file.text(a.get('text'))}"
             mine = [line(k, a) for k, a in acs if (k.upper(), results.ac_key(_flat(a.get("id")))) in own]
             rest = [line(k, a) for k, a in acs if line(k, a) not in mine]
             if mine:

@@ -115,7 +115,7 @@ def _may_change_cut(plan: JsonObj) -> list[str]:
 def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
     """Each AC no case of its ticket covers, in the dispatch gate's words; the plan lint says them when plan.json is
     written."""
-    said = lambda a: core.short(" ".join(core.as_text(a.get("text")).split()), 80) or "?"
+    said = lambda a: core.short(plan_file.text(a.get("text")), 80) or "?"
     return [
         f"{t['key']} {results.ac_id(a)} ({said(a)}) has no case"
         for t in results.plan_tickets(plan)
@@ -192,7 +192,7 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
     rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
     out = []
     for t in results.plan_tickets(plan):
-        overview = core.as_text(t.get("overview")).strip()
+        overview = plan_file.text(t.get("overview"))
         if not overview and plan_file.kind(plan) in ("analysis", "plan", "ticket"):
             out.append(
                 f"{t['key']} has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a "
@@ -202,7 +202,7 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
             out.append(f"{t['key']} overview names code ({', '.join(names)}): {rule}")
     for x in impact.locations:
         for field in ("area", "component", "expected"):
-            if names := md.code_names(core.as_text(x.entry.get(field))):
+            if names := md.code_names(plan_file.text(x.entry.get(field))):
                 out.append(f"{x.id} {field} names code ({', '.join(names)}): {rule}")
     for r in impact.ruled_out:
         if names := md.code_names(r["reason"]):

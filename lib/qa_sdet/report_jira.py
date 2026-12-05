@@ -11,17 +11,13 @@ from __future__ import annotations
 
 import re
 
-from . import bug_draft, core, md, report_blocks, results, workspace
+from . import bug_draft, core, md, plan_file, report_blocks, results, workspace
 from .report_blocks import sentence
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj
     from .report_blocks import Folder, TicketResult
-
-
-def _flat(v):
-    return " ".join(core.as_text(v).split())
 
 
 # ---------- the edges: plain text in, escaped once
@@ -44,7 +40,7 @@ def _status(folder: Folder, t, i: TicketResult):
     """`Failed — 1 of 2 cases passed · build 1.42`: the outcome, the passes (those kept from an earlier build counted,
     with their builds: `(1 on build 1.41)`), the build with its release names."""
     v = i.verdict
-    kept = sorted({_flat(c.get("build")) or core.UNKNOWN for c in i.prior})
+    kept = sorted({plan_file.text(c.get("build")) or core.UNKNOWN for c in i.prior})
     earlier = f" ({len(i.prior)} on build{'s' * (len(kept) > 1)} {', '.join(kept)})" if i.prior else ""
     names = report_blocks.releases(folder.cfg, t)
     built = report_blocks.build_said(v.builds, names)
@@ -58,12 +54,12 @@ def _tested(folder: Folder, t, i: TicketResult):
     objective), else its summary; then its changed requirements and, when it passed, its fix."""
     said = report_blocks.overview(t, folder.plan, len(folder.keys) == 1)
     lead = re.split(r"(?<=[.!?])\s+", said, maxsplit=1)[0] if said else ""
-    summary = _flat(t.get("summary"))
+    summary = plan_file.text(t.get("summary"))
     out = [sentence(lead) if lead else f"Tested: {sentence(summary)}" if summary else ""]
     # under any verdict: what failed or blocked was tested against the earlier requirements too
     if drift := i.verdict.drift:
-        out.append(f"Requirements changed: {sentence(_flat(drift.detail or report_blocks.DRIFT_UNSAID))}")
-    if (fixed := _flat(t.get("fixed_note"))) and i.verdict.v in ("PASS", "PASS WITH NOTES"):
+        out.append(f"Requirements changed: {sentence(plan_file.text(drift.detail or report_blocks.DRIFT_UNSAID))}")
+    if (fixed := plan_file.text(t.get("fixed_note"))) and i.verdict.v in ("PASS", "PASS WITH NOTES"):
         out.append(f"Fixed: {sentence(fixed)}")
     return md.jira_text(" ".join(x for x in out if x))
 
@@ -71,7 +67,7 @@ def _tested(folder: Folder, t, i: TicketResult):
 def _ac_line(r: results.AcResult):
     """`AC-1 <criterion> — Met | Not met: <why> | Partially met: <why> | Not verified: <why> | Needs answer: Qn`: its
     AC status as results decided it."""
-    head = " ".join(x for x in (_flat(r.id), _flat(r.ac.get("text")).rstrip(".")) if x) or "(no text)"
+    head = " ".join(x for x in (plan_file.text(r.id), plan_file.text(r.ac.get("text")).rstrip(".")) if x) or "(no text)"
     if r.status == "Met":
         return f"{head} — Met"
     if r.status != "Requires Clarification":
@@ -103,7 +99,7 @@ def _places(items):
     """Affected locations named by page, each page once: `Intersection detail (Running badge, Change pattern button)`."""
     pages: dict[str, list[str]] = {}
     for x in items:
-        area, where = report_blocks.flat_value(x.get("area")), report_blocks.flat_value(x.get("component"))
+        area, where = plan_file.text(x.get("area")), plan_file.text(x.get("component"))
         pages.setdefault(area or report_blocks.place(x), []).extend([where] if area and where else [])
     return "; ".join(f"{page} ({', '.join(said)})" if said else page for page, said in pages.items())
 
@@ -111,10 +107,10 @@ def _places(items):
 def _case_line(c, builds, more=""):
     """`TC-2 [FAIL] <title> — Expected <x>, got <y>.`: a case that did not pass, with what it saw, whole (a block or
     an open question: its reason)."""
-    title, said = _flat(c.get("title")), _flat(c.get("actual")) or _flat(c.get("notes"))
+    title, said = plan_file.text(c.get("title")), plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
     st = c["status"]
     if st == "FAIL":
-        expected = _flat(c.get("expected")).rstrip(".")
+        expected = plan_file.text(c.get("expected")).rstrip(".")
         body = (
             f"Expected {expected}, got {sentence(said)}"
             if expected and said
@@ -127,14 +123,16 @@ def _case_line(c, builds, more=""):
     else:
         if not said:
             said = {
-                "NOT_RUN": f"No result reported for {route}" if (route := _flat(c.get("route"))) else "Not executed",
+                "NOT_RUN": f"No result reported for {route}"
+                if (route := plan_file.text(c.get("route")))
+                else "Not executed",
                 "BLOCKED": "No reason recorded",
                 "QUESTION": "Needs clarification",
             }.get(st, "")
         body = sentence(said)
     kept = report_blocks.kept_said(c, builds) if c.get("prior") or c.get("kept") else ""
     body = " ".join(x for x in (body, kept, more) if x)
-    head = f"{_flat(c['id'])} [{report_blocks.CASE_WORD[st]}]" + (f" {title}" if title else "")
+    head = f"{plan_file.text(c['id'])} [{report_blocks.CASE_WORD[st]}]" + (f" {title}" if title else "")
     return head + (f" — {body}" if body else "")
 
 
@@ -176,9 +174,9 @@ def _defects(folder: Folder, t, i: TicketResult):
     for b in i.bugs:
         known = report_blocks.jira_of(b, folder.states)[1]
         filed |= {known} if known else set()
-        title = _flat(bug_draft.name(b, folder.run_dir)) or "untitled"  # its one name, as REPORT.md's
+        title = plan_file.text(bug_draft.name(b, folder.run_dir)) or "untitled"  # its one name, as REPORT.md's
         rating = report_blocks.rating(b)
-        head = f"{_flat(b['id'])} ({rating}) {title}" if b.get("id") else f"{title} ({rating})"
+        head = f"{plan_file.text(b['id'])} ({rating}) {title}" if b.get("id") else f"{title} ({rating})"
         ref = "" if known or b.get("id") or not b.get("hash") else report_blocks.bug_label(b)
         found.append(f"{head} — " + ", ".join(x for x in (ref, known or "not filed yet") if x))
     named = {k for c in i.mine for k in workspace.KEY_RE.findall(str(c.get("bug") or "").upper())}
@@ -196,8 +194,10 @@ def _questions(i: TicketResult, title, assumed="Tested as"):
             lines.append(f"{x.id} {report_blocks.case_question(x.case)}")
         elif x.question is not None and not x.question["resolved"] and x.rank < 2:  # blocking and high only
             q = x.question
-            line = f"{x.id} ({report_blocks.QUESTION_RANK[x.rank]}) {sentence(_flat(results.question_said(q)))}"
-            line += f" {assumed}: {sentence(_flat(said))}" if (said := q.get("assumption")) else ""
+            line = (
+                f"{x.id} ({report_blocks.QUESTION_RANK[x.rank]}) {sentence(plan_file.text(results.question_said(q)))}"
+            )
+            line += f" {assumed}: {sentence(plan_file.text(said))}" if (said := q.get("assumption")) else ""
             lines.append(line)
     return _part(title, lines)
 

@@ -59,6 +59,109 @@ class Kind(unittest.TestCase):
             self.assertEqual(plan_file.entries(obj, "cases"), want, obj)
 
 
+class Text(unittest.TestCase):
+    """A field written as a text or a list of texts: one line (a list's texts joined with '; ', as REPORT.md always
+    did), or its texts."""
+
+    def test_the_text_table(self):
+        for v, line, texts in (
+            ("Badge  shows\n130", "Badge shows 130", ["Badge shows 130"]),
+            (["Badge shows", " count "], "Badge shows; count", ["Badge shows", "count"]),
+            (None, "", []),  # missing
+            ("", "", []),
+            (["", "  ", None], "", []),
+            (130, "130", ["130"]),  # a number is text
+            (True, "", []),  # a wrong type
+            (["a", True, ["b"], {"c": 1}, 2.5], "a; 2.5", ["a", "2.5"]),  # only texts and numbers count in a list
+            ({"role": "admin", "flag": ["x", "y"], "none": ""}, "role: admin; flag: x; y", []),  # one object
+        ):
+            self.assertEqual((plan_file.text(v), plan_file.texts(v)), (line, texts), v)
+
+
+class ListedText(Base):
+    """Named changes 2 to 4: a field written as a list reads as its texts joined with '; ' in the brief, the Jira
+    comment, the plan lint, the dispatch gate and stored trace knowledge."""
+
+    def plan(self):
+        case = {**PLAN1["cases"][0], "ac": ["AC-1", "AC-2"], "expected": ["Saved", "toast shows"]}
+        case |= {"rationale": ["Boundary", "from AC-1"], "impact_ids": ["IMP-1"]}
+        entry = {"id": "IMP-1", "area": ["Form", "header"], "component": "Badge", "route": "/form"}
+        entry |= {"expected": ["Shows 130"], "relationship": ["Reads the limit", "renders it"]}
+        entry |= {"dependency_kind": "direct", "risk": "High", "covering_cases": ["TC-1"]}
+        return {**PLAN1, "cases": [case, PLAN1["cases"][1]], "impact_map": [entry]}
+
+    def test_the_brief_prints_a_listed_ac_why_expected_and_impact_field(self):
+        self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], browser="chrome")
+        d = self.rundir("2026-11-23-PROJ-1", plan=self.plan())
+        code, out, err = cli("dispatch", str(d), "--route", "/form")
+        self.assertEqual(code, 0, err)
+        brief = run_folder.brief(d, json.loads(out)["slug"]).read_text()
+        self.assertIn("- TC-1 [P1] (PROJ-1, AC-1; AC-2) Save 130\n", brief)
+        self.assertIn("\n  Why: Boundary; from AC-1\n", brief)
+        self.assertIn("\n  Expected: Saved; toast shows\n", brief)
+        self.assertIn(
+            "\n- IMP-1 [direct, High]: Form; header, Badge — expect: Shows 130 — Reads the limit; renders it", brief
+        )
+
+    def test_the_plan_lint_and_the_dispatch_gate_join_a_list(self):
+        from qa_sdet import plan_lint
+
+        plan = self.plan()
+        plan["tickets"] = [
+            {**plan["tickets"][0], "acs": [*plan["tickets"][0]["acs"], {"id": "AC-3", "text": ["No", "negative"]}]}
+        ]
+        plan["impact_map"].append({**plan["impact_map"][0], "id": "IMP-2", "covering_cases": []})
+        d = self.rundir("2026-11-23-PROJ-1", plan=plan)
+        gaps = ["PROJ-1 AC-3 (No; negative) has no case", "IMP-2 (Form; header, /form) has no case on its route"]
+        warnings = " ".join(plan_lint.write_warnings(plan, d))
+        self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], browser="chrome")
+        code, _, err = cli("dispatch", str(d), "--route", "/form")
+        self.assertEqual(code, 2)
+        for gap in gaps:
+            self.assertIn(gap, warnings)
+            self.assertIn(gap, err)
+        self.assertNotIn("['", warnings + err)
+
+    def test_the_jira_comment_joins_a_list(self):
+        from support import RUN1
+
+        run = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "Nothing"}, RUN1["cases"][1]]}
+        d = self.rundir("2026-11-23-PROJ-1", plan=self.plan(), runs=[("form", run)])
+        self.assertEqual(cli("report", str(d))[0], 0)
+        comment = (d / "jira-comment.txt").read_text()
+        self.assertIn("Expected Saved; toast shows, got Nothing.", comment)
+        self.assertIn("**Expected:** Saved; toast shows.", (d / "REPORT.md").read_text())  # as REPORT.md says it
+        self.assertNotIn("['", comment + (d / "REPORT.md").read_text())
+
+
+class ListedTrace(Base):
+    """Named change 4: stored trace knowledge keeps an affected location's listed area, relationship and component
+    as one joined text."""
+
+    def test_a_listed_area_relationship_and_component_are_stored_joined(self):
+        from support import git_repo
+
+        from qa_sdet import core, ingest
+
+        repo = git_repo(self.t / "app", {"src/Zones.jsx": "export function Zones() { return 1; }\n"})
+        entry = {"id": "IMP-1", "area": ["Zone list", "header"], "relationship": ["Reads", "renders"]}
+        entry |= {"component": ["Badge", "count"], "route": "/zones", "evidence": "Source-verified"}
+        sa = {"summary": "Zones show the limit.", "files": [{"repo": str(repo), "src": "src/Zones.jsx"}]}
+        plan = {"kind": "ticket", "tickets": [{"key": "PROJ-1"}], "source_analysis": sa, "impact_map": [entry]}
+        con = core.connect()
+        try:
+            res = ingest.ingest_plan(con, plan, core.now())
+            self.assertTrue(res["trace"]["stored"], res)
+            row = con.execute("SELECT consumers FROM trace_knowledge WHERE id=?", (res["trace"]["id"],)).fetchone()
+        finally:
+            con.close()
+        stored = json.loads(row[0])[0]
+        self.assertEqual(
+            (stored["area"], stored["relationship"], stored["component"]),
+            ("Zone list; header", "Reads; renders", "Badge; count"),
+        )
+
+
 class NoKind(Base):
     """Named change 1: a plan with no `kind` reads as what it holds, in every reader."""
 
