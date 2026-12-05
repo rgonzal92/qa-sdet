@@ -909,6 +909,11 @@ class CommitSeeds(Base):
         self.assertEqual(consumers._changed_exports(mod, [(3, 1), (10, 1)]), {"x", "gen"})
         self.assertIsNone(consumers._changed_exports(mod, [(3, 1), (1, 1)]))  # one line is two names'
         self.assertIsNone(consumers._changed_exports(mod, [(7, 0)]))  # a deletion between two statements
+        uses = consumers.parse("/r/v.ts", "export const MAX = 130;\nexport function check(n) {\n  return n > MAX;\n}\n"
+                                          "export const strict = (n) => check(n);\nexport const other = 1;\n")  # fmt: skip
+        self.assertEqual(
+            consumers._changed_exports(uses, [(1, 1)]), {"MAX", "check", "strict"}
+        )  # what reads it changes too
 
     def test_no_commit_in_a_dirty_tree_is_a_gap_and_dirty_seeds_it_only_when_asked(self):
         (self.web / "src/ui/Table.tsx").write_text("export const Table = () => <table border />;\n")

@@ -970,7 +970,7 @@ def _chunks(text: str) -> list[list]:
 
 def _changed_exports(mod: Mod, spans: Sequence[tuple[int, int]]) -> set[str] | None:
     """The names a file exports whose own top-level statements hold every changed line (spans: (first new line,
-    count), count 0 a deletion after that line); None when any change may reach every export: module code, a type,
+    count), count 0 a deletion after that line), with every export of the file that names one of them; None when any change may reach every export: module code, a type,
     an import alone, a deletion between statements, a Vue/Svelte or CommonJS file."""
     if mod.path.endswith((".vue", ".svelte")) or mod.commonjs or not spans:
         return None
@@ -992,6 +992,10 @@ def _changed_exports(mod: Mod, spans: Sequence[tuple[int, int]]) -> set[str] | N
             if not kind:
                 return None
             names |= set() if kind == "import" else {kind}
+    lines = mod.text.split("\n")
+    while names and (more := {ch[2] for ch in chunks if ch[2] not in names | {"", "import"} and re.search(
+            rf"\b(?:{'|'.join(map(re.escape, names))})\b", "\n".join(lines[ch[0] - 1 : ch[1]]))}):  # fmt: skip
+        names |= more  # an export that reads a changed one in its own file changes with it
     return names or None
 
 
