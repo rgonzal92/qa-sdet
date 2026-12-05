@@ -3,8 +3,8 @@
 (default tests/fixture-impact/expected-impact.json), as JSON.
 
 Developer tooling only (the plugin never runs it). Per affected location in the key: `found` when an impact_map entry or
-a case on its route says one of its `match` words; `covered` when a case on its route does; `own_entry` when an entry
-says it and no other location (one entry per affected location). `cases_per_location`: how many
+a case on its route says one of its `match` words (its route, or a shell route its `shown_at` lists: one page, either
+route counts); `covered` when a case on its route does; `own_entry` when an entry says it and no other location (one entry per affected location). `cases_per_location`: how many
 cases on its route name it. Only what an item claims counts (its area, component, relationship, title, steps, expected
 result), never its route or prerequisites. `wrong`: the routes of impact_map entries the key has no location, origin
 or acceptable regression route for; `unrouted`: entries with no route. `required`: whether each
@@ -131,10 +131,15 @@ def _text(x):
     return ""
 
 
+def _routes(place):
+    """A key place's routes: its `route` and each shell route the app shows it at (`shown_at`): one page."""
+    return {place["route"], *place.get("shown_at", [])}
+
+
 def _says(item, place, routes=None):
     """The item is on the place's route (or one of `routes`) and its own words (SAYS) name the place."""
     said = _text([item.get(k) for k in SAYS])
-    on = _route(item.get("route")) in (routes or {place["route"]})
+    on = _route(item.get("route")) in (routes or _routes(place))
     return on and any(w.lower() in said for w in place["match"])
 
 
@@ -153,7 +158,7 @@ def score(plan, key):
             found.append(loc["id"])
         if per[loc["id"]]:
             covered.append(loc["id"])
-    shown = {key["origin"]["route"], *(x["route"] for x in locs)}  # every page that shows the label
+    shown = _routes(key["origin"]).union(*map(_routes, locs))  # every page that shows the label, by either route
     known = shown | set(key.get("acceptable_routes", []))
     analysis = _text(plan.get("source_analysis"))
     routes = [_route(e.get("route")) for e in entries]

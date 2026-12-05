@@ -197,6 +197,23 @@ class Scoring(unittest.TestCase):
         got = score(plan, self.KEY)["required"]
         self.assertEqual((got["isolation"], got["default"]), (True, False))  # the audit page shows no label
 
+    def test_a_location_is_found_on_its_route_or_a_shell_route_it_is_shown_at(self):  # #59, change 4
+        key = json.loads(json.dumps(self.KEY))
+        key["locations"][0]["shown_at"] = ["/traffic/signals"]  # the app shell shows L1's module page here too
+        for route in ("/agency/signals.html", "/traffic/signals"):
+            with self.subTest(route):
+                plan = {
+                    "impact_map": [{"id": "IMP-1", "area": "Running badge", "route": route}],
+                    "cases": [
+                        {"id": "TC-1", "route": route, "title": "A second agency's Running badge keeps its label"}
+                    ],
+                }
+                got = score(plan, key)
+                self.assertEqual((got["found"], got["covered"], got["own_entry"]), (["L1"], ["L1"], ["L1"]))
+                self.assertEqual((got["wrong"], got["scope_violations"]), ([], []))
+                self.assertTrue(got["required"]["isolation"])
+        self.assertEqual(score(plan, self.KEY)["found"], [])  # without shown_at, the shell route is another page
+
     def test_a_regression_check_on_a_list_the_commit_touches_is_not_wrong(self):
         plan = {"impact_map": [{"id": "IMP-1", "route": "/detectors/list.html", "area": "Detector names"}]}
         self.assertEqual(score(plan, self.KEY)["wrong"], [])
