@@ -215,7 +215,7 @@ def _unlisted_changes(run_dir, slug, run, t):
         f"'{run_dir}' --slug {slug}` lists them, and nothing more is changed): say "
         "in `changes` what each created, edited or deleted and what you undid, one line each (references/run-json.md); "
         "a call that changed nothing (a search sent as POST) gets no line: name it in `notes` on a line of its own, "
-        "`Read-only: <METHOD> <path>, …`, as `--writes` prints it"
+        "`Read-only: <METHOD> <path>, …`, each call as `qa-mem finish` lists it"
     ]
 
 
