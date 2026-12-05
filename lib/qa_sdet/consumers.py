@@ -27,7 +27,7 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
-CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+CODE_EXTS = source_files.WALKED_SUFFIXES  # what a module name resolves to: './Badge' is Badge.tsx or Badge/index.ts
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
 SHOWN = 3  # files a gap's text names before "and N more"
@@ -101,11 +101,12 @@ _CUSTOM_NAV = re.compile(
 )
 _JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
 _JSX_COMPONENT = re.compile(r"\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}")
-# the endpoint bridge: an express-style route a handler defines (scan.SERVER_RE's receivers); a frontend string, the
-# call it is the first argument of (`fetch(`, `api.post(`) and that call's options (`{ method: 'PUT' }`)
+# the endpoint bridge: an express-style route a handler defines (source_files.EXPRESS_RECEIVERS, as the scanner reads
+# them); a frontend string, the call it is the first argument of (`fetch(`, `api.post(`) and that call's options
+# (`{ method: 'PUT' }`). Unlike the scanner it needs a route's method and whole path (no `.route(`), and it takes no
+# receiver after a dot: a route makes its file a server's, and a client's `this.server.get('/api/x')` is a call
 _ROUTE_DEF = re.compile(
-    _NOT_AFTER
-    + r"(?:router|app|server|fastify|api_router|blueprint)\.(get|post|put|patch|delete)\s*\(\s*(['\"`])(/[^'\"`\n]*)\2"
+    _NOT_AFTER + rf"(?:{source_files.EXPRESS_RECEIVERS})\.(get|post|put|patch|delete)\s*\(\s*(['\"`])(/[^'\"`\n]*)\2"
 )
 _STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 _CALLEE = re.compile(r"[\w$.]+\s*(?:<[^()\n]*?>)?\s*\(\s*$")
@@ -120,11 +121,9 @@ _CODEGEN = re.compile(
     _NOT_AFTER + r"export\s+(?:const|function)\s+"
     r"(?:use([A-Z]\w*?)(?:Lazy|Suspense)?(?:Query|Mutation|Subscription)|([A-Z]\w*?)Document)\b"
 )
-_GQL_SERVER = re.compile(
-    r"\[(?:Query|Mutation|Subscription|ExtendObject|Object)Type\b|\bOperationTypeNames\.|\[GraphQLName\b|"
-    r"\b(?:Object|InputObject|Interface)GraphType\b|\bObjectType<|\bHotChocolate\b|@(?:Query|Mutation|Schema)Mapping\b|"
-    r"@Dgs(?:Query|Mutation|Data)\b"
-)
+# the scanner's GraphQL signals, and a Netflix DGS data fetcher: the consumer finder's alone (it crosses from one by
+# the operations it serves; the scanner takes no DGS annotation as a server signal)
+_GQL_SERVER = re.compile(source_files.GRAPHQL_SERVER + r"|@Dgs(?:Query|Mutation|Data)\b")
 _GQL_NAME = re.compile(r"\[GraphQLName\(\s*\"(\w+)\"|@(?:Query|Mutation|Schema)Mapping\(\s*(?:name\s*=\s*)?\"(\w+)\"")
 _PUBLIC_METHOD = re.compile(
     r"\bpublic\s+(?:(?:static|async|virtual|override)\s+)*[\w<>\[\],.?]+(?:\s*<[^()\n]*>)?\s+(\w+)\s*\("
@@ -339,10 +338,10 @@ class Index:
     def _read(self, repo: str) -> None:
         for rel in source_files.rel_files(repo):
             path = os.path.normpath(os.path.join(repo, rel))
-            name, folder = os.path.basename(rel), os.path.dirname(path)
-            if rel.endswith((".graphql", ".gql")) and not _test_or_noise(rel) and self.inside(path):
+            name, folder, reads = os.path.basename(rel), os.path.dirname(path), _read_as(rel)
+            if reads == "document" and self.inside(path):
                 self.graphql.append(path)
-            if name not in ("tsconfig.json", "jsconfig.json", "package.json") and not rel.endswith(CODE_EXTS):
+            if name not in ("tsconfig.json", "jsconfig.json", "package.json") and reads != "walked":
                 continue
             if path in self.mods or not self.inside(path):  # a link out of the --repo folders is never read
                 continue
@@ -350,7 +349,7 @@ class Index:
                 self.configs[folder] = path
             elif name == "package.json":
                 self.packages[folder] = path
-            if not _walked(rel):
+            if reads != "walked":
                 continue
             try:
                 if os.path.getsize(path) > source_files.MAX_FILE_BYTES:
@@ -1189,42 +1188,42 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
     return seeds, block, spots, resolvers
 
 
-def _test_or_noise(rel: str) -> bool:
-    """A test, fixture, mock or story file, or one in a test folder, as scan classifies them."""
-    return bool(
-        source_files.TEST_NAME_RE.search(rel) or source_files.NOISE_FILE_RE.search(rel) or source_files.tests_path(rel)
-    )
+# What the consumer finder reads of a file's name (source_files.classes). Its choices where the scanner reads otherwise:
+# it walks generated code (a codegen hook is what a page imports) but never a declaration (types, no code); its modules
+# are the walk's extensions, exact case (.mts and .cts in, .html out: it parses no HTML); a test, fixture, mock or story
+# is no page wherever it sits, a UI file in a test folder too (a test imports a component), and the --repo folder's own
+# name is no segment of a test's path (it is of a server path, `_server`, as for the scanner). It reads no secret; a
+# changed secret-named backend file is still a change it does not read, named by its path alone.
+_KINDS = frozenset({"walked", "graphql", "backend"})
+_TESTS = frozenset({"test-name", "test-path", "noise"})
+_EXCLUDED = {
+    "walked": _TESTS | {"declaration", "secret"},
+    "graphql": _TESTS | {"secret"},
+    "backend": _TESTS | {"generated"},
+}
 
 
-def _walked(rel: str) -> bool:
-    """A file the walk reads, by its name: JS, TS, Vue or Svelte source, not a declaration, a secret or a test (a test
-    imports a component; it is no page)."""
-    return (
-        rel.endswith(CODE_EXTS)
-        and not (rel.endswith(".d.ts") or source_files.SECRET_FILE_RE.search(os.path.basename(rel)))
-        and not _test_or_noise(rel)
-    )
+def _read_as(rel: str) -> str:
+    """What the consumer finder makes of a file by its name: 'walked', a JS, TS, Vue or Svelte module it parses;
+    'document', a GraphQL document it reads for its operations; 'backend', backend-language source it doesn't parse (a
+    resolver it reads for its GraphQL, a change a page may show the effect of); '' none of them."""
+    kind = next(iter(source_files.classes(rel, among=_KINDS)), "")  # one at most: each is its own extensions
+    if not kind or source_files.classes(rel, among=_EXCLUDED[kind]):
+        return ""
+    return "document" if kind == "graphql" else kind
 
 
 def _backend_source(rel: str) -> bool:
-    """A changed file the walk doesn't read but a page may show the effect of: backend-language source, not a test,
-    fixture, mock or generated file (as scan classifies them)."""
-    name = rel.rsplit("/", 1)[-1]
-    return (
-        os.path.splitext(name)[1].lower() in source_files.BACKEND_SUFFIXES
-        and not name.endswith(".blade.php")  # a server-rendered template: scan's frontend
-        and not _test_or_noise(rel)
-        and not source_files.GENERATED_FILE_RE.search(name)
-    )
+    """A changed file the walk doesn't read but a page may show the effect of: backend-language source."""
+    return _read_as(rel) == "backend"
 
 
 def _outside_source(rel: str) -> bool:
     """A changed file outside every --repo folder that a page may show the effect of: backend source, or frontend
     source the walk would read if given its folder, not in a folder scan skips (dist, vendor) nor generated."""
-    return _backend_source(rel) or (
-        _walked(rel)
-        and not source_files.skipped(rel)
-        and not source_files.GENERATED_FILE_RE.search(rel.rsplit("/", 1)[-1])
+    read = _read_as(rel)
+    return read == "backend" or (
+        read == "walked" and not source_files.skipped(rel) and not source_files.classes(rel, among={"generated"})
     )
 
 
@@ -1248,11 +1247,13 @@ def pull_requests(key: str) -> int | None:
 
 # ---------- the endpoint bridge ----------
 def _server(idx: Index, path: str) -> bool:
-    """A backend file, never a frontend caller: in a server folder (source_files.SERVER_PATH_RE), or one that defines routes."""
+    """A backend file, never a frontend caller: on a server path (source_files.classes, the --repo folder's own name a
+    segment of it, as the scanner reads it), or one that defines routes."""
     repo = idx._repo_of(path)
     rel = os.path.relpath(path, repo).replace(os.sep, "/")
     return bool(
-        source_files.SERVER_PATH_RE.search(f"/{os.path.basename(repo)}/{rel}") or _ROUTE_DEF.search(idx.mods[path].text)
+        source_files.classes(rel, os.path.basename(repo), among={"server-path"})
+        or _ROUTE_DEF.search(idx.mods[path].text)
     )
 
 
@@ -1374,10 +1375,10 @@ def _operations(idx: Index) -> dict[str, tuple[set[str], set[str]]]:
             add(m.group(1), [path])
         for m in _CODEGEN.finditer(text):
             ops.setdefault(m.group(1) or m.group(2), (set(), set()))[1].add(path)
-    importers: dict[str, set[str]] = {}
+    importers: dict[str, set[str]] = {}  # each relative import's path: a document's importers are looked up in it
     for mod in idx.mods.values():
         for e in mod.edges:
-            if e.spec.startswith(".") and e.spec.endswith((".graphql", ".gql")):
+            if e.spec.startswith("."):
                 importers.setdefault(os.path.normpath(os.path.join(os.path.dirname(e.importer), e.spec)), set()).add(
                     e.importer
                 )
@@ -1417,11 +1418,11 @@ def _graphql_bridge(idx: Index, files: Iterable[str]) -> list[Endpoint]:
     """The operations each backend file (a resolver: GraphQL signals in it) serves, by the root field or operation name
     one of its public methods or GraphQL names spells (`GetZonesAsync` serves `zones`), each with the frontend files
     that hold or call it; a file with no GraphQL or no operation it serves has none. A file named like a secret
-    (source_files.SECRET_FILE_RE) is never read, as one too large: a changed one stays a `change-not-read` gap."""
+    (source_files.classes) is never read, as one too large: a changed one stays a `change-not-read` gap."""
     out: list[Endpoint] = []
     ops: dict[str, tuple[set[str], set[str]]] | None = None
     for f in sorted(files, key=idx.show):
-        if source_files.SECRET_FILE_RE.search(os.path.basename(f)):
+        if source_files.classes(f, among={"secret"}):
             continue
         try:
             if os.path.getsize(f) > source_files.MAX_FILE_BYTES:
@@ -1578,7 +1579,7 @@ def _dirty(idx: Index, repo: str) -> list[str]:
     added = core.git(repo, "ls-files", "--others", "--exclude-standard")
     names = {n for n in [*(tracked or "").split("\n"), *(added or "").split("\n")] if n.strip()}
     files = {os.path.normpath(os.path.join(repo, n)): n for n in names}
-    return sorted(f for f, n in files.items() if idx.inside(f) and (_walked(n) or _backend_source(n)))
+    return sorted(f for f, n in files.items() if idx.inside(f) and _read_as(n) in ("walked", "backend"))
 
 
 def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bool = False) -> JsonObj:

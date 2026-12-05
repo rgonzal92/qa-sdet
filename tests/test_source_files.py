@@ -90,19 +90,6 @@ class Reading(unittest.TestCase):
         self.assertEqual(source_files.decode_source(b"\xef\xbb\xbfx"), "x")
         self.assertEqual(source_files.decode_source(b"a\xffb"), "ab")
 
-    def test_tests_path_is_a_whole_word_of_a_segment(self):
-        for path in (
-            "e2e/a.ts",
-            "ui-tests/a.ts",
-            "UiTests/a.cs",
-            "__tests__/a.js",
-            "page-objects/a.ts",
-            "qa-automation/x",
-        ):
-            self.assertTrue(source_files.tests_path(path), path)
-        for path in ("inspections/a.ts", "LatestIncidents/a.tsx", "speedtest/a.js"):
-            self.assertFalse(source_files.tests_path(path), path)
-
     def test_shell_menu_is_a_nav_config_without_secrets_specs_or_test_stubs(self):
         menu = '{"nav": [{"key": "zones", "module": {"url": "/z"}}]}'
         self.assertTrue(source_files.shell_menu("config.json", menu))
@@ -110,6 +97,69 @@ class Reading(unittest.TestCase):
         self.assertFalse(source_files.shell_menu("config.json", menu[:-1] + ', "apiKey": "1234567890"}'))
         self.assertFalse(source_files.shell_menu("openapi-config.json", '{"openapi": "3.0", ' + menu[1:]))
         self.assertFalse(source_files.shell_menu("settings.json", menu))
+
+
+class Classes(unittest.TestCase):
+    """source_files.classes: what a source file is by its name alone, the one classifier the scanner and the consumer
+    finder read (each states which classes it reads)."""
+
+    WALKED = {"frontend", "walked"}  # a JS or TS module both read
+    TABLE = (  # (path, the scanned folder's own name, its classes)
+        ("src/api/zones.ts", "", WALKED),
+        ("src/pages/Zones.tsx", "", WALKED | {"ui"}),
+        ("src/ZoneTable.vue", "", WALKED | {"ui"}),
+        ("src/app/zone.component.ts", "", WALKED | {"ui"}),
+        ("src/app/zone.component.html", "", {"frontend", "ui"}),
+        ("src/index.html", "", {"frontend"}),  # the scanner's alone
+        ("src/n.mts", "", {"walked"}),  # the walk's alone
+        ("src/n.cts", "", {"walked"}),
+        ("src/Zones.TS", "", {"frontend"}),  # the walk's extensions are exact, as its imports resolve them
+        ("src/types.d.ts", "", WALKED | {"generated", "declaration"}),
+        ("src/gql/zones.generated.ts", "", WALKED | {"generated"}),
+        ("bundle.min.js", "", WALKED | {"generated"}),
+        ("package-lock.json", "", {"generated"}),
+        ("svc/Orders/Limits.cs", "", {"backend"}),
+        ("app/zones.PY", "", {"backend"}),
+        ("svc/Api.g.cs", "", {"backend", "generated"}),
+        ("views/zones.blade.php", "", set()),  # a server-rendered template, no backend source
+        ("schema/schema.graphql", "", {"graphql"}),
+        ("web/src/gql/sites.gql", "", {"graphql"}),
+        ("api/Zones/secrets.cs", "", {"secret", "backend"}),
+        (".env.local", "", {"secret"}),
+        ("certs/server.pem", "", {"secret"}),
+        ("src/secrets.ts", "", WALKED | {"secret", "config"}),
+        ("application.yml", "", {"config"}),
+        ("src/environments/environment.prod.ts", "", WALKED | {"config"}),
+        ("src/Form.test.tsx", "", WALKED | {"ui", "test-name", "test-path"}),
+        ("src/zone.po.ts", "", WALKED | {"test-name"}),
+        ("svc/OrdersTests.cs", "", {"backend", "test-path"}),  # a test word in any segment, its own name too
+        ("e2e/a.ts", "", WALKED | {"test-path"}),
+        ("ui-tests/a.ts", "", WALKED | {"test-path"}),
+        ("UiTests/a.cs", "", {"backend", "test-path"}),
+        ("__tests__/a.js", "", WALKED | {"test-path"}),
+        ("page-objects/a.ts", "", WALKED | {"test-path"}),
+        ("qa-automation/x", "", {"test-path"}),
+        ("tests/components/ZoneForm.tsx", "", WALKED | {"ui", "test-path"}),
+        ("inspections/a.ts", "", WALKED),  # letters inside a word are no test word
+        ("LatestIncidents/a.tsx", "", WALKED | {"ui"}),
+        ("speedtest/a.js", "", WALKED),
+        ("src/zones.ts", "e2e", WALKED | {"test-path"}),  # the scanned folder's name counts
+        ("src/Button.stories.tsx", "", WALKED | {"ui", "noise"}),
+        ("src/__mocks__/api.ts", "", WALKED | {"noise"}),
+        ("src/setupTests.js", "", WALKED | {"noise", "test-path"}),
+        ("schema/__mocks__/schema.graphql", "", {"graphql", "noise"}),
+        ("server/routes/zones.js", "", WALKED | {"server-path"}),
+        ("app/api/zones/route.ts", "", WALKED | {"server-path"}),
+        ("pages/api/zones.ts", "", WALKED | {"server-path"}),
+        ("routes/zones.js", "backend", WALKED | {"server-path"}),
+        ("src/logo.png", "", set()),
+    )
+
+    def test_each_name_gets_its_classes(self):
+        for rel, folder, want in self.TABLE:
+            got = source_files.classes(rel, folder)
+            self.assertEqual(got, frozenset(want), (rel, folder))
+            self.assertLessEqual(got, set(source_files.CLASSES), rel)
 
 
 if __name__ == "__main__":

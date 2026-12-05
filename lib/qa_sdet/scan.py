@@ -28,14 +28,13 @@ TEMPLATE_SUFFIXES = {
     ".njk",
 }  # server-rendered UI (.blade.php: name)
 SPEC_SUFFIXES = {".yaml", ".yml", ".json"}
-GRAPHQL_SUFFIXES = {".graphql", ".gql"}  # a schema (SDL) is backend; an operation file is the frontend's, not mapped
 SDL_RE = re.compile(r"^\s*(?:extend\s+)?(?:type\s+(?:Query|Mutation|Subscription)\b|schema\s*\{)", re.M)
 SOURCE_SUFFIXES = (
     source_files.FRONTEND_SUFFIXES
     | TEMPLATE_SUFFIXES
     | source_files.BACKEND_SUFFIXES
     | SPEC_SUFFIXES
-    | GRAPHQL_SUFFIXES
+    | source_files.GRAPHQL_SUFFIXES  # a schema (SDL) is backend; an operation file is the frontend's, not mapped
 )  # (.blade.php is .php)
 TESTS_RE = re.compile(
     r"get_by_(test_id|role|label|text|placeholder|alt_text|title)\(|GetBy(TestId|Role|Label|Text|Placeholder|"
@@ -48,7 +47,8 @@ TESTS_RE = re.compile(
 SERVER_RE = re.compile(  # a server signal in a backend-language file: a route, a server import, validation
     r"@(Get|Post|Put|Patch|Delete|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|Controller|"
     r"RestController|Path|GET|POST|PUT|DELETE|PATCH)\b|"  # Spring, Nest, JAX-RS
-    r"\b(router|app|server|fastify|v1|api_router|blueprint)\.(get|post|put|patch|delete|route)\(\s*['\"`]/|"  # express-ish
+    # express-ish, a receiver after `this.` and `.route(` too: the scanner asks only "is this a server file"
+    rf"\b({source_files.EXPRESS_RECEIVERS})\.(get|post|put|patch|delete|route)\(\s*['\"`]/|"
     r"express\.Router\(|from\s+['\"](express|fastify|koa|@nestjs/\w+|hapi)['\"]|require\(\s*['\"](express|fastify|koa)['\"]|"
     r"\[Http(Get|Post|Put|Patch|Delete)|\[Route\(|\.Map(Get|Post|Put|Patch|Delete)\(|"  # ASP.NET
     r"\[(Required|StringLength|MaxLength|MinLength|Range|RegularExpression|EmailAddress)\b|AbstractValidator<|RuleFor\(|"
@@ -66,10 +66,11 @@ SERVER_RE = re.compile(  # a server signal in a backend-language file: a route, 
     r"PrimaryGeneratedColumn)\b|@prisma/client|\bknex\.schema|\(\s*req\s*,\s*res\b|\breq\.(body|params|query)\b|"
     r"module\.exports\s*=\s*\{?\s*\w*(Controller|Service|Model|Repository)|"
     r"\bpydantic\b|\bcon(int|str|float)\(|@(validator|field_validator)\b|"  # pydantic limits without Field(...)
-    r"\[(Query|Mutation|Subscription|ExtendObject|Object)Type\b|\bOperationTypeNames\.|\[GraphQLName\b|"  # C# GraphQL
-    r"\b(Object|InputObject|Interface)GraphType\b|\bObjectType<|\bHotChocolate\b|@(Query|Mutation|Schema)Mapping\b|"
-    r"\[Authorize\b|@PreAuthorize\b|"  # who may call it
-    r"\bclass\s+\w+(Service|Handler|Validator|Resolver)\b"  # the business rules a page shows the effect of
+    + source_files.GRAPHQL_SERVER  # C# and Spring GraphQL
+    + r"|\[Authorize\b|@PreAuthorize\b|"  # who may call it
+    # the business rules a page shows the effect of: the scanner's alone (the consumer finder crosses from a resolver
+    # only by the GraphQL signals that say what it serves)
+    r"\bclass\s+\w+(Service|Handler|Validator|Resolver)\b"
 )
 # a test file that opens a page: a spec or page object, not a component's unit test (which reads locators too)
 PAGE_SIGNAL_RE = re.compile(
@@ -168,59 +169,58 @@ def _apply_shell_menu(con, repos):
                 print(f"qa-mem: shell menu not applied: {e}", file=sys.stderr)
 
 
-def _ui_file(name):
-    """A UI component file by type: .jsx/.tsx/.vue/.svelte, Angular .component.ts/.html."""
-    return os.path.splitext(name)[1].lower() in (".jsx", ".tsx", ".vue", ".svelte") or bool(
-        re.search(r"\.component\.(ts|html)$", name)
-    )
+# What the scanner reads of a file's name: source_files.classes. Its choices where the consumer finder reads otherwise:
+# generated code is never mapped (what a mapper reads is hand-written); a test is one by its name, or by a test word in
+# its path unless it is a UI file (a component in a test folder is the app's); the scanned folder's own name counts as
+# a segment of the path (a folder given as `e2e/` is tests); .html is frontend and .mts/.cts are not read.
+_NEVER_MAPPED = frozenset({"secret", "generated"})
 
 
 def _may_be_source(rel):
     """Whether classify_source could take a file with this path, whatever it holds: checked before a file is read (a
     repo's images and data files are never opened)."""
-    name = rel.rsplit("/", 1)[-1]
-    if source_files.SECRET_FILE_RE.search(name) or source_files.GENERATED_FILE_RE.search(name):
+    if source_files.classes(rel, among=_NEVER_MAPPED):
         return False
-    return os.path.splitext(name)[1].lower() in SOURCE_SUFFIXES
+    return os.path.splitext(rel.rsplit("/", 1)[-1])[1].lower() in SOURCE_SUFFIXES
 
 
 def classify_source(rel, text, folder=""):
-    """The code-map area a source file feeds, or None, by its suffix and folder. folder = the scanned folder's own name
-    (a folder given as `e2e/` still counts as tests). Two content checks: a test file (by name or folder) needs a
-    locator call and a page it opens (PAGE_SIGNAL_RE), and a backend-language file a server signal (a route, a server import, request validation). A UI
-    component file is never a test because of its folder; a JS/TS file is backend in a server folder or a framework's
-    API route, frontend elsewhere."""
+    """The code-map area a source file feeds, or None, by its name's classes (source_files.classes) and folder. folder =
+    the scanned folder's own name (a folder given as `e2e/` still counts as tests). Two content checks: a test file (by
+    name or folder) needs a locator call and a page it opens (PAGE_SIGNAL_RE), and a backend-language file a server
+    signal (a route, a server import, request validation). A UI component file is never a test because of its folder; a
+    JS/TS file is backend in a server folder or a framework's API route, frontend elsewhere."""
     name = rel.rsplit("/", 1)[-1]
+    classes = source_files.classes(rel, folder)
     if (
-        source_files.SECRET_FILE_RE.search(name)
-        or source_files.GENERATED_FILE_RE.search(name)
-        or (source_files.CONFIG_FILE_RE.search(rel) and not source_files.shell_menu(rel, text))
+        classes & _NEVER_MAPPED
+        or ("config" in classes and not source_files.shell_menu(rel, text))
         or SECRET_CONTENT_RE.search(text[:20000])
     ):
         return None  # secret stores, generated code, config that holds credentials
     if source_files.shell_menu(rel, text):
         return "frontend"  # the app shell's menu: maps shell page paths to module page paths
     suffix = os.path.splitext(name)[1].lower()
-    if suffix in GRAPHQL_SUFFIXES:
-        return "backend" if SDL_RE.search(text) and not source_files.NOISE_FILE_RE.search(f"/{rel}") else None
+    if "graphql" in classes:
+        return "backend" if SDL_RE.search(text) and "noise" not in classes else None
     if suffix in SPEC_SUFFIXES:  # only real API specs among data files (a version key), never config that holds secrets
         return "backend" if source_files.SPEC_VERSION_RE.search(text[:4000]) else None
     if suffix in TEMPLATE_SUFFIXES or name.endswith(".blade.php"):
         return "frontend"  # server-rendered pages: the UI lives in the template
-    if suffix not in source_files.FRONTEND_SUFFIXES | source_files.BACKEND_SUFFIXES:
+    if not classes & {"frontend", "backend"}:
         return None
     if re.search(r"(^|/)config/", rel) and source_files.CONFIG_SECRET_RE.search(text):
         return None  # a config module holding credentials (config/index.js with a jwt secret)
-    ui_file = _ui_file(name)
-    if source_files.TEST_NAME_RE.search(name) or (not ui_file and source_files.tests_path(f"{folder}/{rel}")):
+    ui_file = "ui" in classes
+    if "test-name" in classes or (not ui_file and "test-path" in classes):
         return (
             "tests" if TESTS_RE.search(text) and PAGE_SIGNAL_RE.search(f"{folder}/{rel}\n{text}") else None
         )  # specs and page objects; tests without locators, or that open no page (unit tests), teach nothing
-    if source_files.NOISE_FILE_RE.search(f"/{rel}"):
+    if "noise" in classes:
         return None  # stories, mocks, fixtures, test helpers: not what users see
-    if suffix in source_files.BACKEND_SUFFIXES:
+    if "backend" in classes:
         return "backend" if SERVER_RE.search(text) else None
-    if not ui_file and source_files.SERVER_PATH_RE.search(f"/{folder}/{rel}"):
+    if not ui_file and "server-path" in classes:
         return "backend"
     return "frontend"
 

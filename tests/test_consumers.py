@@ -225,6 +225,30 @@ class EndpointBridge(Base):
             [("endpoint", "server/routes/zones.js", 3), ("endpoint", "server/routes/zones.js", 4)],
         )
 
+    def test_a_handler_that_defines_its_route_on_v1_crosses_to_its_frontend_callers(self):
+        """#48: `v1` is an express-style receiver for the consumer finder too, as it is a server signal for the
+        scanner (source_files.EXPRESS_RECEIVERS)."""
+        web = self.t / "web"
+        web.mkdir()
+        git_repo(
+            web,
+            {
+                "api/zones.js": "const v1 = require('express').Router();\n"
+                "v1.get('/api/v1/zones', (req, res) => res.json([]));\nmodule.exports = v1;\n",
+                "src/routes.js": "export const routes = [{ path: '/zones', component: 'ZoneList' }];\n",
+                "src/ZoneList.jsx": "export function ZoneList() { return fetch('/api/v1/zones'); }\n",
+            },
+        )
+        found = walk(self, "api/zones.js", "--repo", str(web))
+        self.assertEqual(
+            {r["route"]: r["chain"] for r in found["routes"]}, {"/zones": ["api/zones.js", "src/ZoneList.jsx"]}
+        )
+        self.assertEqual(
+            [(e["endpoint"], e["line"], e["callers"]) for e in found["endpoints"]],
+            [("GET /api/v1/zones", 2, ["src/ZoneList.jsx"])],
+        )
+        self.assertEqual(found["unresolved"], [])
+
 
 SPA = {  # a React app: a path alias, a barrel, a namespace import, a lazy route and a <Route> router
     "tsconfig.json": '{\n  // the alias the app imports through\n  "compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]},},\n}',
@@ -615,6 +639,35 @@ class RouterPrecision(Base):
             code, _, err = cli("consumers", "x", "--repo", str(data))
         self.assertEqual(code, 2)
         self.assertIn("--repo", err)
+
+
+class FileClasses(Base):
+    """#48: what the consumer finder reads of source_files.classes, each difference from the scanner a choice."""
+
+    def test_the_consumer_finders_choices_among_the_file_classes(self):
+        """It walks generated code (a codegen hook is what a page imports), never a declaration; .mts and .cts are
+        modules, .html is not; a test, fixture or story is no page wherever it sits, a UI file in a test folder too; a
+        secret is never read, though a changed secret-named backend file is still a change it does not read."""
+        from qa_sdet import consumers
+
+        read_as = {
+            "walked": ["src/gql/zones.generated.ts", "src/n.mts", "src/n.cts", "src/Zones.tsx", "src/api.js"],
+            "document": ["web/src/gql/sites.graphql", "web/src/gql/sites.gql", "web/src/gql/Sites.GRAPHQL"],
+            "backend": ["svc/Orders/Limits.cs", "app/zones.py", "api/Zones/secrets.cs"],
+            "": [
+                "src/types.d.ts", "src/index.html", "src/Zones.TS", "tests/components/ZoneForm.tsx",
+                "src/Form.test.tsx", "src/Button.stories.tsx", "src/__mocks__/api.ts", "src/secrets.ts",
+                "svc/OrdersTests.cs", "svc/Api.g.cs", "views/zones.blade.php", "schema/__mocks__/schema.graphql",
+                "e2e/ops.graphql", ".env.graphql", "README.md",
+            ],
+        }  # fmt: skip
+        for want, rels in read_as.items():
+            for rel in rels:
+                self.assertEqual(consumers._read_as(rel), want, rel)
+        for rel in ("svc/Orders/Limits.cs", "src/Zones.tsx"):  # a change outside every --repo folder
+            self.assertTrue(consumers._outside_source(rel), rel)
+        for rel in ("dist/app.js", "src/gql/zones.generated.ts", "svc/Api.g.cs", "README.md"):
+            self.assertFalse(consumers._outside_source(rel), rel)
 
 
 GQL = {  # an Apollo app on one /graphql endpoint (single operations) and its C# GraphQL backend

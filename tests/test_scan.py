@@ -213,6 +213,18 @@ class Classify(unittest.TestCase):
             "backend",
         )  # a login DTO class, not a store
 
+    def test_the_scanners_choices_among_the_file_classes(self):
+        """What the scanner reads of source_files.classes where the consumer finder reads otherwise: generated code is
+        never mapped, a UI file in a test folder is the app's, the scanned folder's own name counts as a folder, .html is
+        frontend and .mts is not read."""
+        form = "export const F = () => <form data-testid='f'/>"
+        self.assertIsNone(scan_mod.classify_source("src/gql/zones.generated.ts", form))
+        self.assertEqual(scan_mod.classify_source("tests/components/ZoneForm.tsx", form), "frontend")
+        self.assertEqual(scan_mod.classify_source("src/zones.ts", "export const z = 1", "web"), "frontend")
+        self.assertIsNone(scan_mod.classify_source("src/zones.ts", "export const z = 1", "e2e"))  # a test, no locator
+        self.assertEqual(scan_mod.classify_source("src/index.html", "<form></form>"), "frontend")
+        self.assertIsNone(scan_mod.classify_source("src/n.mts", "export const n = 1"))
+
     def test_an_api_spec_with_menu_like_properties_is_not_a_menu(self):
         spec = json.dumps(
             {

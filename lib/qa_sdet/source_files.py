@@ -1,6 +1,8 @@
-"""Which source files may be read and how: the secret paths and names never read, the folders a scan skips, the
-file-name rules (generated, test, noise, config, backend), and the readers every source walk shares (`rel_files`,
-`decode_source`). No DB, no code map: `scan`, `consumers`, `trace_memory` and `bug_ticket` read source through it."""
+"""Which source files may be read and how: the secret paths and names never read, the folders a scan skips, the one
+classifier of a file name (`classes`: secret, generated, test, noise, config, backend, walked and the rest of
+`CLASSES`), the server signals the scanner and the consumer finder share (`EXPRESS_RECEIVERS`, `GRAPHQL_SERVER`), and the
+readers every source walk shares (`rel_files`, `decode_source`). No DB, no code map: `scan`, `consumers`, `trace_memory`
+and `bug_ticket` read source through it."""
 
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ from . import core
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterator
+    from collections.abc import Collection, Iterator
     from pathlib import Path
 
 MAX_FILE_BYTES = 400_000  # bigger files are generated or data, not hand-written source
@@ -60,6 +62,11 @@ ROUTE_NAMED_DIRS = {"dist", "build", "out", "target", "bin", "obj", "vendor", "c
 ROUTE_ROOT_DIRS = {"app", "pages", "routes", "views", "screens"}  # where file-system routing starts
 FRONTEND_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html"}
 BACKEND_SUFFIXES = {".py", ".java", ".kt", ".cs", ".go", ".rb", ".php"}
+GRAPHQL_SUFFIXES = {".graphql", ".gql"}  # a schema (SDL) or an operation document
+# the modules the consumer finder parses, exact case: its imports resolve them by their exact names
+WALKED_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+UI_SUFFIXES = {".jsx", ".tsx", ".vue", ".svelte"}
+UI_COMPONENT_RE = re.compile(r"\.component\.(ts|html)$")  # an Angular component's class or template
 GENERATED_FILE_RE = re.compile(
     r"(?i)\.min\.(js|css)$|\.map$|^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|"
     r"composer\.lock|Gemfile\.lock|poetry\.lock|Cargo\.lock)$|\.(bundle|chunk)\.js$|\.d\.ts$|"
@@ -91,6 +98,13 @@ CONFIG_SECRET_RE = re.compile(
 SERVER_PATH_RE = re.compile(
     r"(?i)(^|/)(server|backend|controllers?|middlewares?)/|(^|/)(pages/api/|app/(.*/)?route\.(ts|js)$|"
     r"[^/]*\+server\.(ts|js)$)"
+)
+# Server signals in a file's text that the scanner (scan.SERVER_RE) and the consumer finder (a route a handler defines,
+# a GraphQL resolver) both read, written once. The receivers of an express-style route: `router.get('/x', ...)`.
+EXPRESS_RECEIVERS = r"router|app|server|fastify|v1|api_router|blueprint"
+GRAPHQL_SERVER = (  # a C# (HotChocolate, GraphQL.NET) or Spring GraphQL resolver
+    r"\[(?:Query|Mutation|Subscription|ExtendObject|Object)Type\b|\bOperationTypeNames\.|\[GraphQLName\b|"
+    r"\b(?:Object|InputObject|Interface)GraphType\b|\bObjectType<|\bHotChocolate\b|@(?:Query|Mutation|Schema)Mapping\b"
 )
 
 Roots = tuple[str, str, str, list[str]]  # home, the data folder, the config folder, the secret folders (all real)
@@ -210,6 +224,48 @@ def decode_source(data: bytes) -> str:
 
 
 # ---------- file-name rules
+CLASSES = (  # what classes() can say a file is, each by its name or path alone
+    "secret",  # a secret store or key (SECRET_FILE_RE): never read
+    "generated",  # a lockfile, bundle, minified or source-map file, a declaration, codegen output
+    "declaration",  # a TypeScript declaration (.d.ts, exact case as WALKED_SUFFIXES): types, no code
+    "config",  # app, build or deploy configuration (CONFIG_FILE_RE)
+    "test-name",  # a test or page object by its name (TEST_NAME_RE: .spec., .test., .cy., .e2e., .po.)
+    "test-path",  # a test word in a segment of its path, its own name too (tests_path)
+    "noise",  # a story, fixture, mock or test helper (NOISE_FILE_RE)
+    "ui",  # a UI component file by its type: .jsx, .tsx, .vue, .svelte, an Angular .component.ts or .html
+    "frontend",  # a frontend-language file (FRONTEND_SUFFIXES, any case)
+    "walked",  # a module the consumer finder parses (WALKED_SUFFIXES, exact case)
+    "backend",  # backend-language source (BACKEND_SUFFIXES, any case), not a .blade.php template
+    "graphql",  # a GraphQL schema or operation document (GRAPHQL_SUFFIXES, any case)
+    "server-path",  # in a server's folder, or a framework's API route file (SERVER_PATH_RE)
+)
+
+
+def classes(rel: str, folder: str = "", among: Collection[str] = CLASSES) -> frozenset[str]:
+    """Which CLASSES a source file is in, by its name alone, never its content; only those `among` are asked (a reader
+    names the classes it reads, and a walk over every file of a repo runs no rule it ignores). rel: '/'-separated,
+    relative to the folder read; folder: that folder's own name, which counts as a segment of the path for test-path and
+    server-path (the scanner gives it: a folder given as `e2e/` is tests; the consumer finder for server-path alone)."""
+    name = rel.rsplit("/", 1)[-1]
+    suffix = os.path.splitext(name)[1].lower()
+    rules = {
+        "secret": lambda: SECRET_FILE_RE.search(name),
+        "generated": lambda: GENERATED_FILE_RE.search(name),
+        "declaration": lambda: name.endswith(".d.ts"),
+        "config": lambda: CONFIG_FILE_RE.search(rel),
+        "test-name": lambda: TEST_NAME_RE.search(name),
+        "test-path": lambda: tests_path(f"{folder}/{rel}" if folder else rel),
+        "noise": lambda: NOISE_FILE_RE.search(f"/{rel}"),
+        "ui": lambda: suffix in UI_SUFFIXES or UI_COMPONENT_RE.search(name),
+        "frontend": lambda: suffix in FRONTEND_SUFFIXES,
+        "walked": lambda: name.endswith(WALKED_SUFFIXES),
+        "backend": lambda: suffix in BACKEND_SUFFIXES and not name.endswith(".blade.php"),
+        "graphql": lambda: suffix in GRAPHQL_SUFFIXES,
+        "server-path": lambda: SERVER_PATH_RE.search(f"/{folder}/{rel}"),
+    }
+    return frozenset(c for c in among if rules[c]())
+
+
 def tests_path(path: str) -> bool:
     """A test folder or file name: a whole word of a path segment (e2e, ui-tests, UiTests, __tests__, page-objects,
     qa-automation), never letters inside a word (inspections, LatestIncidents, speedtest, signal-automation-ui)."""
