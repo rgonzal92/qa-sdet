@@ -5,7 +5,7 @@ import json
 import unittest
 from pathlib import Path
 
-from support import PLAN, PLAN1, Base, core
+from support import PLAN, PLAN1, ROOT, Base, core, git, git_repo
 
 from qa_sdet import impact_map, md, plan_lint, results, run_folder
 
@@ -246,3 +246,90 @@ class PlainWords(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+BVA = {  # a valid boundary plan: two values on one field are two cases, never duplicates
+    "kind": "ticket",
+    "tickets": [{"key": "PROJ-7", "issue_type": "Story", "acs": [{"id": "AC-1", "text": "Speed max 130", "route": "/form"}],
+                 "plan": {"risks": [{"id": "R-1", "text": "131 saved", "severity": "High", "covering_cases": ["TC-1", "TC-2"]},
+                                    "plain text risks stay valid"]}}],
+    "cases": [
+        {"id": "TC-1", "ticket": "PROJ-7", "ac": "AC-1", "title": "130 is saved", "route": "/form", "priority": "P1",
+         "risk_ids": ["R-1"], "steps": ["Type 130", "Click Save"], "expected": "Saved"},
+        {"id": "TC-2", "ticket": "PROJ-7", "ac": "AC-1", "title": "131 is refused", "route": "/form", "priority": "P1",
+         "risk_ids": ["R-1"], "steps": ["Type 131", "Click Save"], "expected": "Error 'Max 130'"},
+        {"id": "TC-3", "ticket": "PROJ-7", "title": "Zone list shows the limit", "route": "/zones", "priority": "P2",
+         "rationale": "Regression: the list reads the saved limit", "steps": ["Open /zones"], "expected": "130 shown"},
+    ],
+}  # fmt: skip
+
+
+class Quality(Base):
+    """Roadmap 3.1: the lint's quality warnings fire on planted defects and stay silent on valid plans: boundary
+    values, regression cases, plain-text risks, the fixture-impact runs' plans, a plan with none of the new fields."""
+
+    def lint(self, plan, walk=None):
+        d = self.rundir("2026-12-05-PROJ-7", plan=plan)
+        if walk is not None:
+            run_folder.consumers(d).write_text(json.dumps(walk))
+        return plan_lint.quality_warnings(plan, d)
+
+    def test_valid_plans_get_no_quality_warning(self):
+        self.assertEqual(self.lint(BVA), [])
+        self.assertEqual(self.lint(PLAN1), [])
+        for f in sorted((ROOT / "tests/fixture-impact").glob("*-plan.json")):
+            with self.subTest(f.name):
+                self.assertEqual(self.lint(json.loads(f.read_text())), [])
+
+    def test_each_planted_defect_is_named(self):
+        plan = json.loads(json.dumps(BVA))
+        t, (c1, c2, c3) = plan["tickets"][0], plan["cases"]
+        t["issue_type"] = "Bug"
+        t["plan"]["risks"] += [{"id": "R-2", "text": "Other agencies", "severity": "High"},
+                               {"id": "R-3", "text": "Copy", "severity": "Low", "covering_cases": ["TC-3"]}]  # fmt: skip
+        del c1["priority"], c1["expected"]
+        c2["risk_ids"] = ["R-1", "R-9"]
+        c3.pop("rationale")
+        plan["cases"].append(dict(c2, id="TC-4", risk_ids=["R-1"]))
+        plan["impact_map"] = [
+            {"id": "IMP-1", "area": "Zones", "route": "/zones", "evidence": "Verified", "covering_cases": []}
+        ]
+        plan["source_analysis"] = {
+            "memory_corrections": [{"text": "Memory said src/limits.ts caps at 120", "fact_id": 3}]
+        }
+        said = self.lint(plan, walk={"ticket": {"key": "PROJ-8"}, "routes": [], "unresolved": []})
+        for want in (
+            "TC-1 has no expected, priority",
+            "TC-3 names no AC, impact entry or risk and has no rationale",
+            "PROJ-7 risk R-2 is High and no case covers it",
+            "risk R-3 names TC-3, whose risk_ids don't list R-3",
+            "TC-4 names risk R-1, whose covering_cases don't list TC-4",
+            "TC-2 names risk R-9, which no ticket's plan.risks lists",
+            "IMP-1 evidence 'Verified' is none of Intended, Source-verified, Runtime-verified",
+            "memory correction 1 names code (src/limits.ts)",
+            "the saved walk was made for PROJ-8, not PROJ-7",
+            "TC-4 repeats TC-2 (the same route, steps and expected result)",
+            "PROJ-7 is a Bug: add `defect_analysis`",
+        ):
+            self.assertTrue(any(w.startswith(want) for w in said), (want, said))
+        self.assertEqual(len(said), 11, said)
+        t["defect_analysis"] = {"root_cause": "rounding"}
+        self.assertFalse([w for w in self.lint(plan) if "defect_analysis" in w])
+        analysis = dict(plan, kind="analysis", cases=[])
+        self.assertFalse([w for w in self.lint(analysis) if "no case covers" in w])  # an analysis has no cases yet
+
+    def test_a_walk_older_than_the_repos_head_is_named(self):
+        repo = git_repo(self.t / "web", {"a.ts": "export const a = 1;\n"})
+        head = core.git(str(repo), "rev-parse", "HEAD").strip()
+        walk = {"repo_heads": {str(repo.resolve()): head}, "routes": [], "unresolved": []}
+        self.assertEqual(self.lint(BVA, walk), [])
+        git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+        self.assertTrue(any(w.startswith("the saved walk is older than the HEAD of") for w in self.lint(BVA, walk)))
+
+    def test_the_lint_says_them_once_as_sentences_and_the_gate_never_reads_them(self):
+        plan = dict(BVA, cases=[dict(c, priority="") for c in BVA["cases"]])
+        d = self.rundir("2026-12-05-PROJ-7", plan=plan)
+        said = plan_lint.write_warnings(plan, d)
+        self.assertEqual(sum("has no priority" in w for w in said), 3)
+        self.assertTrue(all(w.endswith(".") for w in said))
+        self.assertEqual(plan_lint.refusals(plan, d), [])  # ADR 0013: the gate is unchanged

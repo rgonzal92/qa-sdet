@@ -82,6 +82,7 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
         warnings += [w + ": dispatch refuses the plan until it has one." for w in uncovered_said(doc, cases)]
     warnings += [w + "." for w in unknown_acs(results.plan_tickets(doc), cases)]
     warnings += [w + "." for w in plain_words_warnings(doc, impact)]
+    warnings += [w + "." for w in quality_warnings(doc, run_dir)]
     return warnings
 
 
@@ -199,4 +200,164 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
                 out.append(
                     f"{key.replace('_areas', '').replace('_', ' ')} area {n} names code ({', '.join(names)}): {rule}"
                 )
+    return out
+
+
+EVIDENCE = ("Intended", "Source-verified", "Runtime-verified")  # an impact_map entry's labels (feature-trace.md)
+CASE_FIELDS = ("steps", "expected", "priority", "route")  # what an explorer needs of a gated plan's case
+DEFECT_TYPE = ("bug", "defect")  # a ticket's issue_type that makes it a Defect fix
+
+
+def _filled(v: object) -> bool:
+    return bool([x for x in v if core.as_text(x).strip()]) if isinstance(v, list) else bool(core.as_text(v).strip())
+
+
+def _norm(v: object) -> str:
+    items = v if isinstance(v, list) else [v]
+    return " | ".join(" ".join(core.as_text(x).lower().split()) for x in items)
+
+
+def _ids(v: object) -> list[str]:
+    return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
+
+
+def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
+    """The plan lint's quality part, warnings only (the gate never reads them, ADR 0013), each silent on a plan that
+    doesn't use what it checks: a gated plan's case with no steps, expected, priority or route; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
+    case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
+    correction; the saved walk of another ticket or of an older HEAD; two cases alike; a Defect fix with no
+    defect_analysis."""
+    cases = [c for c in raw if isinstance(c, dict)] if isinstance(raw := plan.get("cases"), list) else []
+    tickets = results.plan_tickets(plan)
+    return (
+        _case_warnings(plan, cases, tickets)
+        + _risk_warnings(plan, cases, tickets)
+        + _trace_warnings(plan, run_dir, tickets)
+        + _duplicates(cases)
+        + [
+            f"{t['key']} is a {t.get('issue_type')}: add `defect_analysis` (root_cause, trigger_conditions, "
+            "sibling_paths) and cases for its exact repro, its trigger variations and its sibling paths "
+            "(references/planning.md, Defect fix)"
+            for t in tickets
+            if core.as_text(t.get("issue_type")).strip().lower() in DEFECT_TYPE and not t.get("defect_analysis")
+        ]
+    )
+
+
+def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
+    """A gated plan's case missing what the explorer runs it from, and a case tied to nothing. An AC's own route is not
+    held against its cases: an AC's route is often where a setting is chosen, and its cases rightly check where the
+    setting shows (3 of the 16 fixture-impact plans)."""
+    out = []
+    gated = is_gated(plan)
+    for c in cases:
+        cid = core.as_text(c.get("id")) or "a case"
+        if gated and (missing := [f for f in CASE_FIELDS if not _filled(c.get(f))]):
+            out.append(
+                f"{cid} has no {', '.join(missing)}: the explorer runs a case from them (references/planning.md, Cases)"
+            )
+        tied = (
+            results.case_acs(c) or _ids(c.get("impact_ids")) or _ids(c.get("risk_ids")) or _filled(c.get("rationale"))
+        )
+        if not tied:
+            out.append(
+                f"{cid} names no AC, impact entry or risk and has no rationale: tie it to one, or say why it is in scope"
+            )
+    return out
+
+
+def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
+    """Structured risks only (`tickets[].plan.risks` entries with an id): plain-text risks are never read."""
+    out = []
+    claims = {(core.as_text(c.get("id")), r) for c in cases for r in _ids(c.get("risk_ids"))}
+    known: set[str] = set()
+    for t in tickets:
+        own = o if isinstance(o := t.get("plan"), dict) else {}
+        for r in results.entries(own, "risks"):
+            rid = core.as_text(r.get("id")).strip()
+            if not rid:
+                continue
+            known.add(rid)
+            named = _ids(r.get("covering_cases"))
+            high = core.as_text(r.get("severity")).strip().lower() in ("high", "critical")
+            if high and not named and not _filled(r.get("exclusion_reason")) and plan.get("kind") != "analysis":
+                out.append(
+                    f"{t['key']} risk {rid} is {r.get('severity')} and no case covers it: cover it, or give an exclusion_reason"
+                )
+            out += [
+                f"risk {rid} names {tc}, whose risk_ids don't list {rid}: the two must agree"
+                for tc in named
+                if (tc, rid) not in claims
+            ]
+            out += [
+                f"{tc} names risk {rid}, whose covering_cases don't list {tc}: the two must agree"
+                for tc, x in sorted(claims)
+                if x == rid and tc not in named
+            ]
+    out += [
+        f"{tc} names risk {rid}, which no ticket's plan.risks lists"
+        for tc, rid in sorted(claims)
+        if known and rid not in known
+    ]
+    return out
+
+
+def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) -> list[str]:
+    out = []
+    entries = e if isinstance(e := plan.get("impact_map"), list) else []
+    for x in (e for e in entries if isinstance(e, dict) and "evidence" in e):
+        if core.as_text(x.get("evidence")).strip() not in EVIDENCE:
+            out.append(
+                f"{x.get('id') or 'an impact_map entry'} evidence {x.get('evidence')!r} is none of {', '.join(EVIDENCE)}"
+            )
+    sa = a if isinstance(a := plan.get("source_analysis"), dict) else {}
+    corrections = sa.get("memory_corrections")
+    for n, x in enumerate(corrections if isinstance(corrections, list) else [corrections], 1):
+        text = x.get("text") if isinstance(x, dict) else x
+        if isinstance(text, str) and (names := md.code_names(text)):
+            out.append(
+                f"memory correction {n} names code ({', '.join(names)}): the report shows it; write it in the app's own words"
+            )
+    data, why = run_folder.read(run_folder.consumers(run_dir))
+    if why or not isinstance(data, dict):
+        return out
+    ticket = t if isinstance(t := data.get("ticket"), dict) else {}
+    keys = [t["key"] for t in tickets]
+    if ticket.get("key") and keys and ticket["key"] not in keys:
+        out.append(
+            f"the saved walk was made for {ticket['key']}, not {', '.join(keys)}: run qa-mem consumers again with --save"
+        )
+    heads = h if isinstance(h := data.get("repo_heads"), dict) else {}
+    if heads:
+        from . import trace_memory
+
+        live = trace_memory.live_repo_meta([str(r) for r in heads])
+        moved = sorted(r for r, h in heads.items() if (now := live.get(r, {}).get("head")) and now != h)
+        if moved:
+            out.append(
+                f"the saved walk is older than the HEAD of {', '.join(moved)}: run qa-mem consumers again with --save"
+            )
+    return out
+
+
+def _duplicates(cases: list[JsonObj]) -> list[str]:
+    """Cases alike to the letter, written apart: the same route, steps and expected result, or the same route, AC and
+    title (never words in common: two boundary values are two cases)."""
+    out, seen = [], {}
+    for c in cases:
+        route = core.norm_route(c.get("route"))
+        for key in (
+            ("steps", route, _norm(c.get("steps")), _norm(c.get("expected"))) if _filled(c.get("steps")) else None,
+            ("title", route, _norm(sorted(results.case_acs(c))), _norm(c.get("title")))
+            if _filled(c.get("title"))
+            else None,
+        ):
+            if key is None:
+                continue
+            if key in seen and seen[key] != c.get("id"):
+                out.append(
+                    f"{c.get('id')} repeats {seen[key]} ({'the same route, steps and expected result' if key[0] == 'steps' else 'the same route, AC and title'}): merge them"
+                )
+                break
+            seen.setdefault(key, c.get("id"))
     return out
