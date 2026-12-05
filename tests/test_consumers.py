@@ -276,6 +276,13 @@ class SmallRepos(Base):
             [(u["kind"], u["file"]) for u in found["unresolved"]], [("no-route", "src/ui/index.ts")]
         )
 
+    def test_each_package_json_is_read_once_a_walk(self):  # it was read again for every package import
+        from qa_sdet import consumers
+
+        with mock.patch.object(consumers, "_json", wraps=consumers._json) as read:
+            walk(self, "src/ui/Table.tsx", "--repo", str(self.repo(SPA)))  # react and react-router-dom, from src/
+        self.assertEqual([c.args[0].endswith("package.json") for c in read.call_args_list].count(True), 1)
+
     def test_an_alias_a_namespace_import_and_a_lazy_route_are_followed(self):
         found = walk(self, "src/ui/Table.tsx", "--repo", str(self.repo(SPA)))
         self.assertEqual(

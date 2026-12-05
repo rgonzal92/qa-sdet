@@ -278,6 +278,7 @@ class Index:
         self.packages: dict[str, str] = {}  # folder -> its package.json
         self._config_cache: dict[str, tuple | None] = {}
         self._names: dict[str, set[str] | None] = {}
+        self._deps_at: dict[tuple[str, str], set[str]] = {}  # (folder, its repo) -> the packages declared from there up
         for repo in self.repos:
             self._read(repo)
         for mod in self.mods.values():
@@ -347,17 +348,23 @@ class Index:
         return (folder, {}, base_url) if base_url else None
 
     def _deps(self, importer: str) -> set[str]:
-        """The package names the package.json files above a file depend on."""
+        """The package names the package.json files above a file depend on (read only: each folder's set is kept)."""
+        return self._deps_from(os.path.dirname(importer), self._repo_of(importer))
+
+    def _deps_from(self, here: str, top: str) -> set[str]:
+        """The packages the package.json in `here` and in each folder above it, up to its repo `top`, declare; each
+        package.json is read once a walk."""
+        if (kept := self._deps_at.get((here, top))) is not None:
+            return kept
         out: set[str] = set()
-        here, top = os.path.dirname(importer), self._repo_of(importer)
-        while True:
-            if here in self.packages:
-                data = _json(self.packages[here])
-                for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
-                    out |= set(data[key]) if isinstance(data.get(key), dict) else set()
-            if here == top or os.path.dirname(here) == here:
-                return out
-            here = os.path.dirname(here)
+        if here in self.packages:
+            data = _json(self.packages[here])
+            for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                out |= set(data[key]) if isinstance(data.get(key), dict) else set()
+        if here != top and os.path.dirname(here) != here:
+            out |= self._deps_from(os.path.dirname(here), top)
+        self._deps_at[(here, top)] = out
+        return out
 
     def _file(self, base: str) -> tuple[str | None, str]:
         """(the source file `base` names, by extension or index file; status)."""
