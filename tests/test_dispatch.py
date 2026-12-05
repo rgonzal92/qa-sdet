@@ -312,6 +312,24 @@ class Dispatch(Base):
         self.assertIn("PROJ-88 Other", brief)
         self.assertNotIn("PROJ-77", brief)
 
+    def test_known_bugs_a_planner_lists_reach_the_brief_too(self):
+        """Found in the fixture runs: planners write `known_bugs` as a list, of objects or text, on the plan or on each
+        ticket; the brief read only the plan's text, so a remembered FIXED bug reached no explorer."""
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
+        plan["known_bugs"] = [{"key": "PROJ-77", "status": "open", "summary": "Sort breaks on ties"}, "PROJ-79 Typo"]
+        plan["tickets"][0]["known_bugs"] = [{"key": "113a6473bd6a", "status": "FIXED", "summary": "Blank last seen"}]
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
+        known = Path(self.dispatch("/list?a=1")[1]["brief"]).read_text().split("## Known Jira bugs", 1)[1]
+        for line in (
+            "- PROJ-77 [open] Sort breaks on ties",
+            "- PROJ-79 Typo",
+            "- 113a6473bd6a [FIXED] Blank last seen",
+        ):
+            self.assertIn(line, known)
+        plan["known_bugs"], plan["tickets"][0]["known_bugs"] = [], []
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
+        self.assertNotIn("## Known Jira bugs", Path(self.dispatch("/list?a=1")[1]["brief"]).read_text())
+
     def test_brief_holds_this_routes_cases_its_tickets_acs_rules_and_card(self):
         code, out, _ = self.dispatch("/list?a=1", "--known-bugs", "PROJ-77 Sort breaks on ties")
         self.assertEqual(code, 0)

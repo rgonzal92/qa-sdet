@@ -287,6 +287,29 @@ def _plan_questions(job: Job):
     ]
 
 
+def _known_bugs(plan: JsonObj) -> str:
+    """The plan's known bugs as the brief prints them: its `known_bugs` text as written, or the list a planner writes
+    there or on each ticket, one line an item (an object's key, [status] and summary), each line once. Found in the
+    fixture runs: planners keep them as lists, often per ticket, and a remembered FIXED bug reached no explorer."""
+    kb = plan.get("known_bugs")
+    if isinstance(kb, str):
+        return kb
+    items = [*(kb if isinstance(kb, list) else [])]
+    items += [x for t in _dicts(plan, "tickets") if isinstance(v := t.get("known_bugs"), list) for x in v]
+    lines = []
+    for x in items:
+        if isinstance(x, dict):
+            status = _flat(x.get("status"))
+            x = " ".join(
+                s
+                for s in (_flat(x.get("key") or x.get("id")), f"[{status}]" if status else "", _flat(x.get("summary")))
+                if s
+            )
+        if (line := f"- {_flat(x)}") != "- " and line not in lines:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _brief_cases(job: Job):
     """The given cases with their steps, their tickets' acceptance criteria, and the known Jira bugs."""
     out = []
@@ -347,7 +370,7 @@ def _brief_cases(job: Job):
                 out += ["", "## Answered plan questions (DECISIONS: oracles; an approval permits nothing now)"]
                 out += answered
     # the Known bugs search, given here or stored once in plan.json for every dispatch of the run
-    known = job.order.known_bugs or (kb if isinstance(kb := job.plan.get("known_bugs"), str) else "")
+    known = job.order.known_bugs or _known_bugs(job.plan)
     if known.strip():
         out += [
             "",
