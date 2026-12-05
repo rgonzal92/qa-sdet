@@ -577,7 +577,7 @@ def norm_route(r: object) -> str:
     rest = f[len(bang) :] if f[len(bang) :].startswith("/") else ""
     segs = _segments(rest)
     if not bang and segs[:1] == [SECTION_SEGMENT] and path in section_hosts():  # tree titles, never record ids
-        frag = "/" + "/".join("-".join(x.lower().split()) for x in segs)
+        frag = "/" + "/".join(map(section_title, segs))
     else:
         frag = mask_ids(rest)
     return path + (f"#{bang}{frag}" if frag else "")
@@ -593,14 +593,21 @@ class Section:
     titles: list[str]  # the tree titles to click after it, in order; [] for the group's own screen
 
 
+def section_title(title: str) -> str:
+    """A tree title as a section route spells it: lower case, a space as `-`, and its own slash as `%2f`
+    (`Entry/Exit` -> `entry%2fexit`), so a title is one segment of the title path and never two."""
+    return "-".join(title.lower().split()).replace("/", "%2f")
+
+
 def section_of(route: object) -> Section | None:
     """The section a route names, when its host route is one sectionHosts lists
-    ('/workspace#/section/group-a/settings/general' -> host /workspace, group group-a, titles settings, general)."""
+    ('/workspace#/section/group-a/settings/general' -> host /workspace, group group-a, titles settings, general); a
+    title's own slash, written `%2F`, comes back as the slash the tree shows (`entry%2fexit` -> `entry/exit`)."""
     r = norm_route(route)
     host, mark, rest = r.partition(f"#/{SECTION_SEGMENT}/")
     if not mark or host not in section_hosts():
         return None
-    group, *titles = rest.split("/")
+    group, *titles = (x.replace("%2f", "/") for x in rest.split("/"))
     return Section(route=r, host=host, group=group, titles=titles)
 
 

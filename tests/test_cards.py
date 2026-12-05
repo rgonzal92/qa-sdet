@@ -270,6 +270,20 @@ class Card(MemBase):
         for route in ("/workspace", "/workspace#/section", "/other#/section/a/b", "/workspace#/sections/a"):
             self.assertIsNone(core.section_of(route), route)
 
+    def test_a_titles_own_slash_is_written_percent_2f(self):
+        """A tree title such as `Entry/Exit` is one title: its own slash is `%2F` in the route, so the title path
+        never splits it, and section_of gives the title back whole (the click path the brief prints)."""
+        self.config(sectionHosts=["/workspace"])
+        route = core.norm_route("https://qa.example.com/workspace#/section/Group A/Settings/Entry%2FExit")
+        self.assertEqual(route, "/workspace#/section/group-a/settings/entry%2fexit")
+        got = core.section_of(route)
+        self.assertEqual((got.route, got.group, got.titles), (route, "group-a", ["settings", "entry/exit"]))
+        self.assertEqual(core.section_of("/workspace#/section/i%2Fo").group, "i/o")
+        self.assertEqual(core.section_title("Clock / Calendar"), "clock-%2f-calendar")
+        self.assertEqual(core.section_title("General  Settings"), "general-settings")
+        raw = core.section_of("/workspace#/section/rec/entry/exit")  # written without the escape: two titles
+        self.assertEqual(raw.titles, ["entry", "exit"])
+
     def test_a_session_id_in_the_path_is_no_part_of_the_route(self):  # found in audit: one card and bug per session
         for url in (
             "https://qa.example.com/orders;jsessionid=0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D",

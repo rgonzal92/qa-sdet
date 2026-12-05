@@ -1432,11 +1432,14 @@ def _dispatched(idx: Index, dispatcher: str, picked: str) -> list[str]:
 
 
 def _section_of(host: str, key: str, sections: Sequence[str]) -> list[str]:
-    """The section routes of `host` whose title path ends with the title `key` (lower case, a space as `-`, a `/` in it
-    kept: a title, never split), else the host itself."""
-    tail = "/" + key.strip().lower().replace(" ", "-")
-    hits = [r for r in sections if r.startswith(f"{host}#/{core.SECTION_SEGMENT}/") and r.endswith(tail)]
-    return hits or [host]
+    """The section routes of `host` whose title path ends with the title `key`, whole (never split at its own slash):
+    as a section route spells it (core.section_title: `%2f` for the slash), else as one written without the escape;
+    else the host itself."""
+    mine = [r for r in sections if r.startswith(f"{host}#/{core.SECTION_SEGMENT}/")]
+    for tail in dict.fromkeys(("/" + core.section_title(key.strip()), "/" + "-".join(key.lower().split()))):
+        if hits := [r for r in mine if r.endswith(tail)]:
+            return hits
+    return [host]
 
 
 def _sections(idx: Index, host: str, chains: Sequence[Sequence[str]], sections: Sequence[str]) -> list[tuple[str, str]]:

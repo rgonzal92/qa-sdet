@@ -760,6 +760,18 @@ class GraphqlAndSections(Base):
         )
         io = walk(self, "src/Io.tsx", "--repo", str(web))  # two titles show it
         self.assertEqual(sorted(r["section_key"] for r in io["routes"]), ["Clock/Calendar", "I/O"])
+        con = core.connect()
+        with con:  # the route as docs spell a title's own slash (%2F): it wins over the unescaped spelling
+            con.execute("INSERT INTO pages(route) VALUES('/workspace#/section/rec/settings/entry%2fexit')")
+            con.execute("INSERT INTO pages(route) VALUES('/workspace#/section/rec/i%2fo')")
+        con.close()
+        found = walk(self, "src/label.ts", "--repo", str(web))
+        self.assertEqual([r["route"] for r in found["routes"]], ["/workspace#/section/rec/settings/entry%2fexit"])
+        io = walk(self, "src/Io.tsx", "--repo", str(web))
+        self.assertEqual(
+            sorted((r["route"], r["section_key"]) for r in io["routes"]),
+            [("/workspace", "Clock/Calendar"), ("/workspace#/section/rec/i%2fo", "I/O")],
+        )
 
     def test_a_dispatcher_no_route_imports_resolves_to_the_one_section_host(self):
         self.config(sectionHosts=["/workspace"])

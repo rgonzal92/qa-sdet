@@ -31,7 +31,7 @@ Why the guard is shaped this way: ADRs 0001–0003 in `docs/adr/`.
 `lib/qa_sdet/`, one module per line with the `qa-mem` commands or data it owns. A module's top-level imports come from the lines above it; a module it needs from below is imported inside the function that uses it.
 
 Shared
-- `core`: config, the DB connection and schema, helpers every module uses, among them routes: a section's made-up route on a `sectionHosts` page (`section_of`, ADR 0015); the one-way tenant-scope upgrade and the DB copy before it (`backup_db`), a tenant's name as memory spells it (`tenant`, `last_tenant`, ADR 0016)
+- `core`: config, the DB connection and schema, helpers every module uses, among them routes: a section's made-up route on a `sectionHosts` page (`section_of`, a title as it spells one `section_title`, ADR 0015); the one-way tenant-scope upgrade and the DB copy before it (`backup_db`), a tenant's name as memory spells it (`tenant`, `last_tenant`, ADR 0016)
 - `source_files`: which source files may be read and how, no DB: the secret home paths (`SECRET_HOME_PATHS`, pinned by `LibMirrorsGuard`), names (`SECRET_FILE_RE`) and folders, the folders a scan skips, the file-name rules (generated, test, noise, config, backend), the walk and decode every source reader shares (`rel_files`, `decode_source`), the app shell's menu (`shell_menu`)
 - `scrub`: redaction of secrets from text, JSON and files
 - `md`: text made safe for Markdown, and for a Jira comment's paste (`jira_text`); the code names text for people must not hold (`code_names`)

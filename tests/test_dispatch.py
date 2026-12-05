@@ -411,6 +411,8 @@ class Dispatch(Base):
         self.assertIn(
             "run-cases starts each case at /workspace: begin each case's steps with that pick and those clicks", said
         )
+        said = line("/workspace#/section/group-a/settings/entry%2fexit")  # a title's own slash: one title to click
+        self.assertIn("click the tree titles 'settings' > 'entry/exit' in order", said)
         said = line("/workspace#/section/group-a")
         self.assertNotIn("click the tree titles", said)
         self.assertIn("no title to click", said)

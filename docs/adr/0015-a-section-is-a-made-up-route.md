@@ -10,6 +10,8 @@ The route is also the way in. On a host route, `qa-mem page-start` opens the hos
 
 The reason (decided by the maintainer, 2026-12-04, after an investigation of a real app): every memory table keeps working unchanged, and each section gets its own card, locator cap, coverage, page states and gaps. A laptop check confirmed the host page loads normally with an unknown `#/section/...` hash and keeps it, and that tree titles are not renamed per tenant (3 of 3 matched the source defaults), so a title is a stable key. `run-cases` does not replay the click path itself: picking a record and finding a tree item by a lower-cased title is the app's own knowledge, which the explorer has and the tool doesn't.
 
+Amended 2026-12-05: a tree title may hold a slash of its own (`Entry/Exit`, `I/O`), and the title path split it into two titles to click. A title's own slash is now written `%2F` in the route (`entry%2fexit`): the key keeps it as one segment, and the click path gives the slash back. A route written without the escape reads as before, two titles.
+
 ## Considered Options
 
 - A section column on about 7 tables (among them pages, facts, locators, coverage, page_states and transitions): a schema change and a new argument on every read and write, for the same result.
