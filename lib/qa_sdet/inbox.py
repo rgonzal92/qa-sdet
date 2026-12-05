@@ -487,11 +487,11 @@ def _memory_state(con, routes):
     return {k: v for k, v in state.items() if v}
 
 
-def prep(con, project, key_args, *, query="", repos=()):
+def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
     """Bundle keys, Jira ticket + comments (via read-only acli, every call at once), reusable plan/run state,
     qa-rules.md, the plan's skeleton, the config keys missing, memory's context (with the rules and endpoints of the
     top candidate routes) and the source folders with the code map the text names (trace.source_bundle; `repos`: the
-    --repo folders) in one scrubbed JSON dict; memory's global route and bug lists only while the tickets have no run,
+    --repo folders; `workspaces`: the --workspace folders, searched like config `sourceRoots`) in one scrubbed JSON dict; memory's global route and bug lists only while the tickets have no run,
     or their Jira text changed since it. With no ticket, `query` (a description) is the text: no Jira, no plan state."""
     from . import codemap, memory, trace  # trace sits below this module
 
@@ -579,7 +579,7 @@ def prep(con, project, key_args, *, query="", repos=()):
             [x["route"] for x in context.get("candidate_routes") or []],
         ),
     }
-    roots = core.strs(cfg, "sourceRoots")
+    roots = [*core.strs(cfg, "sourceRoots"), *workspaces]
     siblings = {
         k: s["repos"]
         for k in keys

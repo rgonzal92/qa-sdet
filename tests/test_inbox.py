@@ -1375,6 +1375,16 @@ class Prep(Base):
             [(s["repo"], [c["subject"] for c in s["commits"]]) for s in source["sibling_commits"]["PROJ-1"]],
             [(str(api.resolve()), ["PROJ-1 fix the zone end date"])],
         )
+        self.config(jiraKeyPrefix="PROJ")  # no sourceRoots: --workspace names the folder for this call
+        with fake_acli(acli({"PROJ-1": done(0, out=view)})):
+            none = json.loads(cli("prep", str(self.proj), "1")[1])["source"]
+            code, out, _ = cli("prep", str(self.proj), "1", "--workspace", str(ws))
+        self.assertNotIn("sibling_commits", none)
+        self.assertEqual(
+            [s["repo"] for s in json.loads(out)["source"]["sibling_commits"]["PROJ-1"]], [str(api.resolve())]
+        )
+        code, _, err = cli("prep", str(self.proj), "--query", "zones end date", "--workspace", str(ws))
+        self.assertEqual((code, "--workspace needs a ticket" in err), (2, True))
 
     def test_prep_reads_the_issue_type_comments_and_linked_summaries(self):
         """A Defect fix's repro often sits only in a comment or a linked ticket: those words reach memory's lookup,

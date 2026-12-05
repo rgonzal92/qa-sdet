@@ -361,7 +361,11 @@ def cmd_prep(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return usage.error(cmd)
     from . import inbox
 
-    said = inbox.prep(con, o["_"][0], o["_"][1:], query=query, repos=o.get("--repo") or ())
+    if "--workspace" in o and not o["_"][1:]:
+        raise core.BadInput("--workspace needs a ticket: its siblings are the repos whose commits name it")
+    said = inbox.prep(
+        con, o["_"][0], o["_"][1:], query=query, repos=o.get("--repo") or (), workspaces=o.get("--workspace") or ()
+    )
     print(json.dumps(said, indent=1, ensure_ascii=False))
     return 0
 
