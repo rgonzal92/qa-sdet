@@ -335,7 +335,7 @@ With several tickets, 2 to 4 repeat per ticket. Your to-do list (bugs to file, t
 - Outside Claude Code: `python3 <plugin folder>/bin/qa-mem <command>`. The plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (for a local clone, the clone itself).
 - `qa-mem` with no arguments lists every command. `qa-mem <command> --help` shows one.
 
-The words in `<angle brackets>` are what you fill in. `[square brackets]` are optional. A *route* is a page path like `/settings`. A *run folder* is a folder like `qa-out/tickets/PROJ-1234-speed-limit-form`.
+The words in `<angle brackets>` are what you fill in. `[square brackets]` are optional. A *route* is a page path like `/settings`. A *run folder* is a folder like `qa-out/tickets/PROJ-1234-speed-limit-form`. A command that takes a run folder refuses any other folder (`<command>: not a run folder (…): <folder>`, exit 2).
 
 ### 7.1 Setup and health
 

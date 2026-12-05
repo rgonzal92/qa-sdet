@@ -56,7 +56,7 @@ def cmd_marker(args: list[str]) -> int | None:
 
     o = usage.parse("marker", args[1:])
     if not args or args[0] not in ("start", "stop") or len(o["_"]) != 1:
-        raise core.BadInput("usage: qa-mem marker start <project> [--faults] | marker stop <project>")
+        raise core.BadInput(f"usage: qa-mem marker {usage.COMMANDS['marker']}")
     if args[0] == "start":
         print(json.dumps(ops.marker_start(o["_"][0], o.get("--faults", False))))
     else:
@@ -91,7 +91,7 @@ def cmd_page_start(args: list[str]) -> int | None:
     from . import ops
 
     if len(args) != 1:
-        raise core.BadInput("usage: qa-mem page-start <url>")
+        raise core.BadInput(f"usage: qa-mem page-start {usage.COMMANDS['page-start']}")
     return ops.page_start(args[0])
 
 
@@ -177,9 +177,11 @@ def cmd_report(args: list[str]) -> int | None:
 def cmd_body_check(args: list[str]) -> int | None:
 
     o = usage.parse("body-check", args)
+    pos, want = o["_"], 1 if o.get("--all") else 2  # the run folder, and without --all the request's number
+    if not o.get("--slug") or len(pos) != want or (want == 2 and not pos[1].isdigit()):
+        raise core.BadInput(f"usage: qa-mem body-check {usage.COMMANDS['body-check']}")
+    run_folder.require_dir(pos[0], "body-check")
     if o.get("--all"):
-        if len(o["_"]) != 1 or not o.get("--slug") or not run_folder.data(o["_"][0]).is_dir():
-            raise core.BadInput("usage: qa-mem body-check <run-folder> --slug <slug> --all   (the browser still open)")
         from . import signals
 
         r = signals.sweep_bodies(o["_"][0], o["--slug"])
@@ -200,10 +202,6 @@ def cmd_body_check(args: list[str]) -> int | None:
         if bad:
             print("A real failure is a bug; a harmless one goes in notes by its method and path as printed here.")
         return 0
-    if len(o["_"]) != 2 or not o.get("--slug") or not run_folder.data(o["_"][0]).is_dir() or not o["_"][1].isdigit():
-        raise core.BadInput(
-            "usage: <playwright-cli response-body <#>> | qa-mem body-check <run-folder> --slug <slug> <#>"
-        )
     from . import signals
 
     if signals.credential_request(o["_"][0], o["--slug"], o["_"][1]):  # stdin left unread: nothing to store or echo
@@ -304,26 +302,22 @@ def cmd_dup_check(args: list[str]) -> int | None:
         )
         return 0
     if o.get("--all"):
-        if (
-            len(pos) != 1
-            or not run_folder.data(pos[0]).is_dir()
-            or any(k in o for k in ("--match", "--reason", "--search", "--jira-project", "--exclude", "--no-enrich"))
+        if len(pos) != 1 or any(
+            k in o for k in ("--match", "--reason", "--search", "--jira-project", "--exclude", "--no-enrich")
         ):
             raise core.BadInput(bad)
+        run = run_folder.require_dir(pos[0], "dup-check")
         said, wrote = jira_dups.dup_check_all(pos[0], as_json=bool(o.get("--json")))
         if wrote and not o.get("--no-report"):  # hits saved: render report unless caller passes --no-report
             from . import report
 
-            report.write_report(Path(pos[0]).resolve())
+            report.write_report(run)
         print(said)
         return 0
     if "--assess" in o:
-        if (
-            len(pos) != 2
-            or not run_folder.data(pos[0]).is_dir()
-            or any(k in o for k in ("--search", "--json", "--jira-project", "--exclude", "--no-enrich"))
-        ):
+        if len(pos) != 2 or any(k in o for k in ("--search", "--json", "--jira-project", "--exclude", "--no-enrich")):
             raise core.BadInput(bad)
+        run_folder.require_dir(pos[0], "dup-check")
         print(
             jira_dups.dup_assess(
                 pos[0],
@@ -337,16 +331,17 @@ def cmd_dup_check(args: list[str]) -> int | None:
     if "--search" in o:
         if (
             len(pos) != 2
-            or not run_folder.data(pos[0]).is_dir()
             or not re.fullmatch(r"BUG-\d+", pos[1])
             or any(k in o for k in ("--match", "--reason", "--jira-project", "--exclude", "--no-enrich"))
         ):
             raise core.BadInput(bad)
+        run_folder.require_dir(pos[0], "dup-check")
         print(jira_dups.dup_check_bug(pos[0], pos[1], o["--search"], as_json=bool(o.get("--json"))))
         return 0
     # Legacy stdin pipe mode: <acli search JSON> | qa-mem dup-check <run-folder> <BUG-n>
-    if len(o) > 1 or len(pos) != 2 or not run_folder.data(pos[0]).is_dir() or not re.fullmatch(r"BUG-\d+", pos[1]):
+    if len(o) > 1 or len(pos) != 2 or not re.fullmatch(r"BUG-\d+", pos[1]):
         raise core.BadInput(bad)
+    run_folder.require_dir(pos[0], "dup-check")
     try:
         data = json.loads(sys.stdin.read() or "[]")
     except ValueError as e:
@@ -358,8 +353,9 @@ def cmd_dup_check(args: list[str]) -> int | None:
 
 def cmd_audit_bugs(args: list[str]) -> int | None:
 
-    if len(args) != 1 or not Path(args[0]).is_dir():
-        raise core.BadInput("usage: qa-mem audit-bugs <run-folder>")
+    if len(args) != 1:
+        raise core.BadInput(f"usage: qa-mem audit-bugs {usage.COMMANDS['audit-bugs']}")
+    run_folder.require_dir(args[0], "audit-bugs", need_data=False)  # a folder made before its plan: nothing to audit
     from . import audit
 
     found = audit.audit_bugs(args[0])
@@ -377,7 +373,7 @@ def cmd_plan_find(args: list[str]) -> int | None:
 
     o = usage.parse("plan-find", args)
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--run")) != 1:
-        raise core.BadInput("usage: qa-mem plan-find <project> (--keys K1,K2 | --run DIR)")
+        raise core.BadInput(f"usage: qa-mem plan-find {usage.COMMANDS['plan-find']}")
     keys = workspace.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else None
     print(json.dumps(runstate.plan_find(o["_"][0], keys=keys, run_dir=o.get("--run")), indent=1))
     return 0
@@ -498,7 +494,7 @@ def cmd_setup_permissions(args: list[str]) -> int | None:
 
     o = usage.parse("setup-permissions", args)
     if o["_"]:
-        raise core.BadInput("usage: qa-mem setup-permissions [--settings PATH] [--apply]")
+        raise core.BadInput(f"usage: qa-mem setup-permissions {usage.COMMANDS['setup-permissions']}")
     if not o.get("--apply"):
         print("\n".join(doctor.PERMISSION_RULES))
         return 0

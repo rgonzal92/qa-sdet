@@ -754,9 +754,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
     """(<run-folder>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
     a file). Validation issues go in the handoff and in the plugin log (`report_validation`). `known`: _triage's
     (teardown's, made after its scrub)."""
-    run_dir = Path(run_dir).resolve()
-    if not run_dir.is_dir() or not core.is_run_dir(run_dir):
-        raise core.BadInput(f"report: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
+    run_dir = run_folder.require_dir(run_dir, "report", need_data=False)
 
     named = run_folder.named_run(
         core.qa_out_of(run_dir)

@@ -133,6 +133,52 @@ class Cli(Base):
         self.assertEqual(code, 0, out)
         self.assertIn("nothing suspicious", out)
 
+    def test_each_command_that_takes_a_run_folder_refuses_a_plain_folder(self):
+        """One rule (run_folder.require_dir) for every command: a folder outside qa-out is no run folder, even one
+        holding a data folder (body-check and dup-check asked only for that; audit-bugs took any folder)."""
+        for sub in ("x", "plain/.data", "plain/bugs"):
+            (self.t / sub).mkdir(parents=True)
+        given, proj = f"{self.t}/x/../plain", str(self.proj)  # as typed: report named the resolved path
+        table = [
+            ("dispatch", given, "--route", "/x"),
+            ("teardown", proj, given, "form"),
+            ("report", given),
+            ("report", given, "--handoff"),
+            ("audit-bugs", given),
+            ("dup-check", given, "--all"),
+            ("dup-check", given, "BUG-1", "--search", "zone ceiling"),
+            ("dup-check", given, "BUG-1", "--assess", "related_distinct"),
+            ("dup-check", given, "BUG-1"),
+            ("body-check", given, "--slug", "form", "--all"),
+            ("body-check", given, "--slug", "form", "1"),
+            ("case", given, "--slug", "form", "TC-1", "PASS", "--note", "Saved"),
+            ("record", given, "--slug", "form", "{}"),
+            ("finish", given, "--slug", "form"),
+            ("run-cases", given, "--slug", "form", "--steps", "{}"),
+            ("plan-find", proj, "--run", given),
+            ("bug-context", proj, "--run", given, "--bug", "BUG-1"),
+            ("consumers", "x", "--repo", proj, "--save", given),
+        ]
+        for argv in table:
+            with self.subTest(argv=argv):
+                code, out, err = cli(*argv, stdin="[]")
+                self.assertEqual(code, 2, (out, err))
+                self.assertIn("not a run folder", err)
+        self.assertEqual(cli("report", given)[2], f"qa-mem: report: not a run folder ({core.RUN_DIR_HINT}): {given}\n")
+
+    def test_a_handlers_usage_error_is_the_command_tables_line(self):
+        d = self.rundir()
+        line = f"qa-mem: usage: qa-mem body-check {usage.COMMANDS['body-check']}\n"
+        self.assertEqual(cli("body-check", str(d), "--all")[1:], ("", line))  # no --slug
+        self.assertEqual(cli("body-check", str(d), "--slug", "form")[1:], ("", line))  # no request number
+        typed = []  # a usage line a handler types itself, instead of the command table's
+        for name in ("cli_run.py", "cli_memory.py"):
+            text = (Path(usage.__file__).parent / name).read_text(encoding="utf-8")
+            for m in re.finditer(r"usage: (?:qa-mem ([\w-]+) )?(.*)", text):
+                if not m.group(2).startswith(f"{{usage.COMMANDS['{m.group(1)}']}}"):
+                    typed.append(m.group(0))
+        self.assertEqual(typed, [])
+
     def test_busy_db_is_a_message(self):
         with mock.patch.object(cli_mod, "run_cmd", side_effect=sqlite3.OperationalError("database is locked")):
             code, _, err = cli("stale", "1.2")
