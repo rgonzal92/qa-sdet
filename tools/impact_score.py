@@ -14,13 +14,16 @@ the key, whether the plan's source_analysis says one of its words. Structure bes
 entry's covering_cases and its cases' impact_ids agree), `ac_covered` (per AC, a case names it), `ruled_out_ok` (every
 ruled-out entry has a route and a reason), `lint_warnings` (the plan lint's count, plan_lint.write_warnings),
 `exact_duplicates`, `scope_violations` (cases on a page that shows no change), and with the key's
-`out_of_scope_findings` / `memory_corrections` match words, whether the plan's source_analysis lists them; a Defect
-fix's key adds `oracle_violations` (cases whose expected result says one of its `buggy_oracle` phrases) and
+`out_of_scope_findings` / `memory_corrections` match words, whether the plan's source_analysis lists them (a
+memory correction with the ids its `kinds` name, each on a structured line); a Defect
+fix's key adds `oracle_violations` (cases whose expected result says one of its `buggy_oracle` phrases in a clause that
+does not deny it) and
 `discrepancies_flagged` (each of its `discrepancies` named in a question or the source analysis)."""
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -37,6 +40,29 @@ def _route(value):
     parts = urlsplit(str(value or "").strip())
     path = ("/" + parts.path.lstrip("/")) if parts.path else ""
     return path + (f"#{parts.fragment}" if path and parts.fragment.startswith("/") else "")
+
+
+DENIED_BEFORE = re.compile(r"\b(no|not|never|without|old|instead of|rather than)\b|n't\b")
+DENIED_AFTER = re.compile(r"\b(gone|no longer|removed|never|disappear\w*)\b|\b(is|are|was|does|do|did)(n't| not)\b")
+
+
+def _asserts(expected, phrases):
+    """Whether an expected result takes one of the buggy phrases as its oracle: said in a clause that does not deny it
+    ("No 'Speed must be 0-100' message", "the old … is gone" expect the fix; "… shows, not a crash" expects the bug)."""
+    for clause in re.split(r"[.;()]", _text(expected)):
+        for p in (x.lower() for x in phrases):
+            at = clause.find(p)
+            if at >= 0 and not DENIED_BEFORE.search(clause[:at]) and not DENIED_AFTER.search(clause[at + len(p) :]):
+                return True
+    return False
+
+
+def _corrected(lines, item):
+    """Whether the plan's memory_corrections say what a key item asks: one of its words, and with `kinds`, each id
+    (`fact_id`, `trace_id`) on a structured line that says one."""
+    says = lambda x: any(w.lower() in _text(x.get("text") if isinstance(x, dict) else x) for w in item["match"])
+    told = [x for x in lines if says(x)]
+    return bool(told) and all(any(isinstance(x, dict) and x.get(k) for x in told) for k in item.get("kinds", []))
 
 
 def _lint(plan):
@@ -64,6 +90,7 @@ def _structure(plan, key, known):
     sa = plan.get("source_analysis") if isinstance(plan.get("source_analysis"), dict) else {}
     ruled = sa.get("ruled_out")
     warnings, dupes = _lint(plan)
+    corrections = sa.get("memory_corrections") if isinstance(sa.get("memory_corrections"), list) else []
     asked = _text([t.get("questions") for t in plan.get("tickets") or [] if isinstance(t, dict)]) + _text(
         [plan.get("questions"), sa]
     )
@@ -84,15 +111,9 @@ def _structure(plan, key, known):
         "out_of_scope_findings_captured": all(
             said("out_of_scope_findings", f["match"]) for f in key.get("out_of_scope_findings", [])
         ),
-        "oracle_violations": [
-            c.get("id")
-            for c in cases
-            if any(w.lower() in _text(c.get("expected")) for w in key.get("buggy_oracle", []))
-        ],
+        "oracle_violations": [c.get("id") for c in cases if _asserts(c.get("expected"), key.get("buggy_oracle", []))],
         "discrepancies_flagged": all(any(w.lower() in asked for w in d["match"]) for d in key.get("discrepancies", [])),
-        "memory_corrections_found": all(
-            said("memory_corrections", m["match"]) for m in key.get("memory_corrections", [])
-        ),
+        "memory_corrections_found": all(_corrected(corrections, m) for m in key.get("memory_corrections", [])),
     }
 
 

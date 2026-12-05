@@ -87,7 +87,16 @@
       ]
     }
   ],
-  "discovery_gaps": [],
+  "discovery_gaps": [
+    {
+      "file": "backend/src/main/java/traffic/timing/TimingRules.java",
+      "why": "the consumer finder reads no Java (a change-not-read gap, ADR 0014): the planner follows the server rule itself",
+      "match": [
+        "TimingRules",
+        "TimingController"
+      ]
+    }
+  ],
   "out_of_scope_findings": [
     {
       "what": "walk time accepts -1 (the check is < -1)",

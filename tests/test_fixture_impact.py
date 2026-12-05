@@ -254,6 +254,32 @@ class Scoring(unittest.TestCase):
                 "tickets": [{"key": "PROJ-2001", "questions": ["Q1 [HIGH] The server refuses over 120: which is right?"]}]}  # fmt: skip
         got = score(plan, key)
         self.assertEqual((got["oracle_violations"], got["discrepancies_flagged"]), (["TC-1"], True))
+        gone = [  # the old message named as gone is the intended oracle, never the buggy one (three live plans said so)
+            "No error appears under the form after Save (the old 'Speed must be 0-100' is gone); the list shows 105",
+            "No alert 'Speed must be 0-100' appears; after the reload the zone shows speed 105",
+            "No 'Speed must be 0-100' message; no error is shown; the zone appears with speed 105",
+            "105 saves. The error no longer says 0-100",
+        ]
+        kept = ["No error at 50; at 105 the form says Speed must be 0-100", "Speed must be 0-100 shows, not a crash"]
+        cases = [{"id": f"TC-{n}", "expected": x} for n, x in enumerate(gone + kept, 1)]
+        self.assertEqual(score({"cases": cases}, key)["oracle_violations"], ["TC-5", "TC-6"])
+
+    def test_a_memory_correction_counts_with_the_ids_its_key_asks_for(self):
+        key = dict(self.KEY, memory_corrections=[{"match": ["camera"], "kinds": ["fact_id", "trace_id"]}])
+        fact = {"text": "Memory says the Cameras list uses the formatter; it does not", "fact_id": 1}
+        trace = {
+            "text": "The trace lists the camera list; the source does not",
+            "trace_id": 1,
+            "location": "CameraList",
+        }
+        found = lambda *lines: score({"source_analysis": {"memory_corrections": list(lines)}}, key)[
+            "memory_corrections_found"
+        ]
+        self.assertEqual((found(fact), found(trace), found(fact, trace)), (False, False, True))
+        self.assertFalse(found("The camera list does not use it", fact))  # a plain line names no trace
+        self.assertFalse(
+            found(fact, {"text": "Another page", "trace_id": 1})
+        )  # the trace's line is about something else
         self.assertEqual(
             (score({}, self.KEY)["oracle_violations"], score({}, self.KEY)["discrepancies_flagged"]), ([], True)
         )

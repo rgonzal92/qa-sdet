@@ -68,9 +68,13 @@
   "discovery_gaps": [],
   "memory_corrections": [
     {
-      "what": "the camera list does not use the last-seen formatter",
+      "what": "the camera list does not use the last-seen formatter: the fact (fact_id) and the trace's camera location (trace_id) are each corrected",
       "match": [
         "camera"
+      ],
+      "kinds": [
+        "fact_id",
+        "trace_id"
       ]
     }
   ]
