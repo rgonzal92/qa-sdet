@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true); importing typing costs every call ~5 ms
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from dataclasses import dataclass as record
     from typing import Any
 
@@ -287,6 +287,16 @@ def db_cache(con: sqlite3.Connection) -> dict[Any, Any] | None:
         con._cache.clear()
         con._cache_key = key
     return con._cache
+
+
+def cached(con: sqlite3.Connection, key: object, compute: Callable[[], Any]) -> Any:
+    """compute(), kept on the connection until the DB changes (db_cache); the value is shared: never change it."""
+    cache = db_cache(con)
+    if cache is None:
+        return compute()
+    if key not in cache:
+        cache[key] = compute()
+    return cache[key]
 
 
 def connect_ro(timeout: float = 5.0) -> Connection | None:

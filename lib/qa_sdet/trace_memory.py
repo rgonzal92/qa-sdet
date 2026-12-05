@@ -49,33 +49,21 @@ forget_repo_traces = codemap.forget_repo_traces  # cycle-free: codemap owns the 
 
 
 # ---------- schema presence (read-only pre-upgrade DBs) ----------
-def _has_tables(con: sqlite3.Connection) -> bool:
-    cache = core.db_cache(con)
-    if cache is not None and "trace_tables" in cache:
-        return bool(cache["trace_tables"])
+def _count(con: sqlite3.Connection, sql: str) -> int:
     try:
-        rows = con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('trace_knowledge', 'trace_hints')"
-        ).fetchall()
-        ok = len(rows) == 2
+        return len(con.execute(sql).fetchall())
     except sqlite3.Error:
-        ok = False
-    if cache is not None:
-        cache["trace_tables"] = ok
-    return ok
+        return 0
+
+
+def _has_tables(con: sqlite3.Connection) -> bool:
+    sql = "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('trace_knowledge', 'trace_hints')"
+    return bool(core.cached(con, "trace_tables", lambda: _count(con, sql) == 2))
 
 
 def _has_fts(con: sqlite3.Connection) -> bool:
-    cache = core.db_cache(con)
-    if cache is not None and "trace_fts" in cache:
-        return bool(cache["trace_fts"])
-    try:
-        ok = bool(con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_fts'").fetchone())
-    except sqlite3.Error:
-        ok = False
-    if cache is not None:
-        cache["trace_fts"] = ok
-    return ok
+    sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_fts'"
+    return bool(core.cached(con, "trace_fts", lambda: _count(con, sql) > 0))
 
 
 # ---------- scrubbing, normalization & path guards ----------

@@ -5,26 +5,11 @@ from __future__ import annotations
 import json
 import re
 
-from . import cards, codemap, core
+from . import codemap, core, coverage
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     import sqlite3
-
-
-def _unrechecked_fixed(con, route, build):
-    """Count of FIXED bugs on `route` not yet re-checked on `build`, apart from the settled ones (cards.settled)."""
-    rows = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE page=? AND status='FIXED'", (route,))]
-    if not rows:
-        return 0
-    return _unrechecked(rows, cards.rechecks_by_page(con).get(route, ()), cards.settled(con, route), build)
-
-
-def _unrechecked(fixed, rechecks, settled, build):
-    """How many of `fixed` (hashes) no re-check on `build` (rechecks: cards.rechecks_by_page's rows of the page) or
-    settling (cards.settled) cleared."""
-    checked = cards.rechecked_in(rechecks, build) | set(settled)
-    return sum(h.lower() not in checked for h in fixed)
 
 
 ENTRY_DEPTH = 4
@@ -72,20 +57,6 @@ def entry_chain(con, route, max_depth=ENTRY_DEPTH, incoming=None):
     return []
 
 
-def _last_visits(con, pages):
-    """{route: when it was last visited}: its last verification, else its last test run (cards._visited, for every
-    page at once)."""
-    verified = {pg["route"]: pg["last_verified"] for pg in pages if pg["last_verified"]}
-    visits = {}  # a page no run verified (its build never read, or a crawl's): its last test run is the visit
-    for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {cards.TESTED}"):
-        r = core.norm_route(target)
-        visits[r] = max(visits.get(r, ""), ts)
-    verified |= {
-        pg["route"]: visits[pg["route"]] for pg in pages if not pg["last_verified"] and visits.get(pg["route"])
-    }
-    return verified
-
-
 def _pages_with_forms(con, bound):
     """The pages with something to submit: a validation rule or a write call in the code map (a shell route for its module)."""
     forms = set()  # pages with something to submit: a validation rule or a write call
@@ -108,21 +79,21 @@ class Survey:
     current: str | None  # the build memory has as the current one; None: no run has read it yet
     bound: dict[str, tuple[str, str]]  # {shell route: (module id, module page)}: codemap.module_bindings
     changed: dict[str, list[str]]  # {page: its source files a commit touched since its last visit}
-    carried: dict[str, str]  # {page: since when its checks on earlier builds count on this one}: cards.carried_since
+    carried: dict[str, str]  # {page: since when its checks on earlier builds count on this one}: coverage.carried_since
     changed_only: bool  # only the pages whose source changed are wanted
     forms: set[str]  # the pages with something to submit
     hot: dict[str, int]  # {page: its hotspot score, from its bug history}
     regressed: set[str]  # the pages with a bug that regressed
-    src: cards.Sources  # one git log per repo for the whole call
+    src: coverage.Sources  # one git log per repo for the whole call
     # what each page's line reads, read once for every page
     open_bugs: dict[str, int]  # {page: its OPEN, FILED and REGRESSED bugs}
     fixed: dict[str, list[str]]  # {page: hashes of its FIXED bugs}
-    rechecks: dict[str, list]  # cards.rechecks_by_page
-    settled: dict[str, dict]  # cards.settled_pages
-    states: dict[str, list]  # cards.states_by_page
-    observed: dict[str, list]  # cards.observed_by_route
+    rechecks: dict[str, list]  # coverage.rechecks
+    settled: dict[str, dict]  # coverage.settled
+    states: dict[str, list]  # coverage.states_by_page
+    observed: dict[str, list]  # coverage.observed_by_route
     incoming: dict[str, list] | None  # incoming_transitions; None: no detail page to chain
-    coverage: dict  # {build: cards.coverage_pages}, filled as builds come up
+    coverage: dict[str | None, dict[str, coverage.PageCoverage]]  # {build: coverage.page_coverage}, as builds come up
 
 
 def _group_bugs(ctx: Survey, group, build):
@@ -134,7 +105,7 @@ def _group_bugs(ctx: Survey, group, build):
         sum(ctx.open_bugs.get(p, 0) for p in group),
         sum(ctx.hot.get(p, 0) for p in group),
         any(p in ctx.regressed for p in group),
-        _unrechecked(fixed, rechecks, settled, build) if fixed else 0,
+        coverage.unrechecked(fixed, rechecks, settled, build) if fixed else 0,
     )
 
 
@@ -145,15 +116,15 @@ def _ranked_page(ctx: Survey, pg):
     never, unread = pg["explored"] is None, pg["build"] == core.UNKNOWN
     old = not never and not unread and pg["build"] != b
     if b not in ctx.coverage:  # carried checks count only on the current build (carried_since)
-        ctx.coverage[b] = cards.coverage_pages(ctx.con, b, ctx.carried if b == ctx.current else {})
+        ctx.coverage[b] = coverage.page_coverage(ctx.con, b, ctx.carried if b == ctx.current else {})
     # a shell route stands for its module page too (gaps hides that one): what either holds is this page's
     group = sorted(codemap.page_group(ctx.con, r, ctx.bound))
-    cov = [ctx.coverage[b].get(p, ({}, set(), set())) for p in group]
-    tried, targets = set().union(*(c[1] for c in cov)), set().union(*(c[2] for c in cov))
-    untried, untested = sum(h not in tried for h in core.HEURISTICS), len(cards.untested_rules(ctx.con, r, targets))
+    cov = [c for p in group if (c := ctx.coverage[b].get(p))]
+    tried, targets = set().union(*(c.tried for c in cov)), set().union(*(c.targets for c in cov))
+    untried, untested = sum(h not in tried for h in core.HEURISTICS), len(coverage.untested_rules(ctx.con, r, targets))
     open_bugs, hot, regressed, fixed_recheck = _group_bugs(ctx, group, b)
-    states = len({x["state_key"] for p in group for x in cards.due_states(ctx.con, p, b, ctx.states)})
-    apis = cards.unexercised_apis(ctx.con, r, b, ctx.bound, ctx.observed)
+    states = len({x["state_key"] for p in group for x in coverage.due_states(ctx.con, p, b, ctx.states)})
+    apis = coverage.unexercised_apis(ctx.con, r, b, ctx.bound, ctx.observed)
     src = ctx.changed.get(r, [])
     if ctx.changed_only and not src:
         return ranked
@@ -238,9 +209,9 @@ def gaps(con, changed_only=False, top=None, as_json=False):
         if as_json:
             return json.dumps({"build": current or core.UNKNOWN, "pages": [], "unchecked_repos": []}, indent=1)
         return "no pages yet: /qa-sdet:qa-init maps them from the source, or /qa-sdet:qa-explore <route> visits one"
-    verified = _last_visits(con, pages)
-    src = cards.Sources(_git_floor(con, verified, current), {})
-    changed, unchecked = cards.source_changes(con, verified, src)
+    verified = coverage.last_visits(con, pages)
+    src = coverage.Sources(coverage.git_floor(con, verified, current), {})
+    changed, unchecked = coverage.source_changes(con, verified, src)
     hot = _hotspots(con)
     regressed = {p for (p,) in con.execute("SELECT DISTINCT page FROM bugs WHERE status='REGRESSED'")}
     forms = _pages_with_forms(con, bound)
@@ -253,7 +224,7 @@ def gaps(con, changed_only=False, top=None, as_json=False):
         current=current,
         bound=bound,
         changed=changed,
-        carried=cards.carried_since(con, current, None, src),  # the same git log answers every page
+        carried=coverage.carried_since(con, current, None, src),  # the same git log answers every page
         changed_only=changed_only,
         forms=forms,
         hot=hot,
@@ -265,10 +236,10 @@ def gaps(con, changed_only=False, top=None, as_json=False):
             ).fetchall()
         ),
         fixed=fixed,
-        rechecks=cards.rechecks_by_page(con) if fixed else {},
-        settled=cards.settled_pages(con, src) if fixed else {},
-        states=cards.states_by_page(con),
-        observed=cards.observed_by_route(con),
+        rechecks=coverage.rechecks(con) if fixed else {},
+        settled=coverage.settled(con, src) if fixed else {},
+        states=coverage.states_by_page(con),
+        observed=coverage.observed_by_route(con),
         incoming=incoming_transitions(con) if any("/:id" in pg["route"] for pg in pages) else None,
         coverage={},
     )
@@ -307,31 +278,15 @@ def gaps(con, changed_only=False, top=None, as_json=False):
     return "\n".join(out + [f"Next: /qa-sdet:qa-explore '{route}'"])
 
 
-def _git_floor(con, verified, current):
-    """The oldest time a `gaps` call's git questions reach back to (cards.Sources): the oldest visit, the oldest check
-    that may carry over, the oldest re-check of a FIXED bug ('' when none)."""
-    iso = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
-    times = list(verified.values())
-    if current and current != core.UNKNOWN:
-        times.append(cards._carry_cutoff())
-    times.append(
-        con.execute(
-            "SELECT min(c.ts) FROM coverage c JOIN bugs b ON b.hash=lower(trim(c.target)) AND b.page=c.page "
-            "WHERE c.heuristic='other:regression' AND b.status='FIXED'"
-        ).fetchone()[0]
-    )
-    return min((t for t in times if t and iso.fullmatch(t)), default="")
-
-
 def _write_errors_untried(con, route, build, bound=None, observed=None):
     """['POST /api/zones'] writes (POST, PUT, PATCH) the page's runs sent on `build` that only ever got a 2xx: the
-    server's refusal of bad input was never provoked. `observed`: cards.observed_by_route, read once."""
+    server's refusal of bad input was never provoked. `observed`: coverage.observed_by_route, read once."""
     group = sorted(codemap.page_group(con, route, bound))
-    observed = cards.observed_by_route(con, group) if observed is None else observed
+    observed = coverage.observed_by_route(con, group) if observed is None else observed
     seen, week = {}, core.week_ago()
     for r in group:
         for x in observed.get(r, ()):
-            if cards.on_build(x["build"], x["ts"], build, week):
+            if coverage.on_build(x["build"], x["ts"], build, week):
                 seen.setdefault((x["method"], x["path"]), set()).add(x["status_class"])
     return sorted(
         f"{m} {p}"
@@ -367,7 +322,7 @@ def blindspots(con, route=None, as_json=False):
         if (pg["route"] not in mounted or pg["route"] in bound)
         and (only is None or only in codemap.page_group(con, pg["route"], bound))
     ]
-    out, observed, states, deferred = [], cards.observed_by_route(con), cards.states_by_page(con), {}
+    out, observed, states, deferred = [], coverage.observed_by_route(con), coverage.states_by_page(con), {}
     for x in con.execute(
         "SELECT page, category, text, seen_runs FROM blind_spots WHERE resolved=0 AND seen_runs >= 2 "
         "ORDER BY seen_runs DESC, last_seen DESC, rowid"
@@ -381,10 +336,10 @@ def blindspots(con, route=None, as_json=False):
         item = {
             "route": r,
             "build": b,
-            "unexercised_apis": cards.unexercised_apis(con, r, b, bound, observed),
+            "unexercised_apis": coverage.unexercised_apis(con, r, b, bound, observed),
             "untested_write_errors": _write_errors_untried(con, r, b, bound, observed),
             "unvisited_states": list(
-                dict.fromkeys(x["state_key"] for p in group for x in cards.due_states(con, p, b, states))
+                dict.fromkeys(x["state_key"] for p in group for x in coverage.due_states(con, p, b, states))
             ),
             "not_tested": _group_deferrals(deferred, group),
         }

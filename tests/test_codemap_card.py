@@ -572,7 +572,7 @@ class SharedEndpoints(CodeMapCase):
         self.assertEqual(codemap.api_ref("GET /app#/zones"), ("GET", "app"))  # an SPA route, not an operation
         self.assertEqual(codemap.api_ref("POST /rpc#!/x"), ("POST", "rpc"))
         self.assertEqual(codemap.api_ref("GET /api/docs#intro"), ("GET", "api/docs"))  # an anchor the server never sees
-        self.assertEqual(codemap._endpoint_tail("api/graphql#savenote"), "graphql#savenote")
+        self.assertEqual(codemap.endpoint_tail("api/graphql#savenote"), "graphql#savenote")
         self.assertTrue(codemap.same_call(("POST", "api/graphql#savenote"), ("POST", "graphql#savenote")))
         self.assertFalse(codemap.same_call(("POST", "graphql#savenote"), ("POST", "graphql#getusers")))
         self.assertFalse(codemap.same_call(("POST", "graphql#savenote"), ("POST", "graphql")))

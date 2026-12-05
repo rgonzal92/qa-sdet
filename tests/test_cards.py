@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import DEFAULT_UNTRIED, MemBase, core, run
 
-from qa_sdet import bug_memory, cards, cli, gaps, ingest
+from qa_sdet import bug_memory, cards, cli, coverage, gaps, ingest
 
 
 class Card(MemBase):
@@ -420,6 +420,12 @@ class Card(MemBase):
         line = self.fixed_line(cards.card(self.con, "/form"), h)
         self.assertTrue(line.endswith(f"| draft {draft} | steps: - Open https://qa.example/form - Type 999"), line)
 
+    def unrechecked(self, route, build):
+        """The FIXED bugs of `route` gaps counts as still to re-check on `build`."""
+        fixed = [r[0] for r in self.con.execute("SELECT hash FROM bugs WHERE page=? AND status='FIXED'", (route,))]
+        rows = coverage.rechecks(self.con, [route]).get(route, ())
+        return coverage.unrechecked(fixed, rows, coverage.settled(self.con, None, [route]).get(route, {}), build)
+
     def recheck(self, h, build, day, result="pass"):
         ingest.ingest(
             self.con,
@@ -437,23 +443,23 @@ class Card(MemBase):
         self.assertTrue(
             self.fixed_line(cards.card(self.con, "/form"), h).endswith(" | settled: re-checked on build 2.0")
         )
-        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "3.0"), 0)
+        self.assertEqual(self.unrechecked("/form", "3.0"), 0)
 
     def test_a_recheck_on_the_fix_build_settles_nothing(self):
         h = self.fixed_bug(draft=None)
         self.recheck(h, "1.0", 2)  # the build the fix was marked on
         ingest.ingest(self.con, run("2.0"), "2026-01-03T00:00:00Z")
         self.assertNotIn("settled", self.fixed_line(cards.card(self.con, "/form"), h))
-        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "2.0"), 1)
+        self.assertEqual(self.unrechecked("/form", "2.0"), 1)
 
     def test_a_bug_that_regressed_or_whose_source_changed_is_not_settled(self):
         h = self.fixed_bug(draft=None)
         self.recheck(h, "2.0", 2)
         ingest.ingest(self.con, run("3.0"), "2026-01-03T00:00:00Z")
         changed = ({"/form": ["src/SpeedForm.jsx"]}, [])
-        with mock.patch.object(cards, "source_changes", return_value=changed):
+        with mock.patch.object(coverage, "source_changes", return_value=changed):
             self.assertNotIn("settled", self.fixed_line(cards.card(self.con, "/form"), h))
-            self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "3.0"), 1)
+            self.assertEqual(self.unrechecked("/form", "3.0"), 1)
         ingest.ingest(
             self.con,
             run("3.0", bugs=[{"route": "/form", "title": "t", "symptom": "speed 999 saved"}]),
@@ -465,7 +471,7 @@ class Card(MemBase):
         self.recheck(h, "4.0", 6)
         ingest.ingest(self.con, run("5.0"), "2026-01-07T00:00:00Z")
         self.assertNotIn("settled", self.fixed_line(cards.card(self.con, "/form"), h))  # it came back once
-        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "5.0"), 1)
+        self.assertEqual(self.unrechecked("/form", "5.0"), 1)
 
     def test_a_recheck_before_the_bug_was_fixed_again_is_no_recheck_of_the_fix(self):
         """A FIXED bug that regressed and is marked FIXED again is due once more on the same build: the re-check a run
@@ -484,7 +490,7 @@ class Card(MemBase):
         with mock.patch.object(core, "now", return_value="2026-01-04T00:00:00Z"):
             cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
         self.assertNotIn("re-checked", self.fixed_line(cards.card(self.con, "/form"), h))
-        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "1.0"), 1)
+        self.assertEqual(self.unrechecked("/form", "1.0"), 1)
         recheck(5, "pass")
         self.assertTrue(self.fixed_line(cards.card(self.con, "/form"), h).endswith(" | re-checked on build 1.0"))
 
@@ -523,10 +529,10 @@ class Card(MemBase):
         ingest.ingest(
             self.con, run("unknown", coverage=[{"target": h, "heuristic": "regression", "result": "pass"}]), core.now()
         )
-        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", core.UNKNOWN), 0)
+        self.assertEqual(self.unrechecked("/form", core.UNKNOWN), 0)
         self.assertTrue(self.fixed_line(cards.card(self.con, "/form"), h).endswith("| re-checked"))
         self.con.execute("UPDATE coverage SET ts='2020-01-01T00:00:00Z'")
-        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", core.UNKNOWN), 1)
+        self.assertEqual(self.unrechecked("/form", core.UNKNOWN), 1)
 
     def test_card_size_is_bounded(self):
         ingest.ingest(
@@ -588,8 +594,8 @@ class Card(MemBase):
                     (page, "rule", "x", "1", f"{fname}:1", repo, "frontend", core.now(), fname),
                 )
         verified = dict.fromkeys(("/p1", "/p2", "/p3", "/p4"), "2020-01-01T00:00:00Z")
-        src = cards.Sources("2020-01-01T00:00:00Z", {str(r1): ("2020-01-01T00:00:00Z", {"a.js": 2000000000})})
-        real_times = cards._file_times
+        src = coverage.Sources("2020-01-01T00:00:00Z", {str(r1): ("2020-01-01T00:00:00Z", {"a.js": 2000000000})})
+        real_times = coverage._file_times
         barrier = threading.Barrier(3, timeout=3)
         calls = []
         lock = threading.Lock()
@@ -601,8 +607,8 @@ class Card(MemBase):
                 barrier.wait()
             return real_times(repo, since, s)
 
-        with mock.patch.object(cards, "_file_times", side_effect=synced_times):
-            changed, failed = cards.source_changes(self.con, verified, src)
+        with mock.patch.object(coverage, "_file_times", side_effect=synced_times):
+            changed, failed = coverage.source_changes(self.con, verified, src)
         self.assertEqual(changed, {"/p1": ["a.js"], "/p2": ["b.js"], "/p3": ["c.js"]})
         self.assertEqual(failed, [str(r4)])
         self.assertEqual(sorted(r for r, s in calls if s is None), sorted([str(r2), str(r3), str(r4)]))
@@ -611,16 +617,16 @@ class Card(MemBase):
 
         # Second call hits src.logs for every repo without invoking core.git
         with mock.patch.object(core, "git", side_effect=AssertionError("git should not be called")):
-            changed2, failed2 = cards.source_changes(self.con, verified, src)
+            changed2, failed2 = coverage.source_changes(self.con, verified, src)
         self.assertEqual((changed2, failed2), (changed, failed))
 
         # core.GIT_SLOW skips git calls and marks every repo failed in sorted order
-        fresh = cards.Sources("2020-01-01T00:00:00Z", {})
+        fresh = coverage.Sources("2020-01-01T00:00:00Z", {})
         with (
             mock.patch.object(core, "GIT_SLOW", [str(r2)]),
             mock.patch.object(core, "git", side_effect=AssertionError("git should not be called")),
         ):
-            changed_slow, failed_slow = cards.source_changes(self.con, verified, fresh)
+            changed_slow, failed_slow = coverage.source_changes(self.con, verified, fresh)
         self.assertEqual(changed_slow, {})
         self.assertEqual(failed_slow, sorted([str(r1), str(r2), str(r3), str(r4)]))
 

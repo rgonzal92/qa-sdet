@@ -513,7 +513,7 @@ def is_multiplex_endpoint(path):
 API_BASE_SEG_RE = re.compile(r"api|rest|v\d+(\.\d+)?|[\w-]+-api|api-[\w-]+")
 
 
-def _endpoint_tail(path):
+def endpoint_tail(path):
     """The path without the base segments in front (api/v1/zones -> zones; never before :id): _same_endpoint(a, b)
     implies equal tails, so the endpoints sharing a tail are the only candidates (not all of them match)."""
     segs = path.split("/")
@@ -521,16 +521,6 @@ def _endpoint_tail(path):
     while i < len(segs) - 1 and segs[i + 1] != ":id" and API_BASE_SEG_RE.fullmatch(segs[i]):
         i += 1
     return "/".join(segs[i:])
-
-
-def _cached(con, key, compute):
-    """compute(), kept on the connection until the DB changes (core.db_cache); the value is shared: never change it."""
-    cache = core.db_cache(con)
-    if cache is None:
-        return compute()
-    if key not in cache:
-        cache[key] = compute()
-    return cache[key]
 
 
 def _same_endpoint(a, b):
@@ -591,7 +581,7 @@ def module_bindings(con):
 
 
 def _module_bindings(con):
-    return _cached(con, "module_bindings", lambda: _read_bindings(con))
+    return core.cached(con, "module_bindings", lambda: _read_bindings(con))
 
 
 def _read_bindings(con):
@@ -655,7 +645,7 @@ def pattern_page(con, route):
     /x/y/:id/history that found none."""
     parts = route.strip("/").split("/")
     best = None
-    for page in _cached(con, "pattern_pages", lambda: _pattern_pages(con)):
+    for page in core.cached(con, "pattern_pages", lambda: _pattern_pages(con)):
         if page == route:
             continue
         pat = page.strip("/").split("/")
@@ -678,7 +668,7 @@ def _pattern_pages(con):
 
 
 def _pages_with_rows(con):
-    return _cached(con, "pages_with_rows", lambda: {r[0] for r in con.execute("SELECT DISTINCT page FROM codemap")})
+    return core.cached(con, "pages_with_rows", lambda: {r[0] for r in con.execute("SELECT DISTINCT page FROM codemap")})
 
 
 def screen_of(con, route, bindings=None):
@@ -697,7 +687,7 @@ def codemap_rows(con, route, include_backend=True):
     """This page's rows (a shell route's include its module page's) plus, with `include_backend`, the backend rows
     ('*') for the endpoints its frontend calls (same path; same method when both sides name one). A route with no rows
     of its own takes those of the route pattern it is an instance of (pattern_page)."""
-    return list(_cached(con, ("codemap_rows", route, include_backend), lambda: _rows(con, route, include_backend)))
+    return list(core.cached(con, ("codemap_rows", route, include_backend), lambda: _rows(con, route, include_backend)))
 
 
 def _rows(con, route, include_backend):
@@ -710,9 +700,9 @@ def _rows(con, route, include_backend):
         return codemap_rows(con, pattern, include_backend)
     called = _called(rows) if include_backend and route != "*" else set()
     if called:
-        by_tail, matched = _cached(con, "backend_by_tail", lambda: _backend_by_tail(con)), {}
+        by_tail, matched = core.cached(con, "backend_by_tail", lambda: _backend_by_tail(con)), {}
         for c in called:
-            for i, ref, x in by_tail.get(_endpoint_tail(c[1]), ()):
+            for i, ref, x in by_tail.get(endpoint_tail(c[1]), ()):
                 if i not in matched and same_call(ref, c):
                     matched[i] = x
         rows += [matched[i] for i in sorted(matched)]  # in the backend's (kind, label) order
@@ -731,7 +721,7 @@ def _backend_by_tail(con):
         ref = api_ref(x["label"])
         ref = ref if ref[1] else api_ref(x["value"])
         if ref[1]:
-            out.setdefault(_endpoint_tail(ref[1]), []).append((i, ref, x))
+            out.setdefault(endpoint_tail(ref[1]), []).append((i, ref, x))
     return out
 
 
@@ -760,7 +750,7 @@ def _with_aliases(pages, bound):
 
 def _calls_by_page(con):
     """{page: {(METHOD or '', path)}} for every frontend page's `api` rows (shared: never change it)."""
-    return _cached(con, "calls_by_page", lambda: _read_calls(con))
+    return core.cached(con, "calls_by_page", lambda: _read_calls(con))
 
 
 def _calls_by_tail(con):
@@ -770,10 +760,10 @@ def _calls_by_tail(con):
         out = {}
         for page, refs in _calls_by_page(con).items():
             for ref in refs:
-                out.setdefault(_endpoint_tail(ref[1]), []).append((page, ref))
+                out.setdefault(endpoint_tail(ref[1]), []).append((page, ref))
         return out
 
-    return _cached(con, "calls_by_tail", index)
+    return core.cached(con, "calls_by_tail", index)
 
 
 def _read_calls(con):
@@ -806,12 +796,33 @@ def sharing_pages(con, route):
         return []
     by_tail, out = _calls_by_tail(con), set()
     for ref in mine:
-        pages = {p for p, c in by_tail.get(_endpoint_tail(ref[1]), ()) if p not in group and same_call(ref, c)}
+        pages = {p for p, c in by_tail.get(endpoint_tail(ref[1]), ()) if p not in group and same_call(ref, c)}
         # shortcut: an endpoint more than APP_WIDE_CALLERS other pages call (session, config) links nothing, or every
         # card would list every bug; upgrade to per-endpoint bug links if real shared bugs get missed
         if len(pages) <= APP_WIDE_CALLERS:
             out |= pages
     return _with_aliases(out, bound)
+
+
+def _app_wide(con, ref, group):
+    """More than APP_WIDE_CALLERS pages outside `group` call `ref`."""
+    callers = {p for p, c in _calls_by_tail(con).get(endpoint_tail(ref[1]), ()) if p not in group and same_call(ref, c)}
+    return len(callers) > APP_WIDE_CALLERS
+
+
+def call_matcher(con, group):
+    """A test of whether the pages of `group` (a code_group) call an endpoint ref (METHOD or '', path), or None when
+    they call nothing. An endpoint every call of a GraphQL or RPC API goes through (`POST graphql`, no operation) is
+    called by them only when at most APP_WIDE_CALLERS other pages call it: a bug on it says nothing of which page."""
+    by_tail: dict[str, list] = {}
+    for c in group_calls(con, group):
+        by_tail.setdefault(endpoint_tail(c[1]), []).append(c)
+    if not by_tail:
+        return None
+    return lambda ref: (
+        any(same_call(ref, c) for c in by_tail.get(endpoint_tail(ref[1]), ()))
+        and not (is_multiplex_endpoint(ref[1]) and _app_wide(con, ref, group))
+    )
 
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")  # an unexercised write is listed before the reads

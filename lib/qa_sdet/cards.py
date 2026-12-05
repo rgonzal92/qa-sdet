@@ -4,20 +4,8 @@ page-knowledge helpers the other readers share live here too."""
 from __future__ import annotations
 
 import re
-import time
-from datetime import UTC, datetime
 
-from . import bug_draft, bug_memory, codemap, core, locators, scrub, trace_memory
-
-
-@core.record
-class Sources:
-    """What one card or one `gaps` call asks git: one `git log` per repo answers every question of the call. Made
-    fresh for each call, never kept on the connection: a commit between two calls shows on the second."""
-
-    floor: str  # the oldest time a question of the call reaches back to ('' when unknown): each log starts there
-    logs: dict  # {repo: (when its log starts, {file: newest commit time} or None when git failed)}
-    since: str | None = None  # the card's carry_since: when its checks carried over from earlier builds start
+from . import bug_draft, bug_memory, codemap, core, coverage, locators, scrub, trace_memory
 
 
 @core.record
@@ -77,7 +65,6 @@ def _tenant_line(con, r):
 
 
 # a run that tested its page: a crawl (mode map, as an older version's locators run) only looked at it, and is no visit
-TESTED = "lower(coalesce(mode, '')) != 'map'"
 # one of these added to a fact reverses or narrows it ("t": can't, isn't, as core.norm splits them)
 NOT_A_RESTATEMENT = frozenset("not no never only without except unless non t".split())
 
@@ -219,7 +206,7 @@ KEYBOARD_BY = 3  # keyboard-a11y stays within the first 3 untried: a low bug cou
 
 def heuristic_yield(con):
     """A copy of _heuristic_yield, kept on the connection until the DB changes."""
-    return dict(codemap._cached(con, "heuristic_yield", lambda: _heuristic_yield(con)))
+    return dict(core.cached(con, "heuristic_yield", lambda: _heuristic_yield(con)))
 
 
 def _heuristic_yield(con):
@@ -280,13 +267,14 @@ def _current_build(con, pg):
     return core.meta(con, "build") or pg["build"]
 
 
-def _card_code(con, pg, src: Sources, listed, focus_words, caps: codemap.Caps, skip=None):
+def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codemap.Caps, skip=None):
     """FROM CODE (ranked by `focus_words`, capped by `caps`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
     checks carried over since `src.since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT
     APPLICABLE) and UNTESTED TARGETS."""
     r, b, out, since = pg["route"], _current_build(con, pg), [], src.since
-    cov, tried, targets, earlier, builds = _card_coverage(con, r, b, since)
-    untested = untested_rules(con, r, targets)
+    pc = coverage.page_coverage(con, b, {r: since} if since else {}, [r])[r]
+    cov, tried, earlier, builds = pc.on_build, pc.tried, pc.earlier, pc.builds
+    untested = coverage.untested_rules(con, r, pc.targets)
     changed, in_changed = _changed_here(con, r, pg, src)
     out += codemap.codemap_block(
         con,
@@ -313,7 +301,7 @@ def _card_code(con, pg, src: Sources, listed, focus_words, caps: codemap.Caps, s
     if earlier:  # only with `since`
         out.append(
             f"COVERED EARLIER (builds {', '.join(builds)}; no mapped source changed since {str(since)[:10]}; each expires "
-            f"{CARRY_DAYS} days after its test): "
+            f"{coverage.CARRY_DAYS} days after its test): "
             + " | ".join(
                 f"{h}({', '.join(t[:4])}{f', +{len(t) - 4} more' if len(t) > 4 else ''})" for h, t in earlier.items()
             )
@@ -337,7 +325,7 @@ def _card_code(con, pg, src: Sources, listed, focus_words, caps: codemap.Caps, s
     return out
 
 
-def _card_bugs(con, r, b, src: Sources | None = None):
+def _card_bugs(con, r, b, src: coverage.Sources | None = None):
     """The page's bugs, bugs on pages sharing an endpoint, and recurring signals."""
     out = []
     out.append(bug_lines(con, r, b, src))
@@ -362,7 +350,8 @@ def _card_unvisited(con, r, b, code_only):
     """UNVISITED STATES and UNEXERCISED ENDPOINTS."""
     out = []
     due = [
-        x["state_key"] + (f" ({core.short(x['trigger'], 80)})" if x["trigger"] else "") for x in due_states(con, r, b)
+        x["state_key"] + (f" ({core.short(x['trigger'], 80)})" if x["trigger"] else "")
+        for x in coverage.due_states(con, r, b)
     ]
     if due:
         out.append(
@@ -371,7 +360,7 @@ def _card_unvisited(con, r, b, code_only):
             + "; ".join(due[:8])
             + (f" (+{len(due) - 8})" if len(due) > 8 else "")
         )
-    apis = [] if code_only else unexercised_apis(con, r, b)
+    apis = [] if code_only else coverage.unexercised_apis(con, r, b)
     if apis:
         out.append(
             f"UNEXERCISED ENDPOINTS (mapped in the code, not yet observed on build {b}: exercise them or say why not in "
@@ -454,8 +443,8 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
         )
     r = pg["route"]
     b = _current_build(con, pg)  # coverage only counts on the build deployed now (or carried over to it)
-    src = Sources(_git_floor(con, pg, b), {})
-    since = src.since = carry_since(con, r, b, src)
+    src = coverage.Sources(coverage.git_floor(con, coverage.last_visits(con, [pg]), b, [r]), {})
+    since = src.since = coverage.carried_since(con, b, [r], src).get(r)
     unknown_page = pg["build"] == core.UNKNOWN  # no run read its build (a map page without the footer, a planned page)
     code_only = pg["build"] is None  # known from the code map only: nothing observed yet, nothing to re-verify
     current = pg["build"] == b or unknown_page or code_only
@@ -501,203 +490,16 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
     return "\n".join(x for x in out if x)
 
 
-# heuristics that try to break a rule: only these clear a code-map rule from UNTESTED TARGETS (a happy-path save of a
-# valid value proves nothing about the rule)
-ADVERSARIAL = {
-    "boundary",
-    "empty-null",
-    "invalid-format",
-    "unicode-whitespace",
-    "duplicate",
-    "sequence-repeat",
-    "error-handling",
-    "permissions",
-}
-
-
-def _visited(con, pg):
-    """When the page was last visited: last_verified, else (build never read) its last test run's time (a crawl, or an
-    older version's locators run: mode map, is no visit)."""
-    if pg["last_verified"]:
-        return pg["last_verified"]
-    times = [
-        ts
-        for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {TESTED}")
-        if core.norm_route(target) == pg["route"]
-    ]
-    return max(times, default=None)
-
-
-def _git_floor(con, pg, build):
-    """The oldest time a card's git questions reach back to: the last visit, the oldest check that may carry over
-    (CARRY_DAYS), the oldest re-check of a FIXED bug ('' when none)."""
-    iso = lambda t: bool(t and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", t))  # as source_changes reads
-    times = [_visited(con, pg) or ""]
-    if build and build != core.UNKNOWN:
-        times.append(_carry_cutoff())
-    times.append(
-        con.execute(
-            "SELECT min(c.ts) FROM coverage c JOIN bugs b ON b.hash=lower(trim(c.target)) WHERE c.page=? AND "
-            "c.heuristic='other:regression' AND b.page=? AND b.status='FIXED'",
-            (pg["route"], pg["route"]),
-        ).fetchone()[0]
-        or ""
-    )
-    return min((t for t in times if iso(t)), default="")
-
-
-def _changed_here(con, route, pg, src: Sources | None = None):
+def _changed_here(con, route, pg, src: coverage.Sources | None = None):
     """(files changed since the last visit, labels of the code-map rules and endpoints defined in them)."""
-    ts = _visited(con, pg)
+    ts = coverage.last_visits(con, [pg]).get(route)
     # the rows gaps reads (source_changes): a tab route's are its screen's, a shell route's its module page's too
     rows = codemap.codemap_rows(con, route) if ts else []
     if not any(x["src"] for x in rows):
         return [], set()
-    files = source_changes(con, {route: ts}, src)[0].get(route, [])
+    files = coverage.source_changes(con, {route: ts}, src)[0].get(route, [])
     labels = {x["label"] for x in rows if x["src"] in files and x["kind"] in ("rule", "api")}
     return files, labels
-
-
-def unexercised_apis(con, route, build, bound=None, observed=None):
-    """['METHOD /path'] the page's code maps (a frontend `api` row, its module and shell routes included, a tab's
-    screen's) that no run observed on `build` (writes first). Empty for a page with no observed call on this build at
-    all: without a request log nothing is known, which isn't a gap. `observed`: observed_by_route, read once."""
-    group = codemap.page_group(con, route, bound)
-    mapped = codemap.group_calls(con, codemap.code_group(con, route, bound))  # a tab's are its screen's
-    if not mapped or not build:
-        return []
-    if observed is None:
-        observed = observed_by_route(con, group)
-    week = core.week_ago()
-    seen = {
-        codemap.api_ref(f"{x['method']} {x['path']}")
-        for r in group
-        for x in observed.get(r, ())
-        if on_build(x["build"], x["ts"], build, week)
-    }
-    todo = sorted(
-        (c for c in mapped if seen and not any(codemap.same_call(c, o) for o in seen)),
-        key=lambda c: (c[0] not in codemap.WRITE_METHODS, c[1], c[0]),
-    )
-    return [f"{m} /{p}" if m else f"/{p}" for m, p in todo]
-
-
-def observed_by_route(con, routes=None):
-    """{route: [observed_endpoints rows]} of `routes` (all when None)."""
-    pick = f" WHERE route IN ({','.join('?' * len(routes))})" if routes is not None else ""
-    out = {}
-    for x in con.execute(
-        f"SELECT route, method, path, status_class, build, ts FROM observed_endpoints{pick}", sorted(routes or ())
-    ):
-        out.setdefault(x["route"], []).append(x)
-    return out
-
-
-def on_build(build, ts, current, week):
-    """ON_BUILD for a row already read: on `current` (a known build), or on an unknown build within the week."""
-    return (current is not None and build == current and current != core.UNKNOWN) or (
-        build == core.UNKNOWN and ts is not None and ts >= week
-    )
-
-
-def states_by_page(con):
-    """{page: its page_states rows, newest first}, as due_states reads them."""
-    out = {}
-    for x in con.execute("SELECT page, state_key, trigger, status, build, ts FROM page_states ORDER BY ts DESC, rowid"):
-        out.setdefault(x["page"], []).append(x)
-    return out
-
-
-def due_states(con, route, build, states=None):
-    """The page's in-page states not opened on `build` (newest first): what the card's UNVISITED STATES and `gaps` count.
-    A state that deletes, removes or signs out is never listed: opening it is no check. `states`: states_by_page."""
-    week = core.week_ago()
-    rows = (
-        states.get(route, ())
-        if states is not None
-        else con.execute(
-            "SELECT state_key, trigger, status, build, ts FROM page_states WHERE page=? ORDER BY ts DESC, rowid",
-            (route,),
-        )
-    )
-    return [
-        x
-        for x in rows
-        # a run that couldn't read the build confirmed it for a week, as with locators (on an unread build too): else,
-        # with a recorded build, every visited state is due again on every run
-        if not (x["status"] == "visited" and on_build(x["build"], x["ts"], build, week))
-        and not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
-    ]
-
-
-# coverage that counts on a build (params: build, a week ago): runs that couldn't read the build count for a week
-ON_BUILD = "((build=? AND build!='unknown') OR (build='unknown' AND ts >= ?))"
-
-
-def rechecked(con, route, build):
-    """Hashes of the page's bugs some run re-checked on `build` (coverage `regression` with the hash as target) since
-    the bug was last marked FIXED: a re-check before a new fix checked the old one."""
-    return {
-        r[0]
-        for r in con.execute(
-            f"SELECT lower(trim(target)) FROM coverage WHERE page=? AND heuristic='other:regression' "
-            f"AND result!='blocked' AND {ON_BUILD} "
-            "AND ts >= coalesce((SELECT fixed_ts FROM bugs WHERE hash=lower(trim(coverage.target))), '')",
-            (route, build, core.week_ago()),
-        )
-    }
-
-
-def rechecks_by_page(con):
-    """{page: [(hash, build, ts, the bug's fixed_ts or '')]} of every regression re-check that wasn't blocked: what
-    rechecked reads, for every page at once."""
-    out = {}
-    for x in con.execute(
-        "SELECT page, lower(trim(target)) AS h, build, ts, coalesce((SELECT fixed_ts FROM bugs WHERE "
-        "hash=lower(trim(coverage.target))), '') AS since FROM coverage WHERE heuristic='other:regression' AND "
-        "result!='blocked'"
-    ):
-        out.setdefault(x["page"], []).append((x["h"], x["build"], x["ts"], x["since"]))
-    return out
-
-
-def rechecked_in(rows, build):
-    """rechecked, from rechecks_by_page's rows of one page."""
-    week = core.week_ago()
-    return {h for h, b, ts, since in rows if on_build(b, ts, build, week) and ts is not None and ts >= since}
-
-
-def settled(con, route, src: Sources | None = None):
-    """settled_pages for one page."""
-    return settled_pages(con, src, route).get(route, {})
-
-
-def settled_pages(con, src: Sources | None = None, route=None):
-    """{hash: build} of the page's FIXED bugs that need no more re-checks: re-checked (coverage `regression`, not
-    blocked) since the fix on a known build other than the one the fix was marked on, never REGRESSED, and no file the
-    code map ties to the page changed since that re-check (source_changes; a repo git can't read counts as changed).
-    The build is the newest such re-check's."""
-    rows = con.execute(
-        "SELECT b.page AS page, b.hash AS hash, c.build AS build, c.ts AS ts FROM bugs b JOIN coverage c ON "
-        "c.page=b.page AND lower(trim(c.target))=b.hash WHERE b.status='FIXED' AND coalesce(b.regressed_count, 0)=0 AND "
-        "c.heuristic='other:regression' AND c.result!='blocked' AND coalesce(b.fixed_build, 'unknown') NOT IN "
-        "('unknown', '') AND c.build IS NOT NULL AND c.build NOT IN ('unknown', b.fixed_build) AND "
-        "c.ts >= coalesce(b.fixed_ts, '')" + (" AND b.page=?" if route is not None else "") + " ORDER BY c.ts",
-        (route,) if route is not None else (),
-    ).fetchall()
-    newest: dict[str, dict] = {}  # {page: {hash: (build, ts)}}, in time order: the last one stays
-    for x in rows:
-        newest.setdefault(x["page"], {})[x["hash"]] = (x["build"], x["ts"])
-    out: dict[str, dict] = {}
-    for page, bugs in newest.items():
-        changed: dict[str, bool] = {}
-        for h, (build, ts) in bugs.items():
-            if ts not in changed:
-                files, failed = source_changes(con, {page: ts}, src)
-                changed[ts] = bool(files.get(page) or failed)
-            if not changed[ts]:
-                out.setdefault(page, {})[h] = build
-    return out
 
 
 def _shared_bugs(con, route, limit=3):
@@ -706,23 +508,17 @@ def _shared_bugs(con, route, limit=3):
     endpoint every call of a GraphQL or RPC API goes through (`POST graphql`, no operation) links no more pages than
     sharing_pages does (found by the memory audit: one bug on it showed on every page of the app)."""
     code = codemap.code_group(con, route) if route != "*" else set()
-    mine = codemap.group_calls(con, code) if code else set()
+    calls = codemap.call_matcher(con, code) if code else None
     found = {}
     cols = f"{bug_memory.BUG_COLS},endpoint,last_seen"
-    if mine:
-        by_tail = {}
-        for c in mine:
-            by_tail.setdefault(codemap._endpoint_tail(c[1]), []).append(c)
+    if calls:
         group = sorted(codemap.page_group(con, route))  # a module page's bugs are its shell route's own (bug_lines)
         for x in con.execute(
             f"SELECT {cols} FROM bugs WHERE endpoint IS NOT NULL AND page NOT IN ({','.join('?' * len(group))}) "
             "AND status IN (?,?,?,'FIXED')",
             (*group, *core.VISIBLE),
         ):
-            ref = endpoint_ref(x["endpoint"])
-            if any(codemap.same_call(ref, c) for c in by_tail.get(codemap._endpoint_tail(ref[1]), ())) and not (
-                codemap.is_multiplex_endpoint(ref[1]) and _app_wide(con, ref, code)
-            ):
+            if calls(endpoint_ref(x["endpoint"])):
                 found[x["hash"]] = x
     sharing = codemap.sharing_pages(con, route)
     if sharing:
@@ -735,16 +531,9 @@ def _shared_bugs(con, route, limit=3):
     return sorted(found.values(), key=lambda x: x["last_seen"] or "", reverse=True)[:limit]
 
 
-def _app_wide(con, ref, group):
-    """More than codemap.APP_WIDE_CALLERS pages outside `group` call `ref`."""
-    tail = codemap._endpoint_tail(ref[1])
-    callers = {p for p, c in codemap._calls_by_tail(con).get(tail, ()) if p not in group and codemap.same_call(ref, c)}
-    return len(callers) > codemap.APP_WIDE_CALLERS
-
-
 def bug_patterns(con, min_pages=2):
     """A copy of _bug_patterns, kept on the connection until the DB changes (each group's dict is shared: read only)."""
-    return list(codemap._cached(con, ("bug_patterns", min_pages), lambda: _bug_patterns(con, min_pages)))
+    return list(core.cached(con, ("bug_patterns", min_pages), lambda: _bug_patterns(con, min_pages)))
 
 
 def _bug_patterns(con, min_pages):
@@ -794,150 +583,6 @@ def pattern_line(g):
     )
 
 
-CARRY_DAYS = 14  # a check carried over to a new build counts this long after it ran (P10): a full re-test, staggered
-# a check carried over (params: the current build, since): one on another known build, not blocked, a heuristic of the
-# card's (a fixed bug's re-check, other:regression, belongs to its build)
-CARRIED = (
-    "(build IS NOT NULL AND build NOT IN ('unknown', ?) AND ts >= ? AND result IS NOT 'blocked' "
-    f"AND heuristic IN ({','.join('?' * len(core.HEURISTICS))}))"
-)
-
-
-def _carry_cutoff():
-    return datetime.fromtimestamp(time.time() - CARRY_DAYS * 86400, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def carried_since(con, build, routes=None, src: Sources | None = None):
-    """{route: since} for the pages (all, or `routes`) whose checks on earlier builds still count on `build`: since is
-    the oldest such check under CARRY_DAYS old, and no file the code map ties to the page (source_changes: its rows and
-    the backend rows of its calls) changed in git since then. Nothing for an unknown build, a page without a mapped
-    source file, or a repo git can't read (or a slow git: core.GIT_SLOW), which counts as changed, as for settled().
-    Source HEAD may be ahead of the deployed build, and the first run of a new deploy is what tells memory its build:
-    a hint, like CHANGED SINCE LAST VISIT. Page states are never carried."""
-    if not build or build == core.UNKNOWN:
-        return {}
-    cutoff = _carry_cutoff()
-    pick = f" AND page IN ({','.join('?' * len(routes))})" if routes is not None else ""
-    oldest = {
-        page: ts
-        for page, ts in con.execute(
-            f"SELECT page, min(ts) FROM coverage WHERE {CARRIED}{pick} GROUP BY page",
-            (build, cutoff, *core.HEURISTICS, *(routes or ())),
-        )
-        if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ts or "")  # source_changes skips any other: unchecked
-    }
-    repos = {p: {x["repo"] for x in codemap.codemap_rows(con, p) if x["src"]} for p in oldest}
-    oldest = {p: ts for p, ts in oldest.items() if repos[p]}
-    if not oldest:
-        return {}
-    changed, failed = source_changes(con, oldest, src)
-    return {p: ts for p, ts in oldest.items() if p not in changed and not repos[p] & set(failed)}
-
-
-def carry_since(con, route, build, src: Sources | None = None):
-    """When the page's carried checks start (carried_since), or None: nothing of an earlier build counts here."""
-    return carried_since(con, build, [route], src).get(route)
-
-
-def coverage(con, route, build, since=None):
-    """({heuristic: ['target:result', ...]}, heuristics tried, normalised targets checked) on `build`. Coverage from
-    runs that couldn't read the build counts for a week, then it is retried. `since` (carried_since): checks on earlier
-    builds from then on count too."""
-    cov, targets = {}, set()
-    carried, params = (f" OR {CARRIED}", (build, since, *core.HEURISTICS)) if since else ("", ())
-    for c in con.execute(
-        f"SELECT heuristic, target, result FROM coverage WHERE page=? AND ({ON_BUILD}{carried}) "
-        "ORDER BY heuristic, result='pass', ts DESC",
-        (route, build, core.week_ago(), *params),
-    ):  # failures first
-        _add(cov, c)
-        if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
-            targets.add(core.norm(c["target"]))
-    return cov, _tried(cov), targets
-
-
-def coverage_pages(con, build, carried):
-    """{page: coverage(page, build, carried.get(page))} for every page with coverage, from one read."""
-    since = min(carried.values(), default=None)
-    clause, params = (CARRIED, (build, since, *core.HEURISTICS)) if since else ("0", ())
-    out: dict[str, tuple] = {}
-    for c in con.execute(
-        f"SELECT page, heuristic, target, result, ts, {ON_BUILD} AS now FROM coverage WHERE {ON_BUILD} OR {clause} "
-        "ORDER BY page, heuristic, result='pass', ts DESC",
-        (build, core.week_ago(), build, core.week_ago(), *params),
-    ):  # failures first
-        if not c["now"] and not (c["page"] in carried and c["ts"] >= carried[c["page"]]):
-            continue
-        cov, _, targets = out.setdefault(c["page"], ({}, set(), set()))
-        _add(cov, c)
-        if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
-            targets.add(core.norm(c["target"]))
-    return {page: (cov, _tried(cov), targets) for page, (cov, _, targets) in out.items()}
-
-
-def _add(cov, c):
-    cov.setdefault(c["heuristic"], []).append(f"{core.short(c['target'], 40)}:{core.short(c['result'], 12)}")
-
-
-def _tried(cov):
-    """A heuristic only blocked (e.g. needs --faults) is still untried: the next run may be able to do it."""
-    return {h for h, t in cov.items() if any(not x.endswith(":blocked") for x in t)}
-
-
-def _card_coverage(con, route, build, since):
-    """(coverage(build)[0], the tried heuristics and checked targets of coverage(build, since), {heuristic:
-    ['target:result', ...]} and [builds] of the checks carried over to `build` that no check on `build` itself repeats
-    (empty without `since`)), from one read of the page's coverage."""
-    cov, every, targets, earlier, builds, here = {}, {}, set(), {}, set(), set()
-    carried, params = (CARRIED, (build, since, *core.HEURISTICS)) if since else ("0", ())
-    rows = con.execute(
-        f"SELECT heuristic, target, result, build, {ON_BUILD} AS now FROM coverage WHERE page=? AND "
-        f"({ON_BUILD} OR {carried}) ORDER BY heuristic, result='pass', ts DESC",
-        (build, core.week_ago(), route, build, core.week_ago(), *params),
-    ).fetchall()
-    for c in rows:  # failures first
-        _add(every, c)
-        if c["now"]:
-            _add(cov, c)
-            if c["result"] != "blocked":  # a blocked check repeats nothing; one on an unread build this week does
-                here.add((c["heuristic"], c["target"]))
-        if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
-            targets.add(core.norm(c["target"]))
-    for c in rows:  # carried over, and not checked again on this build
-        if not c["now"] and (c["heuristic"], c["target"]) not in here:
-            _add(earlier, c)
-            builds.add(c["build"])
-    return cov, _tried(every), targets, earlier, sorted(builds)
-
-
-def untested_rules(con, route, targets):
-    """Labels of the page's code-map rules, then the linked server rules ('[server] <label>'), that no adversarial check
-    named: target 'Speed limit field' covers rule 'speed', target 'date' doesn't cover 'start date'. A check of a server
-    rule ('[server] POST /api/zones speed') doesn't cover the page's own field of that name."""
-    out, seen = [], set()
-    rows = [(x["label"], x["page"] == "*") for x in codemap.codemap_rows(con, route) if x["kind"] == "rule"]
-    labels = [
-        (re.sub(r"\s\(\d+\)$", "", label), server) for label, server in rows
-    ]  # apply_codemap's 'speed (2)': one field
-    server_words = {core.norm(label) for label, server in labels if server}
-    for label, server in sorted(labels, key=lambda t: (t[1], t[0])):
-        words = core.norm(label)
-
-        def covers(t, server=server, words=words):
-            if server:
-                return f" {words} " in f" {t} "
-            rest = f" {t} "
-            for w in sorted(server_words - {words}, key=len, reverse=True):  # a longer server label holding these words
-                if words in w:
-                    rest = rest.replace(f" {w} ", " ")
-            return not t.startswith("server ") and f" {words} " in rest
-
-        if words and (server, words) not in seen and not any(covers(t) for t in targets):
-            out.append(f"[server] {label}" if server else label)
-        seen.add((server, words))
-    return out
-
-
 STEPS_CAP = 350  # characters of a fixed bug's draft steps on its PREVIOUSLY FIXED line
 DRAFT_PATH_CAP = 300
 
@@ -963,7 +608,7 @@ def bug_line(x, with_page, n=100):
     )
 
 
-def bug_lines(con, route, build=None, src: Sources | None = None):
+def bug_lines(con, route, build=None, src: coverage.Sources | None = None):
     """The bug blocks of a card (route) or of a first visit (route None). A FIXED bug some run re-checked on `build`
     (coverage `regression` with its hash as the target) says so: the explorer re-checks the others."""
     # a shell route's bugs are its module page's too (one page); none for a first visit, which lists the app's
@@ -984,8 +629,10 @@ def bug_lines(con, route, build=None, src: Sources | None = None):
     out = []
     if rows:
         out += ["KNOWN BUGS (don't re-draft; to report a sighting put its hash in run.json):"] + [line(x) for x in rows]
-    done = set().union(*(rechecked(con, p, build) for p in group))
-    settle = {h: b for p in group for h, b in settled(con, p, src).items()} if fixed else {}
+    recheck_rows = coverage.rechecks(con, group)
+    done = coverage.rechecked_in([x for p in group for x in recheck_rows.get(p, ())], build)
+    settled = coverage.settled(con, src, group) if fixed else {}
+    settle = {h: b for p in group for h, b in settled.get(p, {}).items()}
     # the ones still to re-check first: a bug fixed today keeps its old last_seen, and gaps counts it
     fixed = sorted(fixed, key=lambda x: x["hash"] in done or x["hash"] in settle)
     more, fixed = len(fixed) - 5, fixed[:5]
@@ -1014,106 +661,6 @@ def fts_query(groups, nots):
     """An FTS5 query: any group of words, every word of a group (each a quoted string, so typed operators are words)."""
     body = " OR ".join("(" + " ".join(f'"{w}"' for w in g) + ")" for g in groups)
     return (f"({body})" if len(groups) > 1 else body) + "".join(f' NOT "{p}"' for p in nots)
-
-
-GIT_WORKERS = 6
-
-
-def source_changes(con, verified, src: Sources | None = None):
-    """({page: [src, ...]}, [repos git couldn't read]): the files of each visited page (its code-map rows and the
-    backend rows of the endpoints it calls) that a commit touched after the page was last verified. Source HEAD may be
-    ahead of the deployed build: a hint, not proof. A submodule's files are mapped under the parent repo, whose log
-    names only the submodule folder when it moves: that counts as a change to every mapped file under it."""
-    files, by_repo = {}, {}
-    for page, ts in verified.items():
-        try:
-            when = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
-        except ValueError:
-            continue
-        files[page] = (when, {(x["repo"], x["src"]) for x in codemap.codemap_rows(con, page) if x["src"]})
-        for repo, _ in files[page][1]:
-            by_repo.setdefault(repo, []).append(ts)
-    repo_starts: dict[str, str] = {}
-    uncached: list[tuple[str, str]] = []
-    for repo, stamps in sorted(by_repo.items()):
-        since = min(stamps)
-        if src is not None and repo in src.logs and src.logs[repo][0] <= since:
-            continue
-        start = min(since, src.floor) if src is not None and src.floor else since
-        repo_starts[repo] = start
-        uncached.append((repo, start))
-    fetched: dict[str, dict[str, int] | None] = {}
-    if len(uncached) > 1 and not core.GIT_SLOW:
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=min(GIT_WORKERS, len(uncached))) as pool:
-            fetched = dict(
-                zip(
-                    (repo for repo, _ in uncached),
-                    pool.map(lambda item: _file_times(item[0], item[1], None), uncached),
-                    strict=True,
-                )
-            )
-    newest, failed = {}, []
-    for repo, stamps in sorted(by_repo.items()):
-        if repo in fetched:
-            times = fetched[repo]
-            if src is not None:
-                src.logs[repo] = (repo_starts[repo], times)
-        else:
-            times = _file_times(repo, min(stamps), src)
-        if times is None:
-            failed.append(repo)
-            continue
-        newest.update({(repo, f): t for f, t in times.items()})
-    # the file itself, or a folder above it (only a submodule shows up in the log as a folder)
-    stamp = lambda repo, src: max(
-        newest.get((repo, src[:i]), 0) for i in [len(src)] + [m.start() for m in re.finditer("/", src)]
-    )
-    changed = {}
-    for page, (when, fs) in files.items():
-        hit = sorted(src for repo, src in fs if stamp(repo, src) > when)
-        if hit:
-            changed[page] = hit
-    return changed, failed
-
-
-def _file_times(repo, since, src: Sources | None):
-    """{file: its newest commit time} of the commits since `since` in `repo`, or None when git can't say. With `src`,
-    one log from src.floor answers every later question of the call that reaches back no further."""
-    if src is not None and repo in src.logs and src.logs[repo][0] <= since:
-        return src.logs[repo][1]
-    start = min(since, src.floor) if src is not None and src.floor else since
-    # --first-parent -m: a merged branch counts when it landed; --no-renames: a renamed file's old path is listed
-    log = (
-        None
-        if core.GIT_SLOW
-        else core.git(
-            repo,
-            "log",
-            "--first-parent",
-            "-m",
-            "--no-renames",
-            "--relative",
-            "--name-only",
-            "--format=%x01%ct",
-            f"--since={start}",
-            "--",
-            ".",
-            timeout=10,
-        )
-    )
-    times: dict[str, int] | None = None
-    if log is not None:
-        times, t = {}, 0
-        for line in log.splitlines():
-            if line.startswith("\x01"):
-                t = int(line[1:]) if line[1:].isdigit() else 0
-            elif line:
-                times[line] = max(times.get(line, 0), t)
-    if src is not None:
-        src.logs[repo] = (start, times)
-    return times
 
 
 # ---------- qa-mem locators: the page's code-map locators, confirmed or not ----------

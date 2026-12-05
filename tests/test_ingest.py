@@ -12,7 +12,7 @@ from unittest import mock
 from support import MemBase, core, run
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, ingest, memory, run_folder
+from qa_sdet import cards, cli, coverage, ingest, memory, run_folder
 
 
 class Caps(MemBase):
@@ -176,7 +176,7 @@ class Builds(MemBase):
             ingest.ingest(
                 self.con, run("1.0", states=tab(said), transitions=link("/incidents/1")), "2026-11-21T10:00:00Z"
             )
-            self.assertEqual(cards.due_states(self.con, "/form", "2.0"), [])
+            self.assertEqual(coverage.due_states(self.con, "/form", "2.0"), [])
             self.assertNotIn("tab: Scheduled", cards.card(self.con, "/form"))
         self.assertEqual(
             tuple(self.con.execute("SELECT sample_path, build FROM transitions").fetchone()), ("/incidents/9", "2.0")
@@ -184,7 +184,7 @@ class Builds(MemBase):
         ingest.ingest(self.con, run("2.0", states=tab("unvisited")), "2026-11-23T10:00:00Z")  # newer, same build
         ingest.ingest(self.con, run("3.0", states=tab("unvisited")), "2026-11-24T10:00:00Z")  # newer build: due
         ingest.ingest(self.con, run("3.0", states=tab("visited")), "2026-11-23T12:00:00Z")  # late, its build: visited
-        self.assertEqual(cards.due_states(self.con, "/form", "3.0"), [])
+        self.assertEqual(coverage.due_states(self.con, "/form", "3.0"), [])
 
     def test_a_late_run_fills_in_what_the_newer_one_left_out_of_a_state_or_transition(self):
         """A late run file rolls nothing back, and still adds what is new: the sample path and the trigger the newer

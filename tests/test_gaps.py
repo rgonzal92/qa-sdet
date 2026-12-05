@@ -10,7 +10,7 @@ from unittest import mock
 from support import MemBase, core, git, git_repo, run
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, gaps, ingest, memory, run_folder
+from qa_sdet import cards, cli, coverage, gaps, ingest, memory, run_folder
 
 
 class Gaps(MemBase):
@@ -223,8 +223,8 @@ class Gaps(MemBase):
                 "INSERT INTO page_states(page, state_key, status, build, ts) VALUES('/p', ?, 'visited', 'unknown', ?)",
                 [("tab: Old", "2025-01-01T00:00:00Z"), ("tab: New", core.now())],
             )
-        for states in (None, cards.states_by_page(self.con)):
-            due = cards.due_states(self.con, "/p", core.UNKNOWN, states)
+        for states in (None, coverage.states_by_page(self.con)):
+            due = coverage.due_states(self.con, "/p", core.UNKNOWN, states)
             self.assertEqual([x["state_key"] for x in due], ["tab: Old"])
         self.assertIn("UNVISITED STATES", cards.card(self.con, "/p"))
         self.assertIn("tab: Old", cards.card(self.con, "/p"))
@@ -240,8 +240,7 @@ class Gaps(MemBase):
         ingest.ingest(self.con, tested, "2026-01-06T00:00:00Z")
         pg = self.con.execute("SELECT * FROM pages WHERE route='/p'").fetchone()
         self.assertIsNone(pg["last_verified"])
-        self.assertEqual(cards._visited(self.con, pg), "2026-01-06T00:00:00Z")
-        self.assertEqual(gaps._last_visits(self.con, [pg]), {"/p": cards._visited(self.con, pg)})
+        self.assertEqual(coverage.last_visits(self.con, [pg]), {"/p": "2026-01-06T00:00:00Z"})
 
     def test_tiers_changed_new_with_forms_old_build_current_and_history_breaks_ties(self):
         self.row("/static", "locator", "Help", "getByText('Help')", "src/Help.jsx")  # never explored, nothing to submit
@@ -397,7 +396,7 @@ class CarryOver(MemBase):
         self.assertNotIn("sequence-repeat", line)
         self.assertNotIn("COVERED on build", card)  # nothing on 2.0 itself
         self.assertIn("NOTE: current build is 2.0; facts and locators below are from build 1.0: re-verify", card)
-        self.assertEqual(cards.carry_since(self.con, "/form", "2.0"), days_ago(3))
+        self.assertEqual(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"), days_ago(3))
 
     def test_a_commit_to_a_mapped_file_since_the_test_carries_nothing(self):
         self.tested()
@@ -415,12 +414,14 @@ class CarryOver(MemBase):
         self.tested(days=15)
         self.new_build()
         self.assertIn("boundary", self.untried()[0])
-        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+        self.assertIsNone(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"))
         self.tested(days=3, build="unknown")  # a run that couldn't read its build: counts for a week as it is
-        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+        self.assertIsNone(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"))
         self.tested(days=3)
-        self.assertIsNone(cards.carry_since(self.con, "/form", "unknown"))  # the current build unknown
-        self.assertIsNone(cards.carry_since(self.con, "/form", None))
+        self.assertIsNone(
+            coverage.carried_since(self.con, "unknown", ["/form"]).get("/form")
+        )  # the current build unknown
+        self.assertIsNone(coverage.carried_since(self.con, None, ["/form"]).get("/form"))
 
     def test_each_row_expires_14_days_after_its_test(self):
         self.tested(days=15, coverage=[{"target": "speed", "heuristic": "boundary", "result": "pass"}])
@@ -435,16 +436,18 @@ class CarryOver(MemBase):
             self.con.execute("UPDATE codemap SET repo='/nowhere/repo'")  # git can't read it: counts as changed
         self.tested()
         self.new_build()
-        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+        self.assertIsNone(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"))
         with self.con:
             self.con.execute("UPDATE codemap SET repo=?", (os.path.realpath(self.repo),))
-        self.assertIsNotNone(cards.carry_since(self.con, "/form", "2.0"))
+        self.assertIsNotNone(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"))
         with mock.patch.object(core, "GIT_SLOW", True):  # a slow or hung git: as unreadable
-            self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+            self.assertIsNone(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"))
             self.assertIn("boundary", self.untried()[0])
         with self.con:
             self.con.execute("DELETE FROM codemap")
-        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))  # no mapped file: nothing to compare
+        self.assertIsNone(
+            coverage.carried_since(self.con, "2.0", ["/form"]).get("/form")
+        )  # no mapped file: nothing to compare
 
     def test_a_card_asks_git_once_per_repo_and_sees_the_next_commit(self):
         self.tested()  # last verified, and checks to carry, 3 days ago
@@ -496,7 +499,7 @@ class CarryOver(MemBase):
         self.assertTrue(earlier.endswith("): empty-null(name:fail)"), earlier)  # blocked is never carried
         self.assertNotIn("boundary", card.split("UNTRIED: ")[1].splitlines()[0])
         self.assertIn("sequence-repeat", card.split("UNTRIED: ")[1].splitlines()[0])
-        self.assertEqual(len([q for q in seen if "SELECT heuristic, target, result" in q]), 1)
+        self.assertEqual(len([q for q in seen if "heuristic, target, result, build, ts" in q]), 1)
 
     def test_a_blocked_check_keeps_the_carried_pass_and_an_unread_builds_pass_is_not_carried_too(self):
         """Found by audit: a check blocked on this build hid the carried pass of the same target from COVERED EARLIER,
@@ -507,21 +510,21 @@ class CarryOver(MemBase):
         ingest.ingest(
             self.con, {"run_id": "r3", "build": "2.0", "pages": [{"route": "/form", "coverage": check("blocked")}]}
         )
-        since = cards.carry_since(self.con, "/form", "2.0")
-        _, tried, _, earlier, _ = cards._card_coverage(self.con, "/form", "2.0", since)
-        self.assertIn("speed:pass", earlier.get("boundary", []))
-        self.assertIn("boundary", tried)
+        since = coverage.carried_since(self.con, "2.0", ["/form"]).get("/form")
+        pc = coverage.page_coverage(self.con, "2.0", {"/form": since}, ["/form"])["/form"]
+        self.assertIn("speed:pass", pc.earlier.get("boundary", []))
+        self.assertIn("boundary", pc.tried)
         ingest.ingest(
             self.con, {"run_id": "r4", "build": "unknown", "pages": [{"route": "/form", "coverage": check("pass")}]}
         )
-        cov, _, _, earlier, _ = cards._card_coverage(self.con, "/form", "2.0", since)
-        self.assertIn("speed:pass", cov["boundary"])
-        self.assertNotIn("boundary", earlier)
+        pc = coverage.page_coverage(self.con, "2.0", {"/form": since}, ["/form"])["/form"]
+        self.assertIn("speed:pass", pc.on_build["boundary"])
+        self.assertNotIn("boundary", pc.earlier)
 
     def test_states_are_not_carried(self):
         self.tested(states=[{"key": "tab: Layers", "status": "visited"}])
         self.new_build()
-        self.assertEqual([x["state_key"] for x in cards.due_states(self.con, "/form", "2.0")], ["tab: Layers"])
+        self.assertEqual([x["state_key"] for x in coverage.due_states(self.con, "/form", "2.0")], ["tab: Layers"])
         self.assertIn("UNVISITED STATES", cards.card(self.con, "/form"))
 
 

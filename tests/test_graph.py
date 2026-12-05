@@ -343,7 +343,7 @@ class EndpointIndex(GraphCase):
         self.assertNotIn(("v1/zones", "v2/zones"), pairs)  # not transitive: a bucket is only a shortlist
         self.assertNotIn(("api/:id", ":id"), pairs)
         for a, b in pairs:
-            self.assertEqual(codemap._endpoint_tail(a), codemap._endpoint_tail(b), (a, b))
+            self.assertEqual(codemap.endpoint_tail(a), codemap.endpoint_tail(b), (a, b))
 
     def test_the_backend_rows_are_those_of_a_scan_in_their_order(self):
         for i, path in enumerate(PATHS):
