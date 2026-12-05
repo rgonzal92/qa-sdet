@@ -1,0 +1,105 @@
+{
+  "date": "2026-12-05",
+  "plugin": "9d58f18",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.6457910000000002,
+  "wall_seconds": 120,
+  "turns": 44,
+  "tokens": {
+    "input_tokens": 28,
+    "output_tokens": 18889,
+    "cache_read_input_tokens": 1003210,
+    "cache_creation_input_tokens": 89131
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 1,
+      "L3": 2,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": false
+    },
+    "entries": 7,
+    "cases": 11
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Reports",
+      "route": "/agency/reports.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "on `/agency/signals.html`.\n\n**Cases:** P1 \u00d76 (TC-1 to TC-6), P2 \u00d74 (TC-7 to TC-10), P3 \u00d71 (TC-11).\n\n**Impacted areas:**\n- The dependency trace found seven impacted areas: the Signals list, two parts of the Intersection page, its button and dialog title, the Schedule lines, and the timing CSV header.\n- All seven have a covering case.\n- I ruled out `/corridors/list.html`, `/detectors/list.html` and `/transit/list.html`, because they use other label words.\n\n**Questions:** none are BLOCKING. Four are open:\n- **Q1 [HIGH]:** Do the Intersection page's \"Change pattern\" button and dialog title count as \"wherever a timing pattern is shown\"? They are fixed text today, so they would not follow the label.\n- **Q2 [HIGH]:** Which roles besides admin exist, and should a non-admin see the dropdown disabled or hidden? I assumed `viewer`, disabled.\n- **Q3 [LOW]:** Should the timing CSV header use the agency's word (for example \"Plan #\")?\n- **Q4 [LOW]:** Should an already-open page pick up a new label, or only after it is reopened?\n\n**Files:**\n- Report: `/tmp/qa-impact-55pjjk3i/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n- Jira comment: `jira-comment.txt` in that folder, for you to post if you want. The `acli` command is in the handoff, and I didn't run it.\n\n**Next step:** `/qa-sdet:qa-run PROJ-1234`. It will ask you to approve the data changes the cases need: saving the label for `north`, `south` and a never-saved agency, then resetting to Pattern."
+}

@@ -95,3 +95,19 @@ gained `run list`; re-scoring every earlier plan with it changes none of their n
 REPORT.md before → after the rework, in lines: this fixture's v0.62.0 plan 311 → 180 (this run's plan: 195, with 10
 entries), the PROJ-1 sample (one failed case, one bug) 174 → 65, the PROJ-2 sample (inconclusive) 157 → 56. The
 plan-stage jira-comment.txt (new) is 8 lines.
+
+## v0.79.2: a fresh baseline before the test-planning-intelligence work
+
+`runs-v0.79.2-{1,2,3}.json` and their plans: three live `qa-plan` runs on 9d58f18, Sonnet, 2026-12-05, before any
+planning code changed (`.roadmaps/test-planning-intelligence.md`, Task 4.2).
+
+| | v0.62.0 (median of 4) | run 1 | run 2 | run 3 | v0.79.2 median |
+|---|---|---|---|---|---|
+| Covered on own route / own entry | 5 / 5 | 5 / 5 | 5 / 4 | 5 / 5 | 5 / 5 |
+| Wrong routes | 0 | 0 | 0 | 0 | 0 |
+| Required cases | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
+| Run-time import reported as a gap | 3 of 4 | no | yes | yes | 2 of 3 |
+| Cost, wall time, turns | $0.66, 136 s | $0.65, 120 s, 44 | $0.71, 153 s, 47 | $0.92, 215 s, 62 | $0.71, 153 s, 47 |
+| All tokens / output tokens | 1,165k / 21.5k | 1,111k / 18.9k | 1,211k / 26.5k | 1,600k / 37.5k | 1,211k (+4%) / 26.5k |
+
+The median is within the 20% guard (1,398k); run 3 alone is over it, so the guard is judged on medians of 3 or more.

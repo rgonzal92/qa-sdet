@@ -1,0 +1,99 @@
+{
+  "date": "2026-12-05",
+  "plugin": "9d58f18",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.7097131000000001,
+  "wall_seconds": 153,
+  "turns": 47,
+  "tokens": {
+    "input_tokens": 32,
+    "output_tokens": 26450,
+    "cache_read_input_tokens": 1101211,
+    "cache_creation_input_tokens": 83757
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 2,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 6,
+    "cases": 11
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Timing CSV download",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "ge pattern\" button and dialog title are fixed text, so they won't follow the chosen label.\n- **Config:** prep reported `ssoHost`, `jiraProject`, `jiraKeyPrefix`, `mapRoute` and `buildSource` as missing. The plan didn't need them, so I didn't ask. They will matter before a run.\n- **Report render:** the handoff shows Q3 as `&lt;label>`. Only the report's escaping is off; the question text in `plan.json` is fine.\n- **Not done:** the one-off Python fix script needed approval, so I rewrote `plan.json` by hand. The plan lint flagged IMP-5 once more for naming two components. I didn't re-check it after the last edit.\n\n**Questions needing an answer:**\n- Q1 [HIGH] Should the Intersection page's \"Change pattern\" button and dialog title say \"Change plan\" or \"Change program\" for an agency that chose one?\n- Q2 [HIGH] Settings load for the agency named in the page address (`?agency=`). Can an admin of one agency change another agency's label by opening that agency's settings?\n\nThere is no BLOCKING question. Q3 to Q6 are LOW and are in the report.\n\n**Files:** `REPORT.md` and `jira-comment.txt` are in `/tmp/qa-impact-_bsq_aad/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/`. Posting the comment to Jira is up to you. This is the command:\n`acli jira workitem comment create --key PROJ-1234 --body-file /tmp/qa-impact-_bsq_aad/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/jira-comment.txt`\n\n**Next step:** `/qa-sdet:qa-run PROJ-1234`"
+}

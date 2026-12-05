@@ -1,0 +1,135 @@
+{
+  "date": "2026-12-05",
+  "plugin": "9d58f18",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.9209413,
+  "wall_seconds": 215,
+  "turns": 62,
+  "tokens": {
+    "input_tokens": 38,
+    "output_tokens": 37481,
+    "cache_read_input_tokens": 1462993,
+    "cache_creation_input_tokens": 99939
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 3,
+      "L2": 2,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 13,
+    "cases": 13
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Agency settings page",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-10",
+      "area": "Agency settings page",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-13",
+      "area": "Agency settings page",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-11",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Schedule page",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Weekly timing CSV (Reports page)",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-8",
+      "area": "Per-agency label storage",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-9",
+      "area": "Who may change the label",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-12",
+      "area": "Who may change the label",
+      "route": "/agency/settings.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "-2 and AC-5 start on `/agency/signals.html`.\n- **Impacted areas:** the trace found 13 impact entries across settings, signals, intersection, schedule and the reports CSV.\n- **Coverage:** every impact entry has a covering case, so none is left uncovered.\n- **Ruled out:** the corridors, detectors and transit lists. They use the shared terms only for the corridor and detector words.\n- **BLOCKING questions:** none. Four open questions are recorded in the plan:\n  - **Q1 [HIGH]:** should the fixed \"Change pattern\" button and dialog title on the Intersection page also follow the label? They are typed text today.\n  - **Q2 [HIGH]:** which non-admin roles exist, and what should they see on settings? TC-10 assumes `role=viewer`.\n  - **Q3 [LOW]:** is the timing CSV heading meant to use the label?\n  - **Q4 [LOW]:** which second agency exists for the separation checks? The plan assumes `qa-sdet-south` and `qa-sdet-fresh`.\n- **Report:** `/tmp/qa-impact-n5qtjnic/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n- **Jira comment:** `jira-comment.txt` in the same folder. I haven't posted it, and posting it is up to you.\n\nTwo source findings fall outside this ticket, so they are recorded as out-of-scope findings rather than cases. The save call trusts a role sent from the browser. The Transit priority list uses the detector word for its first column.\n\n**Next step:** `/qa-sdet:qa-run PROJ-1234`. The run asks you to approve the label changes the cases make."
+}

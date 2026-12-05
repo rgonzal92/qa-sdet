@@ -1,0 +1,587 @@
+{
+  "kind": "plan",
+  "title": "PROJ-1234",
+  "created": "2026-12-05T06:28:21Z",
+  "env": {
+    "url": "http://127.0.0.1:8765/agency/",
+    "browser": "chrome"
+  },
+  "tickets": [
+    {
+      "key": "PROJ-1234",
+      "summary": "Agency admins choose what timing patterns are called",
+      "overview": "An agency admin can pick what the agency calls a signal timing pattern: Pattern, Plan or Program. The choice is saved in Agency settings. Every place that shows a timing pattern for that agency then uses the chosen word, other agencies keep their own word, and an agency that never chose one keeps seeing \"Pattern\".",
+      "source_snapshot": {
+        "fields_sha1": "41f8ddc95355bd87d70570e392084ad48d127996",
+        "captured_at": "2026-12-05T06:28:21Z"
+      },
+      "acs": [
+        {
+          "id": "AC-1",
+          "text": "In Agency settings an admin picks the label from a dropdown and saves it.",
+          "route": "/agency/settings.html"
+        },
+        {
+          "id": "AC-2",
+          "text": "The chosen label is used wherever a timing pattern is shown for that agency.",
+          "route": "/agency/signals.html"
+        },
+        {
+          "id": "AC-3",
+          "text": "Other agencies keep their own label.",
+          "route": "/agency/settings.html"
+        },
+        {
+          "id": "AC-4",
+          "text": "Only agency admins can change the label.",
+          "route": "/agency/settings.html"
+        },
+        {
+          "id": "AC-5",
+          "text": "An agency that never chose one sees \"Pattern\".",
+          "route": "/agency/settings.html"
+        }
+      ],
+      "plan": {
+        "scope": "AC-1 to AC-5; the label on Signals, Intersection, Schedule and the timing CSV (Reports)",
+        "approach": "UI, P1 first: the settings page and its rules, then each page that shows a timing pattern",
+        "risks": [
+          "A page or the CSV keeps the old word after a save: wrong wording for the whole agency (TC-5, TC-6, TC-7, TC-8)",
+          "One agency's choice leaks into another agency (TC-3)",
+          "A non-admin changes the label (TC-4)",
+          "Button and dialog text on the Intersection page may stay \"Change pattern\" (TC-9, Q1)"
+        ],
+        "out_of_scope": [
+          "Sending a change as a non-admin or with a value outside the three choices straight to the server (needs an API test; the page cannot send it)",
+          "Provoking a settings API error or an empty response (needs --faults)",
+          "Pages that use other renamable words (Detector, Corridor): not timing patterns"
+        ],
+        "test_data": "Role admin (default) and a second role that is not admin (assumed ?role=viewer, see Q2); agencies north and south, plus an agency never saved before (for example qa-sdet-fresh); the run needs to save the label for north, south and back to Pattern: ask for those changes at run time"
+      },
+      "known_bugs": []
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-1",
+      "ticket": "PROJ-1234",
+      "ac": "AC-1",
+      "title": "Admin picks Plan, saves, and the choice is kept after a reload",
+      "route": "/agency/settings.html",
+      "priority": "P1",
+      "technique": "positive",
+      "category": "persistence",
+      "impact_ids": [],
+      "prerequisites": "Role admin; agency north",
+      "steps": [
+        "Open /agency/settings.html?agency=north",
+        "Open the Pattern label dropdown and read its options",
+        "Select Plan",
+        "Read the example text next to the dropdown",
+        "Click Save",
+        "Reload the page"
+      ],
+      "expected": "The dropdown offers exactly Pattern, Plan and Program. After the selection the example reads \"Example: Plan 3\". Save shows \"Saved\". After the reload the dropdown shows Plan (AC-1)."
+    },
+    {
+      "id": "TC-2",
+      "ticket": "PROJ-1234",
+      "ac": "AC-5",
+      "title": "An agency that never chose a label sees Pattern everywhere",
+      "route": "/agency/settings.html",
+      "priority": "P1",
+      "technique": "positive",
+      "category": "positive",
+      "impact_ids": [],
+      "prerequisites": "Role admin; agency qa-sdet-fresh has never saved a label (precondition unverified: if its dropdown does not show Pattern, stop)",
+      "steps": [
+        "Open /agency/settings.html?agency=qa-sdet-fresh",
+        "Read the dropdown and the example text",
+        "Open /agency/signals.html?agency=qa-sdet-fresh",
+        "Read the Running column"
+      ],
+      "expected": "The dropdown shows Pattern and the example reads \"Example: Pattern 3\". The Running column shows \"Pattern 3\" and \"Pattern 7\" (AC-5)."
+    },
+    {
+      "id": "TC-3",
+      "ticket": "PROJ-1234",
+      "ac": "AC-3",
+      "title": "A label saved for north does not change south, and the reverse",
+      "route": "/agency/settings.html",
+      "priority": "P1",
+      "technique": "integration",
+      "category": "isolation",
+      "impact_ids": [],
+      "prerequisites": "Role admin; agencies north and south both showing Pattern at the start (precondition unverified)",
+      "steps": [
+        "Setup: open /agency/settings.html?agency=north, select Plan, click Save",
+        "Open /agency/settings.html?agency=south and read the dropdown",
+        "Open /agency/signals.html?agency=south and read the Running column",
+        "Setup: on south's settings page select Program, click Save",
+        "Open /agency/signals.html?agency=north and read the Running column",
+        "Open /agency/signals.html?agency=south and read the Running column"
+      ],
+      "expected": "South still shows Pattern after north saved Plan (dropdown \"Pattern\", Running column \"Pattern 3\"). After south saves Program, north's Running column reads \"Plan 3\" and \"Plan 7\" and south's reads \"Program 3\" and \"Program 7\" (AC-3)."
+    },
+    {
+      "id": "TC-4",
+      "ticket": "PROJ-1234",
+      "ac": "AC-4",
+      "title": "A user who is not an admin cannot change the label",
+      "route": "/agency/settings.html",
+      "priority": "P1",
+      "technique": "decision-table",
+      "category": "permission",
+      "impact_ids": [],
+      "prerequisites": "A role that is not admin (assumed viewer, see Q2); agency north showing a known label",
+      "steps": [
+        "Open /agency/settings.html?agency=north&role=viewer",
+        "Read the dropdown value",
+        "Try to open the dropdown and pick another label",
+        "Try to click Save",
+        "Reload the page and read the dropdown value",
+        "Open /agency/settings.html?agency=north (admin) and read the dropdown value"
+      ],
+      "expected": "The dropdown and Save are disabled for the non-admin; nothing can be selected or saved. The label is the same after the reload and as the admin sees it (AC-4). See Q2 for which roles count."
+    },
+    {
+      "id": "TC-5",
+      "ticket": "PROJ-1234",
+      "ac": "AC-2",
+      "title": "The Signals list shows the chosen label in the Running column",
+      "route": "/agency/signals.html",
+      "priority": "P1",
+      "technique": "integration",
+      "category": "data-consistency",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Role admin; Setup: agency north saved with Plan",
+      "steps": [
+        "Setup: on /agency/settings.html?agency=north select Plan and click Save",
+        "Open /agency/signals.html?agency=north",
+        "Read the Running column for I-101 and I-102"
+      ],
+      "expected": "I-101 shows \"Plan 3\" and I-102 shows \"Plan 7\"; the word Pattern appears nowhere in the column (AC-2)."
+    },
+    {
+      "id": "TC-6",
+      "ticket": "PROJ-1234",
+      "ac": "AC-2",
+      "title": "The Intersection page badge and the change dialog use the chosen label",
+      "route": "/agency/intersection.html",
+      "priority": "P1",
+      "technique": "integration",
+      "category": "data-consistency",
+      "impact_ids": [
+        "IMP-2",
+        "IMP-3"
+      ],
+      "prerequisites": "Role admin; Setup: agency north saved with Program",
+      "steps": [
+        "Setup: on /agency/settings.html?agency=north select Program and click Save",
+        "Open /agency/intersection.html?agency=north&id=I-101",
+        "Read the badge beside the intersection name",
+        "Click Change pattern",
+        "Read the options of the dropdown in the dialog",
+        "Click Close"
+      ],
+      "expected": "The badge reads \"Program 3\". The dialog dropdown lists \"Program 1\", \"Program 3\" and \"Program 7\" with no Pattern option (AC-2)."
+    },
+    {
+      "id": "TC-7",
+      "ticket": "PROJ-1234",
+      "ac": "AC-2",
+      "title": "The weekday schedule lines use the chosen label",
+      "route": "/agency/schedule.html",
+      "priority": "P2",
+      "technique": "integration",
+      "category": "data-consistency",
+      "impact_ids": [
+        "IMP-5"
+      ],
+      "prerequisites": "Role admin; Setup: agency north saved with Plan",
+      "steps": [
+        "Setup: on /agency/settings.html?agency=north select Plan and click Save",
+        "Open /agency/schedule.html?agency=north",
+        "Read each line of the Weekday schedule list"
+      ],
+      "expected": "The lines read \"06:00\u201309:30: Plan 3\" and \"15:30\u201319:00: Plan 7\" (AC-2)."
+    },
+    {
+      "id": "TC-8",
+      "ticket": "PROJ-1234",
+      "ac": "AC-2",
+      "title": "The downloaded timing CSV names its pattern column with the chosen label",
+      "route": "/agency/reports.html",
+      "priority": "P2",
+      "technique": "integration",
+      "category": "data-consistency",
+      "impact_ids": [
+        "IMP-6"
+      ],
+      "prerequisites": "Role admin; Setup: agency north saved with Plan; agency south never saved",
+      "rationale": "The CSV is built on the server, a separate copy of the label rule from the pages (IMP-6)",
+      "steps": [
+        "Setup: on /agency/settings.html?agency=north select Plan and click Save",
+        "Open /agency/reports.html?agency=north",
+        "Click Download timing CSV and read the first line of the file",
+        "Open /agency/reports.html?agency=qa-sdet-fresh, download the CSV and read the first line"
+      ],
+      "expected": "North's first line is \"Intersection,Start,End,Plan #\"; the fresh agency's is \"Intersection,Start,End,Pattern #\" (AC-2, AC-5). See Q3 for the exact header."
+    },
+    {
+      "id": "TC-9",
+      "ticket": "PROJ-1234",
+      "ac": "AC-2",
+      "title": "The Change pattern button and dialog title on the Intersection page after choosing Plan",
+      "route": "/agency/intersection.html",
+      "priority": "P2",
+      "technique": "exploratory",
+      "category": "regression",
+      "impact_ids": [
+        "IMP-4",
+        "IMP-7"
+      ],
+      "prerequisites": "Role admin; Setup: agency north saved with Plan",
+      "rationale": "The button and the dialog title look like fixed text, not built from the agency's label (IMP-4)",
+      "steps": [
+        "Setup: on /agency/settings.html?agency=north select Plan and click Save",
+        "Open /agency/intersection.html?agency=north&id=I-101",
+        "Read the button text under the intersection name",
+        "Click it and read the dialog title"
+      ],
+      "expected": "See Q1: the button and dialog title use the agency's word (\"Change plan\") if they count as a timing pattern shown (AC-2)."
+    },
+    {
+      "id": "TC-10",
+      "ticket": "PROJ-1234",
+      "ac": "AC-1, AC-2",
+      "title": "Going Plan, then Program, then back to Pattern updates every page each time",
+      "route": "/agency/settings.html",
+      "priority": "P2",
+      "technique": "state-transition",
+      "category": "state-transition",
+      "impact_ids": [],
+      "prerequisites": "Role admin; agency north starting at Pattern",
+      "rationale": "A page that keeps the old word after a second change would hide in a single-change check",
+      "steps": [
+        "Open /agency/settings.html?agency=north, select Plan, click Save, open /agency/signals.html?agency=north and read the Running column",
+        "Open /agency/settings.html?agency=north, select Program, click Save, open /agency/schedule.html?agency=north and read the lines",
+        "Open /agency/settings.html?agency=north, select Pattern, click Save, open /agency/signals.html?agency=north and /agency/schedule.html?agency=north and read both"
+      ],
+      "expected": "Each page shows the word just saved (Plan, then Program, then Pattern) with no word from an earlier save left."
+    },
+    {
+      "id": "TC-11",
+      "ticket": "PROJ-1234",
+      "ac": "AC-1",
+      "title": "A selection that is not saved is not kept",
+      "route": "/agency/settings.html",
+      "priority": "P3",
+      "technique": "negative",
+      "category": "negative",
+      "impact_ids": [],
+      "prerequisites": "Role admin; agency north showing a known label",
+      "steps": [
+        "Open /agency/settings.html?agency=north and note the label",
+        "Select a different label without clicking Save",
+        "Open /agency/signals.html?agency=north and read the Running column",
+        "Return to /agency/settings.html?agency=north"
+      ],
+      "expected": "The Running column still uses the saved label and the dropdown shows the saved label again."
+    }
+  ],
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "component": "Running column badges",
+      "route": "/agency/signals.html",
+      "layer": "ui",
+      "dependency_kind": "downstream",
+      "relationship": "Each badge builds its text from the agency's saved label",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/state/terms.jsx"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/components/TimingBadge.jsx"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/SignalList.jsx"
+        }
+      ],
+      "risk": "High",
+      "evidence": "Source-verified",
+      "expected": "Each intersection shows the chosen word and its number (\"Plan 3\")",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-5"
+      ]
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection page",
+      "component": "Badge beside the intersection name",
+      "route": "/agency/intersection.html",
+      "layer": "ui",
+      "dependency_kind": "downstream",
+      "relationship": "The badge uses the same label rule as the Signals list",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/components/TimingBadge.jsx"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/IntersectionDetail.jsx"
+        }
+      ],
+      "risk": "High",
+      "evidence": "Source-verified",
+      "expected": "The badge shows the chosen word and its number",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-6"
+      ]
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page",
+      "component": "Dropdown inside the Change pattern dialog",
+      "route": "/agency/intersection.html",
+      "layer": "ui",
+      "dependency_kind": "downstream",
+      "relationship": "The dialog's options are built by a second function that reads the saved label",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/format/patternLabel.js"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/components/PatternSelect.jsx"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/IntersectionDetail.jsx"
+        }
+      ],
+      "risk": "High",
+      "evidence": "Source-verified",
+      "expected": "Options read \"Plan 1\", \"Plan 3\", \"Plan 7\" for the chosen word",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-6"
+      ]
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page",
+      "component": "Change pattern button",
+      "route": "/agency/intersection.html",
+      "layer": "ui",
+      "dependency_kind": "indirect",
+      "relationship": "The words are written into the page, not taken from the agency's label (possible stale copy)",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/IntersectionDetail.jsx"
+        }
+      ],
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "expected": "See Q1",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-9"
+      ]
+    },
+    {
+      "id": "IMP-7",
+      "area": "Intersection page",
+      "component": "Change pattern dialog title",
+      "route": "/agency/intersection.html",
+      "layer": "ui",
+      "dependency_kind": "indirect",
+      "relationship": "The words are written into the page, not taken from the agency's label (possible stale copy)",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/IntersectionDetail.jsx"
+        }
+      ],
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "expected": "See Q1",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-9"
+      ]
+    },
+    {
+      "id": "IMP-5",
+      "area": "Schedule",
+      "component": "Weekday schedule lines",
+      "route": "/agency/schedule.html",
+      "layer": "ui",
+      "dependency_kind": "downstream",
+      "relationship": "Each line is built from the agency's label and the slot's number",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/state/terms.jsx"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/format/slots.js"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/ScheduleView.jsx"
+        }
+      ],
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "expected": "Lines read \"06:00\u201309:30: Plan 3\" for the chosen word",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-7"
+      ]
+    },
+    {
+      "id": "IMP-6",
+      "area": "Reports",
+      "component": "Pattern column header of the timing CSV",
+      "route": "/agency/reports.html",
+      "layer": "integration",
+      "dependency_kind": "downstream",
+      "relationship": "The server writes the saved label into the file's header on its own",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "backend/services/exportService.js"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "backend/routes/exports.js"
+        },
+        {
+          "repo": "/tmp/qa-impact-55pjjk3i/src",
+          "src": "frontend/src/pages/ReportsPage.jsx"
+        }
+      ],
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "expected": "The header reads \"<chosen word> #\"; \"Pattern #\" for an agency that never chose",
+      "context": "role admin; label saved for the agency",
+      "covering_cases": [
+        "TC-8"
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "text": "Q1 [HIGH] AC-2 says the label is used \"wherever a timing pattern is shown\". Do the Intersection page's \"Change pattern\" button and dialog title count? Today they stay \"Change pattern\" whatever the agency chose (Source-verified).",
+      "assumption": "They should follow the label (\"Change plan\"); TC-9 says See Q1",
+      "ticket": "PROJ-1234"
+    },
+    {
+      "text": "Q2 [HIGH] Which roles besides admin exist, and should a non-admin see the dropdown disabled or not at all? The page disables it today (Source-verified).",
+      "assumption": "Disabled for any role other than admin (tested as viewer)",
+      "ticket": "PROJ-1234"
+    },
+    {
+      "text": "Q3 [LOW] Should the timing CSV header use the agency's word (\"Plan #\")? The ticket does not name exports; the app does it today (Source-verified).",
+      "assumption": "Yes, as \"<label> #\"",
+      "ticket": "PROJ-1234"
+    },
+    {
+      "text": "Q4 [LOW] Is the label expected to change on a page that is already open, or only after it is opened again? Pages read the label once when they load (Source-verified).",
+      "assumption": "After the page is opened again",
+      "ticket": "PROJ-1234"
+    }
+  ],
+  "may_change": [],
+  "source_analysis": {
+    "revision": "main@4de63c3",
+    "summary": "The ticket's commit saves the label per agency on the server (default Pattern) and the pages build the word from it through shared label code. Five pages and the timing CSV show a timing pattern.",
+    "files": [
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "backend/routes/agencySettings.js"
+      },
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "backend/services/settingsService.js"
+      },
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "backend/services/exportService.js"
+      },
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "frontend/src/pages/AgencySettings.jsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "frontend/src/state/terms.jsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "frontend/src/format/patternLabel.js"
+      },
+      {
+        "repo": "/tmp/qa-impact-55pjjk3i/src",
+        "src": "frontend/src/i18n/labelFor.js"
+      }
+    ],
+    "navigation": [
+      {
+        "route": "/agency/settings.html",
+        "text": "Agency settings page; the agency and role come from ?agency= and ?role= in the address"
+      }
+    ],
+    "preconditions": [
+      {
+        "route": "/agency/settings.html",
+        "text": "Dropdown and Save are enabled only for role admin",
+        "role": "admin"
+      }
+    ],
+    "observations": [
+      {
+        "status": "confirmed",
+        "text": "The Intersection page's Change pattern button and dialog title are fixed text (IMP-4, Q1)."
+      },
+      {
+        "status": "confirmed",
+        "text": "The label is read once when a page loads; the Settings page does not refresh it after Save (Q4)."
+      }
+    ],
+    "ruled_out": [
+      {
+        "route": "/corridors/list.html",
+        "reason": "uses the shared terms for the Corridor word only, not the timing pattern label"
+      },
+      {
+        "route": "/detectors/list.html",
+        "reason": "uses the shared terms for the Detector word only, not the timing pattern label"
+      },
+      {
+        "route": "/transit/list.html",
+        "reason": "uses the shared terms for another word, never the timing pattern label"
+      }
+    ],
+    "out_of_scope_findings": [
+      "The Transit priority list builds its first column with the Detector word, which looks unintended",
+      "The server trusts the role sent by the page, and the page takes the role from the address (?role=), so any user can act as admin on the settings API",
+      "A rejected value gets a server message that names an internal field"
+    ],
+    "memory_verified": true
+  }
+}
