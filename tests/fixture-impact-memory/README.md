@@ -25,5 +25,10 @@ less than single runs do: seeded 463k to 718k over 9 runs (median 596k, with `ru
 A fixture this small has no read to save; here memory changes what the plan checks (the FIXED bug's re-check, the
 two corrections), not how much source it reads.
 
+Decided 2026-12-05: this fixture's bar is what memory changes: both corrections in 3 of 3 seeded runs, and the seeded
+median tokens within the cold runs' range (met: 655k against 570k to 822k). Fewer reads would need a fresh remembered
+location to stand in for a source read, which the docs forbid (`references/feature-trace.md`: re-confirm each in the
+live source); that change waits for data on how often remembered locations stay fresh over weeks of real use.
+
 `runs-tpi3-{1,2,3}`: seeded, on c0d7c8a (a planning.md clause about impact entries, reverted in 42bb6e7): both
 corrections in 3 of 3, median 536k.
