@@ -227,14 +227,10 @@ def file_lint(data):
 
 
 def _trace_held(plan):
-    """The note for a plan whose trace a dirty repo held back (its sentinel's trace-pending line), else ''."""
+    """The note for a plan whose trace a dirty repo held back (ingest.held_trace), else ''."""
     from qa_sdet import ingest
 
-    try:
-        lines = plan.with_name(plan.name + ".ingested").read_text().splitlines()
-    except OSError:
-        return ""
-    why = next((x[len(ingest.TRACE_PENDING) :] for x in lines if x.startswith(ingest.TRACE_PENDING)), "")
+    why = ingest.held_trace(plan)
     return (
         f"qa-sdet: plan.json's trace was not kept in memory ({why}); it is kept at the next ingest once that repo is clean."
         if why

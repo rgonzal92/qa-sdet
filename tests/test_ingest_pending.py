@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sqlite3
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -21,6 +22,84 @@ def notices(qa_out):
     log = Path(qa_out) / "plugin-log.jsonl"
     rows = [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
     return [(r["kind"], {k: v for k, v in r.items() if k not in ("ts", "v", "type", "kind")}) for r in rows]
+
+
+def sentinel(f):
+    """The text of the sentinel beside file f, as it is on disk (its name spelled here, as a user's folder has it)."""
+    return Path(f).with_name(Path(f).name + ".ingested").read_text()
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+WHEN = "2026-12-05T10:00:00Z"
+
+
+class Sentinel(unittest.TestCase):
+    """`<file>.ingested`, read and written as one record (ingest.Sentinel): its sha1, its time, then each optional
+    line that has a value, in the order every qa-mem version wrote them."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.f = Path(tmp.name) / "run-x.json"
+        self.f.write_text("{}")
+
+    def put(self, text):
+        self.f.with_name(self.f.name + ".ingested").write_text(text)
+
+    def test_each_optional_line_alone_and_all_together_round_trip_in_todays_bytes(self):
+        for fields, text in [
+            ({}, f"{SHA}\n{WHEN}\n"),
+            ({"held": "dirty repo: /r"}, f"{SHA}\n{WHEN}\ntrace-pending: dirty repo: /r\n"),
+            ({"dropped": "{'kind': 2}"}, f"{SHA}\n{WHEN}\ndropped rows: {{'kind': 2}}\n"),
+            ({"logs": "1:2:3 -"}, f"{SHA}\n{WHEN}\nlogs: 1:2:3 -\n"),
+            ({"stat": "4 5 6"}, f"{SHA}\n{WHEN}\nstat: 4 5 6\n"),
+            (
+                {"dropped": "{'kind': 2}", "logs": "1:2:3 - 7:8:9", "stat": "4 5 6"},
+                f"{SHA}\n{WHEN}\ndropped rows: {{'kind': 2}}\nlogs: 1:2:3 - 7:8:9\nstat: 4 5 6\n",
+            ),
+            (
+                {"held": "dirty repo: /r", "stat": "4 5 6"},
+                f"{SHA}\n{WHEN}\ntrace-pending: dirty repo: /r\nstat: 4 5 6\n",
+            ),
+        ]:
+            ingest.write_sentinel(self.f, ingest.Sentinel(SHA, WHEN, **fields))
+            self.assertEqual(sentinel(self.f), text, fields)
+            got = ingest.read_sentinel(self.f)
+            assert got is not None
+            want = {"held": None, "dropped": "", "logs": "", "stat": "", **fields}
+            self.assertEqual(
+                (got.sha1, got.time, got.held, got.dropped, got.logs, got.stat), (SHA, WHEN, *want.values()), fields
+            )
+            ingest.write_sentinel(self.f, got)
+            self.assertEqual(sentinel(self.f), text, fields)  # read and written again: the same bytes
+
+    def test_a_sentinel_in_todays_bytes_reads_as_before(self):
+        """Written before the record: by 0.3 (sha1 and time only), a code map's dropped rows, a run file's logs and
+        stat, a plan's held trace; a missing one is None, an empty one matches no file."""
+        self.assertIsNone(ingest.read_sentinel(self.f))
+        self.put(f"{SHA}\n{WHEN}\n")
+        s = ingest.read_sentinel(self.f)
+        assert s is not None
+        self.assertEqual((s.sha1, s.time, s.held, s.dropped, s.logs, s.stat), (SHA, WHEN, None, "", "", ""))
+        self.put(f"{SHA}\n{WHEN}\nlogs: 1:2:3 4:5:6\nstat: 17 18 99\n")
+        s = ingest.read_sentinel(self.f)
+        assert s is not None
+        self.assertEqual((s.logs, s.stat, s.held), ("1:2:3 4:5:6", "17 18 99", None))
+        self.put(f"{SHA}\nT\ndropped rows: {{'kind': 2}}\n")
+        s = ingest.read_sentinel(self.f)
+        assert s is not None
+        self.assertEqual((s.time, s.dropped), ("T", "{'kind': 2}"))
+        self.put(f"{SHA}\n{WHEN}\ntrace-pending: dirty repo: /home/you/traffic-ui\n")
+        self.assertEqual(ingest.held_trace(self.f), "dirty repo: /home/you/traffic-ui")
+        self.put("")
+        s = ingest.read_sentinel(self.f)
+        assert s is not None
+        self.assertEqual((s.sha1, s.time), ("", ""))
+
+    def test_the_held_trace_reason_is_empty_without_one(self):
+        self.assertEqual(ingest.held_trace(self.f), "")  # no sentinel
+        self.put(f"{SHA}\n{WHEN}\nstat: 4 5 6\n")
+        self.assertEqual(ingest.held_trace(self.f), "")
 
 
 class IngestPending(MemBase):
@@ -228,15 +307,18 @@ class IngestPending(MemBase):
             return real(path)
 
         with mock.patch.object(Path, "read_bytes", spy), mock.patch.object(ingest, "SETTLE_NS", 0):  # 2 s later
-            self.assertEqual(ingest._pending(out.parent), [])  # settled now: read once more, its stat kept
+            self.assertEqual(ingest.pending(out.parent), [])  # settled now: read once more, its stat kept
             self.assertEqual(read, [f.name])
             read.clear()
-            self.assertEqual(ingest._pending(out.parent), [])
+            self.assertEqual(ingest.pending(out.parent), [])
             self.assertEqual(read, [])  # unchanged since: no read, no hash
+        st = f.stat()  # the sentinel as it always was, its stat line added last
+        head = sentinel(f).split("\n")[:2]
+        self.assertEqual(sentinel(f), "\n".join(head) + f"\nstat: {st.st_mtime_ns} {st.st_ctime_ns} {st.st_size}\n")
         f.write_text(json.dumps(run(facts=[{"kind": "note", "text": "two"}])))  # the same length, at once
         os.utime(f, (old, old))  # even with the same mtime: its ctime moved
-        self.assertEqual([x[0] for x in ingest._pending(out.parent)], [f])
-        self.assertIsNone(ingest._pending(out.parent)[0][4])  # just written: no stat to keep yet
+        self.assertEqual([x.file for x in ingest.pending(out.parent)], [f])
+        self.assertEqual(ingest.pending(out.parent)[0].stat, "")  # just written: no stat to keep yet
         self.assertEqual(ingest.ingest_pending(out.parent), 1)
 
     def test_logs_written_after_the_run_file_was_ingested_are_ingested_once(self):
@@ -273,13 +355,13 @@ class IngestPending(MemBase):
             return real(path)
 
         with mock.patch.object(Path, "read_bytes", spy), mock.patch.object(ingest, "SETTLE_NS", 0):  # 2 s later
-            self.assertEqual(ingest._pending(out.parent), [])  # settled now: read once more, its stat kept
+            self.assertEqual(ingest.pending(out.parent), [])  # settled now: read once more, its stat kept
             self.assertEqual(read, [f.name])
             read.clear()
-            self.assertEqual(ingest._pending(out.parent), [])
+            self.assertEqual(ingest.pending(out.parent), [])
             self.assertEqual(read, [])  # it and its log unchanged since: no read, no hash
         log.write_text("[ERROR] Zone 12 failed to load\n[ERROR] Zone 13 failed to load\n")
-        self.assertEqual([x[0] for x in ingest._pending(out.parent)], [f])
+        self.assertEqual([x.file for x in ingest.pending(out.parent)], [f])
 
     def test_a_linked_folder_in_qa_out_is_never_read(self):  # a planted link must not pull another project's runs in
         out = Path(self.tmp.name) / "proj/qa-out"
@@ -486,7 +568,7 @@ class IngestPending(MemBase):
             rf.write_text(json.dumps(run(facts=[{"kind": "note", "text": "NEW_FIXED_FACT"}])))
             con_a = core.connect()
             try:
-                ingest._ingest_files(con_a, ingest._pending(out))
+                ingest._ingest_files(con_a, ingest.pending(out))
             finally:
                 con_a.close()
             lock_fd.close()

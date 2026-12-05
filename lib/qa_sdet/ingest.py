@@ -572,7 +572,63 @@ def _apply_corrections(con, plan):
     return done
 
 
-TRACE_PENDING = "trace-pending: "  # a plan sentinel's line: its trace waits for a clean repo (retried, trace only)
+INGESTED = ".ingested"  # a sentinel's file name is its file's with this added
+TRACE_PENDING = "trace-pending: "  # a plan's held trace: it waits for a clean repo (retried, trace only)
+DROPPED_ROWS = "dropped rows: "  # the rows a code map lost
+LOGS = "logs: "  # a run file's logs' stats (_logs_stamp)
+STAT = "stat: "  # the file's own stat once it had settled
+
+
+@core.record
+class Sentinel:
+    """`<file>.ingested`, beside each file ingest read: what it read of it. Its lines, in the order every qa-mem
+    version wrote them: the sha1, the time, then each optional line that has a value (TRACE_PENDING or DROPPED_ROWS,
+    LOGS, STAT). Its sha1 holds the content, so clock skew or copied mtimes can't cause loops."""
+
+    sha1: str  # the content's sha1 when it was ingested: the file is unchanged while it matches
+    time: str  # when it was ingested
+    held: str | None = None  # a plan whose trace a dirty repo held back: why (None: not held)
+    dropped: str = ""  # a code map's dropped rows, as apply_codemap counted them ('' for none)
+    logs: str = ""  # a run file's logs' stats, as _logs_stamp gives them ('' for none)
+    stat: str = ""  # '<mtime_ns> <ctime_ns> <size>' once the file had settled, so it is not read again ('' not yet)
+
+
+def _sentinel_path(f):
+    return f.with_name(f.name + INGESTED)
+
+
+def read_sentinel(f) -> Sentinel | None:
+    """The sentinel of file f, None when there is none: line 1 its sha1, line 2 its time, each optional line read by
+    its prefix (the first of each)."""
+    try:
+        lines = _sentinel_path(Path(f)).read_text().rstrip("\n").split("\n")
+    except OSError:
+        return None
+    rest = lines[2:]
+    line = lambda prefix: next((x[len(prefix) :] for x in rest if x.startswith(prefix)), None)
+    return Sentinel(
+        sha1=lines[0],
+        time=lines[1] if len(lines) > 1 else "",
+        held=line(TRACE_PENDING),
+        dropped=line(DROPPED_ROWS) or "",
+        logs=line(LOGS) or "",
+        stat=line(STAT) or "",
+    )
+
+
+def write_sentinel(f, s: Sentinel) -> None:
+    """Write file f's sentinel: its lines in their order, an optional one only when it has a value."""
+    optional = ((TRACE_PENDING, s.held), (DROPPED_ROWS, s.dropped or None), (LOGS, s.logs or None),
+                (STAT, s.stat or None))  # fmt: skip
+    core.write(
+        _sentinel_path(Path(f)), f"{s.sha1}\n{s.time}\n" + "".join(f"{k}{v}\n" for k, v in optional if v is not None)
+    )
+
+
+def held_trace(plan) -> str:
+    """Why a dirty repo held back the trace of this plan.json (its sentinel says), '' when none did."""
+    s = read_sentinel(plan)
+    return (s.held or "") if s else ""
 
 
 def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False):
@@ -632,7 +688,7 @@ def ingest_pending(root, only=None, known: Known | None = None):
         scrub.scrub_tree(root, held=run_folder.write_lock)
     else:
         scrub.scrub_file(Path(only), run_folder.write_lock)
-    if not _pending(root, only):  # the common case on every stop: nothing new, so no DB, no lock
+    if not pending(root, only):  # the common case on every stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
         try:  # default.db and never reach the app's once it is fixed; they wait for the next hook run instead
@@ -647,12 +703,12 @@ def ingest_pending(root, only=None, known: Known | None = None):
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(db.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # Stop and SubagentStop may fire together
-        pending = _pending(root, only)  # re-read under the lock: another hook may have ingested or the agent rewritten
-        if not pending:
+        todo = pending(root, only)  # re-read under the lock: another hook may have ingested or the agent rewritten
+        if not todo:
             return 0
         con = core.connect()
         try:
-            return _ingest_files(con, pending, known)
+            return _ingest_files(con, todo, known)
         finally:
             con.close()
 
@@ -675,12 +731,24 @@ def _run_dirs(root):
     return [d for d in (*workspace.ticket_and_plan_dirs(root), *explore) if not run_folder.data(d).is_symlink()]
 
 
-def _pending(root, only=None):
-    """[(file, bytes, mtime, sha1, its stat line or None, its logs line, trace only)] for the run files, plan.json and
-    code-map-*.json whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), or a plan
-    whose trace a dirty repo held back (trace only: TRACE_PENDING), oldest first. Sentinels
-    hold the sha1 of the file they cover, so clock skew or copied mtimes can't cause loops; the file's stat once it had
-    settled, so an unchanged file is not read again; and its logs' stats."""
+@core.record
+class Pending:
+    """A file ingest reads next, and what its sentinel will say once it is read."""
+
+    file: Path  # the run file, plan.json or code map
+    data: bytes  # its content as read
+    mtime: float  # its mtime: when its run finished (finished), and the order files are read in
+    sha1: str  # the content's sha1
+    stat: str  # its stat once it had settled, else '' (Sentinel.stat)
+    logs: str  # its logs' stats (Sentinel.logs)
+    trace_only: bool  # the same plan, its trace a dirty repo held back: retry the trace alone
+
+
+def pending(root, only=None) -> list[Pending]:
+    """The run files, plan.json and code-map-*.json whose content changed since their last ingest, or a run file whose
+    logs did (_logs_stamp), or a plan whose trace a dirty repo held back (trace only: Sentinel.held), oldest first.
+    A file whose sentinel has its stat, unchanged since, is not read again; a settled one whose sentinel lacks it gets
+    it now."""
     out, settled_by = [], time.time_ns() - SETTLE_NS
     for f in (
         [Path(only)]
@@ -691,15 +759,14 @@ def _pending(root, only=None):
         ]
     ):  # run folders: tickets in qa-out/tickets (older ones and plans in qa-out), every other run in qa-out/runs;
         # code maps in qa-out/init
-        done = f.with_name(f.name + ".ingested")
         try:
             st = f.stat()  # before the read: a write after it changes the stat the next pass sees
-            stamp = f"stat: {st.st_mtime_ns} {st.st_ctime_ns} {st.st_size}"
-            lines = _lines(done)
+            stamp = f"{st.st_mtime_ns} {st.st_ctime_ns} {st.st_size}"
+            was = read_sentinel(f) or Sentinel("", "")
             logs = _logs_stamp(f)
-            same_logs = next((x for x in lines[1:] if x.startswith("logs: ")), "") == logs
-            held = any(x.startswith(TRACE_PENDING) for x in lines[1:])  # a plan's trace a dirty repo held back
-            if stamp in lines[1:] and same_logs and not held:
+            same_logs = was.logs == logs
+            held = was.held is not None  # a plan's trace a dirty repo held back
+            if was.stat == stamp and same_logs and not held:
                 continue
             data = f.read_bytes()
         except OSError:
@@ -707,26 +774,26 @@ def _pending(root, only=None):
         digest = hashlib.sha1(data, usedforsecurity=False).hexdigest()
         # racy-git: a write within SETTLE_NS of the last one may leave the same stat behind (a coarse clock)
         settled = max(st.st_mtime_ns, st.st_ctime_ns) <= settled_by
-        if lines[:1] == [digest] and same_logs and held:  # the same plan: retry its trace alone
-            out.append((f, data, st.st_mtime, digest, stamp if settled else None, logs, True))
+        if was.sha1 == digest and same_logs and held:  # the same plan: retry its trace alone
+            out.append(Pending(f, data, st.st_mtime, digest, stamp if settled else "", logs, True))
             continue
-        if lines[:1] == [digest] and same_logs:
+        if was.sha1 == digest and same_logs:
             if settled:  # ingested before it settled (or by an older qa-mem): its stat is safe to keep now
                 try:
-                    core.write(done, "".join(f"{x}\n" for x in lines if not x.startswith("stat: ")) + stamp + "\n")
+                    write_sentinel(f, Sentinel(was.sha1, was.time, was.held, was.dropped, was.logs, stamp))
                 except OSError:
                     pass  # a read-only folder: it is read and hashed each time, as before
             continue
         if _first_line(f.with_name(f.name + ".error")) != digest:
-            out.append((f, data, st.st_mtime, digest, stamp if settled else None, logs, False))
-    return sorted(out, key=lambda x: x[2])
+            out.append(Pending(f, data, st.st_mtime, digest, stamp if settled else "", logs, False))
+    return sorted(out, key=lambda x: x.mtime)
 
 
 def _logs_stamp(f):
-    """'logs: <stat of the request log> <stat of the console log> <stat of the auto-locators>' ('-' for one that is
-    missing) of run file f, '' for another file or a run with none: teardown, or a run that never called finish,
-    writes them after the run file was ingested (found by audit), and its signals, calls and locators are read from
-    them."""
+    """'<stat of the request log> <stat of the console log> <stat of the auto-locators>' ('-' for one that is
+    missing) of run file f (its sentinel's logs line), '' for another file or a run with none: teardown, or a run that
+    never called finish, writes them after the run file was ingested (found by audit), and its signals, calls and
+    locators are read from them."""
     page = run_folder.page_of(f)
     if page is None:
         return ""
@@ -739,18 +806,10 @@ def _logs_stamp(f):
             parts.append("-")
     if parts[2] == "-":  # no sidecar: the stamp an older version wrote, so its runs aren't ingested again
         parts.pop()
-    return "" if set(parts) == {"-"} else f"logs: {' '.join(parts)}"
+    return "" if set(parts) == {"-"} else " ".join(parts)
 
 
 SETTLE_NS = 2_000_000_000  # a file this long untouched keeps a stat no later write can repeat
-
-
-def _lines(p):
-    """The lines of a sentinel, [] when there is none."""
-    try:
-        return p.read_text().rstrip("\n").split("\n")
-    except OSError:
-        return []
 
 
 PARKED = []  # run.json / code-map files this process could not ingest (shown to the agent by the hook)
@@ -810,20 +869,10 @@ def init_status(init_dir):
             retry(f"the code map was written for an older scan ({written_for})")
         elif err := parked(cm):
             retry(err)
-        elif (_first_line(cm.with_name(cm.name + ".ingested")) or "") == hashlib.sha1(
-            body, usedforsecurity=False
-        ).hexdigest():
+        elif (s := read_sentinel(cm)) and s.sha1 == hashlib.sha1(body, usedforsecurity=False).hexdigest():
             out["ingested"] += 1
-            note = next(
-                (
-                    x[len("dropped rows: ") :]
-                    for x in cm.with_name(cm.name + ".ingested").read_text().splitlines()
-                    if x.startswith("dropped rows: ")
-                ),
-                "",
-            )
-            if note:
-                out["dropped_rows"][str(cm)] = note
+            if s.dropped:
+                out["dropped_rows"][str(cm)] = s.dropped
         else:
             retry("not ingested (the memory DB was busy): run init-status again")
     out["remap"] = []
@@ -923,13 +972,14 @@ def _store_extras(con, doc, f, ts, known: Known | None = None):
             _notice(f, "ingest_partial", what)
 
 
-def _ingest_files(con, pending, known: Known | None = None):
+def _ingest_files(con, todo: list[Pending], known: Known | None = None):
     n = 0
-    for f, data, mtime, digest, stamp, logs, trace_only in pending:
-        done, err = f.with_name(f.name + ".ingested"), f.with_name(f.name + ".error")
-        ts = finished(mtime)
+    for p in todo:
+        f, data, digest = p.file, p.data, p.sha1
+        err = f.with_name(f.name + ".error")
+        ts = finished(p.mtime)
         try:
-            note = ""
+            held, dropped_note = None, ""
             if f.name == "plan.json":
                 res = ingest_plan(
                     con,
@@ -937,14 +987,14 @@ def _ingest_files(con, pending, known: Known | None = None):
                     ts,
                     project=core.project_of(f.parent.parent),
                     notice_at=f,
-                    trace_only=trace_only,
+                    trace_only=p.trace_only,
                 )
                 reason = str((res["trace"] or {}).get("reason") or "")
-                note = f"{TRACE_PENDING}{reason}\n" if reason.startswith("dirty repo:") else ""
+                held = reason if reason.startswith("dirty repo:") else None
             elif f.name.startswith("code-map-"):
                 cm = scrub.redact_json(json.loads(data))
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)
-                note = f"dropped rows: {dropped}\n" if dropped else ""
+                dropped_note = str(dropped) if dropped else ""
                 if f.parent.name == "init":
                     _log_codemap(f, cm, dropped)
             else:
@@ -952,10 +1002,7 @@ def _ingest_files(con, pending, known: Known | None = None):
                 ingest(con, doc, ts, f.parent, f.resolve())  # also files the mtime-based scrub skipped
                 _log_feedback(doc, f)
                 _store_extras(con, doc, f, ts, known)
-            core.write(
-                done,
-                f"{digest}\n{core.now()}\n{note}" + (f"{logs}\n" if logs else "") + (f"{stamp}\n" if stamp else ""),
-            )
+            write_sentinel(f, Sentinel(digest, core.now(), held, dropped_note, p.logs, p.stat))
             err.unlink(missing_ok=True)
             n += 1
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
