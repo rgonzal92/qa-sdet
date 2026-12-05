@@ -80,7 +80,7 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 | the bug draft's format, or how a draft is read or a bug named | `references/bug-draft.md` and `lib/qa_sdet/bug_draft.py`, its one reader and lint (`tests/test_bug_draft.py`) |
 | a `lib/qa_sdet/` module | the module map in `.claude/CLAUDE.md` |
 | a file or folder in a run folder | `lib/qa_sdet/run_folder.py`, its one owner in lib; `hooks/guard.py`, which spells the run folder's names itself (it imports nothing from lib); `docs/GUIDE.md`, "Output" |
-| how a subagent's model or effort is chosen | `lib/qa_sdet/subagents.py`, `pi/bridge.ts` (`resolveSubagentModel`) and `docs/GUIDE.md`, "Models" |
+| how a subagent's model or effort is chosen | `lib/qa_sdet/subagents.py`, `pi/bridge.ts` (`resolveSubagentModel`), `tests/subagent_cases.json` (the Pi cases both read) and `docs/GUIDE.md`, "Models" |
 
 ## Agent skills
 

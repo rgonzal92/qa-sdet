@@ -1,0 +1,230 @@
+{
+  "_doc": "What Pi runs a subagent on: each case's config.json and agent, and its 'want': the model and effort Pi gets (null: the session's) with the config key that set each (null: no key did), or {\"fails\": true} (the config can't run the agent; which error is not pinned). Entries are tried, per field, in this order: subagents.pi.<agent>, the old pi.models/pi.thinking.<role>, subagents.pi.defaults, subagents.<agent>, subagents.defaults. tests/test_subagents.py PiCases resolves each with lib/qa_sdet/subagents.py (qa-mem dispatch's check), tests/pi/bridge.test.ts with pi/bridge.ts resolveSubagentModel (qa_agent's), given no active model and the registry 'pi_models' (default empty: a provider/id runs as written). A case where the two sides differ today has 'want_python' and 'want_typescript' instead, and says why in 'differs'.",
+  "cases": [
+    {
+      "why": "nothing set: the session's model and thinking",
+      "agent": "qa-explorer",
+      "config": {},
+      "want": {"model": null, "model_key": null, "effort": null, "effort_key": null}
+    },
+    {
+      "why": "subagents.defaults alone",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"defaults": {"model": "acme/model-e", "effort": "low"}}},
+      "want": {"model": "acme/model-e", "model_key": "subagents.defaults.model", "effort": "low", "effort_key": "subagents.defaults.effort"}
+    },
+    {
+      "why": "subagents.<agent> over subagents.defaults",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"defaults": {"model": "acme/model-e", "effort": "low"}, "qa-explorer": {"model": "acme/model-d", "effort": "medium"}}},
+      "want": {"model": "acme/model-d", "model_key": "subagents.qa-explorer.model", "effort": "medium", "effort_key": "subagents.qa-explorer.effort"}
+    },
+    {
+      "why": "subagents.pi.defaults over subagents.<agent>",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": {"model": "acme/model-d", "effort": "medium"}, "pi": {"defaults": {"model": "acme/model-c", "effort": "high"}}}},
+      "want": {"model": "acme/model-c", "model_key": "subagents.pi.defaults.model", "effort": "high", "effort_key": "subagents.pi.defaults.effort"}
+    },
+    {
+      "why": "the old pi.models and pi.thinking over subagents.pi.defaults",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"defaults": {"model": "acme/model-c", "effort": "high"}}}, "pi": {"models": {"explorer": "acme/model-b"}, "thinking": {"explorer": "minimal"}}},
+      "want": {"model": "acme/model-b", "model_key": "pi.models.explorer", "effort": "minimal", "effort_key": "pi.thinking.explorer"}
+    },
+    {
+      "why": "subagents.pi.<agent> over the old pi.models and pi.thinking",
+      "agent": "qa-mapper",
+      "config": {"subagents": {"pi": {"qa-mapper": {"model": "acme/model-a", "effort": "xhigh"}}}, "pi": {"models": {"mapper": "acme/model-b"}, "thinking": {"mapper": "minimal"}}},
+      "want": {"model": "acme/model-a", "model_key": "subagents.pi.qa-mapper.model", "effort": "xhigh", "effort_key": "subagents.pi.qa-mapper.effort"}
+    },
+    {
+      "why": "each field is walked on its own",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"qa-explorer": {"model": "acme/model-a"}}, "defaults": {"effort": "low"}}},
+      "want": {"model": "acme/model-a", "model_key": "subagents.pi.qa-explorer.model", "effort": "low", "effort_key": "subagents.defaults.effort"}
+    },
+    {
+      "why": "an old pi.models alone leaves the effort to the entries below it",
+      "agent": "qa-mapper",
+      "config": {"subagents": {"pi": {"defaults": {"model": "acme/model-c", "effort": "max"}}}, "pi": {"models": {"mapper": "acme/model-b"}}},
+      "want": {"model": "acme/model-b", "model_key": "pi.models.mapper", "effort": "max", "effort_key": "subagents.pi.defaults.effort"}
+    },
+    {
+      "why": "the old keys are read under the agent's own role only",
+      "agent": "qa-explorer",
+      "config": {"pi": {"models": {"mapper": "acme/model-b"}, "thinking": {"mapper": "low"}}},
+      "want": {"model": null, "model_key": null, "effort": null, "effort_key": null}
+    },
+    {
+      "why": "a new agent has no old keys, and takes the shared entries",
+      "agent": "qa-custom",
+      "config": {"subagents": {"qa-custom": {"effort": "low"}}, "pi": {"models": {"custom": "acme/model-b", "explorer": "acme/model-b"}}},
+      "want": {"model": null, "model_key": null, "effort": "low", "effort_key": "subagents.qa-custom.effort"}
+    },
+    {
+      "why": "Claude Code's section is not read on Pi",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"claude": {"qa-explorer": {"model": "opus", "effort": "max"}, "defaults": {"model": "haiku"}}}},
+      "want": {"model": null, "model_key": null, "effort": null, "effort_key": null}
+    },
+    {
+      "why": "Claude Code's section that is no object doesn't stop Pi",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"claude": [], "defaults": {"effort": "low"}}},
+      "want": {"model": null, "model_key": null, "effort": "low", "effort_key": "subagents.defaults.effort"}
+    },
+    {
+      "why": "an entry below one that sets both fields is never read, even a bad one",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"qa-explorer": {"model": "acme/model-a", "effort": "low"}}, "defaults": "acme/model-e"}},
+      "want": {"model": "acme/model-a", "model_key": "subagents.pi.qa-explorer.model", "effort": "low", "effort_key": "subagents.pi.qa-explorer.effort"}
+    },
+    {
+      "why": "a null entry is skipped",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"qa-explorer": null}, "qa-explorer": {"model": "acme/model-d"}}},
+      "want": {"model": "acme/model-d", "model_key": "subagents.qa-explorer.model", "effort": null, "effort_key": null}
+    },
+    {
+      "why": "a null Pi section is none",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": null, "defaults": {"effort": "medium"}}},
+      "want": {"model": null, "model_key": null, "effort": "medium", "effort_key": "subagents.defaults.effort"}
+    },
+    {
+      "why": "a null subagents block is none",
+      "agent": "qa-explorer",
+      "config": {"subagents": null},
+      "want": {"model": null, "model_key": null, "effort": null, "effort_key": null}
+    },
+    {
+      "why": "a null field fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": {"model": null}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a null old pi.thinking fails",
+      "agent": "qa-explorer",
+      "config": {"pi": {"thinking": {"explorer": null}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "inherit, in any case, ends the walk and leaves the field to the session",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"qa-explorer": {"model": "inherit", "effort": "Inherit"}}, "qa-explorer": {"model": "acme/model-d", "effort": "high"}}},
+      "want": {"model": null, "model_key": "subagents.pi.qa-explorer.model", "effort": null, "effort_key": "subagents.pi.qa-explorer.effort"}
+    },
+    {
+      "why": "an old pi.models inherit ends the walk too",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"defaults": {"model": "acme/model-e"}}, "pi": {"models": {"explorer": "INHERIT"}}},
+      "want": {"model": null, "model_key": "pi.models.explorer", "effort": null, "effort_key": null}
+    },
+    {
+      "why": "a model id keeps its case and loses its spaces; an effort is lowercased",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": {"model": " Acme/Model-A ", "effort": " High "}}},
+      "want": {"model": "Acme/Model-A", "model_key": "subagents.qa-explorer.model", "effort": "high", "effort_key": "subagents.qa-explorer.effort"}
+    },
+    {
+      "why": "a thinking level glued to a model id fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"defaults": {"model": "acme/model-a:high"}}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a thinking level glued to an old pi.models id fails, in any case",
+      "agent": "qa-explorer",
+      "config": {"pi": {"models": {"explorer": "acme/model-a:XHIGH"}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "Pi's own efforts off and minimal run",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": {"qa-explorer": {"effort": "OFF"}}, "defaults": {"effort": "minimal"}}},
+      "want": {"model": null, "model_key": null, "effort": "off", "effort_key": "subagents.pi.qa-explorer.effort"}
+    },
+    {
+      "why": "minimal from the shared defaults runs on Pi",
+      "agent": "qa-mapper",
+      "config": {"subagents": {"defaults": {"effort": "minimal"}}},
+      "want": {"model": null, "model_key": null, "effort": "minimal", "effort_key": "subagents.defaults.effort"}
+    },
+    {
+      "why": "an unknown effort fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"defaults": {"effort": "turbo"}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "an unknown old pi.thinking fails",
+      "agent": "qa-explorer",
+      "config": {"pi": {"thinking": {"explorer": "turbo"}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a Claude Code alias given to Pi fails",
+      "agent": "qa-mapper",
+      "config": {"subagents": {"qa-mapper": {"model": "sonnet"}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a Claude Code alias given to Pi fails, in any case",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"defaults": {"model": "Haiku"}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a Pi entry over a shared Claude Code alias runs",
+      "agent": "qa-mapper",
+      "config": {"subagents": {"qa-mapper": {"model": "sonnet"}, "pi": {"defaults": {"model": "inherit"}}}},
+      "want": {"model": null, "model_key": "subagents.pi.defaults.model", "effort": null, "effort_key": null}
+    },
+    {
+      "why": "a Claude Code alias that Pi's registry lists as a model id",
+      "agent": "qa-mapper",
+      "config": {"subagents": {"qa-mapper": {"model": "sonnet"}}},
+      "pi_models": [{"provider": "acme", "id": "sonnet", "reasoning": true}],
+      "differs": "only Python knows Claude Code's aliases: qa-mem dispatch refuses the agent, and qa_agent runs the registry's model of that id",
+      "want_python": {"fails": true},
+      "want_typescript": {"model": "acme/sonnet", "model_key": "subagents.qa-mapper.model", "effort": null, "effort_key": null}
+    },
+    {
+      "why": "an entry that is no object fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": "acme/model-a"}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "an empty model fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": {"model": " "}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a number fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": {"effort": 3}}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a subagents block that is no object fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": "haiku"},
+      "want": {"fails": true}
+    },
+    {
+      "why": "a Pi section that is no object fails",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"pi": []}},
+      "want": {"fails": true}
+    },
+    {
+      "why": "two bad fields fail (Python names both errors, TypeScript the first; neither is pinned)",
+      "agent": "qa-explorer",
+      "config": {"subagents": {"qa-explorer": {"model": "acme/model-a:low", "effort": "turbo"}}},
+      "want": {"fails": true}
+    }
+  ]
+}

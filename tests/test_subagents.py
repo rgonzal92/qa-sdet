@@ -1,5 +1,6 @@
 """Each subagent's model and effort from config.json's `subagents` (qa_sdet.subagents): precedence per platform and
-field, `inherit`, validation that fails fast instead of substituting, and `qa-mem agents`."""
+field, `inherit`, validation that fails fast instead of substituting, and `qa-mem agents`. Pi's are the cases of
+tests/subagent_cases.json, shared with tests/pi/bridge.test.ts."""
 
 import json
 import unittest
@@ -22,7 +23,6 @@ class Resolve(unittest.TestCase):
         self.assertEqual(resolved({}), ("haiku", "high"))
         self.assertEqual(resolved({}, "qa-mapper"), ("haiku", "high"))
         self.assertEqual(resolved({}, "qa-new"), (None, None))  # a future agent: the platform's own default
-        self.assertEqual(resolved({}, platform="pi"), (None, None))  # Pi: the session's model and thinking
         r = subagents.resolve("qa-explorer", {}, "claude", NO_ENV)
         self.assertEqual((r.model_source, r.effort_source, r.errors), ("built-in", "built-in", ()))
 
@@ -40,22 +40,6 @@ class Resolve(unittest.TestCase):
         )
         self.assertEqual(resolved(cfg, "qa-mapper"), ("sonnet", "low"))
 
-    def test_pi_precedence_with_the_legacy_keys_between(self):
-        cfg = {
-            "subagents": {"defaults": {"effort": "low"}, "qa-mapper": {"model": "anthropic/claude-sonnet-5-5"}},
-            "pi": {"models": {"mapper": "github-copilot/claude-haiku-4.5"}, "thinking": {"mapper": "minimal"}},
-        }
-        self.assertEqual(resolved(cfg, "qa-mapper", "pi"), ("github-copilot/claude-haiku-4.5", "minimal"))
-        cfg["subagents"]["pi"] = {"defaults": {"model": "inherit"}}  # below the legacy keys
-        self.assertEqual(resolved(cfg, "qa-mapper", "pi"), ("github-copilot/claude-haiku-4.5", "minimal"))
-        cfg["subagents"]["pi"]["qa-mapper"] = {"model": "anthropic/claude-haiku-5-5", "effort": "off"}
-        self.assertEqual(resolved(cfg, "qa-mapper", "pi"), ("anthropic/claude-haiku-5-5", "off"))
-        del cfg["pi"]
-        cfg["subagents"]["pi"] = {"defaults": {"model": "inherit"}}
-        self.assertEqual(resolved(cfg, "qa-mapper", "pi"), (None, "low"))  # pi.defaults over the shared agent entry
-        self.assertEqual(resolved(cfg, "qa-mapper", "claude")[0], None)  # an id Claude Code can't take: an error
-        self.assertTrue(subagents.resolve("qa-mapper", cfg, "claude", NO_ENV).errors)
-
     def test_inherit_leaves_a_field_to_the_platform(self):
         cfg = {"subagents": {"qa-explorer": {"model": "inherit", "effort": "INHERIT"}}}
         self.assertEqual(resolved(cfg), (None, None))
@@ -72,9 +56,7 @@ class Resolve(unittest.TestCase):
                 "claude",
                 "ANTHROPIC_DEFAULT",
             ),
-            "a thinking suffix on a Pi model": ({"pi": {"qa-explorer": {"model": "anthropic/x:high"}}}, "pi", "effort"),
             "a number": ({"qa-explorer": {"effort": 3}}, "claude", "non-empty string"),
-            "an empty string": ({"qa-explorer": {"model": " "}}, "pi", "non-empty string"),
             "an entry that is no object": ({"qa-explorer": "haiku"}, "claude", "an object"),
             "a platform section that is no object": ({"claude": []}, "claude", "an object"),
         }
@@ -84,8 +66,6 @@ class Resolve(unittest.TestCase):
                 self.assertTrue(r.errors, why)
                 self.assertIn(said, " ".join(r.errors))
         self.assertTrue(subagents.resolve("qa-explorer", {"subagents": "haiku"}, "claude", NO_ENV).errors)
-        r = subagents.resolve("qa-explorer", {"subagents": {"defaults": {"effort": "minimal"}}}, "pi", NO_ENV)
-        self.assertEqual((r.effort, r.errors), ("minimal", ()))  # fine on Pi
 
     def test_claude_code_env_overrides_leave_their_field_out(self):
         """Claude Code drops `effort` from the Agent tool when CLAUDE_CODE_EFFORT_LEVEL is set (auto and unset too) and
@@ -104,18 +84,34 @@ class Resolve(unittest.TestCase):
         self.assertEqual(r.effort_source, "CLAUDE_CODE_EFFORT_LEVEL")
         self.assertEqual(subagents.resolve("qa-explorer", {}, "pi", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}).warnings, ())
 
-    def test_a_claude_alias_reaching_pi_fails_at_dispatch_not_in_qa_agent(self):
-        cfg = {"subagents": {"qa-mapper": {"model": "sonnet"}}}
-        self.assertEqual(resolved(cfg, "qa-mapper"), ("sonnet", "high"))
-        r = subagents.resolve("qa-mapper", cfg, "pi", NO_ENV)
-        self.assertIn("subagents.pi", " ".join(r.errors))
-        cfg["subagents"]["pi"] = {"defaults": {"model": "inherit"}}
-        self.assertEqual(subagents.resolve("qa-mapper", cfg, "pi", NO_ENV).errors, ())
-
     def test_the_agents_are_the_plugins_agent_files(self):
         self.assertEqual(subagents.discover_agents(), ("qa-explorer", "qa-mapper"))
         self.assertEqual(subagents.active_platform({"QA_SDET_HOST": "pi"}), "pi")
         self.assertEqual(subagents.active_platform({}), "claude")
+
+
+class PiCases(unittest.TestCase):
+    """tests/subagent_cases.json on Python's side (Pi's: tests/pi/bridge.test.ts): each config's model and effort on
+    Pi, with the key that set each, or that it fails."""
+
+    def test_each_case_resolves_as_pinned(self):
+        cases = json.loads((Path(__file__).parent / "subagent_cases.json").read_text())["cases"]
+        for case in cases:
+            with self.subTest(case["why"]):
+                want = case.get("want_python", case.get("want"))
+                r = subagents.resolve(case["agent"], case["config"], "pi", NO_ENV)
+                if want.get("fails"):
+                    self.assertTrue(r.errors, "expected a config error")
+                    continue
+                self.assertEqual(r.errors, ())
+                key = {"built-in": None}  # no key set it: the session's
+                got = {
+                    "model": r.model,
+                    "model_key": key.get(r.model_source, r.model_source),
+                    "effort": r.effort,
+                    "effort_key": key.get(r.effort_source, r.effort_source),
+                }
+                self.assertEqual(got, want)
 
 
 class Payload(unittest.TestCase):

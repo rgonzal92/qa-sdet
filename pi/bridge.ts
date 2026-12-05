@@ -698,7 +698,7 @@ const THINKING_SUFFIX_RE = /:(off|minimal|low|medium|high|xhigh|max)$/i;
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 // lib/qa_sdet/subagents.py's Pi order, per field: subagents.pi.<role>, pi.models/pi.thinking.<role> (old keys),
-// subagents.pi.defaults, subagents.<role>, subagents.defaults.
+// subagents.pi.defaults, subagents.<role>, subagents.defaults. tests/subagent_cases.json pins both sides.
 function subagentLayers(role: string, config: Record<string, unknown>): { layers: [string, unknown][]; error?: string } {
   const block = config.subagents ?? {};
   if (!isObj(block)) return { layers: [], error: "subagents must be an object" };

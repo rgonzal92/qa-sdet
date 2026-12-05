@@ -635,6 +635,34 @@ describe("runPython timeout", () => {
   });
 });
 
+describe("the subagent cases (tests/subagent_cases.json, Python's side: test_subagents.PiCases)", () => {
+  type Want = { fails?: boolean; model?: string | null; model_key?: string | null; effort?: string | null; effort_key?: string | null };
+  const { cases } = JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "subagent_cases.json"), "utf8")) as {
+    cases: { why: string; agent: string; config: Record<string, unknown>; pi_models?: PiModelRef[]; want?: Want; want_typescript?: Want }[];
+  };
+  for (const c of cases) {
+    it(c.why, () => {
+      const want = c.want_typescript ?? c.want!;
+      const res = resolveSubagentModel({ role: c.agent, availableModels: c.pi_models ?? [], config: c.config });
+      if (want.fails) {
+        assert.ok(!res.ok, "expected a config error");
+        return;
+      }
+      assert.ok(res.ok, res.ok ? "" : res.error);
+      const noKey = new Set(["inherit", "pi settings"]); // no key set it: the session's, or Pi's own settings
+      assert.deepEqual(
+        {
+          model: res.modelSpec ?? null,
+          model_key: noKey.has(res.modelSource) ? null : res.modelSource,
+          effort: res.thinking ?? null,
+          effort_key: noKey.has(res.effortSource) ? null : res.effortSource,
+        },
+        want,
+      );
+    });
+  }
+});
+
 describe("GitHub Copilot & Pi model resolution", () => {
   const copilotModels: PiModelRef[] = [
     { provider: "github-copilot", id: "claude-haiku-4.5", reasoning: true, input: ["text", "image"] },
@@ -668,35 +696,22 @@ describe("GitHub Copilot & Pi model resolution", () => {
     }
   });
 
-  it("reads subagents.pi, the old pi.models/pi.thinking, then the shared entries, field by field", () => {
+  it("finds a bare id under the session's provider first; inherit takes the session's model; qa_agent's own model and thinking win", () => {
     const base = { role: "qa-mapper", activeModel: copilotModels[1], activeThinking: "high", availableModels: copilotModels };
     const legacy = { pi: { models: { mapper: "gpt-6.2-sol" }, thinking: { mapper: "low" } } };
     let res = ok(resolveSubagentModel({ ...base, config: legacy }));
     assert.equal(res.modelSpec, "github-copilot/gpt-6.2-sol"); // a bare id: the active provider first
-    assert.deepEqual([res.thinking, res.modelSource], ["low", "pi.models.mapper"]);
-    const shared = { subagents: { defaults: { effort: "medium" }, "qa-mapper": { model: "github-copilot/grok-4.7" } } };
-    res = ok(resolveSubagentModel({ ...base, config: shared }));
-    assert.deepEqual([res.modelSpec, res.thinking], ["github-copilot/grok-4.7", "medium"]);
-    res = ok(resolveSubagentModel({ ...base, config: { ...shared, subagents: { ...shared.subagents, pi: { defaults: { model: "inherit" } } } } }));
-    assert.deepEqual([res.modelSpec, res.thinking, res.effortSource], ["github-copilot/claude-sonnet-5.5", "medium", "subagents.defaults.effort"]);
-    res = ok(resolveSubagentModel({ ...base, config: { ...legacy, subagents: { pi: { "qa-mapper": { effort: "minimal" } } } } }));
-    assert.deepEqual([res.modelSpec, res.thinking], ["github-copilot/gpt-6.2-sol", "minimal"]); // pi.<agent> over legacy
+    res = ok(resolveSubagentModel({ ...base, config: { subagents: { defaults: { effort: "medium" }, pi: { defaults: { model: "inherit" } } } } }));
+    assert.deepEqual([res.modelSpec, res.thinking], ["github-copilot/claude-sonnet-5.5", "medium"]);
     res = ok(resolveSubagentModel({ ...base, explicitModel: "github-copilot/kimi-k3", explicitThinking: "xhigh", config: legacy }));
     assert.deepEqual([res.modelSpec, res.thinking, res.modelSource], ["github-copilot/kimi-k3", "xhigh", "qa_agent model"]);
   });
 
-  it("fails instead of falling back: an unknown model, a signed-out provider, a bad effort or a thinking suffix", () => {
+  it("fails instead of falling back: a model Pi doesn't have, or a provider that is not signed in", () => {
     const base = { role: "qa-explorer", activeModel: copilotModels[3], activeThinking: "medium", availableModels: copilotModels };
     const all = [...copilotModels, { provider: "anthropic", id: "claude-opus-5-5", reasoning: true }];
     assert.match(failed(resolveSubagentModel({ ...base, allModels: all, config: { subagents: { pi: { "qa-explorer": { model: "github-copilot/disabled-by-org" } } } } })), /pi --list-models/);
     assert.match(failed(resolveSubagentModel({ ...base, allModels: all, config: { subagents: { "qa-explorer": { model: "anthropic/claude-opus-5-5" } } } })), /\/login anthropic/);
-    assert.match(failed(resolveSubagentModel({ ...base, config: { subagents: { defaults: { effort: "turbo" } } } })), /turbo/);
-    assert.match(failed(resolveSubagentModel({ ...base, config: { pi: { thinking: { explorer: "turbo" } } } })), /turbo/);
-    assert.match(failed(resolveSubagentModel({ ...base, config: { subagents: { pi: { defaults: { model: "github-copilot/grok-4.7:high" } } } } })), /effort/);
-    assert.match(failed(resolveSubagentModel({ ...base, config: { subagents: { "qa-explorer": "haiku" } } })), /object/);
-    assert.match(failed(resolveSubagentModel({ ...base, config: { subagents: { "qa-explorer": { model: 7 } } } })), /non-empty string/);
-    const offline = ok(resolveSubagentModel({ ...base, availableModels: [], config: { subagents: { "qa-explorer": { model: "acme/new-model" } } } }));
-    assert.equal(offline.modelSpec, "acme/new-model"); // no registry to check: passed through as written
   });
 
   it("refuses a reasoning effort on a model that doesn't reason or caps it lower; off and inherited effort run", () => {
