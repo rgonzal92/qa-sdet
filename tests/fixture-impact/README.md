@@ -5,8 +5,8 @@ affected locations (GitHub issue #1; #11 checks the finished workflow against it
   that gives away the answers out of this folder.
 - `ticket.json`: the Jira ticket PROJ-1234 as `acli jira workitem view --json` prints it, served by the run's acli stub.
 - `expected-impact.json`: the answer key, written by hand. It lists the origin, the five affected locations (each
-  with how a trace reaches it), a page that is not affected, a discovery gap, and the cases the plan needs on the
-  origin page. Keep it out of prompts.
+  with how a dependency trace reaches it), three pages that are not affected, three list routes where a regression
+  case is acceptable, a discovery gap, and the required cases (counted on any page that shows the label). Keep it out of prompts.
 - `baseline.json`, `baseline-plan.json`: the score of a live plan run on main before the impact-planning work, and its
   plan. `tools/impact_baseline.py` runs one (real tokens, capped); `tools/impact_score.py` scores any plan.json.
 
@@ -27,16 +27,16 @@ The served twin is `tests/fixture/agency/` (plain JS, same behaviour) with its A
 | Cost, wall time, turns | $0.48, 97 s, 44 | $0.60, 110 s, 45 | $0.57, 110 s, 34 |
 | All tokens / output tokens | 694k / 15.0k | 1,055k (+52%) / 17.1k (+13%) | 891k (+28%) / 18.9k (+26%) |
 
-Deterministic checks on run a's plan, with the finder's saved output: `qa-mem dispatch` passes it as written and refuses
+Deterministic checks on run a's plan, with the saved walk: `qa-mem dispatch` passes it as written and refuses
 it (exit 2, the entry named) once an uncovered affected location is planted; REPORT.md lists both unresolved spots as
 discovery gaps, with Confidence Low (nothing has run).
 
 Open then: the export (L5) was reached only by reading past the backend service its commit changed, and one run in
 two dropped it; run a's total tokens were over the 30% bound.
 
-## v0.61.0: the finder crosses through the handlers a changed service reaches
+## v0.61.0: the consumer finder crosses through the handlers a changed service reaches
 
-`after-v0.61.0-{a,b}.json` and their plans. The finder now climbs from `exportService.js` to `routes/exports.js` and
+`after-v0.61.0-{a,b}.json` and their plans. The consumer finder now climbs from `exportService.js` to `routes/exports.js` and
 crosses its endpoint to `/agency/reports.html`.
 
 | | baseline | run a | run b |

@@ -15,7 +15,7 @@ A Defect fix for `tools/impact_baseline.py --fixture tests/fixture-impact-defect
 | plan.json writes / Edits, per run | 2, 1, 2 / 8, 10, 7 | 1, 1, 1 / 1, 5, 4 |
 | Median tokens / cost | 991k / $0.52 | 690k / $0.44 |
 
-The finder left no gap in any run. `runs-tpi2` ran after ticket-stages.md said to fix lint warnings with Edit
+The consumer finder left no gap in any run. `runs-tpi2` ran after ticket-stages.md said to fix lint warnings with Edit
 (def9553): the plan is never written a second time, and the median is 30% lower. Its first write still drew a lint
 warning in every run: an entry whose `component` joins a field and its error message (3 of 3), and the server
 check's one entry naming cases on the other two pages (2 of 3).

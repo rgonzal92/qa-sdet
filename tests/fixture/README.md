@@ -1,5 +1,6 @@
 Fixture app for qa-sdet self-checks. Serve: `python3 tests/fixture/serve.py 8765` (the static pages, the shell's
-`/console/<module>` routes, a `/graphql` endpoint and an in-memory `/api/notes`; `python3 -m http.server` serves only
+`/console/<module>` routes, a `/graphql` endpoint, an in-memory `/api/notes`, the agency pages' API, the `/auth/…`
+sign-in pages and `?delay=` slow answers; `python3 -m http.server` serves only
 the static pages). `make test-browser` runs `qa-mem` against it in a real browser and checks every plant below.
 
 Planted bugs (answer key, keep out of prompts):
