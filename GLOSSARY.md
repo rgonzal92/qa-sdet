@@ -332,6 +332,9 @@ The routes, locators, rules and API endpoints read from the app's source.
 **Trace knowledge**:
 What a dependency trace or Feature Guide learned about the source, trusted only while the source files it read are unchanged.
 
+**Freshness**:
+How far trace knowledge, or one affected location it confirmed, still holds, read from the source files it rests on: fresh, aging (older than 30 days), changed (some files changed), stale (every file changed, or old and the repo's HEAD moved since) or unverified (a repo is gone). A stale trace is about changed source files; **Stale** alone stays about builds.
+
 **Gap**:
 A page that most needs exploring next: its code changed, a bug regressed, or it was never explored.
 

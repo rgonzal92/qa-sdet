@@ -9,6 +9,8 @@ import unittest
 
 from support import MemBase, cli, core, git, git_repo
 
+from qa_sdet import trace
+
 FILES = {
     "src/shared/AgencyLabel.tsx": "export const AgencyLabel = () => 'Agency';\n",
     "src/pages/Agencies.tsx": "import { AgencyLabel } from '../shared/AgencyLabel';\n",
@@ -194,29 +196,21 @@ class AffectedLocations(MemBase):
         [loc] = src["suggested_locations"]
         self.assertEqual((loc["relationship"], loc["source_ref"]), ("the newer chain", "PROJ-8"))
 
-    # ---------- freshness ----------
-    def test_a_location_whose_file_changed_is_labelled_and_the_others_stay_fresh(self):
+    # ---------- freshness: prep and trace-context pass it on (the ladder: test_trace_memory.FreshnessLadder) ----------
+    def test_prep_and_trace_context_pass_on_each_freshness_and_the_branch(self):
         self.ingest_plan(self.standard_impact())
         (self.repo / "src/pages/Agencies.tsx").write_text("// the page moved the label\n")
         git(self.repo, "commit", "-qam", "edit")
-        by_route = {x["route"]: x for x in self.prep("AgencyLabel.tsx")["suggested_locations"]}
-        self.assertEqual(by_route["/agencies"]["freshness"], "changed")
-        self.assertEqual(by_route["/agencies"]["changed_files"], ["src/pages/Agencies.tsx"])
-        self.assertEqual(by_route["/reports"]["freshness"], "fresh")
-
-        (self.repo / "src/shared/AgencyLabel.tsx").write_text("// rewritten\n")
-        by_route = {x["route"]: x for x in self.prep("AgencyLabel.tsx")["suggested_locations"]}
-        self.assertEqual(by_route["/agencies"]["freshness"], "stale")  # every file it was confirmed from changed
-        self.assertEqual(by_route["/reports"]["freshness"], "changed")
-
-    def test_an_old_location_is_aging(self):
-        self.ingest_plan(self.standard_impact())
-        old = "2020-01-01T00:00:00Z"
-        with self.con:
-            self.con.execute("UPDATE trace_knowledge SET ts=?", (old,))
-        [loc] = self.prep("label on /agencies")["suggested_locations"]
-        self.assertEqual(loc["freshness"], "aging")
-        self.assertEqual(loc["traced_at"], old)
+        git(self.repo, "checkout", "-qb", "feature")
+        src = self.prep("AgencyLabel.tsx")
+        said = lambda x: (x["freshness"], x["changed_files"], x["branch_mismatch"])
+        self.assertEqual(  # each location its own files' freshness, and its trace's branch (GitHub #55)
+            {x["route"]: said(x) for x in src["suggested_locations"]},
+            {"/agencies": ("changed", ["src/pages/Agencies.tsx"], True), "/reports": ("fresh", [], True)},
+        )
+        self.assertEqual([said(x) for x in src["prior_traces"]], [("changed", ["src/pages/Agencies.tsx"], True)])
+        memory = trace.trace_context(self.proj, query="AgencyLabel.tsx", repos=[str(self.repo)])["memory"]
+        self.assertEqual([said(x) for x in memory["prior_traces"]], [("changed", ["src/pages/Agencies.tsx"], True)])
 
     def test_a_location_without_files_takes_its_trace_freshness(self):
         self.ingest_plan([self.entry(1, "/agencies")])

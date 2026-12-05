@@ -1,9 +1,9 @@
-"""Trace-to-memory integration (qa_sdet.trace_memory): schema, extraction, dedup, staleness state machine,
+"""Trace-to-memory integration (qa_sdet.trace_memory): schema, extraction, dedup, freshness ladder,
 dirty-repo guard, trust/boundary isolation, security/privacy redaction, caps/cleanup/upgrade, and latency."""
 
+import contextlib
 import json
 import os
-import shutil
 import time
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -21,7 +21,7 @@ SYNTH_API_KEY = "sk-test99999999999999999999"
 
 
 class TraceMemoryCore(MemBase):
-    """Schema, upsert/dedup, staleness state machine, dirty-repo guard, caps, and pre-upgrade DBs."""
+    """Schema, upsert/dedup, the dirty-repo guard, caps, and pre-upgrade DBs."""
 
     def make_repo(self, name="app", files=None):
         files = files or {
@@ -91,69 +91,7 @@ class TraceMemoryCore(MemBase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_hints").fetchone()[0], 0)
 
-    def test_staleness_state_machine_and_non_git_detection(self):
-        repo = self.make_repo()
-        res = trace_memory.save_trace(self.con, self.sample_payload(repo))
-        tid = res["id"]
-        row = lambda: self.con.execute("SELECT * FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
-        real_repo = os.path.realpath(repo)
-        stored_repos = json.loads(row()["repos"])
-        branch = stored_repos[real_repo]["branch"]
-        head = stored_repos[real_repo]["head"]
-
-        # 1. Clean -> fresh
-        st = trace_memory.check_freshness(
-            row(), live_repos={real_repo: {"exists": True, "branch": branch, "head": head}}
-        )
-        self.assertEqual(st["freshness"], "fresh")
-        self.assertEqual(st["changed_files"], [])
-        self.assertFalse(st["branch_mismatch"])
-        self.assertFalse(st["head_moved"])
-
-        # 2. Branch switch -> branch_mismatch: True (files still match -> fresh + mismatch flag)
-        st_br = trace_memory.check_freshness(
-            row(), live_repos={real_repo: {"exists": True, "branch": "feat/other", "head": head}}
-        )
-        self.assertTrue(st_br["branch_mismatch"])
-
-        # 3. Age > 30 days -> aging (files match, head same)
-        old_ts = (datetime.now(UTC) - timedelta(days=core.TRACE_TTL_DAYS + 2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with self.con:
-            self.con.execute("UPDATE trace_knowledge SET ts=? WHERE id=?", (old_ts, tid))
-        st_age = trace_memory.check_freshness(
-            row(), live_repos={real_repo: {"exists": True, "branch": branch, "head": head}}
-        )
-        self.assertEqual(st_age["freshness"], "aging")
-        # Age > 30 days AND head_moved -> stale
-        st_old_moved = trace_memory.check_freshness(
-            row(), live_repos={real_repo: {"exists": True, "branch": branch, "head": "deadbee"}}
-        )
-        self.assertEqual(st_old_moved["freshness"], "stale")
-        self.assertTrue(st_old_moved["head_moved"])
-
-        # Restore fresh timestamp
-        with self.con:
-            self.con.execute("UPDATE trace_knowledge SET ts=? WHERE id=?", (core.now(), tid))
-
-        # 4. Edit 1 of 2 files -> changed naming exact changed_files
-        (repo / "src/SpeedZoneForm.jsx").write_text("export function SpeedZoneForm() { return 'v2'; }\n")
-        st_partial = trace_memory.check_freshness(row())
-        self.assertEqual(st_partial["freshness"], "changed")
-        self.assertEqual(st_partial["changed_files"], ["src/SpeedZoneForm.jsx"])
-
-        # 5. Edit all tracked files -> stale
-        (repo / "routes/zones.js").write_text("app.post('/api/zones', () => 'v2');\n")
-        st_stale = trace_memory.check_freshness(row())
-        self.assertEqual(st_stale["freshness"], "stale")
-        self.assertEqual(sorted(st_stale["changed_files"]), ["routes/zones.js", "src/SpeedZoneForm.jsx"])
-
-        # 6. Delete repo -> unverified
-        shutil.rmtree(repo)
-        st_unv = trace_memory.check_freshness(row())
-        self.assertEqual(st_unv["freshness"], "unverified")
-        self.assertIn(real_repo, st_unv["missing_repos"])
-
-        # 7. Non-git folder still detects edits via SHA-1
+    def test_a_folder_outside_git_still_sees_an_edit(self):
         plain = self.t / "plain_app"
         plain.mkdir()
         (plain / "form.js").write_text("const max = 130;\n")
@@ -650,7 +588,7 @@ class TraceCLIAndRetrieval(MemBase):
         self.assertEqual(cli("forget", "trace", str(tid))[0], 1)
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_hints").fetchone()[0], 0)
 
-    def test_card_trust_isolation_caps_aliasing_dedup_and_staleness(self):
+    def test_card_trust_isolation_caps_aliasing_and_dedup(self):
         repo = self.make_repo("cardapp")
         ingest.ingest(
             self.con,
@@ -722,22 +660,8 @@ class TraceCLIAndRetrieval(MemBase):
         for runtime_sec in ("UNVISITED STATES", "LEADS TO", "DECISIONS", "UNTESTED TARGETS"):
             self.assertNotIn(runtime_sec, form_card)
 
-        # 1 of 3 files changed (<= 50%) -> marked with '*'
-        (repo / "src/Form.jsx").write_text("// changed 1 of 3\n")
-        card_1 = cards.card(self.con, "/form")
-        self.assertIn("FROM TRACE", card_1)
-        self.assertTrue(
-            any(ln.endswith(" *") for ln in card_1.split("FROM TRACE", 1)[1].splitlines()[1:3]),
-            card_1,
-        )
-
-        # 2 of 3 files changed (> 50%) -> omitted completely from card
-        (repo / "src/Service.js").write_text("// changed 2 of 3\n")
-        self.assertNotIn("FROM TRACE", cards.card(self.con, "/form"))
-
-        # Restore clean repo and verify: bug_match ignores trace consumers, 600-char cap holds on long hints,
-        # and unvisited NO CARD route still receives FROM TRACE hints
-        git(repo, "checkout", "--", "src/Form.jsx", "src/Service.js")
+        # bug_match ignores trace consumers, 600-char cap holds on long hints, and unvisited NO CARD route still
+        # receives FROM TRACE hints
         ingest.ingest(
             self.con,
             {
@@ -784,10 +708,6 @@ class TraceCLIAndRetrieval(MemBase):
         self.assertLessEqual(len("\n".join(block)), trace_memory.CARD_MAX_CHARS)
         self.assertLessEqual(len(block) - 1, trace_memory.CARD_MAX_LINES)
 
-        # Missing repo -> unverified -> omitted from card
-        shutil.rmtree(repo)
-        self.assertEqual(trace_memory.card_trace_block(self.con, "/brand-new"), [])
-
         # Usage option parsing & constant sync
         self.assertIsNone(usage.check_options("trace-save", [str(self.proj), "--stdin"]))
         self.assertIsNotNone(usage.check_options("trace-save", [str(self.proj), "--bogus"]))
@@ -825,16 +745,12 @@ class TraceCLIAndRetrieval(MemBase):
         self.assertEqual(pt["changed_files"], [])
         self.assertEqual(pt["title"], "Speed zone creation")
 
-        # Mutate 1 of 2 files -> prep and trace-context flag changed + exact changed_files
-        (repo / "src/Form.jsx").write_text("// edited\n")
         bundle = trace.trace_context(self.proj, query="speed zone /form.html", repos=[str(repo)])
-        self.assertEqual(len(bundle["memory"]["prior_traces"]), 1)
-        self.assertEqual(bundle["memory"]["prior_traces"][0]["freshness"], "changed")
-        self.assertEqual(bundle["memory"]["prior_traces"][0]["changed_files"], ["src/Form.jsx"])
+        self.assertEqual([x["title"] for x in bundle["memory"]["prior_traces"]], ["Speed zone creation"])
 
-        # memory.search includes [trace:<kind>] with '*' for non-fresh and respects -exclude
+        # memory.search includes [trace:<kind>] and respects -exclude (its '*': FreshnessReaders)
         hit = memory.search(self.con, "Traffic Zones")
-        self.assertIn("/form.html [trace:navigation] Traffic -> Speed Zones -> Create *", hit)
+        self.assertIn("/form.html [trace:navigation] Traffic -> Speed Zones -> Create", hit)
         excl = memory.search(self.con, "Traffic -Zones")
         self.assertNotIn("Speed Zones", excl)
 
@@ -968,17 +884,13 @@ class FreshnessParityAndOwnership(MemBase):
         git(repo, "checkout", "-q", "--detach")
         self.assertEqual(trace_memory.live_repo_meta([str(repo)])[str(repo)]["branch"], "HEAD")
 
-    def test_card_search_and_traces_flag_a_branch_switch_without_spawning_git(self):
+    def test_traces_flag_a_branch_switch_without_spawning_git(self):  # card and search: FreshnessReaders
         repo = self.make_repo()
         res = trace_memory.save_trace(self.con, self.sample_payload(repo))
         git(repo, "checkout", "-q", "-b", "feature")
         with mock.patch("subprocess.run", side_effect=AssertionError("git spawned")), \
              mock.patch("subprocess.Popen", side_effect=AssertionError("git spawned")):  # fmt: skip
-            card = trace_memory.card_trace_block(self.con, "/form.html")
-            found = trace_memory.search_traces(self.con, ["speed"], [], ["speed"], [])
             listed = json.loads(trace_memory.list_traces(self.con, as_json=True))
-        self.assertTrue(any(x.endswith(" *") for x in card[1:]), card)  # same files, other branch: marked
-        self.assertTrue(found and all(x.endswith(" *") for x in found), found)
         self.assertEqual((listed[0]["id"], listed[0]["branch_mismatch"]), (res["id"], True))
 
     def test_consumer_files_are_anchored_before_the_trace_files_cap(self):
@@ -1005,6 +917,125 @@ class FreshnessParityAndOwnership(MemBase):
         self.assertEqual((row["trace_id"], row["role"]), (a, "editor"))  # not taken, role not blanked
         trace_memory.forget_trace(self.con, b)  # the newer trace goes: the older one's hint stays
         self.assertIsNotNone(self.con.execute("SELECT 1 FROM trace_hints WHERE text=?", (hint["text"],)).fetchone())
+
+
+class FreshnessLadder(MemBase):
+    """trace_memory.freshness_of, the one ladder, for a whole trace (check_freshness) and for one location's files."""
+
+    make_repo = TraceMemoryCore.make_repo
+    sample_payload = TraceMemoryCore.sample_payload
+
+    # (files changed, expired, HEAD moved, repo missing) -> the freshness of the trace (files A and B) and of a location
+    # confirmed from A alone. Another branch is no rung of it: each reader decides (FreshnessReaders).
+    LADDER = (
+        ("", False, False, False, "fresh", "fresh"),
+        ("", False, True, False, "fresh", "fresh"),  # a moved HEAD alone: the files decide
+        ("", True, False, False, "aging", "aging"),
+        ("", True, True, False, "stale", "stale"),
+        ("B", False, False, False, "changed", "fresh"),
+        ("B", True, False, False, "changed", "aging"),
+        ("A", False, False, False, "changed", "stale"),
+        ("AB", False, False, False, "stale", "stale"),
+        ("", False, False, True, "unverified", "unverified"),
+        ("A", True, True, True, "unverified", "unverified"),
+    )
+
+    def test_the_freshness_ladder_of_a_trace_and_of_a_location(self):
+        repo = self.make_repo()
+        tid = trace_memory.save_trace(self.con, self.sample_payload(repo))["id"]
+        row = self.con.execute("SELECT * FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
+        real = os.path.realpath(repo)
+        stored = json.loads(row["repos"])[real]
+        files = {"A": "src/SpeedZoneForm.jsx", "B": "routes/zones.js"}
+        original = {k: (repo / f).read_text() for k, f in files.items()}
+        later = datetime.now(UTC) + timedelta(days=core.TRACE_TTL_DAYS + 1)
+        for edited, expired, moved, missing, of_trace, of_location in self.LADDER:
+            with self.subTest(edited=edited, expired=expired, head_moved=moved, repo_missing=missing):
+                for k, f in files.items():
+                    (repo / f).write_text(original[k] + ("// edited\n" if k in edited else ""))
+                head = "deadbee" if moved else stored["head"]
+                live = {real: {"exists": not missing, "branch": stored["branch"], "head": head}}
+                st = trace_memory.check_freshness(row, live, later if expired else None)
+                changed = sorted(f for k, f in files.items() if missing or k in edited)
+                self.assertEqual((st["freshness"], sorted(st["changed_files"])), (of_trace, changed))
+                location = trace_memory.freshness_of([files["A"]], st)
+                self.assertEqual(location, (of_location, [files["A"]] if files["A"] in changed else []))
+
+
+class FreshnessReaders(MemBase):
+    """What each reader does with a trace's freshness (trace_memory.READERS), one test per reader over every state:
+    the page card hides what it cannot trust and stars the rest, search shows every hit and stars any not fresh;
+    neither spawns git. prep and trace-context pass it on: test_trace_locations. The ladder: FreshnessLadder."""
+
+    FILES = ("src/Form.jsx", "src/Service.js", "src/Model.js")
+    STATES = {  # state of a trace on 3 files -> (page card, search)
+        "fresh": ("shown", "shown"),
+        "other branch": ("starred", "starred"),
+        "aging": ("starred", "starred"),
+        "changed, 1 of 3": ("starred", "starred"),
+        "changed, 2 of 3": ("hidden", "starred"),
+        "stale": ("hidden", "starred"),
+        "unverified": ("hidden", "starred"),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.repo = TraceCLIAndRetrieval.make_repo(self, "readers")
+        self.tid = trace_memory.save_trace(
+            self.con,
+            {
+                "title": "Speed form",
+                "summary": "Saves speed limits",
+                "routes": ["/form"],
+                "files": [{"repo": str(self.repo), "src": f} for f in self.FILES],
+                "hints": [{"page": "/form", "kind": "navigation", "text": "Open Traffic -> Speed Zones -> Create"}],
+            },
+        )["id"]
+
+    @contextlib.contextmanager
+    def state(self, name):
+        repo, gone = self.repo, self.t / "readers-gone"
+        for f in self.FILES[: {"changed, 1 of 3": 1, "changed, 2 of 3": 2, "stale": 3}.get(name, 0)]:
+            (repo / f).write_text("// edited\n")
+        if name == "other branch":
+            git(repo, "checkout", "-qb", "other")
+        ts = self.con.execute("SELECT ts FROM trace_knowledge WHERE id=?", (self.tid,)).fetchone()[0]
+        if name == "aging":
+            with self.con:
+                self.con.execute("UPDATE trace_knowledge SET ts='2020-01-01T00:00:00Z' WHERE id=?", (self.tid,))
+        if name == "unverified":
+            os.rename(repo, gone)
+        try:
+            yield
+        finally:
+            if name == "unverified":
+                os.rename(gone, repo)
+            with self.con:
+                self.con.execute("UPDATE trace_knowledge SET ts=? WHERE id=?", (ts, self.tid))
+            git(repo, "checkout", "-q", "--", ".")
+            if name == "other branch":
+                git(repo, "checkout", "-q", "-")
+                git(repo, "branch", "-qD", "other")
+
+    def read(self, reader):
+        with mock.patch("subprocess.run", side_effect=AssertionError("git spawned")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("git spawned")):  # fmt: skip
+            lines = reader()
+        stars = {x.endswith(" *") for x in lines}
+        return {frozenset(): "hidden", frozenset({True}): "starred", frozenset({False}): "shown"}.get(
+            frozenset(stars), f"mixed: {lines}"
+        )
+
+    def test_the_page_card_hides_what_it_cannot_trust_and_stars_the_rest(self):
+        for name, (card, _) in self.STATES.items():
+            with self.subTest(name), self.state(name):
+                self.assertEqual(self.read(lambda: trace_memory.card_trace_block(self.con, "/form")[1:]), card)
+
+    def test_search_shows_every_trace_and_stars_one_not_fresh(self):
+        for name, (_, search) in self.STATES.items():
+            with self.subTest(name), self.state(name):
+                found = lambda: trace_memory.search_traces(self.con, ["traffic"], [], ["traffic"], [])
+                self.assertEqual(self.read(found), search)
 
 
 class MemoryCorrections(MemBase):

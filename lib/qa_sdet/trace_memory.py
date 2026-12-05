@@ -581,7 +581,7 @@ def ingest_plan_trace(
     return save_trace(con, payload, source_kind="plan", ts=ts, fallback_repos=all_fallbacks)
 
 
-# ---------- freshness state machine ----------
+# ---------- freshness: the ladder and what each reader does with it ----------
 def _parse_json(raw: object, default: Any) -> Any:
     if isinstance(raw, (list, dict)):
         return raw
@@ -704,7 +704,9 @@ def check_freshness(
     live_repos: Mapping[str, Mapping[str, Any]] | None = None,
     now_ts: datetime | None = None,
 ) -> JsonObj:
-    """Evaluate trace freshness purely via disk SHA-1 + optional live_repos metadata (zero git spawns)."""
+    """A stored trace's freshness (freshness_of over all its files) and what it rests on: the files whose disk SHA-1
+    differs, the repos gone, whether a repo is on another branch or its HEAD moved (from `live_repos`, never a git
+    spawn), whether the trace is older than TRACE_TTL_DAYS."""
     stored_files = _parse_json(row["files"], [])[: core.MAX_TRACE_FILES]
     stored_repos = _parse_json(row["repos"], {})
     all_repos = _trace_repos(stored_files, stored_repos)
@@ -729,6 +731,7 @@ def check_freshness(
                 head_moved = True
 
     roots = source_files.forbidden_roots()
+    labels: list[str] = []
     changed_files: list[str] = []
     for entry in stored_files:
         if not isinstance(entry, dict):
@@ -736,9 +739,10 @@ def check_freshness(
         repo = str(entry.get("repo") or "")
         rel = _norm_src(entry.get("src"))
         want = str(entry.get("sha1") or "")
-        label = _file_label(entry, multi_repo)
+        label = _file_label(entry, multi_repo) or str(entry.get("src") or "")
+        labels.append(label)
         if not repo or not rel or not want or repo in missing_repos:
-            changed_files.append(label or str(entry.get("src") or ""))
+            changed_files.append(label)
             continue
         data = _read_anchored_bytes(repo, rel, roots)
         if data is None or hashlib.sha1(data, usedforsecurity=False).hexdigest() != want:
@@ -747,29 +751,73 @@ def check_freshness(
     now_dt = now_ts or datetime.now(UTC)
     ts_dt = _parse_iso(row["ts"])
     age_days = max(0.0, (now_dt - ts_dt).total_seconds() / 86400.0) if ts_dt is not None else 0.0
-    expired = age_days > core.TRACE_TTL_DAYS
-
-    total = len(stored_files)
-    if missing_repos or total == 0:
-        freshness = "unverified"
-    elif len(changed_files) >= total or (expired and head_moved):
-        freshness = "stale"
-    elif changed_files:
-        freshness = "changed"
-    elif expired:
-        freshness = "aging"
-    else:
-        freshness = "fresh"
-
-    return {
-        "freshness": freshness,
+    seen: JsonObj = {
         "changed_files": changed_files,
         "missing_repos": missing_repos,
         "branch_mismatch": branch_mismatch,
         "head_moved": head_moved,
-        "expired": expired,
-        "total_files": total,
+        "expired": age_days > core.TRACE_TTL_DAYS,
+        "total_files": len(labels),
     }
+    return {"freshness": freshness_of(labels, seen)[0], **seen}
+
+
+def freshness_of(files: Sequence[str], seen: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """The freshness ladder, the one place it is written, for a set of a trace's files (labels as check_freshness spells
+    them): all of them, or the ones one location was confirmed from. `seen` is check_freshness's (`changed_files`,
+    `missing_repos`, `expired`, `head_moved`). With it, the ones of `files` that changed. Another branch is no rung:
+    READERS says what each reader does with it.
+    - unverified: a repo of the trace is gone, or there is no file to check
+    - stale: every file changed, or the trace is older than TRACE_TTL_DAYS and a repo's HEAD moved since
+    - changed: some files changed
+    - aging: none changed, and the trace is older than TRACE_TTL_DAYS
+    - fresh: none changed, and the trace is newer"""
+    gone = set(seen["changed_files"])
+    changed = [f for f in files if f in gone]
+    if seen["missing_repos"] or not files:
+        return "unverified", changed
+    if len(changed) == len(files) or (seen["expired"] and seen["head_moved"]):
+        return "stale", changed
+    return ("changed" if changed else "aging" if seen["expired"] else "fresh"), changed
+
+
+# What each reader does with a trace's freshness, the one table of it: the page card hides what it cannot trust,
+# search shows every hit and stars what is not fresh. Wherever a trace is shown, another branch stars it. prep and
+# trace-context are not in it: they pass each freshness on, with branch_mismatch, for the coordinator to weigh
+# (references/feature-trace.md).
+SHOWN, STARRED, HIDDEN = "shown", "starred", "hidden"
+MOSTLY_CHANGED = "changed, more than half"  # a reader's split of `changed`: over half the trace's files changed
+READERS: dict[str, dict[str, str]] = {
+    "card": {
+        "fresh": SHOWN,
+        "aging": STARRED,
+        "changed": STARRED,
+        MOSTLY_CHANGED: HIDDEN,
+        "stale": HIDDEN,
+        "unverified": HIDDEN,
+    },
+    "search": {
+        "fresh": SHOWN,
+        "aging": STARRED,
+        "changed": STARRED,
+        MOSTLY_CHANGED: STARRED,
+        "stale": STARRED,
+        "unverified": STARRED,
+    },
+}
+
+
+def _reading(con: sqlite3.Connection, reader: str, tid: int, cache: dict[int, str]) -> str:
+    """READERS's cell for `reader` and trace #tid (a trace gone reads as unverified), cached per trace."""
+    if tid not in cache:
+        row = con.execute("SELECT files, repos, ts FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
+        st = check_freshness(row, _live_for(row)) if row else None
+        rung = str(st["freshness"]) if st else "unverified"
+        if st and rung == "changed" and len(st["changed_files"]) * 2 > max(int(st["total_files"]), 1):
+            rung = MOSTLY_CHANGED
+        cell = READERS[reader][rung]
+        cache[tid] = STARRED if cell == SHOWN and st and st["branch_mismatch"] else cell
+    return cache[tid]
 
 
 # ---------- FTS & retrieval ----------
@@ -887,21 +935,6 @@ def _path_match(a: str, b: str) -> bool:
     return a == b or a.endswith("/" + b) or b.endswith("/" + a)
 
 
-def _location_freshness(labels: Sequence[str], st: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """A location's freshness and changed files, from its trace's check_freshness and the files it was confirmed from
-    (their labels): all changed is stale, some changed is changed; one with no files takes its trace's."""
-    if not labels:
-        return str(st["freshness"]), list(st["changed_files"])
-    changed = [f for f in labels if f in st["changed_files"]]
-    if st["freshness"] == "unverified":
-        return "unverified", changed
-    if len(changed) == len(labels) or (st["expired"] and st["head_moved"]):
-        return "stale", changed
-    if changed:
-        return "changed", changed
-    return ("aging" if st["expired"] else "fresh"), []
-
-
 def suggested_locations(
     con: sqlite3.Connection,
     routes: Sequence[str],
@@ -912,8 +945,9 @@ def suggested_locations(
 ) -> tuple[list[JsonObj], int]:
     """`prep`'s `source.suggested_locations`: the affected locations earlier plans and traces confirmed, on one of
     `routes` (with its code-map group) or confirmed from a file one of `files` names (a path or its tail); file matches
-    first, then newest first, one per (route, area, component), each with its own freshness. At most `limit`, and how
-    many more matched. Read-only. Where to look, never evidence: the coordinator re-confirms each (ADR 0014)."""
+    first, then newest first, one per (route, area, component), each with its own freshness (freshness_of over the
+    files it was confirmed from; one with none takes its trace's) and its trace's `branch_mismatch`. At most `limit`,
+    and how many more matched. Read-only. Where to look, never evidence: the coordinator re-confirms each (ADR 0014)."""
     if not _has_tables(con) or limit <= 0:
         return [], 0
     group: set[str] = set()
@@ -957,7 +991,8 @@ def suggested_locations(
         tid = int(row["id"])
         if tid not in checked:
             checked[tid] = check_freshness(row, live_repos=live_repos)
-        freshness, changed = _location_freshness(labels, checked[tid])
+        st = checked[tid]
+        freshness, changed = freshness_of(labels, st) if labels else (str(st["freshness"]), list(st["changed_files"]))
         out.append(
             {
                 "route": loc.get("route") or "",
@@ -969,6 +1004,7 @@ def suggested_locations(
                 "matched": loc["matched"],
                 "freshness": freshness,
                 "changed_files": changed,
+                "branch_mismatch": st["branch_mismatch"],
                 "trace_id": tid,
                 "traced_at": row["ts"],
                 "source_ref": row["source_ref"] or "",
@@ -1005,8 +1041,8 @@ def card_trace_block(
     ids: bool = False,
 ) -> list[str]:
     """Bounded `FROM TRACE` card block (`<= 4` lines, `<= 600` chars total): only `navigation` and `precondition` hints,
-    freshness-verified, omitting `stale`/`unverified` (>50% changed or missing repo) and deduplicated against runtime
-    card lines. Uses `trace_hints_page` index without a temp B-tree."""
+    each trace's freshness read as READERS's `card` row says (hidden, or starred with ` *`) and deduplicated against
+    runtime card lines. Uses `trace_hints_page` index without a temp B-tree."""
     if not _has_tables(con):
         return []
     group = sorted(codemap.code_group(con, route))
@@ -1044,7 +1080,7 @@ def card_trace_block(
     raw_rows.sort(key=rank)
 
     existing_norm: list[tuple[str, set[str]]] = [(n, set(n.split())) for t in existing_texts if (n := core.norm(t))]
-    freshness_by_tid: dict[int, JsonObj | None] = {}
+    readings: dict[int, str] = {}
     lines: list[str] = []
     used_chars = len(CARD_HEADER)
 
@@ -1052,21 +1088,15 @@ def card_trace_block(
         if len(lines) >= CARD_MAX_LINES:
             break
         tid = int(h["trace_id"])
-        if tid not in freshness_by_tid:
-            trow = con.execute("SELECT files, repos, ts FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
-            freshness_by_tid[tid] = check_freshness(trow, _live_for(trow)) if trow else None
-        st = freshness_by_tid[tid]
-        if st is None or st["freshness"] in ("stale", "unverified"):
-            continue
-        if st["freshness"] == "changed" and len(st["changed_files"]) * 2 > max(st["total_files"], 1):
+        cell = _reading(con, "card", tid, readings)
+        if cell == HIDDEN:
             continue
         text = str(h["text"])
         if _is_duplicate_text(text, existing_norm):
             continue
 
         tag = f"{h['kind']}, role:{h['role']}" if h["kind"] == "precondition" and h["role"] else str(h["kind"])
-        mark_stale = st["freshness"] in ("changed", "aging") or st["branch_mismatch"]
-        suffix = (f" (trace #{tid})" if ids else "") + (" *" if mark_stale else "")
+        suffix = (f" (trace #{tid})" if ids else "") + (" *" if cell == STARRED else "")
         prefix = f"- [{tag}] "
         line = prefix + text + suffix
         if used_chars + 1 + len(line) > CARD_MAX_CHARS:
@@ -1092,23 +1122,14 @@ def search_traces(
     nots: Sequence[str],
     limit: int = 5,
 ) -> list[str]:
-    """Bounded trace search hits for `qa-mem search`: up to `limit` lines formatted `{page} [trace:{kind}] {text}`."""
+    """Bounded trace search hits for `qa-mem search`: up to `limit` lines formatted `{page} [trace:{kind}] {text}`, each
+    starred (` *`) as READERS's `search` row says."""
     if not _has_tables(con) or not words or limit <= 0:
         return []
     pos_low = [p.lower() for p in pos]
     neg_low = [n.lower() for n in neg]
-    fresh_cache: dict[int, bool] = {}
-
-    def is_stale(tid: int) -> bool:
-        if tid not in fresh_cache:
-            trow = con.execute("SELECT files, repos, ts FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
-            st = (
-                check_freshness(trow, _live_for(trow))
-                if trow
-                else {"freshness": "unverified", "branch_mismatch": False}
-            )
-            fresh_cache[tid] = st["freshness"] != "fresh" or bool(st["branch_mismatch"])
-        return fresh_cache[tid]
+    readings: dict[int, str] = {}
+    is_stale = lambda tid: _reading(con, "search", tid, readings) == STARRED
 
     out: list[str] = []
     seen_tids: set[int] = set()
