@@ -680,6 +680,24 @@ class GraphqlAndSections(Base):
         found = walk(self, "--ticket", "PROJ-21", "--repo", str(app))
         self.assertEqual(sorted(self.routes(found)), ["/zones"])
 
+    SECRET_RESOLVER = GQL["api/Zones/ZoneQueries.cs"].replace("ZoneQueries", "ZoneSecrets")  # serves GetZones
+
+    def test_a_ticket_commit_to_a_secret_named_resolver_is_not_read_and_stays_a_gap(self):
+        app = self.repo(GQL, name="app")
+        (app / "api/Zones/secrets.cs").write_text(self.SECRET_RESOLVER)
+        git(app, "add", "-A")
+        git(app, "commit", "-qm", "PROJ-24 zone secrets")
+        found = walk(self, "--ticket", "PROJ-24", "--repo", str(app))
+        self.assertEqual((found["endpoints"], found["routes"]), ([], []))  # never read for its GraphQL names
+        [gap] = found["unresolved"]
+        self.assertEqual((gap["kind"], gap["files"]), ("change-not-read", ["api/Zones/secrets.cs"]))
+
+    def test_a_secret_named_resolver_given_as_a_seed_is_not_read(self):
+        app = self.repo(GQL | {"api/Zones/secrets.cs": self.SECRET_RESOLVER}, name="app")
+        found = walk(self, "api/Zones/secrets.cs", "--repo", str(app))
+        self.assertEqual((found["endpoints"], found["routes"]), ([], []))
+        self.assertEqual([u["kind"] for u in found["unresolved"]], ["seed"])
+
     def test_a_ticket_commit_to_a_graphql_document_reaches_the_pages_that_import_it(self):
         app = self.repo(GQL, name="app")
         (app / "web/src/gql/sites.graphql").write_text(

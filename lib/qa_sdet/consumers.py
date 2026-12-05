@@ -1416,10 +1416,13 @@ def _strip_graphql(text: str) -> str:
 def _graphql_bridge(idx: Index, files: Iterable[str]) -> list[Endpoint]:
     """The operations each backend file (a resolver: GraphQL signals in it) serves, by the root field or operation name
     one of its public methods or GraphQL names spells (`GetZonesAsync` serves `zones`), each with the frontend files
-    that hold or call it; a file with no GraphQL or no operation it serves has none."""
+    that hold or call it; a file with no GraphQL or no operation it serves has none. A file named like a secret
+    (source_files.SECRET_FILE_RE) is never read, as one too large: a changed one stays a `change-not-read` gap."""
     out: list[Endpoint] = []
     ops: dict[str, tuple[set[str], set[str]]] | None = None
     for f in sorted(files, key=idx.show):
+        if source_files.SECRET_FILE_RE.search(os.path.basename(f)):
+            continue
         try:
             if os.path.getsize(f) > source_files.MAX_FILE_BYTES:
                 continue
