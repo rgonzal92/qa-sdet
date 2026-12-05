@@ -920,3 +920,63 @@ class TraceCLIAndRetrieval(MemBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FreshnessParityAndOwnership(MemBase):
+    """Roadmap 1.3.1-2: card, search and traces see a branch switch and a moved HEAD as prep does, without a git
+    spawn; consumer files are anchored before the 30-file cap; a newer trace never takes an older trace's hint away."""
+
+    make_repo = TraceMemoryCore.make_repo
+    sample_payload = TraceMemoryCore.sample_payload
+
+    def test_live_repo_meta_reads_head_refs_and_packed_refs_without_git(self):
+        repo = self.make_repo()
+        full = (core.git(str(repo), "rev-parse", "HEAD") or "").strip()
+        branch = (core.git(str(repo), "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+        with mock.patch("subprocess.run", side_effect=AssertionError("git spawned")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("git spawned")):  # fmt: skip
+            meta = trace_memory.live_repo_meta([str(repo), str(self.t / "gone")])
+        self.assertEqual(meta[str(repo)], {"exists": True, "branch": branch, "head": full})
+        self.assertEqual(meta[str(self.t / "gone")], {"exists": False})
+        git(repo, "pack-refs", "--all")  # the branch now lives in packed-refs only
+        self.assertEqual(trace_memory.live_repo_meta([str(repo / "src")])[str(repo / "src")]["head"], full)
+        git(repo, "checkout", "-q", "--detach")
+        self.assertEqual(trace_memory.live_repo_meta([str(repo)])[str(repo)]["branch"], "HEAD")
+
+    def test_card_search_and_traces_flag_a_branch_switch_without_spawning_git(self):
+        repo = self.make_repo()
+        res = trace_memory.save_trace(self.con, self.sample_payload(repo))
+        git(repo, "checkout", "-q", "-b", "feature")
+        with mock.patch("subprocess.run", side_effect=AssertionError("git spawned")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("git spawned")):  # fmt: skip
+            card = trace_memory.card_trace_block(self.con, "/form.html")
+            found = trace_memory.search_traces(self.con, ["speed"], [], ["speed"], [])
+            listed = json.loads(trace_memory.list_traces(self.con, as_json=True))
+        self.assertTrue(any(x.endswith(" *") for x in card[1:]), card)  # same files, other branch: marked
+        self.assertTrue(found and all(x.endswith(" *") for x in found), found)
+        self.assertEqual((listed[0]["id"], listed[0]["branch_mismatch"]), (res["id"], True))
+
+    def test_consumer_files_are_anchored_before_the_trace_files_cap(self):
+        files = {f"src/f{i:02}.js": f"export const f{i} = {i};\n" for i in range(core.MAX_TRACE_FILES + 5)}
+        files["src/Badge.jsx"] = "export function Badge() {}\n"
+        repo = self.make_repo(files=files)
+        payload = self.sample_payload(
+            repo,
+            files=[{"repo": str(repo), "src": f"src/f{i:02}.js"} for i in range(core.MAX_TRACE_FILES + 5)],
+            consumers=[{"area": "Badge", "route": "/zones", "files": [{"repo": str(repo), "src": "src/Badge.jsx"}]}],
+        )
+        trace_memory.save_trace(self.con, payload)
+        locs, _ = trace_memory.suggested_locations(self.con, ["/zones"], [])
+        self.assertEqual(locs[0]["files"], ["src/Badge.jsx"])  # kept: its freshness is its own file's
+
+    def test_a_newer_trace_keeps_an_older_traces_hint_and_its_role(self):
+        repo = self.make_repo()
+        a = trace_memory.save_trace(self.con, self.sample_payload(repo))["id"]
+        hint = {"page": "/form.html", "kind": "precondition", "text": "Requires editor role and SPEED_ZONES flag"}
+        b = trace_memory.save_trace(self.con, self.sample_payload(repo, title="Zone list", routes=["/zones"],
+                                                                  hints=[hint]))["id"]  # fmt: skip
+        self.assertNotEqual(a, b)
+        row = self.con.execute("SELECT trace_id, role FROM trace_hints WHERE text=?", (hint["text"],)).fetchone()
+        self.assertEqual((row["trace_id"], row["role"]), (a, "editor"))  # not taken, role not blanked
+        trace_memory.forget_trace(self.con, b)  # the newer trace goes: the older one's hint stays
+        self.assertIsNotNone(self.con.execute("SELECT 1 FROM trace_hints WHERE text=?", (hint["text"],)).fetchone())

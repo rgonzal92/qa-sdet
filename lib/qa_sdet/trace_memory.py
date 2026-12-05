@@ -368,7 +368,9 @@ def save_trace(
     source_ref = _scrub_text(clean.get("source_ref"), 100) or None
 
     loc_files = [f for c in consumers for f in c["files"]]  # anchored with the trace's own: clean repos only
-    anchored, repos_meta, skip_reason = _anchor_files([*raw_files, *loc_files], fallback_repos)
+    # the confirmed locations' files first: past MAX_TRACE_FILES a location without its files has no freshness of
+    # its own and matches no file in suggested_locations
+    anchored, repos_meta, skip_reason = _anchor_files([*loc_files, *raw_files], fallback_repos)
     if skip_reason:
         return {"stored": False, "reason": skip_reason}
     for c in consumers:
@@ -404,9 +406,13 @@ def save_trace(
         con.execute("DELETE FROM trace_hints WHERE trace_id=?", (tid,))
         for h in hints:
             con.execute(
+                # a hint another stored trace already holds stays that trace's (deleting this trace, or saving it
+                # again without the hint, leaves it), and a role it gave is never blanked
                 "INSERT INTO trace_hints(trace_id, page, kind, text, role, ts) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(page, kind, text) DO UPDATE SET trace_id=excluded.trace_id, role=excluded.role, "
-                "ts=excluded.ts",
+                "ON CONFLICT(page, kind, text) DO UPDATE SET "
+                "trace_id=CASE WHEN EXISTS(SELECT 1 FROM trace_knowledge k WHERE k.id=trace_hints.trace_id) "
+                "THEN trace_hints.trace_id ELSE excluded.trace_id END, "
+                "role=coalesce(nullif(excluded.role, ''), trace_hints.role), ts=excluded.ts",
                 (tid, h["page"], h["kind"], h["text"], h["role"], stamp),
             )
             touched_pages.add(str(h["page"]))
@@ -611,6 +617,89 @@ def _trace_repos(stored_files: Sequence[object], stored_repos: Mapping[str, Any]
     return sorted((set(stored_repos) | file_repos) - {""})
 
 
+def _git_dirs(path: str) -> tuple[str, str] | None:
+    """(git dir, common dir) of the repo holding `path`, read from disk: a `.git` folder, or a worktree's `.git` file
+    (`gitdir: …`) with its `commondir`; None outside git."""
+    p = os.path.realpath(path)
+    while True:
+        dot = os.path.join(p, ".git")
+        if os.path.isdir(dot):
+            return dot, dot
+        if os.path.isfile(dot):
+            try:
+                with open(dot, encoding="utf-8") as f:
+                    line = f.read(4096).strip()
+            except OSError:
+                return None
+            if not line.startswith("gitdir:"):
+                return None
+            gitdir = os.path.normpath(os.path.join(p, line[len("gitdir:") :].strip()))
+            common = gitdir
+            try:
+                with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as f:
+                    common = os.path.normpath(os.path.join(gitdir, f.read(4096).strip()))
+            except OSError:
+                pass
+            return gitdir, common
+        parent = os.path.dirname(p)
+        if parent == p:
+            return None
+        p = parent
+
+
+def _read_ref(gitdir: str, common: str, ref: str) -> str | None:
+    """The commit a ref names: its loose file (the worktree's, then the common dir's), else packed-refs."""
+    for d in dict.fromkeys((gitdir, common)):
+        try:
+            with open(os.path.join(d, *ref.split("/")), encoding="utf-8") as f:
+                sha = f.read(100).strip()
+            if core.COMMIT_RE.fullmatch(sha):
+                return sha
+        except OSError:
+            pass
+    try:
+        with open(os.path.join(common, "packed-refs"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref and core.COMMIT_RE.fullmatch(parts[0]):
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
+def live_repo_meta(repos: Sequence[str]) -> dict[str, JsonObj]:
+    """{repo: {exists, branch, head}} read from each repo's `.git` on disk, never by spawning git: what card, search
+    and traces pass check_freshness so they see a branch switch or a moved HEAD as prep does. branch is 'HEAD' when
+    detached (as `git rev-parse --abbrev-ref HEAD` says); a folder outside git has no branch or head."""
+    out: dict[str, JsonObj] = {}
+    for repo in dict.fromkeys(repos):
+        if not os.path.isdir(repo):
+            out[repo] = {"exists": False}
+            continue
+        dirs = _git_dirs(repo)
+        if dirs is None:
+            out[repo] = {"exists": True}
+            continue
+        try:
+            with open(os.path.join(dirs[0], "HEAD"), encoding="utf-8") as f:
+                head = f.read(4096).strip()
+        except OSError:
+            out[repo] = {"exists": True}
+            continue
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            out[repo] = {"exists": True, "branch": ref.removeprefix("refs/heads/"), "head": _read_ref(*dirs, ref)}
+        else:
+            out[repo] = {"exists": True, "branch": "HEAD", "head": head if core.COMMIT_RE.fullmatch(head) else None}
+    return out
+
+
+def _live_for(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, JsonObj]:
+    """live_repo_meta of the repos a stored trace row names."""
+    return live_repo_meta(_trace_repos(_parse_json(row["files"], []), _parse_json(row["repos"], {})))
+
+
 def check_freshness(
     row: Mapping[str, Any] | sqlite3.Row,
     live_repos: Mapping[str, Mapping[str, Any]] | None = None,
@@ -636,8 +725,8 @@ def check_freshness(
             s_branch, l_branch = meta.get("branch"), live.get("branch")
             if s_branch and l_branch and s_branch != l_branch:
                 branch_mismatch = True
-            s_head, l_head = meta.get("head"), live.get("head")
-            if s_head and l_head and s_head != l_head:
+            s_head, l_head = str(meta.get("head") or ""), str(live.get("head") or "")
+            if s_head and l_head and not (s_head.startswith(l_head) or l_head.startswith(s_head)):  # short vs full
                 head_moved = True
 
     roots = source_files.forbidden_roots()
@@ -966,7 +1055,7 @@ def card_trace_block(
         tid = int(h["trace_id"])
         if tid not in freshness_by_tid:
             trow = con.execute("SELECT files, repos, ts FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
-            freshness_by_tid[tid] = check_freshness(trow) if trow else None
+            freshness_by_tid[tid] = check_freshness(trow, _live_for(trow)) if trow else None
         st = freshness_by_tid[tid]
         if st is None or st["freshness"] in ("stale", "unverified"):
             continue
@@ -1014,7 +1103,11 @@ def search_traces(
     def is_stale(tid: int) -> bool:
         if tid not in fresh_cache:
             trow = con.execute("SELECT files, repos, ts FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
-            st = check_freshness(trow) if trow else {"freshness": "unverified", "branch_mismatch": False}
+            st = (
+                check_freshness(trow, _live_for(trow))
+                if trow
+                else {"freshness": "unverified", "branch_mismatch": False}
+            )
             fresh_cache[tid] = st["freshness"] != "fresh" or bool(st["branch_mismatch"])
         return fresh_cache[tid]
 
@@ -1076,7 +1169,7 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
             if not ((set(routes) | hint_pages) & group):
                 continue
         files = _parse_json(r["files"], [])
-        st = check_freshness(r)
+        st = check_freshness(r, _live_for(r))
         matched.append((r, routes, files, st))
 
     if as_json:
@@ -1111,6 +1204,8 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
                     "freshness": st["freshness"],
                     "changed_files": st["changed_files"],
                     "missing_repos": st["missing_repos"],
+                    "branch_mismatch": st["branch_mismatch"],
+                    "head_moved": st["head_moved"],
                 }
             )
         return json.dumps(items, indent=1, ensure_ascii=False)
@@ -1118,7 +1213,7 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
     if not matched:
         return f"no traces for {core.norm_route(route)}" if route and route.strip() else "no traces stored"
     lines = [
-        f"#{r['id']} [{st['freshness']}] {str(r['ts'])[:10]} {', '.join(routes) or '*'}  {r['title']} "
+        f"#{r['id']} [{st['freshness']}{', other branch' if st['branch_mismatch'] else ''}] {str(r['ts'])[:10]} {', '.join(routes) or '*'}  {r['title']} "
         f"({len(files)} file{'s' if len(files) != 1 else ''})"
         for r, routes, files, st in matched[:LIST_LIMIT]
     ]
