@@ -142,11 +142,11 @@ class PlanLint(unittest.TestCase):
                 "change its own entry; one case may cover them all"
             ],
         )
-        for one in ("Form.tsx (sections 4-1, 7, 8)", "NumericField in sections 4-1 7 and 8", "Rows 3/4"):
-            impact[0]["component"] = one  # one component: the list is of its parts or numbers
+        for one in ("Form.tsx (sections 4-1, 7, 8)", "NumericField in sections 4-1 7 and 8", "Rows 3/4",
+                    "Speed column, editable cell", "Page / Store.getTitles", "I/O status"):  # fmt: skip
+            impact[0]["component"] = one  # one component: numbers, an aside after a comma, a slash
             self.assertEqual(said(), [], one)
-        for joined in ("Badge, dropdown", "Badge / dropdown", "Badge + dropdown", "Page / Store.getTitles",
-                       "Badge (top) and dropdown"):  # fmt: skip
+        for joined in ("Badge & dropdown", "Badge + dropdown", "Badge+dropdown", "Badge (top) and dropdown"):
             impact[0]["component"] = joined
             self.assertEqual(len(said()), 1, joined)
 

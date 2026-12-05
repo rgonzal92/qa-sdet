@@ -695,7 +695,7 @@ class PluginLogAnonymizerAndExport(Base):
 
         pl = self._mod()
         home = core.ensure_qa_out(self.proj)
-        plan = {"impact_map": [{"id": "IMP-1", "route": "/depots", "component": "DepotGrid / NorthStore.getTitles (sections 4-1)",
+        plan = {"impact_map": [{"id": "IMP-1", "route": "/depots", "component": "DepotGrid and NorthStore.getTitles (sections 4-1)",
                                 "covering_cases": [], "exclusion_reason": "x"}]}  # fmt: skip
         note = "qa-sdet: plan.json: " + " ".join(w + "." for w in impact_map.read(plan).warnings)
         for _ in range(2):  # twice: the Diagnostic Findings quote it too

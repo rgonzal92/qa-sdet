@@ -20,7 +20,8 @@ if TYPE_CHECKING:  # NOSONAR
 
 
 IMP_ID = re.compile(r"IMP-\d+")
-SEVERAL = re.compile(r"\s(?:and|&)\s|[,/+]")  # a component field that joins two: "Badge and dropdown"
+SEVERAL = re.compile(r"\s(?:and|&)\s|\+")  # a component field that joins two: "Badge and dropdown"; a comma
+# or slash is not one (an aside, an abbreviation, a widget and its store): on real plans those were mostly one component
 # what a component's name may list without naming another: an aside in brackets, numbers ("sections 4-1, 7 and 8")
 _ASIDE = re.compile(r"\([^()]*\)")
 _NUMBERS = re.compile(r"\d[\w.-]*(?:\s*(?:,|/|\+|&|\band\b)?\s*\d[\w.-]*)+")
