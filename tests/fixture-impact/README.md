@@ -123,3 +123,22 @@ The median is within the 20% guard (1,398k); run 3 alone is over it, so the guar
 | Cost / Read calls | | $0.84 / 24 | $0.85 / 28 | $0.80 / 24 | $0.84 / 24 |
 
 Every quality bar holds; the token guard (median at most 1.2 x 1,165k = 1,398k) does not: 1,472k.
+
+## Lint warnings fixed with Edit (2026-12-05, 3 runs, `runs-tpi-edit-{1,2,3}.json`)
+
+The saved sessions of the six runs above showed where the tokens went: after the first plan.json write the plan
+lint warned, the session tried to patch the file with a script the sandbox refuses (2 to 4 calls, each re-reading
+85k to 105k tokens), then wrote the whole plan again: 450k to 590k tokens in all 3 runs above and in 2 of the 3
+v0.79.2 runs. ticket-stages.md now says to fix the lint's warnings with Edit, never a script or a second Write.
+
+| | v0.79.2 median | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|---|
+| Covered / own entries | 5/5 / 5 | 5/5 / 4 | 5/5 / 5 | 5/5 / 5 | 5/5 / 5 |
+| Wrong routes / required cases | 0 / 4 of 4 | 0 / 4 | 0 / 4 | 0 / 4 | 0 / 4 of 4 |
+| Lint warnings / report validation warnings | | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| plan.json writes / model calls | | 1 / 13 | 1 / 18 | 1 / 12 | 1 / 13 |
+| All tokens / output tokens | 1,211k / 26.5k | 989k / 21.2k | 1,371k / 23.6k | 858k / 15.6k | 989k (-18%) / 21.2k |
+| Cost | | $0.66 | $0.71 | $0.53 | $0.66 |
+
+Every bar holds, the token guard (1,398k) too. No run wrote a script or the plan a second time; run 2 is higher
+for a longer read of the source before its first write.
