@@ -112,6 +112,29 @@ _CALLEE = re.compile(r"[\w$.]+\s*(?:<[^()\n]*?>)?\s*\(\s*$")
 _OPTIONS = re.compile(r"\s*(?:,\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)?\)")
 
 
+# the GraphQL bridge (one operation a request on one /graphql endpoint: no batching, no persisted-query hashes): an
+# operation in a gql`...` literal or a .graphql file, a codegen export naming one, and a backend resolver's signals
+_GQL_TAG = re.compile(r"\b(?:gql|graphql)\s*(?:\(\s*)?`([^`]*)`")
+_GQL_OP = re.compile(r"\b(query|mutation|subscription)\s+([A-Za-z_]\w*)")
+_CODEGEN = re.compile(
+    _NOT_AFTER + r"export\s+(?:const|function)\s+"
+    r"(?:use([A-Z]\w*?)(?:Lazy|Suspense)?(?:Query|Mutation|Subscription)|([A-Z]\w*?)Document)\b"
+)
+_GQL_SERVER = re.compile(
+    r"\[(?:Query|Mutation|Subscription|ExtendObject|Object)Type\b|\bOperationTypeNames\.|\[GraphQLName\b|"
+    r"\b(?:Object|InputObject|Interface)GraphType\b|\bObjectType<|\bHotChocolate\b|@(?:Query|Mutation|Schema)Mapping\b|"
+    r"@Dgs(?:Query|Mutation|Data)\b"
+)
+_GQL_NAME = re.compile(r"\[GraphQLName\(\s*\"(\w+)\"|@(?:Query|Mutation|Schema)Mapping\(\s*(?:name\s*=\s*)?\"(\w+)\"")
+_PUBLIC_METHOD = re.compile(
+    r"\bpublic\s+(?:(?:static|async|virtual|override)\s+)*[\w<>\[\],.?]+(?:\s*<[^()\n]*>)?\s+(\w+)\s*\("
+)
+# a section dispatcher: a tree title picks a component (`case 'I/O': return <Io />`, `{ 'Entry/Exit': EntryExit }`)
+_DISPATCH = re.compile(
+    r"""(?:\bcase\s*|[{,]\s*)(['"])((?:(?!\1)[^\n])+)\1\s*:\s*(?:return\s*)?(?:\(\s*)?(?:<\s*)?([A-Za-z_$][\w$]*)"""
+)
+
+
 @core.record
 class Edge:
     """One import, re-export or literal dynamic import a file makes."""
@@ -299,6 +322,7 @@ class Index:
         self.mods: dict[str, Mod] = {}
         self.configs: dict[str, str] = {}  # folder -> its tsconfig.json or jsconfig.json
         self.packages: dict[str, str] = {}  # folder -> its package.json
+        self.graphql: list[str] = []  # the .graphql and .gql files, read by the GraphQL bridge alone
         self._config_cache: dict[str, tuple | None] = {}
         self._names: dict[str, set[str] | None] = {}
         self._deps_at: dict[tuple[str, str], set[str]] = {}  # (folder, its repo) -> the packages declared from there up
@@ -316,6 +340,8 @@ class Index:
         for rel in source_files.rel_files(repo):
             path = os.path.normpath(os.path.join(repo, rel))
             name, folder = os.path.basename(rel), os.path.dirname(path)
+            if rel.endswith((".graphql", ".gql")) and not _test_or_noise(rel) and self.inside(path):
+                self.graphql.append(path)
             if name not in ("tsconfig.json", "jsconfig.json", "package.json") and not rel.endswith(CODE_EXTS):
                 continue
             if path in self.mods or not self.inside(path):  # a link out of the --repo folders is never read
@@ -848,12 +874,14 @@ def _chains(taint: dict, into: dict[str, list[str]], path: str) -> list[list[str
 
 
 # ---------- seeds and gaps ----------
-def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[JsonObj], list[Spot]]:
+def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[JsonObj], list[Spot], dict[str, str]]:
     """({file: the keys it starts with}, each seed with its files, the seeds that name nothing the walk reads). A seed
     with a slash or an extension is a file (absolute, from the working folder, or inside a --repo folder); any other is
-    an identifier: the files that export it, that name alone; else every file that mentions it, whole."""
+    an identifier: the files that export it, that name alone; else every file that mentions it, whole. Last, {seed: its
+    file} of each seed inside the --repo folders that is backend source (the GraphQL bridge may read it)."""
     seeds: dict[str, set[str]] = {}
     listed, spots = [], []
+    backend: dict[str, str] = {}
     for arg in sorted(set(given)):
         if re.fullmatch(r"[A-Za-z_$][\w$]*", arg):
             files = {p: {arg} for p, m in idx.mods.items() if arg in m.exports}
@@ -874,6 +902,8 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
                 listed.append({"seed": arg, "files": []})
                 continue
             files = {t: {ALL} for t in inside[:1] if t in idx.mods}
+            if inside and inside[0] not in idx.mods and _backend_source(idx.show(inside[0])):
+                backend[arg] = inside[0]
             why = (
                 f"{arg} is not a JS, TS, Vue or Svelte source file the walk reads"
                 if inside
@@ -884,7 +914,7 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
         for f, keys in files.items():
             seeds.setdefault(f, set()).update(keys)
         listed.append({"seed": arg, "files": sorted(idx.show(f) for f in files)})
-    return seeds, listed, spots
+    return seeds, listed, spots, backend
 
 
 # a top-level statement's first line: an import, or an export and what it exports
@@ -1044,7 +1074,7 @@ def _key_commits(repo: str, key: str) -> list[KeyCommit] | None:
     ]
 
 
-def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Spot]]:
+def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Spot], list[Endpoint]]:
     """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gap): each commit on HEAD
     in a --repo folder whose message names the key, with the files it changed inside them; the ones the walk reads are
     seeds, and the backend source it can't read, with the source outside every --repo folder (_outside_source), is a
@@ -1093,6 +1123,12 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
     for (repo, sha), named in per_commit.items():
         changed |= _narrowed(idx, repo, commit_of[(repo, sha)], named)
     seeds |= changed
+    resolvers = _graphql_bridge(idx, [f for f in unread if idx.inside(f) and _backend_source(idx.show(f))])
+    for f in {e.file for e in resolvers}:  # read for its GraphQL: the pages its operations reach are walked
+        unread.pop(f, None)
+        from_top.pop(f, None)
+        outside_files.discard(f)
+    frontend = frontend and any(not _backend_source(n) for n in unread.values())
     # a commit names it: the change is local, Jira is not asked; nor when a history is unread (its commits are unknown)
     prs = None if commits or unknown else pull_requests(key)
     spots = [
@@ -1129,7 +1165,7 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
         block["changed_exports"] = {
             idx.show(f): sorted(v) for f, v in sorted(changed.items(), key=lambda x: idx.show(x[0]))
         }
-    return seeds, block, spots
+    return seeds, block, spots, resolvers
 
 
 def _test_or_noise(rel: str) -> bool:
@@ -1276,6 +1312,139 @@ def _bridge(idx: Index, seeds: Iterable[str]) -> tuple[list[Endpoint], list[Spot
     return endpoints, spots
 
 
+def _root_fields(body: str, at: int) -> set[str]:
+    """The root fields the operation whose header ends at `at` selects (aliases and fragment spreads skipped)."""
+    i = body.find("{", at)
+    depth, paren, out = 0, 0, set()
+    while 0 <= i < len(body):
+        c = body[i]
+        if c in "{}":
+            depth += 1 if c == "{" else -1
+            if depth == 0:
+                break
+        elif c in "()":
+            paren += 1 if c == "(" else -1
+        elif depth == 1 and not paren and (m := re.match(r"[A-Za-z_]\w*", body[i:])):
+            spread = re.search(r"(?:\.\.\.|\bon)\s*$", body[:i])
+            if not spread and not body[i + len(m.group()) :].lstrip().startswith(":"):
+                out.add(m.group())
+            i += len(m.group())
+            continue
+        i += 1
+    return out
+
+
+def _operations(idx: Index) -> dict[str, tuple[set[str], set[str]]]:
+    """{operation name: (the root fields it selects, the frontend files that hold or call it)}: gql literals, codegen
+    exports (`use<Op>Query`, `<Op>Document`), the importers of a .graphql file, the code map's `POST /graphql#<Op>`."""
+    ops: dict[str, tuple[set[str], set[str]]] = {}
+
+    def add(body: str, files: Iterable[str]) -> None:
+        for o in _GQL_OP.finditer(body):
+            fields, callers = ops.setdefault(o.group(2), (set(), set()))
+            fields |= _root_fields(body, o.end())
+            callers |= set(files)
+
+    for path in sorted(idx.mods):
+        if _server(idx, path):
+            continue
+        text = idx.mods[path].text
+        for m in _GQL_TAG.finditer(text):
+            add(m.group(1), [path])
+        for m in _CODEGEN.finditer(text):
+            ops.setdefault(m.group(1) or m.group(2), (set(), set()))[1].add(path)
+    importers: dict[str, set[str]] = {}
+    for mod in idx.mods.values():
+        for e in mod.edges:
+            if e.spec.startswith(".") and e.spec.endswith((".graphql", ".gql")):
+                importers.setdefault(os.path.normpath(os.path.join(os.path.dirname(e.importer), e.spec)), set()).add(
+                    e.importer
+                )
+    for path in idx.graphql:
+        if os.path.getsize(path) <= source_files.MAX_FILE_BYTES:
+            add(_strip_graphql(Path(path).read_text(encoding="utf-8", errors="replace")), importers.get(path, ()))
+    for value, label, file, repo in _read_codemap(
+        "SELECT coalesce(value, ''), coalesce(label, ''), coalesce(file, ''), repo FROM codemap "
+        "WHERE kind='api' AND page!='*' AND (value LIKE '%/graphql#%' OR label LIKE '%/graphql#%')"
+    ):
+        place = _row_file(repo, file, idx.repos)
+        op = re.search(r"/graphql#(\w+)", f"{value} {label}")
+        if place and place[0] in idx.mods and op:
+            ops.setdefault(op.group(1), (set(), set()))[1].add(place[0])
+    return ops
+
+
+def _strip_graphql(text: str) -> str:
+    return re.sub(r"#[^\n]*", "", text)  # a GraphQL comment
+
+
+def _graphql_bridge(idx: Index, files: Iterable[str]) -> list[Endpoint]:
+    """The operations each backend file (a resolver: GraphQL signals in it) serves, by the root field or operation name
+    one of its public methods or GraphQL names spells (`GetZonesAsync` serves `zones`), each with the frontend files
+    that hold or call it; a file with no GraphQL or no operation it serves has none."""
+    out: list[Endpoint] = []
+    ops: dict[str, tuple[set[str], set[str]]] | None = None
+    for f in sorted(files, key=idx.show):
+        try:
+            if os.path.getsize(f) > source_files.MAX_FILE_BYTES:
+                continue
+            text = Path(f).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not _GQL_SERVER.search(text):
+            continue
+        names = {a or b for a, b in _GQL_NAME.findall(text)}
+        for m in _PUBLIC_METHOD.findall(text):
+            names |= {m, re.sub(r"Async$", "", m), re.sub(r"^Get(?=[A-Z])|Async$", "", m)}
+        served = {n.lower() for n in names}
+        ops = _operations(idx) if ops is None else ops
+        for op, (fields, callers) in sorted(ops.items()):
+            if callers and (op.lower() in served or {x.lower() for x in fields} & served):
+                out.append(
+                    Endpoint(
+                        f, None, f"POST /graphql#{op}", ("POST", f"graphql#{op.lower()}"), sorted(callers, key=idx.show)
+                    )
+                )
+    return out
+
+
+def _section_routes() -> list[str]:
+    """The sections memory knows: its pages' and the code map's `#/section/` routes."""
+    rows = _read_codemap(
+        "SELECT route FROM pages WHERE route LIKE '%#/section/%' UNION SELECT page FROM codemap WHERE page LIKE '%#/section/%'"
+    )  # core.SECTION_SEGMENT, spelled out: a query is a literal
+    return sorted({str(r[0]) for r in rows if f"#/{core.SECTION_SEGMENT}/" in str(r[0])})
+
+
+def _dispatched(idx: Index, dispatcher: str, picked: str) -> list[str]:
+    """The tree titles under which `dispatcher` picks the component `picked` defines, as written (`Entry/Exit` whole)."""
+    mod = idx.mods.get(dispatcher)
+    keys: list[str] = []
+    for m in _DISPATCH.finditer(mod.text if mod else ""):
+        bound = mod.bindings.get(m.group(3)) if mod else None
+        if bound and idx.resolve(bound[0], dispatcher)[0] == picked and m.group(2) not in keys:
+            keys.append(m.group(2))
+    return keys
+
+
+def _section_of(host: str, key: str, sections: Sequence[str]) -> list[str]:
+    """The section routes of `host` whose title path ends with the title `key` (lower case, a space as `-`, a `/` in it
+    kept: a title, never split), else the host itself."""
+    tail = "/" + key.strip().lower().replace(" ", "-")
+    hits = [r for r in sections if r.startswith(f"{host}#/{core.SECTION_SEGMENT}/") and r.endswith(tail)]
+    return hits or [host]
+
+
+def _sections(idx: Index, host: str, chains: Sequence[Sequence[str]], sections: Sequence[str]) -> list[tuple[str, str]]:
+    """[(route, title)] of the section a chain into a sectionHosts host page passes a dispatcher for, nearest the page
+    first; [] when none does."""
+    for chain in chains:
+        for i in range(len(chain) - 1, 0, -1):
+            if keys := _dispatched(idx, chain[i], chain[i - 1]):
+                return [(route, key) for key in keys for route in _section_of(host, key, sections)]
+    return []
+
+
 def _names(idx: Index, files: Iterable[str]) -> str:
     return _listed(idx.show(f) for f in files)
 
@@ -1379,10 +1548,17 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bo
     idx = Index(repos)
     route_files, routers, spots = routes(idx)
     shells = _shells(idx, set(routers), set(route_files))
-    seeds, listed, seed_spots = _seeds(idx, given)
+    seeds, listed, seed_spots, backend = _seeds(idx, given)
+    resolvers = _graphql_bridge(idx, backend.values())
+    bridged = {e.file for e in resolvers}
+    seed_spots = [s for s in seed_spots if not (s.kind == "seed" and backend.get(s.file) in bridged)]
+    for entry in listed:
+        if backend.get(entry["seed"]) in bridged:
+            entry["files"] = [idx.show(backend[entry["seed"]])]
     origin: JsonObj = {}
     if ticket:
-        from_commits, origin, gap = _origin(idx, ticket)
+        from_commits, origin, gap, more_resolvers = _origin(idx, ticket)
+        resolvers += [e for e in more_resolvers if e.file not in bridged]
         for f, keys in from_commits.items():
             seeds.setdefault(f, set()).update(keys)
         seed_spots += gap
@@ -1402,6 +1578,7 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bo
             )
             seed_spots.append(Spot("dirty-tree", ticket, None, text, {"files": names}))
     endpoints, endpoint_spots = _bridge(idx, seeds)
+    endpoints += resolvers
     handlers = {e.file for e in endpoints}
     stops = set(route_files) | shells
     via: dict[str, str] = {}
@@ -1430,14 +1607,28 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bo
     apps = {_app_of(idx, f) for f in reached}  # a route another app of a monorepo names is no gap of this change
     spots = [s for s in spots if s.kind != "route-component" or _app_of(idx, s.file) in apps]
     out_routes = []
+    hosts, sections = core.section_hosts(), _section_routes()
     for f in sorted(reached & set(route_files)):
-        chains = [[idx.show(x) for x in c] for c in _chains(taint, into, f)]
+        ways = _chains(taint, into, f)
+        chains = [[idx.show(x) for x in c] for c in ways]
         extra = {"chains": chains} if len(chains) > 1 else {}
-        out_routes += [
-            {"route": r, "component": c, "file": idx.show(f), "chain": chains[0]} | extra for r, c in route_files[f]
-        ]
+        for r, c in route_files[f]:
+            entry = {"route": r, "component": c, "file": idx.show(f), "chain": chains[0]}
+            picked = _sections(idx, r, ways, sections) if r in hosts else []
+            out_routes += [entry | {"route": route, "section_key": key} | extra for route, key in picked]
+            out_routes += [] if picked else [entry | extra]
     for f in sorted(reached - set(route_files) - shells - climbed - handlers):
         chain = _chain(taint, f)
+        titles = _dispatched(idx, f, chain[-2]) if len(hosts) == 1 and len(chain) > 1 else []
+        if titles:  # a dispatcher of the one sectionHosts page no route file imports: that page's section
+            (host,) = hosts
+            out_routes += [
+                {"route": route, "component": key, "file": idx.show(f), "chain": [idx.show(x) for x in chain]}
+                | {"section_key": key}
+                for key in titles
+                for route in _section_of(host, key, sections)
+            ]
+            continue
         text = (
             f"{idx.show(f)} is reached from {idx.show(chain[0])}, but no route file imports it"
             if len(chain) > 1

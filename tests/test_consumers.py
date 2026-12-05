@@ -617,6 +617,104 @@ class RouterPrecision(Base):
         self.assertIn("--repo", err)
 
 
+GQL = {  # an Apollo app on one /graphql endpoint (single operations) and its C# GraphQL backend
+    "web/src/routes.tsx": "import { Zones } from './pages/Zones';\nimport { Sites } from './pages/Sites';\n"
+    "export const routes = [{ path: '/zones', element: <Zones /> }, { path: '/sites', element: <Sites /> }];\n",
+    "web/src/gql/zones.ts": "import { gql } from '@apollo/client';\n"
+    "export const GetZonesDocument = gql`\n  query GetZones($a: ID) {\n    zones(agency: $a) { id name }\n  }\n`;\n"
+    "export function useGetZonesQuery() { return GetZonesDocument; }\n",
+    "web/src/gql/sites.graphql": "query ListSites {\n  sites { id }\n}\nfragment SiteBits on Site { id }\n",
+    "web/src/pages/Zones.tsx": "import { useGetZonesQuery } from '../gql/zones';\nexport const Zones = () => useGetZonesQuery();\n",
+    "web/src/pages/Sites.tsx": "import { ListSites } from '../gql/sites.graphql';\nexport const Sites = () => ListSites;\n",
+    "api/Zones/ZoneQueries.cs": "[ExtendObjectType(OperationTypeNames.Query)]\npublic class ZoneQueries\n{\n"
+    "    [Authorize]\n    public IQueryable<Zone> GetZonesAsync(string agency) => null;\n}\n",
+    "api/Sites/SiteQueries.cs": "[QueryType]\npublic class SiteQueries\n{\n    public IQueryable<Site> GetSites() => null;\n}\n",
+    "api/Util/Clock.cs": "public class Clock { public DateTime Now() => DateTime.UtcNow; }\n",
+}
+
+
+class GraphqlAndSections(Base):
+    """Roadmap 2.3.1-2: a changed GraphQL resolver crosses to the operations that select its field (gql literals,
+    codegen exports, .graphql files; one operation a request, brain #21), and a component a sectionHosts page's
+    dispatcher picks by its tree title (titles hold a literal `/`, brain #15) names that section."""
+
+    repo = SmallRepos.repo
+    routes = SmallRepos.routes
+
+    def test_a_resolver_change_crosses_to_the_operations_that_select_its_field(self):
+        app = self.repo(GQL, name="app")
+        found = walk(self, "api/Zones/ZoneQueries.cs", "api/Sites/SiteQueries.cs", "--repo", str(app))
+        self.assertEqual(
+            self.routes(found),
+            {
+                "/sites": ["api/Sites/SiteQueries.cs", "web/src/pages/Sites.tsx"],
+                "/zones": ["api/Zones/ZoneQueries.cs", "web/src/gql/zones.ts", "web/src/pages/Zones.tsx"],
+            },
+        )
+        self.assertEqual(
+            sorted((e["endpoint"], e["file"], tuple(e["callers"])) for e in found["endpoints"]),
+            [
+                ("POST /graphql#GetZones", "api/Zones/ZoneQueries.cs", ("web/src/gql/zones.ts",)),
+                ("POST /graphql#ListSites", "api/Sites/SiteQueries.cs", ("web/src/pages/Sites.tsx",)),
+            ],
+        )
+        self.assertEqual([u["kind"] for u in found["unresolved"]], [])
+        plain = walk(self, "api/Util/Clock.cs", "--repo", str(app))  # no GraphQL in it: a seed the walk can't read
+        self.assertEqual((plain["routes"], [u["kind"] for u in plain["unresolved"]]), ([], ["seed"]))
+
+    def test_a_ticket_commit_to_a_resolver_reaches_its_page(self):
+        app = self.repo(GQL, name="app")
+        (app / "api/Zones/ZoneQueries.cs").write_text(GQL["api/Zones/ZoneQueries.cs"].replace("null", "Zone.All"))
+        git(app, "commit", "-qam", "PROJ-21 zones by agency")
+        found = walk(self, "--ticket", "PROJ-21", "--repo", str(app))
+        self.assertEqual(sorted(self.routes(found)), ["/zones"])
+
+    SECTIONS = {
+        "src/routes.tsx": "import { Workspace } from './Workspace';\n"
+        "export const routes = [{ path: '/workspace', element: <Workspace /> }];\n",
+        "src/Workspace.tsx": "import { Panel } from './Panel';\nexport const Workspace = () => <Panel />;\n",
+        "src/Panel.tsx": "import { EntryExit } from './EntryExit';\nimport { Io } from './Io';\n"
+        "const panels: Record<string, FC> = { 'Entry/Exit': EntryExit, 'I/O': Io };\n"
+        "export const Panel = ({ title }) => { switch (title) { case 'Clock/Calendar': return <Io />; default: "
+        "return panels[title]; } };\n",
+        "src/EntryExit.tsx": "import { label } from './label';\nexport const EntryExit = () => label;\n",
+        "src/Io.tsx": "export const Io = () => null;\n",
+        "src/label.ts": "export const label = 'x';\n",
+    }
+
+    def test_a_section_dispatchers_component_names_its_section_whole_titles_kept(self):
+        from qa_sdet import core
+
+        self.config(sectionHosts=["/workspace"])
+        web = self.repo(self.SECTIONS)
+        found = walk(self, "src/label.ts", "--repo", str(web))
+        self.assertEqual(
+            [(r["route"], r["section_key"]) for r in found["routes"]], [("/workspace", "Entry/Exit")]
+        )  # no section route in memory: the host, with the title as written
+        con = core.connect()
+        with con:
+            con.execute("INSERT INTO pages(route) VALUES('/workspace#/section/rec/settings/entry/exit')")
+            con.execute("INSERT INTO pages(route) VALUES('/workspace#/section/rec/settings/exit')")
+        con.close()
+        found = walk(self, "src/label.ts", "--repo", str(web))
+        self.assertEqual(
+            [(r["route"], r["section_key"]) for r in found["routes"]],
+            [("/workspace#/section/rec/settings/entry/exit", "Entry/Exit")],
+        )
+        io = walk(self, "src/Io.tsx", "--repo", str(web))  # two titles show it
+        self.assertEqual(sorted(r["section_key"] for r in io["routes"]), ["Clock/Calendar", "I/O"])
+
+    def test_a_dispatcher_no_route_imports_resolves_to_the_one_section_host(self):
+        self.config(sectionHosts=["/workspace"])
+        files = dict(self.SECTIONS, **{"src/Workspace.tsx": "export const Workspace = () => null;\n"})
+        found = walk(self, "src/label.ts", "--repo", str(self.repo(files)))
+        self.assertEqual(
+            [(r["route"], r["section_key"], r["chain"]) for r in found["routes"]],
+            [("/workspace", "Entry/Exit", ["src/label.ts", "src/EntryExit.tsx", "src/Panel.tsx"])],
+        )
+        self.assertNotIn("no-route", [u["kind"] for u in found["unresolved"]])
+
+
 class CommitSeeds(Base):
     """`--ticket KEY`: the commits on HEAD whose message names the key seed the walk with the files they changed; with
     none, Jira's Development field (a read-only acli view) tells a change that is not in the local source (a discovery
