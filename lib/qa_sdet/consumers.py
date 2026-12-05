@@ -31,6 +31,7 @@ CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
 SHOWN = 3  # files a gap's text names before "and N more"
+CHAINS = 8  # the chains a route keeps, one per file that leads into it
 # the pull request count in Jira's Development field: its summary string (`pullrequest={..., stateCount=2}`), or the
 # JSON inside it (`"pullrequest":{"overall":{"count":2, ...`)
 _PR_COUNT = re.compile(
@@ -143,7 +144,7 @@ class Spot:
     """A place the walk could not follow, before it is shown."""
 
     # dynamic-import | alias | no-route | seed | outside-repos | change-not-local | change-not-read | history-not-read |
-    # route-component | no-router | custom-router | endpoint
+    # route-component | no-router | custom-router | endpoint | dirty-tree
     kind: str
     file: str  # the file it is in (absolute), or the seed, route or ticket key as given
     line: int | None  # where in the file
@@ -796,9 +797,9 @@ def _chain(taint: dict, path: str) -> list[str]:
 
 def walk(
     idx: Index, seeds: dict[str, set[str]], stops: set[str], via: dict[str, str] | None = None
-) -> tuple[dict, set[str]]:
+) -> tuple[dict, set[str], dict[str, list[str]]]:
     """({file: {key: (the file and key it came from) or None for a seed}} of every file reached, the files an importer
-    went on from). The climb stops at `stops`: route files and the app shell. `via`: {frontend file: the backend handler
+    went on from, {stop file: each file that led into it, at most CHAINS, in the order reached}). The climb stops at `stops`: route files and the app shell. `via`: {frontend file: the backend handler
     whose endpoint it calls} (the endpoint bridge): the climb starts there too, its chain back through the handler,
     which is never climbed from (its importers are the backend's)."""
     importers: dict[str, list[Edge]] = {}
@@ -815,6 +816,7 @@ def walk(
         taint.setdefault(f, {ALL: (handler, ALL)})  # a seed keeps its own start
     queue = deque(sorted(set(seeds) | set(via), key=idx.show))
     queued, climbed = set(queue), set()
+    into: dict[str, list[str]] = {}
     while queue:
         g = queue.popleft()
         queued.discard(g)
@@ -825,13 +827,24 @@ def walk(
             if not got:
                 continue
             climbed.add(g)
+            if e.importer in stops and g not in (led := into.setdefault(e.importer, [])) and len(led) < CHAINS:
+                led.append(g)
             have = taint.setdefault(e.importer, {})
             new = {k: (g, gk) for k, gk in got.items() if k not in have}
             have |= new
             if new and e.importer not in queued:
                 queue.append(e.importer)
                 queued.add(e.importer)
-    return taint, climbed
+    return taint, climbed, into
+
+
+def _chains(taint: dict, into: dict[str, list[str]], path: str) -> list[list[str]]:
+    """Each way the walk reached `path`: the first, then one through each other file that led into it."""
+    out = [_chain(taint, path)]
+    for g in into.get(path, ()):
+        if (c := [*_chain(taint, g), path]) not in out:
+            out.append(c)
+    return out[:CHAINS]
 
 
 # ---------- seeds and gaps ----------
@@ -1348,7 +1361,17 @@ def _app_of(idx: Index, path: str) -> str:
     return here
 
 
-def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonObj:
+def _dirty(idx: Index, repo: str) -> list[str]:
+    """The source files of a --repo folder changed or added since HEAD and not committed (staged or not), absolute:
+    ones the walk reads, and backend source."""
+    tracked = core.git(repo, "diff", "--name-only", "--relative", "--no-renames", "HEAD", "--")
+    added = core.git(repo, "ls-files", "--others", "--exclude-standard")
+    names = {n for n in [*(tracked or "").split("\n"), *(added or "").split("\n")] if n.strip()}
+    files = {os.path.normpath(os.path.join(repo, n)): n for n in names}
+    return sorted(f for f, n in files.items() if idx.inside(f) and (_walked(n) or _backend_source(n)))
+
+
+def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bool = False) -> JsonObj:
     """`consumers`: the walk from the seeds (files and identifiers, and with a `ticket` key the files its commits
     changed) over the --repo folders (real paths), as JSON: `routes` (each reached route with its component, file and
     chain), `shells`, `endpoints` (each endpoint a seed or reached handler serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
@@ -1363,6 +1386,21 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         for f, keys in from_commits.items():
             seeds.setdefault(f, set()).update(keys)
         seed_spots += gap
+    if dirty or (ticket and not origin["commits"]):  # never seeded unasked: a dirty tree is no ticket's change
+        changed = [f for r in idx.repos for f in _dirty(idx, r)]
+        names = sorted(idx.show(f) for f in changed)
+        if dirty:
+            for f in changed:
+                seeds.setdefault(f, set()).update({ALL} if f in idx.mods else set())
+            seeds = {f: k for f, k in seeds.items() if k}
+            listed.append({"seed": "--dirty", "files": names})
+        elif changed:
+            text = (
+                f"no commit on HEAD names {ticket}, but {len(names)} source file{'s' if len(names) != 1 else ''} "
+                f"{'are' if len(names) != 1 else 'is'} changed and not committed ({_listed(names)}): not walked; "
+                "--dirty walks them"
+            )
+            seed_spots.append(Spot("dirty-tree", ticket, None, text, {"files": names}))
     endpoints, endpoint_spots = _bridge(idx, seeds)
     handlers = {e.file for e in endpoints}
     stops = set(route_files) | shells
@@ -1371,7 +1409,7 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
     while True:
         for e in endpoints:
             via |= {c: e.file for c in e.callers if c not in via}
-        taint, climbed = walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, stops | handlers, via)
+        taint, climbed, into = walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, stops | handlers, via)
         for f in handlers & set(up):  # walk() starts a crossed handler fresh: put back the climb that reached it
             taint[f] = up[f]
         # a handler the climb reached (a service's `require`): it crosses its endpoints too, never climbs on
@@ -1393,8 +1431,11 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
     spots = [s for s in spots if s.kind != "route-component" or _app_of(idx, s.file) in apps]
     out_routes = []
     for f in sorted(reached & set(route_files)):
-        chain = [idx.show(x) for x in _chain(taint, f)]
-        out_routes += [{"route": r, "component": c, "file": idx.show(f), "chain": chain} for r, c in route_files[f]]
+        chains = [[idx.show(x) for x in c] for c in _chains(taint, into, f)]
+        extra = {"chains": chains} if len(chains) > 1 else {}
+        out_routes += [
+            {"route": r, "component": c, "file": idx.show(f), "chain": chains[0]} | extra for r, c in route_files[f]
+        ]
     for f in sorted(reached - set(route_files) - shells - climbed - handlers):
         chain = _chain(taint, f)
         text = (
@@ -1412,8 +1453,12 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         for s in spots
     ]
     unresolved.sort(key=lambda u: (u["file"], u.get("line") or 0, u["kind"], u["text"]))
+    from . import trace_memory
+
+    heads = {r: m["head"] for r, m in trace_memory.live_repo_meta(repos).items() if m.get("head")}
     return {
         "repos": list(repos),
+        "repo_heads": heads,
         "seeds": listed,
         "routers": [idx.show(r) for r in routers],
         "routes": sorted(out_routes, key=lambda r: (r["route"], r["file"], r["component"])),

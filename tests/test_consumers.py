@@ -577,6 +577,29 @@ class RouterPrecision(Base):
         other = walk(self, "apps/a/src/n.ts", "--repo", str(web))  # a change inside app a: its gap is the walk's
         self.assertIn("route-component", [u["kind"] for u in other["unresolved"]])
 
+    def test_a_route_reached_through_two_components_keeps_both_chains_and_the_repos_head(self):
+        files = {
+            "src/routes.tsx": "import { Intersection } from './Intersection';\n"
+            "export const routes = [{ path: '/agency/intersection', element: <Intersection /> }];\n",
+            "src/Intersection.tsx": "import { TimingBadge } from './TimingBadge';\nimport { PatternSelect } from './PatternSelect';\n"
+            "export const Intersection = () => <><TimingBadge /><PatternSelect /></>;\n",
+            "src/TimingBadge.tsx": "import { label } from './label';\nexport const TimingBadge = () => label;\n",
+            "src/PatternSelect.tsx": "import { label } from './label';\nexport const PatternSelect = () => label;\n",
+            "src/label.ts": "export const label = 'Agency';\n",
+        }
+        web = self.repo(files)
+        found = walk(self, "src/label.ts", "--repo", str(web))
+        (route,) = found["routes"]
+        self.assertEqual(route["chain"], ["src/label.ts", "src/PatternSelect.tsx", "src/Intersection.tsx"])
+        self.assertEqual(
+            route["chains"],
+            [route["chain"], ["src/label.ts", "src/TimingBadge.tsx", "src/Intersection.tsx"]],
+        )
+        head = core.git(str(web), "rev-parse", "HEAD").strip()
+        self.assertEqual(found["repo_heads"], {str(web.resolve()): head})
+        one = walk(self, "src/TimingBadge.tsx", "--repo", str(web))
+        self.assertNotIn("chains", one["routes"][0])  # one chain: no list of one
+
     def test_mts_files_regex_literals_and_forbidden_repo_folders(self):
         files = {
             "src/routes.tsx": "import { Zones } from './Zones';\nconst brace = /\\{/;\nconst tick = /`/;\n"
@@ -731,6 +754,22 @@ class CommitSeeds(Base):
         self.assertEqual(consumers._changed_exports(mod, [(3, 1), (10, 1)]), {"x", "gen"})
         self.assertIsNone(consumers._changed_exports(mod, [(3, 1), (1, 1)]))  # one line is two names'
         self.assertIsNone(consumers._changed_exports(mod, [(7, 0)]))  # a deletion between two statements
+
+    def test_no_commit_in_a_dirty_tree_is_a_gap_and_dirty_seeds_it_only_when_asked(self):
+        (self.web / "src/ui/Table.tsx").write_text("export const Table = () => <table border />;\n")
+        (self.web / "src/ui/New.tsx").write_text("export const New = 1;\n")  # untracked
+        (self.web / "notes.md").write_text("x\n")  # no source: no gap
+        found = self.walk("--ticket", "PROJ-99", "--repo", str(self.web))
+        self.assertEqual(found["routes"], [])
+        gap = [u for u in found["unresolved"] if u["kind"] == "dirty-tree"]
+        self.assertEqual([u["files"] for u in gap], [["src/ui/New.tsx", "src/ui/Table.tsx"]])
+        self.assertIn("--dirty", gap[0]["text"])
+        dirty = self.walk("--ticket", "PROJ-99", "--dirty", "--repo", str(self.web))
+        self.assertEqual(sorted(self.routes(dirty)), ["/", "/stats"])
+        self.assertIn({"seed": "--dirty", "files": ["src/ui/New.tsx", "src/ui/Table.tsx"]}, dirty["seeds"])
+        self.assertNotIn("dirty-tree", [u["kind"] for u in dirty["unresolved"]])
+        alone = self.walk("--dirty", "--repo", str(self.web))  # --dirty is a seed of its own
+        self.assertEqual(sorted(self.routes(alone)), ["/", "/stats"])
 
     def test_a_ticket_that_changes_only_backend_source_is_a_change_not_read_gap(self):
         self.commit(
@@ -903,7 +942,7 @@ class CommitSeeds(Base):
                     self.acli_calls(),
                     [["/usr/bin/acli", "jira", "workitem", "view", "PROJ-9", "--fields", "*all", "--json"]],
                 )
-                self.assertEqual(self.git_verbs(), {"ls-files", "log"})
+                self.assertEqual(self.git_verbs(), {"ls-files", "log", "diff"})  # diff: whether the tree is dirty
 
     def test_no_commit_and_no_development_info_walks_the_named_seeds_without_a_gap(self):
         named = self.walk("src/ui/Table.tsx", "--repo", str(self.web))

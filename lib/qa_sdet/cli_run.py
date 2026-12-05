@@ -405,12 +405,12 @@ def cmd_consumers(args: list[str]) -> int | None:
     from . import consumers, trace, workspace
 
     o = usage.parse("consumers", args)
-    if not (o["_"] or "--ticket" in o) or not o.get("--repo"):
+    if not (o["_"] or "--ticket" in o or "--dirty" in o) or not o.get("--repo"):
         raise core.BadInput(f"usage: qa-mem consumers {usage.COMMANDS['consumers']}")
     ticket = workspace.ticket_key(o["--ticket"]) if "--ticket" in o else ""
     if "--save" in o:
         consumers.save_target(o["--save"])  # a wrong folder fails before the walk
-    found = consumers.find(o["_"], trace.explicit_repos(o["--repo"]), ticket)
+    found = consumers.find(o["_"], trace.explicit_repos(o["--repo"]), ticket, "--dirty" in o)
     if "--save" in o:
         consumers.save(o["--save"], found)
     print(json.dumps(found, indent=1, ensure_ascii=False))
