@@ -99,7 +99,7 @@ plan-stage jira-comment.txt (new) is 8 lines.
 ## v0.79.2: a fresh baseline before the test-planning-intelligence work
 
 `runs-v0.79.2-{1,2,3}.json` and their plans: three live `qa-plan` runs on 9d58f18, Sonnet, 2026-12-05, before any
-planning code changed (`.roadmaps/test-planning-intelligence.md`, Task 4.2).
+planning code changed.
 
 | | v0.62.0 (median of 4) | run 1 | run 2 | run 3 | v0.79.2 median |
 |---|---|---|---|---|---|

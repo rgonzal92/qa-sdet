@@ -1,6 +1,6 @@
 # A plan's memory corrections stale one fact or drop one trace location, never delete
 
-Accepted 2026-12-05 (`.roadmaps/test-planning-intelligence.md`, Task 1.3); built with `ingest_plan`'s `_apply_corrections` and `trace_memory.invalidate_consumer`.
+Accepted 2026-12-05 (v0.80.0); built with `ingest_plan`'s `_apply_corrections` and `trace_memory.invalidate_consumer`.
 
 A planner reads memory's facts and earlier traces in prep, then reads the live source. When the source contradicts one, it writes a line in `source_analysis.memory_corrections`. Before this, the line reached REPORT.md as a discovery gap and nothing else, so the next plan read the same wrong fact or trace location and had to find the contradiction again.
 
