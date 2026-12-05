@@ -1,0 +1,434 @@
+{
+  "date": "2026-12-05",
+  "plugin": "c0d7c8a",
+  "model": "sonnet",
+  "fixture": "fixture-impact",
+  "memory_db": false,
+  "plan_written": true,
+  "cost_usd": 0.7002214,
+  "wall_seconds": 138,
+  "turns": 48,
+  "tokens": {
+    "input_tokens": 34,
+    "output_tokens": 21497,
+    "cache_read_input_tokens": 1258914,
+    "cache_creation_input_tokens": 89823
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 2,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 12,
+    "cases": 11,
+    "wiring_ok": true,
+    "ac_covered": {
+      "AC-1": true,
+      "AC-2": true,
+      "AC-3": true,
+      "AC-4": true,
+      "AC-5": true
+    },
+    "ruled_out_ok": true,
+    "lint_warnings": 0,
+    "exact_duplicates": 0,
+    "scope_violations": [],
+    "out_of_scope_findings_captured": true,
+    "oracle_violations": [],
+    "discrepancies_flagged": true,
+    "memory_corrections_found": true
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-9",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-10",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-11",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Weekday schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Reports",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-12",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-8",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "settings, signals, intersection, schedule and reports. Each has a covering case, and none are left without one.\n- **Ruled out:** the detectors, corridors and transit lists. They use the same word helper, but for detector and corridor words, not the timing label.\n- **BLOCKING questions:** none. Three open questions are marked HIGH:\n  - **Q1:** does \"wherever a timing pattern is shown\" include the fixed \"Change pattern\" button and dialog title? Today they stay \"Pattern\" after a change.\n  - **Q2:** should the timing CSV column header change? It does today.\n  - **Q3:** should pages that are already open update without a reload?\n- **Out-of-scope finding:** the server's admin check trusts the role the page sends, and the page takes that role from the web address. So anyone can claim to be an admin. This is recorded in the plan but not turned into a case.\n- **Dependency trace:** the consumer finder ran on the PROJ-1234 commit (`053ad10`), and I read the source for each page it reached.\n- **Setup gaps:** prep reported missing config (`ssoHost`, `jiraProject`, `jiraKeyPrefix`, `mapRoute`, `buildSource`), which I did not ask for. The run needs a second agency, an agency that never chose a label, and a non-admin role.\n\n**Files** (in `/tmp/qa-impact-0vp7e7nx/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/`):\n- `REPORT.md`\n- `jira-comment.txt` is the plan's comment, for you to post or not. I did not post anything.\n\n**Next step:** `/qa-sdet:qa-run PROJ-1234`",
+  "tool_calls": {
+    "Read": 22,
+    "Bash": 9,
+    "Glob": 2,
+    "Grep": 3,
+    "Write": 1,
+    "Edit": 10
+  },
+  "memory_corrections": null,
+  "report_warnings": [],
+  "lint_warnings": [],
+  "consumers": {
+    "repos": [
+      "/tmp/qa-impact-0vp7e7nx/src"
+    ],
+    "repo_heads": {
+      "/tmp/qa-impact-0vp7e7nx/src": "053ad107d66d8d06c04322236f456936cba89da2"
+    },
+    "seeds": [
+      {
+        "seed": "backend/services/settingsService.js",
+        "files": [
+          "backend/services/settingsService.js"
+        ]
+      },
+      {
+        "seed": "frontend/src/constants/labels.js",
+        "files": [
+          "frontend/src/constants/labels.js"
+        ]
+      },
+      {
+        "seed": "frontend/src/i18n/labelFor.js",
+        "files": [
+          "frontend/src/i18n/labelFor.js"
+        ]
+      },
+      {
+        "seed": "frontend/src/state/settingsStore.js",
+        "files": [
+          "frontend/src/state/settingsStore.js"
+        ]
+      },
+      {
+        "seed": "patternLabel",
+        "files": [
+          "backend/routes/agencySettings.js",
+          "backend/services/exportService.js",
+          "backend/services/settingsService.js",
+          "frontend/src/components/PatternSelect.jsx",
+          "frontend/src/pages/AgencySettings.jsx",
+          "frontend/src/state/settingsStore.js"
+        ]
+      }
+    ],
+    "routers": [
+      "frontend/src/routes.js"
+    ],
+    "routes": [
+      {
+        "route": "/agency/intersection.html",
+        "component": "IntersectionDetail",
+        "file": "frontend/src/pages/IntersectionDetail.jsx",
+        "chain": [
+          "frontend/src/components/PatternSelect.jsx",
+          "frontend/src/components/index.js",
+          "frontend/src/pages/IntersectionDetail.jsx"
+        ]
+      },
+      {
+        "route": "/agency/reports.html",
+        "component": "ReportsPage",
+        "file": "frontend/src/pages/ReportsPage.jsx",
+        "chain": [
+          "backend/services/exportService.js",
+          "backend/routes/exports.js",
+          "frontend/src/pages/ReportsPage.jsx"
+        ]
+      },
+      {
+        "route": "/agency/schedule.html",
+        "component": "ScheduleView",
+        "file": "frontend/src/pages/ScheduleView.jsx",
+        "chain": [
+          "frontend/src/state/terms.jsx",
+          "frontend/src/pages/ScheduleView.jsx"
+        ]
+      },
+      {
+        "route": "/agency/settings.html",
+        "component": "AgencySettings",
+        "file": "frontend/src/pages/AgencySettings.jsx",
+        "chain": [
+          "frontend/src/pages/AgencySettings.jsx"
+        ],
+        "chains": [
+          [
+            "frontend/src/pages/AgencySettings.jsx"
+          ],
+          [
+            "frontend/src/api/agencySettings.js",
+            "frontend/src/pages/AgencySettings.jsx"
+          ],
+          [
+            "frontend/src/constants/labels.js",
+            "frontend/src/pages/AgencySettings.jsx"
+          ],
+          [
+            "frontend/src/state/settingsStore.js",
+            "frontend/src/pages/AgencySettings.jsx"
+          ]
+        ]
+      },
+      {
+        "route": "/agency/signals.html",
+        "component": "SignalList",
+        "file": "frontend/src/pages/SignalList.jsx",
+        "chain": [
+          "frontend/src/state/terms.jsx",
+          "frontend/src/components/TimingBadge.jsx",
+          "frontend/src/components/index.js",
+          "frontend/src/pages/SignalList.jsx"
+        ],
+        "chains": [
+          [
+            "frontend/src/state/terms.jsx",
+            "frontend/src/components/TimingBadge.jsx",
+            "frontend/src/components/index.js",
+            "frontend/src/pages/SignalList.jsx"
+          ],
+          [
+            "frontend/src/components/PatternSelect.jsx",
+            "frontend/src/components/index.js",
+            "frontend/src/pages/SignalList.jsx"
+          ]
+        ]
+      },
+      {
+        "route": "/corridors/list.html",
+        "component": "CorridorList",
+        "file": "frontend/src/modules/corridors/pages/CorridorList.jsx",
+        "chain": [
+          "frontend/src/state/terms.jsx",
+          "frontend/src/modules/corridors/utils/corridorFormat.js",
+          "frontend/src/modules/corridors/pages/CorridorList.jsx"
+        ]
+      },
+      {
+        "route": "/detectors/list.html",
+        "component": "DetectorList",
+        "file": "frontend/src/modules/detectors/pages/DetectorList.jsx",
+        "chain": [
+          "frontend/src/state/terms.jsx",
+          "frontend/src/modules/detectors/utils/detectorFormat.js",
+          "frontend/src/modules/detectors/pages/DetectorList.jsx"
+        ]
+      },
+      {
+        "route": "/transit/list.html",
+        "component": "PriorityList",
+        "file": "frontend/src/modules/transit/pages/PriorityList.jsx",
+        "chain": [
+          "frontend/src/state/terms.jsx",
+          "frontend/src/modules/transit/utils/priorityFormat.js",
+          "frontend/src/modules/transit/pages/PriorityList.jsx"
+        ]
+      }
+    ],
+    "shells": [
+      {
+        "file": "frontend/src/main.js",
+        "chain": [
+          "frontend/src/main.js"
+        ]
+      }
+    ],
+    "endpoints": [
+      {
+        "endpoint": "GET /api/agency-settings",
+        "file": "backend/routes/agencySettings.js",
+        "line": 6,
+        "callers": []
+      },
+      {
+        "endpoint": "PUT /api/agency-settings",
+        "file": "backend/routes/agencySettings.js",
+        "line": 8,
+        "callers": []
+      },
+      {
+        "endpoint": "GET /api/exports/timing.csv",
+        "file": "backend/routes/exports.js",
+        "line": 6,
+        "callers": [
+          "frontend/src/pages/ReportsPage.jsx"
+        ]
+      }
+    ],
+    "unresolved": [
+      {
+        "kind": "endpoint",
+        "file": "backend/routes/agencySettings.js",
+        "line": 6,
+        "endpoint": "GET /api/agency-settings",
+        "text": "backend/routes/agencySettings.js:6 serves GET /api/agency-settings, but no frontend string in the --repo folders names its path, and the code map has no frontend calls (/qa-sdet:qa-init maps them): the walk can't reach the pages that call it"
+      },
+      {
+        "kind": "endpoint",
+        "file": "backend/routes/agencySettings.js",
+        "line": 8,
+        "endpoint": "PUT /api/agency-settings",
+        "text": "backend/routes/agencySettings.js:8 serves PUT /api/agency-settings, but no frontend string in the --repo folders names its path, and the code map has no frontend calls (/qa-sdet:qa-init maps them): the walk can't reach the pages that call it"
+      },
+      {
+        "kind": "dynamic-import",
+        "file": "frontend/src/pages/ReportsPage.jsx",
+        "line": 6,
+        "spec": "`../widgets/${name}.js`",
+        "may_load": [
+          "frontend/src/widgets/summary.js"
+        ],
+        "text": "frontend/src/pages/ReportsPage.jsx:6 loads a module whose name is built at run time (`../widgets/${name}.js`): the walk can't tell whether it loads frontend/src/widgets/summary.js"
+      },
+      {
+        "kind": "no-route",
+        "file": "frontend/src/widgets/summary.js",
+        "chain": [
+          "frontend/src/state/terms.jsx",
+          "frontend/src/widgets/summary.js"
+        ],
+        "text": "frontend/src/widgets/summary.js is reached from frontend/src/state/terms.jsx, but no route file imports it"
+      }
+    ],
+    "ticket": {
+      "key": "PROJ-1234",
+      "commits": [
+        {
+          "commit": "053ad107d66d",
+          "subject": "PROJ-1234: agency admins choose what timing patterns are called",
+          "files": [
+            "backend/routes/agencySettings.js",
+            "backend/services/exportService.js",
+            "backend/services/settingsService.js",
+            "frontend/src/api/agencySettings.js",
+            "frontend/src/constants/labels.js",
+            "frontend/src/format/patternLabel.js",
+            "frontend/src/i18n/labelFor.js",
+            "frontend/src/main.js",
+            "frontend/src/pages/AgencySettings.jsx",
+            "frontend/src/state/settingsStore.js",
+            "frontend/src/state/terms.jsx"
+          ],
+          "seeds": [
+            "backend/routes/agencySettings.js",
+            "backend/services/exportService.js",
+            "backend/services/settingsService.js",
+            "frontend/src/api/agencySettings.js",
+            "frontend/src/constants/labels.js",
+            "frontend/src/format/patternLabel.js",
+            "frontend/src/i18n/labelFor.js",
+            "frontend/src/main.js",
+            "frontend/src/pages/AgencySettings.jsx",
+            "frontend/src/state/settingsStore.js",
+            "frontend/src/state/terms.jsx"
+          ]
+        }
+      ],
+      "pull_requests": null,
+      "changed_exports": {
+        "frontend/src/api/agencySettings.js": [
+          "getAgencySettings",
+          "saveAgencySettings"
+        ],
+        "frontend/src/constants/labels.js": [
+          "DEFAULT_LABEL",
+          "LABEL_CHOICES"
+        ],
+        "frontend/src/format/patternLabel.js": [
+          "patternName"
+        ],
+        "frontend/src/pages/AgencySettings.jsx": [
+          "AgencySettings"
+        ]
+      }
+    }
+  },
+  "report": "# PROJ-1234 \u2014 Agency admins choose what timing patterns are called\n\n**Not tested yet** \u00b7 test plan ready, 11 cases\n\nhttp://127.0.0.1:8765/agency/ \u00b7 Chrome \u00b7 2026-12-05\n\n## Summary\n\nThe plan's 11 cases cover 5 of 5 acceptance criteria and 12 of 12 affected locations. Nothing has run yet.\n\nNeeded before testing:\n\n- Answer Q1, Q2 and Q3 (Questions, below).\n\n## The ticket\n\nAn agency admin can choose what the agency calls a signal timing pattern: Pattern, Plan or Program. The choice is made from a dropdown on the Agency settings page and saved. After that, every place that shows a timing pattern for that agency uses the chosen word, other agencies keep their own word, and an agency that never chose one sees Pattern.\n\n| AC | Acceptance criterion | Cases |\n|---|---|---|\n| AC-1 | In Agency settings an admin picks the label from a dropdown and saves it. | TC-1, TC-2, TC-11 |\n| AC-2 | The chosen label is used wherever a timing pattern is shown for that agency. | TC-5 \u2013 TC-8, TC-10 |\n| AC-3 | Other agencies keep their own label. | TC-3 |\n| AC-4 | Only agency admins can change the label. | TC-4, TC-10 |\n| AC-5 | An agency that never chose one sees \"Pattern\". | TC-9 |\n| Derived (assumption, Q5) | A non-admin cannot change the label | TC-4 |\n| Derived (assumption, Q1) | Intersection page shows the chosen word in its heading and in the pattern picker | TC-6 |\n| Derived (assumption, Q2) | Timing CSV column header uses the chosen word | TC-8 |\n\n## Affected locations\n\n| Page | Where on it | What the user should see | Cases |\n|---|---|---|---|\n| Agency settings | Pattern label dropdown | Offers Pattern, Plan and Program and shows the saved one on open (role admin) | TC-1, TC-2, TC-11 |\n| Agency settings | Example text next to the dropdown | Reads the picked word followed by 3, for example Example: Plan 3 (role admin) | TC-1 |\n| Agency settings | Save result message | Saved is shown and the choice is kept after a reload (role admin) | TC-1, TC-2 |\n| Signals list | Running timing pill in each row | Shows the agency's word and the timing number, for example Plan 3; Pattern when never chosen (any role) | TC-5, TC-9, TC-10 |\n| Intersection page | Running timing pill beside the intersection name | Shows the agency's word and number, for example Plan 3 (any role) | TC-6 |\n| Intersection page | Dropdown options in the Change pattern dialog | Options use the agency's word (Plan 1, Plan 3, Plan 7) (any role) | TC-6 |\n| Intersection page | Fixed Change pattern wording | See Q1 (any role) | TC-6 |\n| Weekday schedule | Weekday schedule lines | Each line reads start, end and the agency's word with the number, for example 06:00\u201309:30: Plan 3 (any role) | TC-7 |\n| Reports | Download timing CSV: header of the timing column | The column header uses the agency's word, for example Plan # (any role) | TC-8 |\n| Agency settings | Label dropdown for a non-admin | Disabled, so no other word can be picked (a non-admin role) | TC-4 |\n| Agency settings | Save button for a non-admin | Disabled, so nothing is saved (a non-admin role) | TC-4 |\n| Agency settings | The saved label of each agency | Each agency shows only its own label; an agency that never chose one shows Pattern (two agencies) | TC-3 |\n\nChecked, not affected:\n\n- /detectors/list.html: Uses the shared word helper for detector words only, not the timing pattern word.\n- /corridors/list.html: Uses the shared word helper for corridor words only, not the timing pattern word.\n- /transit/list.html: Uses the shared word helper for detector words only, not the timing pattern word.\n\nCould not confirm:\n\n- Uncertain: The reports page loads its summary section by a name built at run time; only the summary section was found, and it shows no timing pattern word.\n- Uncertain: The page start-up code returns the page inside the loader instead of mounting it; whether pages render this way in the running app was not checked.\n- 4 places in the code the automatic dependency search could not follow.\n\n## Test cases\n\nTest data: Role admin and one non-admin role; agency north and a second agency, both able to be set to each of Pattern, Plan and Program (a run setting the label changes agency data and sets it back to its starting word afterwards); an agency that never chose a label (default). Signals I-101 (Main St & 1st Ave, timing number 3) and I-102 (Oak Rd & 5th, number 7) with the weekday schedule slots 06:00 to 09:30 and 15:30 to 19:00.; Role: agency admin, and one non-admin role; Data: agency north (label already chosen or not), a second agency, an agency that never chose a label\n\n### TC-1 Admin picks Plan, saves, and the choice is kept after reload \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Role: admin; agency north showing Pattern\n\n1. Open Agency settings as admin for agency north\n2. Open the Pattern label dropdown\n3. Select Plan\n4. Check the example text next to the dropdown\n5. Click Save\n6. Reload the page\n\n**Expected:** The dropdown offers exactly Pattern, Plan and Program; the example reads \"Example: Plan 3\"; after Save the message shows \"Saved\"; after the reload the dropdown still shows Plan.\n\n### TC-2 Each of the three labels can be saved and switched back \u00b7 P2 \u00b7 AC-1\n\n*Preconditions:* Role: admin; agency north\n\n1. Open Agency settings as admin for agency north\n2. Select Program, click Save, reload and read the dropdown\n3. Select Pattern, click Save, reload and read the dropdown\n\n**Expected:** Program is saved and shown after reload; then Pattern is saved and shown after reload; each Save shows \"Saved\".\n\n### TC-3 A second agency keeps its own label when agency north changes \u00b7 P1 \u00b7 AC-3\n\n*Preconditions:* Role: admin; two agencies, both showing Pattern\n\n1. Open Agency settings as admin for agency north\n2. Select Program and click Save\n3. Open Agency settings for the second agency\n4. Read the dropdown\n5. Open Signals for the second agency\n6. Open Signals for agency north\n\n**Expected:** The second agency's dropdown still shows Pattern and its Signals list shows \"Pattern 3\" and \"Pattern 7\"; agency north's Signals list shows \"Program 3\" and \"Program 7\" (AC-3).\n\n### TC-4 A non-admin cannot change the label \u00b7 P1 \u00b7 AC-4\n\n*Preconditions:* A non-admin role for agency north; agency north showing Pattern\n\n1. Open Agency settings as the non-admin role for agency north\n2. Try to open the Pattern label dropdown and select Plan\n3. Try to click Save\n4. Open Signals for agency north\n\n**Expected:** The dropdown and the Save button are disabled and nothing can be saved; Signals still shows \"Pattern 3\" and \"Pattern 7\" (AC-4). See Q5 for whether the page should instead be hidden.\n\n### TC-5 Signals list shows the chosen word for every signal \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Role: admin; agency north saved as Plan (setup: do TC-1 first)\n\n1. Setup: save Plan for agency north in Agency settings\n2. Open Signals for agency north\n3. Read the running timing pill of each signal\n\n**Expected:** I-101 shows \"Plan 3\" and I-102 shows \"Plan 7\"; no row shows \"Pattern\" (AC-2).\n\n### TC-6 Intersection page shows the chosen word in its heading and in the pattern picker \u00b7 P1 \u00b7 AC-2\n\n*Why:* The heading pill and the picker take the word by two different routes, so one can be missed; the Change pattern button and dialog title are not part of the label (Q1)\n\n*Preconditions:* Role: admin; agency north saved as Plan\n\n1. Setup: save Plan for agency north in Agency settings\n2. Open Intersection I-101 for agency north\n3. Read the pill beside the intersection name\n4. Click Change pattern\n5. Open the dropdown in the dialog and read its options\n\n**Expected:** The pill reads \"Plan 3\"; the dialog's options read \"Plan 1\", \"Plan 3\" and \"Plan 7\"; none reads \"Pattern\". The wording of the Change pattern button and the dialog title: See Q1.\n\n### TC-7 Weekday schedule lines use the chosen word \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Role: admin; agency north saved as Program\n\n1. Setup: save Program for agency north in Agency settings\n2. Open Schedule for agency north\n3. Read both schedule lines\n\n**Expected:** The lines read \"06:00\u201309:30: Program 3\" and \"15:30\u201319:00: Program 7\" (AC-2).\n\n### TC-8 Timing CSV column header uses the chosen word \u00b7 P2 \u00b7 AC-2\n\n*Why:* A download is a place a timing pattern is shown; whether it counts is Q2\n\n*Preconditions:* Role: admin; agency north saved as Plan\n\n1. Setup: save Plan for agency north in Agency settings\n2. Open Reports for agency north\n3. Click Download timing CSV\n4. Open the downloaded file and read its first line\n\n**Expected:** The first line reads \"Intersection,Start,End,Plan #\" and the rows list the intersections and slots; See Q2 for whether the header should change.\n\n### TC-9 An agency that never chose a label sees Pattern everywhere \u00b7 P1 \u00b7 AC-5\n\n*Preconditions:* An agency that has never saved a label (see test_data)\n\n1. Open Agency settings for the never-chosen agency and read the dropdown (do not save)\n2. Open Signals for that agency\n3. Open Schedule for that agency\n\n**Expected:** The dropdown shows Pattern; Signals shows \"Pattern 3\" and \"Pattern 7\"; Schedule shows \"06:00\u201309:30: Pattern 3\" (AC-5).\n\n### TC-10 A non-admin sees the agency's chosen word \u00b7 P2 \u00b7 AC-2, AC-4\n\n*Why:* The word is the agency's, so it must not depend on who is looking\n\n*Preconditions:* A non-admin role for agency north; agency north saved as Plan\n\n1. Setup: save Plan for agency north as admin\n2. Open Signals for agency north as the non-admin role\n3. Read the running timing pill of each signal\n\n**Expected:** I-101 shows \"Plan 3\" and I-102 shows \"Plan 7\", the same as for an admin.\n\n### TC-11 A choice that is not saved does not change other pages \u00b7 P3 \u00b7 AC-1\n\n*Preconditions:* Role: admin; agency north showing Pattern\n\n1. Open Agency settings as admin for agency north\n2. Select Program and do not click Save\n3. Open Signals for agency north\n\n**Expected:** Signals shows \"Pattern 3\" and \"Pattern 7\"; the unsaved choice changed nothing.\n\n## Questions\n\n- **Q1 (High)** Does \"wherever a timing pattern is shown\" include the fixed words \"Change pattern\" (the button and dialog title on the intersection page) and the \"Pattern label\" field name on the settings page? Today they stay \"Pattern\" for an agency that chose Plan.\n  *Until answered:* Only the pill, picker options, schedule lines and CSV header must change.\n- **Q2 (High)** Is the timing CSV download a place where the chosen word must show? Today its column header changes to the word followed by #.\n  *Until answered:* Yes, the header is expected to change.\n- **Q3 (High)** When an admin saves a new label, should pages already open in another tab or session update without a reload?\n  *Until answered:* A reload or reopening the page is enough.\n- **Q4 (Low)** Must the saved label survive a server restart or deployment?\n  *Until answered:* Not tested in this run.\n- **Q5 (Low)** For a non-admin, should the label controls be shown disabled or hidden, and which roles besides admin exist in the QA environment?\n  *Until answered:* Shown but disabled; any role other than admin counts as non-admin.\n\n## Not covered\n\n- Nothing has run yet.\n- Out of scope: Rejecting a label other than Pattern, Plan or Program, and a non-admin change sent straight to the server: an API test, not a browser one\n- Out of scope: Provoking a settings API error (needs --faults)\n- Out of scope: Whether a server restart keeps the saved label: only the environment owner can restart it (Q4)\n"
+}

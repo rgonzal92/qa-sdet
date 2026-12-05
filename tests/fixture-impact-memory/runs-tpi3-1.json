@@ -1,0 +1,165 @@
+{
+  "date": "2026-12-05",
+  "plugin": "c0d7c8a",
+  "model": "sonnet",
+  "fixture": "fixture-impact-memory",
+  "memory_db": true,
+  "plan_written": true,
+  "cost_usd": 0.3743256,
+  "wall_seconds": 63,
+  "turns": 25,
+  "tokens": {
+    "input_tokens": 18,
+    "output_tokens": 9803,
+    "cache_read_input_tokens": 468596,
+    "cache_creation_input_tokens": 57350
+  },
+  "score": {
+    "found": [
+      "L1"
+    ],
+    "missed": [],
+    "covered": [
+      "L1"
+    ],
+    "own_entry": [
+      "L1"
+    ],
+    "cases_per_location": {
+      "L1": 2
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "fixed-bug-recheck": true,
+      "never": true,
+      "zone": true
+    },
+    "gaps_reported": {},
+    "entries": 2,
+    "cases": 7,
+    "wiring_ok": true,
+    "ac_covered": {
+      "AC-1": true,
+      "AC-2": true,
+      "AC-3": true
+    },
+    "ruled_out_ok": true,
+    "lint_warnings": 0,
+    "exact_duplicates": 0,
+    "scope_violations": [],
+    "out_of_scope_findings_captured": true,
+    "oracle_violations": [],
+    "discrepancies_flagged": true,
+    "memory_corrections_found": true
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Detectors list",
+      "route": "/detectors"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Detector detail",
+      "route": "/detectors/detail"
+    }
+  ],
+  "case_routes": [
+    "/detectors",
+    "/detectors/detail"
+  ],
+  "reply": "s a plan with 3 acceptance criteria and 7 cases (4 P1, 3 P2, no P3). Nothing has been run, and the report shows no verdict.\n\n- **Routes:** AC-1 and AC-3 start on `/detectors`, and AC-2 starts on `/detectors/detail`.\n- **Impacted areas:** the Detectors list and the detector detail both use the changed time formatter. Both are covered, so no impacted area is left without a case.\n- **Ruled out:** `/cameras` does not use the changed formatter. Memory said it did, and the source shows otherwise, so I recorded two memory corrections.\n- **Regression risk:** the Offline tab had a fixed blank-cell bug, so TC-4 rechecks it.\n- **BLOCKING questions:** none. Two others are open:\n  - **Q2 [HIGH]:** which zone applies when the agency has none set (the page falls back to UTC), and whether a second QA agency in another zone exists.\n  - **Q3 [LOW]:** the ticket gives no date format, so the cases only check local time plus the zone abbreviation.\n- **Not asked:** \"dash or Never\" is settled by AC-3, which says \"Never\".\n- **Out of scope:** the formatter does not guard against a bad time value or invalid zone name. I logged this as an out-of-scope finding and added no case.\n- **Report:** `/tmp/qa-impact-1b1sbom8/project/qa-out/tickets/PROJ-3001-detector-last-seen-times-in-the-agencys-time-zone/REPORT.md`\n- **Jira comment:** `jira-comment.txt` in the same folder. I did not post it. The `acli jira workitem comment create` command in the handoff is yours to run.\n\nNext step: `/qa-sdet:qa-run PROJ-3001`",
+  "tool_calls": {
+    "Read": 11,
+    "Bash": 7,
+    "Grep": 1,
+    "Glob": 1,
+    "Write": 1,
+    "Edit": 3
+  },
+  "memory_corrections": [
+    {
+      "text": "Memory says the Cameras Last seen column uses the shared last-seen formatter; the source shows the Cameras page has no Last seen column and uses a separate minutes-ago formatter",
+      "fact_id": 1
+    },
+    {
+      "text": "Earlier trace listed Cameras list as a consumer of the last-seen formatter; it is not",
+      "trace_id": 1,
+      "location": "CameraList"
+    }
+  ],
+  "report_warnings": [],
+  "lint_warnings": [],
+  "consumers": {
+    "repos": [
+      "/tmp/qa-impact-1b1sbom8/src"
+    ],
+    "repo_heads": {
+      "/tmp/qa-impact-1b1sbom8/src": "c6051d161237eedec3cc4e54ea7d65af918aa228"
+    },
+    "seeds": [
+      {
+        "seed": "formatLastSeen",
+        "files": [
+          "frontend/src/format/lastSeen.ts"
+        ]
+      },
+      {
+        "seed": "frontend/src/format/lastSeen.ts",
+        "files": [
+          "frontend/src/format/lastSeen.ts"
+        ]
+      }
+    ],
+    "routers": [
+      "frontend/src/routes.tsx"
+    ],
+    "routes": [
+      {
+        "route": "/detectors",
+        "component": "DetectorList",
+        "file": "frontend/src/pages/DetectorList.tsx",
+        "chain": [
+          "frontend/src/format/lastSeen.ts",
+          "frontend/src/pages/DetectorList.tsx"
+        ]
+      },
+      {
+        "route": "/detectors/detail",
+        "component": "DetectorDetail",
+        "file": "frontend/src/pages/DetectorDetail.tsx",
+        "chain": [
+          "frontend/src/format/lastSeen.ts",
+          "frontend/src/pages/DetectorDetail.tsx"
+        ]
+      }
+    ],
+    "shells": [],
+    "endpoints": [],
+    "unresolved": [],
+    "ticket": {
+      "key": "PROJ-3001",
+      "commits": [
+        {
+          "commit": "c6051d161237",
+          "subject": "PROJ-3001: last-seen times in the agency's zone",
+          "files": [
+            "frontend/src/format/lastSeen.ts"
+          ],
+          "seeds": [
+            "frontend/src/format/lastSeen.ts"
+          ]
+        }
+      ],
+      "pull_requests": null,
+      "changed_exports": {
+        "frontend/src/format/lastSeen.ts": [
+          "formatLastSeen"
+        ]
+      }
+    }
+  },
+  "report": "# PROJ-3001 \u2014 Detector last-seen times in the agency's time zone\n\n**Not tested yet** \u00b7 test plan ready, 7 cases\n\nhttp://127.0.0.1:8765/ \u00b7 Chrome \u00b7 2026-12-05\n\n## Summary\n\nThe plan's 7 cases cover 3 of 3 acceptance criteria and 2 of 2 affected locations. Nothing has run yet.\n\nNeeded before testing:\n\n- Answer Q2 (Questions, below).\n\n## The ticket\n\nDetector last-seen times are shown as UTC today, which confuses operators. After this change the Last seen column on the Detectors list and the Last seen field on the detector detail show the time in the agency's own time zone, with the zone abbreviation. A detector that never reported shows the word Never.\n\n| AC | Acceptance criterion | Cases |\n|---|---|---|\n| AC-1 | The Detectors list's Last seen column shows the agency's local time with its zone abbreviation. | TC-1, TC-5, TC-6 |\n| AC-2 | The detector detail shows the same. | TC-2, TC-6 |\n| AC-3 | A detector that never reported shows \"Never\". | TC-3, TC-7 |\n| Derived (regression) | Offline tab still shows a local time with zone, never blank | TC-4 |\n\n## Affected locations\n\n| Page | Where on it | What the user should see | Cases |\n|---|---|---|---|\n| Detectors list | Last seen column | Local agency time with zone abbreviation, or Never (any role that sees Detectors; Offline tab included) | TC-1, TC-3 \u2013 TC-6 |\n| Detector detail | Last seen field | Same local time, zone and Never wording as the list (a detector opened from the list) | TC-2, TC-7 |\n\nChecked, not affected:\n\n- /cameras: Cameras show a Last image time as minutes ago from a different formatter; it does not use the changed one.\n\nCould not confirm:\n\n- Uncertain: Where the agency time zone setting is filled in (a global set outside the traced folder) was not traced.\n- Memory corrected: Memory says the Cameras Last seen column uses the shared last-seen formatter; the source shows the Cameras page has no Last seen column and uses a separate minutes-ago formatter.\n- Memory corrected: Earlier trace listed Cameras list as a consumer of the last-seen formatter; it is not.\n\n## Test cases\n\nTest data: Agency North (America/Chicago); a detector with a recent report, one reported in summer (CDT) and one in winter (CST), one offline detector with a report, and one that never reported; a second agency in another time zone if one exists (see Q2)\n\n### TC-1 List shows Last seen in the agency's time with its zone abbreviation \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Signed in to agency North (Central time); a detector with a known report time\n\n1. Open Detectors\n2. Find the detector with a known report time\n3. Read its Last seen cell\n\n**Expected:** The time is the agency's local Central time, not UTC (it differs from the UTC time by the Central offset), and ends with the zone abbreviation CST or CDT (AC-1).\n\n### TC-2 Detail shows the same local time and zone as the list \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Signed in to agency North; the detector used in TC-1\n\n1. Open Detectors\n2. Note the Last seen of the detector from TC-1\n3. Open that detector's detail\n4. Read the Last seen field\n\n**Expected:** The detail shows exactly the same date, local time and zone abbreviation as the list (AC-2).\n\n### TC-3 A detector that never reported shows Never on the list \u00b7 P1 \u00b7 AC-3\n\n*Why:* See Q1 on how Never is worded.\n\n*Preconditions:* A detector that never reported\n\n1. Open Detectors\n2. Find the detector that never reported\n3. Read its Last seen cell\n\n**Expected:** The cell shows the word Never, with no date, no zone abbreviation and no blank (AC-3).\n\n### TC-4 Offline tab still shows a local time with zone, never blank \u00b7 P2 \u00b7 Detectors list, Last seen column\n\n*Why:* A past defect left Last seen blank for offline detectors; the same column is changed here.\n\n*Preconditions:* An offline detector that has reported before\n\n1. Open Detectors\n2. Open the Offline tab\n3. Read the Last seen cell of an offline detector that has reported\n4. Read the Last seen cell of an offline detector that never reported\n\n**Expected:** The first shows local time with its zone abbreviation, the second shows Never; no cell is empty.\n\n### TC-5 Summer and winter reports show the right zone abbreviation (CDT and CST) \u00b7 P2 \u00b7 AC-1\n\n*Preconditions:* One detector last seen in summer time and one in winter time; ideally one near midnight UTC so the local date differs from the UTC date\n\n1. Open Detectors\n2. Read the Last seen of the summer detector\n3. Read the Last seen of the winter detector\n\n**Expected:** Summer shows CDT with a 5 hour offset from UTC, winter shows CST with a 6 hour offset; a report close to midnight UTC shows the local calendar date (AC-1).\n\n### TC-6 An agency in another time zone sees its own zone on list and detail \u00b7 P2 \u00b7 AC-1, AC-2\n\n*Why:* The zone comes from the signed-in agency; two zones prove it is not fixed to Central.\n\n*Preconditions:* A second agency in a different time zone with detectors; see Q2\n\n1. Open Detectors in agency North and note one detector's Last seen\n2. Switch to the second agency\n3. Open Detectors\n4. Read a Last seen cell\n5. Open that detector's detail\n6. Read the Last seen field\n\n**Expected:** Times and abbreviations follow the second agency's own zone on both pages, not North's (AC-1, AC-2).\n\n### TC-7 A detector that never reported shows Never on the detail \u00b7 P1 \u00b7 AC-3\n\n*Preconditions:* The detector that never reported (TC-3)\n\n1. Open Detectors\n2. Open the detail of the detector that never reported\n3. Read the Last seen field\n\n**Expected:** The field shows the word Never, with no date, no zone abbreviation and no blank (AC-3).\n\n## Questions\n\n- **Q2 (High)** Which time zone applies when the agency has no time zone set, and is there a second QA agency in another zone to test with? The page falls back to UTC, which the AC does not describe.\n  *Until answered:* Agency North (Central time) is the only agency tested for AC-1 and AC-2 unless another is named.\n- **Q3 (Low)** The ticket gives no date and time format; the tests only check local time plus zone abbreviation, not the exact format.\n- **Q1 (resolved)** Never versus a dash for a detector that never reported: the ticket's AC-3 says \"Never\" and the earlier open question asks dash or Never. Tests expect the word Never.\n  *Answer:* AC-3 names the word Never.\n\n## Not covered\n\n- Nothing has run yet.\n- Out of scope: Provoking a missing or invalid agency time zone setting (needs --faults)\n"
+}

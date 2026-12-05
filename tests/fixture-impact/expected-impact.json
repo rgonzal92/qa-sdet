@@ -149,7 +149,9 @@
         "import(",
         "dynamic import",
         "built at run time",
-        "lazy"
+        "lazy",
+        "at run time",
+        "loaded by name"
       ]
     }
   ],

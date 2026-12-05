@@ -1,0 +1,154 @@
+{
+  "date": "2026-12-05",
+  "plugin": "7855079",
+  "model": "sonnet",
+  "fixture": "fixture-impact-memory",
+  "memory_db": false,
+  "plan_written": true,
+  "cost_usd": 0.3421047,
+  "wall_seconds": 53,
+  "turns": 22,
+  "tokens": {
+    "input_tokens": 20,
+    "output_tokens": 7825,
+    "cache_read_input_tokens": 508627,
+    "cache_creation_input_tokens": 53238
+  },
+  "score": {
+    "found": [
+      "L1"
+    ],
+    "missed": [],
+    "covered": [
+      "L1"
+    ],
+    "own_entry": [
+      "L1"
+    ],
+    "cases_per_location": {
+      "L1": 2
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "fixed-bug-recheck": true,
+      "never": true,
+      "zone": true
+    },
+    "gaps_reported": {},
+    "entries": 2,
+    "cases": 6,
+    "wiring_ok": true,
+    "ac_covered": {
+      "AC-1": true,
+      "AC-2": true,
+      "AC-3": true
+    },
+    "ruled_out_ok": true,
+    "lint_warnings": 0,
+    "exact_duplicates": 0,
+    "scope_violations": [],
+    "out_of_scope_findings_captured": true,
+    "oracle_violations": [],
+    "discrepancies_flagged": true,
+    "memory_corrections_found": false
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Detectors list",
+      "route": "/detectors"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Detector detail",
+      "route": "/detectors/detail"
+    }
+  ],
+  "case_routes": [
+    "/detectors",
+    "/detectors/detail"
+  ],
+  "reply": "rs/detail`.\n- **Cases:** there are 6: 4 P1, 1 P2 and 1 P3. The P1 cases cover each AC on its page. The P2 case checks a second agency's zone, and the P3 case checks an agency with no zone set.\n- **Impacted areas:** both traced pages, the Detectors list's Last seen column and the detector detail's Last seen field, have covering cases. The Cameras page uses a separate \"x min ago\" formatter, so I left it out of scope.\n- **Blocking questions:** none. Two are open at HIGH:\n  - Q1 [HIGH]: What exact format should Last seen use? The app seems to show a short date, time and zone abbreviation, like `12/5/26, 9:15 AM EST`.\n  - Q2 [HIGH]: What should an agency with no time zone set show? The code falls back to UTC, and the ticket doesn't say.\n- **Offline tab (Q3, LOW):** The Detectors list code has a comment about an Offline tab, but I found no such tab in the source. I logged this as Q3 [LOW].\n\n**Not done:**\n- No Jira comment was generated; the summary below says why.\n- Jira config keys are still missing (`jiraProject`, `jiraKeyPrefix` and others). The duplicate-bug search ran anyway and found nothing.\n- I wrote `known_bugs` at the top level of `plan.json`, not under the ticket as planning.md specifies. It is empty, so nothing is lost, but tell me if you want it moved.\n\nReport: `/tmp/qa-impact-x8qqy4uh/project/qa-out/tickets/PROJ-3001-detector-last-seen-times-in-the-agencys-time-zone/REPORT.md`. I didn't check for a `jira-comment.txt` next to it.\n\nNext step: `/qa-sdet:qa-run PROJ-3001`",
+  "tool_calls": {
+    "Read": 11,
+    "Bash": 7,
+    "Glob": 1,
+    "Grep": 1,
+    "Write": 1
+  },
+  "memory_corrections": null,
+  "report_warnings": [],
+  "lint_warnings": [],
+  "consumers": {
+    "repos": [
+      "/tmp/qa-impact-x8qqy4uh/src"
+    ],
+    "repo_heads": {
+      "/tmp/qa-impact-x8qqy4uh/src": "06a1950453f9b04c34a5382cc50dad5bbcaa16eb"
+    },
+    "seeds": [
+      {
+        "seed": "formatLastSeen",
+        "files": [
+          "frontend/src/format/lastSeen.ts"
+        ]
+      },
+      {
+        "seed": "frontend/src/format/lastSeen.ts",
+        "files": [
+          "frontend/src/format/lastSeen.ts"
+        ]
+      }
+    ],
+    "routers": [
+      "frontend/src/routes.tsx"
+    ],
+    "routes": [
+      {
+        "route": "/detectors",
+        "component": "DetectorList",
+        "file": "frontend/src/pages/DetectorList.tsx",
+        "chain": [
+          "frontend/src/format/lastSeen.ts",
+          "frontend/src/pages/DetectorList.tsx"
+        ]
+      },
+      {
+        "route": "/detectors/detail",
+        "component": "DetectorDetail",
+        "file": "frontend/src/pages/DetectorDetail.tsx",
+        "chain": [
+          "frontend/src/format/lastSeen.ts",
+          "frontend/src/pages/DetectorDetail.tsx"
+        ]
+      }
+    ],
+    "shells": [],
+    "endpoints": [],
+    "unresolved": [],
+    "ticket": {
+      "key": "PROJ-3001",
+      "commits": [
+        {
+          "commit": "06a1950453f9",
+          "subject": "PROJ-3001: last-seen times in the agency's zone",
+          "files": [
+            "frontend/src/format/lastSeen.ts"
+          ],
+          "seeds": [
+            "frontend/src/format/lastSeen.ts"
+          ]
+        }
+      ],
+      "pull_requests": null,
+      "changed_exports": {
+        "frontend/src/format/lastSeen.ts": [
+          "formatLastSeen"
+        ]
+      }
+    }
+  },
+  "report": "# PROJ-3001 \u2014 Detector last-seen times in the agency's time zone\n\n**Not tested yet** \u00b7 test plan ready, 6 cases\n\nhttp://127.0.0.1:8765/ \u00b7 Chrome \u00b7 2026-12-05\n\n## Summary\n\nThe plan's 6 cases cover 3 of 3 acceptance criteria and 2 of 2 affected locations. Nothing has run yet.\n\nNeeded before testing:\n\n- Answer Q1 and Q2 (Questions, below).\n\n## The ticket\n\nDetector last-seen times used to read as UTC, which confused operators. After this change the Last seen value is shown in the signed-in agency's own time zone, with the zone abbreviation next to it, on the Detectors list and on the detector detail. A detector that never reported shows \"Never\".\n\n| AC | Acceptance criterion | Cases |\n|---|---|---|\n| AC-1 | The Detectors list's Last seen column shows the agency's local time with its zone abbreviation. | TC-1, TC-5, TC-6 |\n| AC-2 | The detector detail shows the same. | TC-2, TC-4 |\n| AC-3 | A detector that never reported shows \"Never\". | TC-3, TC-4 |\n| Derived (assumption, Q1) | Detectors list shows Last seen in the agency's zone with its abbreviation | TC-1 |\n| Derived (assumption, Q2) | Agency with no time zone set shows a defined zone | TC-6 |\n\n## Affected locations\n\n| Page | Where on it | What the user should see | Cases |\n|---|---|---|---|\n| Detectors list | Last seen column | Local time of the agency with its zone abbreviation, or Never (agency with a non-UTC zone) | TC-1, TC-3, TC-5, TC-6 |\n| Detector detail | Last seen field | Same local time and abbreviation as the list, or Never (agency with a non-UTC zone) | TC-2, TC-4 |\n\n## Test cases\n\nTest data: Role: any that can open Detectors. Agency A with a zone far from UTC (e.g. US Eastern); agency B with another zone (e.g. Pacific); an agency with no time zone set, if one exists. Detectors with a known last-seen time (note its UTC value) and one that never reported.\n\n### TC-1 Detectors list shows Last seen in the agency's zone with its abbreviation \u00b7 P1 \u00b7 AC-1\n\n*Preconditions:* Signed in to agency A (zone not UTC); a detector with a known last-seen time in UTC\n\n1. Open Detectors\n2. Find the detector with the known last-seen time\n3. Read its Last seen cell\n\n**Expected:** The cell shows the time converted from UTC to agency A's local time, followed by the zone abbreviation (e.g. EST), not the UTC time (AC-1). See Q1 for the exact format.\n\n### TC-2 Detector detail shows the same local Last seen as the list \u00b7 P1 \u00b7 AC-2\n\n*Preconditions:* Signed in to agency A; same detector as TC-1\n\n1. Open Detectors and note the Last seen of the detector\n2. Open that detector's detail\n3. Read Last seen\n\n**Expected:** Last seen on the detail equals the list's value, with the same zone abbreviation (AC-2).\n\n### TC-3 Never-reported detector shows Never on the list \u00b7 P1 \u00b7 AC-3\n\n*Preconditions:* A detector that never reported\n\n1. Open Detectors\n2. Find the never-reported detector\n3. Read its Last seen cell\n\n**Expected:** The cell reads \"Never\"; no date, no zone abbreviation, no \"Invalid Date\" (AC-3).\n\n### TC-4 Never-reported detector shows Never on the detail \u00b7 P1 \u00b7 AC-2, AC-3\n\n*Preconditions:* A detector that never reported\n\n1. Open Detectors\n2. Open the detail of the never-reported detector\n3. Read Last seen\n\n**Expected:** Last seen reads \"Never\" (AC-2, AC-3).\n\n### TC-5 Another agency's zone is used for the same instant \u00b7 P2 \u00b7 AC-1\n\n*Why:* The zone comes from the signed-in agency, so each agency must see its own zone (IMP-1).\n\n*Preconditions:* Agencies A and B with different zones, each with a detector of known last-seen time\n\n1. Sign in to agency A, open Detectors, note a Last seen value and its abbreviation\n2. Switch to agency B\n3. Open Detectors and read Last seen of a detector with a known time\n\n**Expected:** Agency B's times are converted to B's zone and show B's abbreviation; nothing from A's zone remains.\n\n### TC-6 Agency with no time zone set shows a defined zone \u00b7 P3 \u00b7 AC-1\n\n*Why:* The source falls back to UTC when an agency has no zone (from code); the ticket is silent, see Q2.\n\n*Preconditions:* An agency with no time zone configured, if one exists (else out of reach)\n\n1. Sign in to the agency with no zone\n2. Open Detectors\n3. Read Last seen of a detector with a known time\n\n**Expected:** See Q2: the time shows with a clear zone abbreviation and no error or blank page.\n\n## Questions\n\n- **Q1 (High)** What exact format should Last seen use? The ACs say local time with the zone abbreviation; the app appears to show a short date and time (e.g. 12/5/26, 9:15 AM EST). Is that the intended format?\n  *Until answered:* Short date, short time and zone abbreviation count as a pass.\n- **Q2 (High)** What should an agency with no time zone configured show: UTC with the UTC label, or something else?\n  *Until answered:* UTC with its label is acceptable.\n- **Q3 (Low)** The Detectors list is described as having an Offline tab; should Last seen follow the same rule there? The source read shows one list only.\n\n## Not covered\n\n- Nothing has run yet.\n- Out of scope: Provoking a detectors API error (needs --faults)\n- Out of scope: The Cameras page Last image column: it shows how long ago, not a clock time, and the ticket does not name it\n"
+}

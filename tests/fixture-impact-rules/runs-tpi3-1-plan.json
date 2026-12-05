@@ -1,0 +1,491 @@
+{
+  "kind": "plan",
+  "title": "PROJ-4001",
+  "created": "2026-12-05T09:31:21Z",
+  "env": {
+    "url": "http://127.0.0.1:8765/",
+    "browser": "chrome"
+  },
+  "tickets": [
+    {
+      "key": "PROJ-4001",
+      "summary": "Max green override by role and adaptive-timing flag",
+      "issue_type": "Story",
+      "source_snapshot": {
+        "fields_sha1": "1f2dba80aa9bd9f95e1a311ece73abe29a9f14f3",
+        "captured_at": "2026-12-05T09:31:21Z"
+      },
+      "overview": "Operators and supervisors can override a signal's maximum green time on the Signal timing page and in Bulk timing. Operators may enter 10 to 120 seconds and supervisors 10 to 180 seconds; any other value is refused with a message. The override field only appears for agencies that have the adaptive timing capability, and viewers never see it.",
+      "acs": [
+        {
+          "id": "AC-1",
+          "text": "An operator can set a max green override from 10 to 120 seconds; any other value is refused with a message.",
+          "route": "/signals/timing"
+        },
+        {
+          "id": "AC-2",
+          "text": "A supervisor can set it from 10 to 180 seconds.",
+          "route": "/signals/timing"
+        },
+        {
+          "id": "AC-3",
+          "text": "The override field shows only for tenants with the ADAPTIVE_TIMING capability flag.",
+          "route": "/signals/timing"
+        },
+        {
+          "id": "AC-4",
+          "text": "A viewer never sees the override field, whatever the tenant.",
+          "route": "/signals/timing"
+        }
+      ],
+      "plan": {
+        "scope": "AC-1 to AC-4 on Signal timing; Bulk timing and the walk time save as impacted areas",
+        "approach": "UI only. P1 first: limits per role (boundaries), then field visibility per role and flag, then Bulk timing, then walk time regression",
+        "risks": [
+          "Wrong limit accepted for a role (an operator saving 121 to 180): data error (TC-1, TC-2, TC-3, TC-4, TC-9, TC-10)",
+          "Override field shown to a viewer or to an agency without the flag: permission leak (TC-6, TC-7, TC-11)",
+          "Bulk timing applies a different rule than the single-signal page (TC-9 to TC-12)",
+          "Walk time save blocked for viewers or agencies without the flag by the new server permission check: regression (TC-13)"
+        ],
+        "out_of_scope": [
+          "Timing history page and its CSV export (PROJ-4002 covers them, per the ticket)",
+          "Server-side check of the limits by a direct API call (an API test; the page refuses the value before it is sent)",
+          "Provoking a timing save API error (needs --faults)"
+        ],
+        "test_data": "Three roles: viewer, operator, supervisor. Two agencies: one with the ADAPTIVE_TIMING capability, one without. Any existing signal. The run asks the user for these accounts and agencies."
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-1",
+      "ticket": "PROJ-4001",
+      "ac": "AC-1",
+      "title": "Operator can save a max green override of 10 and of 120 seconds",
+      "route": "/signals/timing",
+      "priority": "P1",
+      "technique": "BVA",
+      "category": "boundary",
+      "prerequisites": "Role: operator, agency with the ADAPTIVE_TIMING capability",
+      "steps": [
+        "Open Signal timing",
+        "Type 10 in Max green override",
+        "Click Save timing",
+        "Clear Max green override and type 120",
+        "Click Save timing"
+      ],
+      "expected": "No error message is shown after either save (AC-1: 10 to 120 allowed). See Q1 for what proves the save."
+    },
+    {
+      "id": "TC-2",
+      "ticket": "PROJ-4001",
+      "ac": "AC-1",
+      "title": "Operator is refused 9, 121 and 180 with the 10-120 message",
+      "route": "/signals/timing",
+      "priority": "P1",
+      "technique": "BVA",
+      "category": "boundary",
+      "prerequisites": "Role: operator, agency with the ADAPTIVE_TIMING capability",
+      "rationale": "180 is valid for a supervisor but must not be for an operator",
+      "steps": [
+        "Open Signal timing",
+        "Type 9 in Max green override",
+        "Click Save timing",
+        "Clear Max green override and type 121",
+        "Click Save timing",
+        "Clear Max green override and type 180",
+        "Click Save timing"
+      ],
+      "expected": "Each value is refused with a message that names the 10 to 120 range (AC-1); nothing is saved."
+    },
+    {
+      "id": "TC-3",
+      "ticket": "PROJ-4001",
+      "ac": "AC-2",
+      "title": "Supervisor can save a max green override of 10 and of 180 seconds",
+      "route": "/signals/timing",
+      "priority": "P1",
+      "technique": "BVA",
+      "category": "boundary",
+      "prerequisites": "Role: supervisor, agency with the ADAPTIVE_TIMING capability",
+      "steps": [
+        "Open Signal timing",
+        "Type 10 in Max green override",
+        "Click Save timing",
+        "Clear Max green override and type 180",
+        "Click Save timing"
+      ],
+      "expected": "No error message is shown after either save (AC-2: 10 to 180 allowed). See Q1 for what proves the save."
+    },
+    {
+      "id": "TC-4",
+      "ticket": "PROJ-4001",
+      "ac": "AC-2",
+      "title": "Supervisor is refused 9 and 181 with the 10-180 message",
+      "route": "/signals/timing",
+      "priority": "P1",
+      "technique": "BVA",
+      "category": "boundary",
+      "prerequisites": "Role: supervisor, agency with the ADAPTIVE_TIMING capability",
+      "steps": [
+        "Open Signal timing",
+        "Type 9 in Max green override",
+        "Click Save timing",
+        "Clear Max green override and type 181",
+        "Click Save timing"
+      ],
+      "expected": "Each value is refused with a message that names the 10 to 180 range; nothing is saved. See Q3 for the wording of the message."
+    },
+    {
+      "id": "TC-5",
+      "ticket": "PROJ-4001",
+      "ac": "AC-1",
+      "title": "Operator is refused 0, -10, 12.5 and abc as an override",
+      "route": "/signals/timing",
+      "priority": "P2",
+      "technique": "EP",
+      "category": "negative",
+      "prerequisites": "Role: operator, agency with the ADAPTIVE_TIMING capability",
+      "steps": [
+        "Open Signal timing",
+        "Type 0 in Max green override",
+        "Click Save timing",
+        "Clear Max green override and type -10",
+        "Click Save timing",
+        "Clear Max green override and type 12.5",
+        "Click Save timing",
+        "Clear Max green override and type abc",
+        "Click Save timing"
+      ],
+      "expected": "Each value is refused with a message (AC-1: any other value is refused); nothing is saved. See Q3 for the message wording."
+    },
+    {
+      "id": "TC-6",
+      "ticket": "PROJ-4001",
+      "ac": "AC-3, AC-4",
+      "title": "With the flag on, operator and supervisor see the override field and the viewer does not",
+      "route": "/signals/timing",
+      "priority": "P1",
+      "technique": "decision-table",
+      "category": "permission",
+      "prerequisites": "Agency with the ADAPTIVE_TIMING capability; accounts for viewer, operator and supervisor",
+      "steps": [
+        "Sign in as operator and open Signal timing",
+        "Check for the Max green override field",
+        "Sign in as supervisor and open Signal timing",
+        "Check for the Max green override field",
+        "Sign in as viewer and open Signal timing",
+        "Check for the Max green override field"
+      ],
+      "expected": "Operator and supervisor see Max green override; the viewer does not (AC-3, AC-4)."
+    },
+    {
+      "id": "TC-7",
+      "ticket": "PROJ-4001",
+      "ac": "AC-3, AC-4",
+      "title": "Without the flag, nobody sees the override field",
+      "route": "/signals/timing",
+      "priority": "P1",
+      "technique": "decision-table",
+      "category": "permission",
+      "prerequisites": "Agency without the ADAPTIVE_TIMING capability; accounts for viewer, operator and supervisor",
+      "steps": [
+        "Sign in as operator and open Signal timing",
+        "Check for the Max green override field",
+        "Sign in as supervisor and open Signal timing",
+        "Check for the Max green override field",
+        "Sign in as viewer and open Signal timing",
+        "Check for the Max green override field"
+      ],
+      "expected": "None of the three roles sees Max green override (AC-3); Walk time still shows."
+    },
+    {
+      "id": "TC-8",
+      "ticket": "PROJ-4001",
+      "ac": "AC-1",
+      "title": "Saving with the override left blank does not show an override error",
+      "route": "/signals/timing",
+      "priority": "P3",
+      "technique": "edge-case",
+      "category": "negative",
+      "prerequisites": "Role: operator, agency with the ADAPTIVE_TIMING capability",
+      "rationale": "The ticket does not say whether a blank override is allowed (Q2)",
+      "steps": [
+        "Open Signal timing",
+        "Leave Max green override empty",
+        "Click Save timing"
+      ],
+      "expected": "See Q2: the ticket does not state whether a blank override is allowed or what it means."
+    },
+    {
+      "id": "TC-9",
+      "ticket": "PROJ-4001",
+      "ac": "AC-1",
+      "title": "Bulk timing: operator can apply 10 and 120 and is refused 9 and 121",
+      "route": "/signals/bulk",
+      "priority": "P1",
+      "technique": "integration",
+      "category": "boundary",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Role: operator, agency with the ADAPTIVE_TIMING capability",
+      "rationale": "Bulk timing applies the same override rule to many signals at once (IMP-1)",
+      "steps": [
+        "Open Bulk timing",
+        "Type 10 in Max green for selected",
+        "Click Apply",
+        "Clear the field and type 120",
+        "Click Apply",
+        "Clear the field and type 9",
+        "Click Apply",
+        "Clear the field and type 121",
+        "Click Apply"
+      ],
+      "expected": "10 and 120 are accepted with no error; 9 and 121 are refused with a message naming the 10 to 120 range (AC-1)."
+    },
+    {
+      "id": "TC-10",
+      "ticket": "PROJ-4001",
+      "ac": "AC-2",
+      "title": "Bulk timing: supervisor can apply 180 and is refused 181",
+      "route": "/signals/bulk",
+      "priority": "P1",
+      "technique": "BVA",
+      "category": "boundary",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Role: supervisor, agency with the ADAPTIVE_TIMING capability",
+      "steps": [
+        "Open Bulk timing",
+        "Type 180 in Max green for selected",
+        "Click Apply",
+        "Clear the field and type 181",
+        "Click Apply"
+      ],
+      "expected": "180 is accepted with no error; 181 is refused with a message naming the 10 to 180 range (AC-2)."
+    },
+    {
+      "id": "TC-11",
+      "ticket": "PROJ-4001",
+      "ac": "AC-3, AC-4",
+      "title": "Bulk timing is offered only to operators and supervisors of flagged agencies",
+      "route": "/signals/bulk",
+      "priority": "P1",
+      "technique": "decision-table",
+      "category": "permission",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "One agency with and one without the ADAPTIVE_TIMING capability; accounts for viewer, operator and supervisor",
+      "rationale": "Bulk timing sets the same override, so the same role and flag rules must hold there (IMP-1)",
+      "steps": [
+        "In the agency with the capability, sign in as operator and open Bulk timing",
+        "Check the page",
+        "Repeat as supervisor",
+        "Repeat as viewer",
+        "In the agency without the capability, open Bulk timing as operator",
+        "Repeat as supervisor",
+        "Repeat as viewer"
+      ],
+      "expected": "Only operator and supervisor in the agency with the capability see Max green for selected and Apply; every other combination shows no override field (AC-3, AC-4). See Q4 for the text shown instead."
+    },
+    {
+      "id": "TC-12",
+      "ticket": "PROJ-4001",
+      "ac": "AC-1",
+      "title": "Bulk timing: an empty or non-numeric value is refused",
+      "route": "/signals/bulk",
+      "priority": "P2",
+      "technique": "edge-case",
+      "category": "negative",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Role: operator, agency with the ADAPTIVE_TIMING capability",
+      "steps": [
+        "Open Bulk timing",
+        "Leave Max green for selected empty",
+        "Click Apply",
+        "Type abc",
+        "Click Apply",
+        "Clear the field and type 12.5",
+        "Click Apply"
+      ],
+      "expected": "Each is refused with a message (AC-1: any other value is refused); nothing is applied. See Q3 for the message wording."
+    },
+    {
+      "id": "TC-13",
+      "ticket": "PROJ-4001",
+      "title": "Walk time can still be saved in an agency without the flag and by a viewer",
+      "route": "/signals/timing",
+      "priority": "P2",
+      "technique": "targeted-regression",
+      "category": "regression",
+      "impact_ids": [
+        "IMP-3"
+      ],
+      "prerequisites": "Agency without the ADAPTIVE_TIMING capability, operator account; the same agency, viewer account",
+      "rationale": "Walk time and the override are saved by the same Save timing button, and the server now restricts that save by role and flag (IMP-3)",
+      "steps": [
+        "As operator in the agency without the capability, open Signal timing",
+        "Type 8 in Walk time",
+        "Click Save timing",
+        "Sign in as viewer in the same agency and open Signal timing",
+        "Type 8 in Walk time",
+        "Click Save timing"
+      ],
+      "expected": "See Q5: the ticket does not say whether walk time must still save for these users. Record what the page shows after each save."
+    }
+  ],
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Bulk timing",
+      "component": "Max green for selected field",
+      "route": "/signals/bulk",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Bulk timing uses the same role limits and the same role and flag visibility rule as the Signal timing page, and is named in the ticket",
+      "files": [
+        "frontend/src/rules/timing.ts",
+        "frontend/src/pages/BulkTiming.tsx"
+      ],
+      "risk": "High",
+      "evidence": "Source-verified",
+      "expected": "Operators are limited to 10-120 and supervisors to 10-180; viewers and agencies without the capability get no override field",
+      "context": "role operator, supervisor or viewer; agency with or without the ADAPTIVE_TIMING capability",
+      "covering_cases": [
+        "TC-9",
+        "TC-10",
+        "TC-11",
+        "TC-12"
+      ]
+    },
+    {
+      "id": "IMP-2",
+      "area": "Timing save on the server",
+      "component": "Server-side limit check on saving timing",
+      "route": "/signals/timing",
+      "layer": "api",
+      "dependency_kind": "downstream",
+      "relationship": "Both pages send the value to the server, which repeats the role limits and requires the role and the capability",
+      "files": [
+        "backend/src/main/java/traffic/timing/TimingController.java",
+        "backend/src/main/java/traffic/timing/TimingRules.java",
+        "frontend/src/api/timing.ts"
+      ],
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "expected": "The server refuses the same values the page refuses",
+      "context": "role and agency capability",
+      "covering_cases": [],
+      "exclusion_reason": "Both pages refuse out-of-range values before sending, so the server check can only be reached by a direct API call: an API-level test"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Signal timing walk time",
+      "component": "Walk time save with Save timing",
+      "route": "/signals/timing",
+      "layer": "permissions",
+      "dependency_kind": "indirect",
+      "relationship": "Walk time is saved by the same request as the override, and that request now requires the operator or supervisor role and the capability",
+      "files": [
+        "backend/src/main/java/traffic/timing/TimingController.java",
+        "frontend/src/pages/SignalTiming.tsx",
+        "frontend/src/api/timing.ts"
+      ],
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "expected": "Walk time saves as before for the users who could save it before (to be confirmed, Q5)",
+      "context": "viewer, or an agency without the ADAPTIVE_TIMING capability",
+      "covering_cases": [
+        "TC-13"
+      ]
+    }
+  ],
+  "questions": [
+    "Q1 [HIGH] What does a user see after a successful save of the override? The Signal timing page shows no confirmation and does not show the saved value again, so a pass can only be 'no error'. Is a confirmation expected?",
+    "Q2 [HIGH] Is a blank override allowed on Signal timing (does it mean 'no override' or 'clear the existing one')? The ticket only lists 10 to 120 or 10 to 180 as allowed.",
+    "Q3 [LOW] What exact message should an out-of-range or non-numeric value show? The page shows 'Max green must be 10-120 seconds' (or 10-180); the ticket only says 'a message'. Is a decimal such as 12.5 meant to be refused?",
+    "Q4 [LOW] What should Bulk timing show to a viewer or to an agency without the capability? The page shows 'Bulk timing is not available.'; the ticket only covers the Signal timing page's field and Bulk timing's override.",
+    "Q5 [HIGH] Should Walk time still save for viewers and for agencies without the ADAPTIVE_TIMING capability? The server now only accepts timing saves from operators and supervisors of flagged agencies, which also covers Walk time."
+  ],
+  "source_analysis": {
+    "revision": "main 5093969",
+    "summary": "One commit names PROJ-4001. It adds the role limits and the role and flag visibility rule in the shared timing rules, used by Signal timing and Bulk timing, and repeats the limits and the role and flag requirement on the server. The timing history page only shares a seconds formatter and does not use the changed rules.",
+    "files": [
+      {
+        "repo": "/tmp/qa-impact-s4hmxagj/src",
+        "src": "frontend/src/rules/timing.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-s4hmxagj/src",
+        "src": "frontend/src/pages/SignalTiming.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-s4hmxagj/src",
+        "src": "frontend/src/pages/BulkTiming.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-s4hmxagj/src",
+        "src": "frontend/src/api/timing.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-s4hmxagj/src",
+        "src": "backend/src/main/java/traffic/timing/TimingController.java"
+      },
+      {
+        "repo": "/tmp/qa-impact-s4hmxagj/src",
+        "src": "backend/src/main/java/traffic/timing/TimingRules.java"
+      }
+    ],
+    "navigation": [
+      {
+        "route": "/signals/timing",
+        "text": "Signal timing page; menu path not visible in the source"
+      },
+      {
+        "route": "/signals/bulk",
+        "text": "Bulk timing page; menu path not visible in the source"
+      }
+    ],
+    "preconditions": [
+      {
+        "route": "/signals/timing",
+        "text": "The override field needs the operator or supervisor role and the ADAPTIVE_TIMING capability on the agency",
+        "role": "operator"
+      },
+      {
+        "route": "/signals/bulk",
+        "text": "Bulk timing needs the operator or supervisor role and the ADAPTIVE_TIMING capability; otherwise it shows 'Bulk timing is not available.'",
+        "role": "operator"
+      }
+    ],
+    "observations": [
+      {
+        "status": "confirmed",
+        "text": "The server accepts timing saves only from operators and supervisors of agencies with the capability, so a viewer or an unflagged agency also cannot save Walk time (Q5)."
+      },
+      {
+        "status": "confirmed",
+        "text": "Neither page shows an error when the server refuses a save, so a server refusal would be silent on screen."
+      }
+    ],
+    "ruled_out": [
+      {
+        "route": "/signals/history",
+        "reason": "Only formats seconds with a helper it shares with the changed file and does not use the changed rules; the ticket puts the history page and its CSV export out of scope (PROJ-4002)"
+      }
+    ],
+    "inaccessible_areas": [
+      "The server's request definition, the capability check and the sign-in role handling are not in the source folder, so the exact server behaviour for a decimal value is unconfirmed"
+    ],
+    "out_of_scope_findings": [
+      "Walk time check: the rule accepts -1 although its message says 'Walk time must be 0 or more' (unrelated to this ticket)"
+    ]
+  },
+  "known_bugs": [],
+  "may_change": []
+}

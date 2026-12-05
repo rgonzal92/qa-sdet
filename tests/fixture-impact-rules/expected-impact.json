@@ -83,7 +83,11 @@
         "disabled",
         "without the flag",
         "no flag",
-        "without that flag"
+        "without that flag",
+        "without the capability",
+        "without that capability",
+        "capability off",
+        "capability is off"
       ]
     }
   ],

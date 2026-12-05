@@ -142,3 +142,29 @@ v0.79.2 runs. ticket-stages.md now says to fix the lint's warnings with Edit, ne
 
 Every bar holds, the token guard (1,398k) too. No run wrote a script or the plan a second time; run 2 is higher
 for a longer read of the source before its first write.
+
+## After the review fixes (2026-12-05, 3 runs on 7855079, `runs-tpi2-{1,2,3}.json`)
+
+planning.md since the runs above: a case's `impact_ids` name entries on its own route only.
+
+| | v0.79.2 median | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|---|
+| Covered / own entries | 5/5 / 5 | 5/5 / 3 | 5/5 / 5 | 5/5 / 5 | 5/5 / 5 |
+| Wrong routes / required cases | 0 / 4 of 4 | 0 / 4 | 0 / 4 | 0 / 4 | 0 / 4 of 4 |
+| Lint warnings / report validation warnings | | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Run-time import reported as a gap | 2 of 3 | yes | yes | no | 2 of 3 |
+| plan.json writes / Edits | | 1 / 3 | 1 / 5 | 1 / 5 | 1 / 5 |
+| All tokens / output tokens | 1,211k / 26.5k | 949k / 17.3k | 1,236k / 20.8k | 1,003k / 18.6k | 1,003k (-17%) / 18.6k |
+| Cost | | $0.57 | $0.66 | $0.59 | $0.59 |
+
+Every bar holds, the token guard (1,398k) too. No first write named a case off its entry's route (3 of 3 in both
+sets of runs above). Every first write still had an entry whose `component` joins two or three (a dropdown, its
+Save button and its example line), repaired with Edit.
+
+The key's gap words now include the plain wording plans use ("loaded by name at run time"). Rescored, that row
+reads 1 of 3 for each of the two sets above.
+
+`runs-tpi3-{1,2,3}.json`: the same on c0d7c8a, a planning.md clause against that last warning ("a field and its
+message or button too"). The warning stayed (3 of 3) and its repair split the entries instead of renaming them: 11
+to 12 entries, own entries 4, 5 and 4, Edits 4, 13 and 10, tokens 1,065k, 1,149k and 1,370k (median 1,149k).
+Reverted in 42bb6e7.

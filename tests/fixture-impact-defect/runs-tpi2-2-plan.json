@@ -1,0 +1,444 @@
+{
+  "kind": "plan",
+  "title": "PROJ-2001",
+  "created": "2026-12-05T09:16:19Z",
+  "env": {
+    "url": "http://127.0.0.1:8765/",
+    "browser": "chrome",
+    "role": "editor"
+  },
+  "tickets": [
+    {
+      "key": "PROJ-2001",
+      "summary": "Zone speed limits over 100 can't be saved",
+      "issue_type": "Bug",
+      "overview": "Speed limits above 100 could not be saved: the New zone form and the in-place edit in the zones list both showed 'Speed must be 0-100'. The ticket says the allowed range is 0 to 130, and the developer reports the shared speed check was fixed. After the fix a user should be able to save any whole speed from 0 to 130 on the New zone form, in the zones list and in the bulk import.",
+      "acs": [
+        {
+          "id": "AC-1",
+          "text": "On Speed zones > New zone, typing 105 in Speed limit and clicking Save saves the zone (no 'Speed must be 0-100' message).",
+          "route": "/zones/new"
+        },
+        {
+          "id": "AC-2",
+          "text": "Editing a zone's speed in place in the zones list to a value over 100 saves it.",
+          "route": "/zones"
+        },
+        {
+          "id": "AC-3",
+          "text": "Any speed from 0 to 130 saves.",
+          "route": "/zones/new"
+        }
+      ],
+      "plan": {
+        "scope": "AC-1, AC-2, AC-3 and every page that saves a zone speed",
+        "approach": "UI, P1 first: boundary values on the form and the list, then the bulk import and edge inputs",
+        "risks": [
+          "A speed of 121 to 130 is accepted on screen but refused by the server: the fix is incomplete (TC-1, TC-2, TC-4)",
+          "The bulk import saves rows silently and may lose rows the server refuses (TC-5)"
+        ],
+        "out_of_scope": [
+          "Provoking a zones API error (needs --faults)"
+        ],
+        "test_data": "role editor (New zone and Import need it); zones named qa-sdet-zone-... created by the cases; a CSV file with rows qa-sdet-imp-100,100 / qa-sdet-imp-105,105 / qa-sdet-imp-130,130 / qa-sdet-imp-131,131 / qa-sdet-imp-abc,abc"
+      },
+      "defect_analysis": {
+        "root_cause": "The shared speed check allowed at most 100 (now 130 after the fix commit); a second, server-side copy of the limit exists and the fix commit did not touch it",
+        "trigger_conditions": [
+          "speed above 100 on New zone",
+          "speed above 100 edited in place in the zones list",
+          "speed above 100 in a bulk import row"
+        ],
+        "sibling_paths": [
+          "/zones/new",
+          "/zones",
+          "/zones/import",
+          "the server's own speed check"
+        ]
+      },
+      "source_snapshot": {
+        "fields_sha1": "8bdf09f1dbce8dcadbe9d7e79238d7a8268d454d",
+        "captured_at": "2026-12-05T09:16:19Z"
+      },
+      "known_bugs": []
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-1",
+      "ticket": "PROJ-2001",
+      "ac": "AC-1",
+      "title": "Speed 105 saves on the New zone form",
+      "route": "/zones/new",
+      "priority": "P1",
+      "technique": "positive",
+      "category": "persistence",
+      "impact_ids": [
+        "IMP-1",
+        "IMP-4"
+      ],
+      "prerequisites": "Role: editor",
+      "steps": [
+        "Open Speed zones > New zone",
+        "Type qa-sdet-zone-105 in Zone name",
+        "Type 105 in Speed limit",
+        "Click Save",
+        "Open the zones list and reload it"
+      ],
+      "expected": "No 'Speed must be 0-100' message and no error after Save; the zones list still shows qa-sdet-zone-105 with 105 after the reload (AC-1)"
+    },
+    {
+      "id": "TC-2",
+      "ticket": "PROJ-2001",
+      "ac": "AC-3",
+      "title": "Speeds 121 and 130 save, 131 is rejected on the New zone form",
+      "route": "/zones/new",
+      "priority": "P1",
+      "technique": "BVA",
+      "category": "boundary",
+      "impact_ids": [
+        "IMP-1",
+        "IMP-4"
+      ],
+      "prerequisites": "Role: editor",
+      "rationale": "The server keeps its own copy of the limit, so values just above it must be saved and read back",
+      "steps": [
+        "Open Speed zones > New zone",
+        "Type qa-sdet-zone-121 in Zone name and 121 in Speed limit, click Save",
+        "Open New zone again, type qa-sdet-zone-130 and 130, click Save",
+        "Open New zone again, type qa-sdet-zone-131 and 131, click Save",
+        "Open the zones list and reload it"
+      ],
+      "expected": "121 and 130 save and show in the list after the reload; 131 shows 'Speed must be 0-130' and no zone qa-sdet-zone-131 exists (AC-3)"
+    },
+    {
+      "id": "TC-3",
+      "ticket": "PROJ-2001",
+      "ac": "AC-2",
+      "title": "Editing a zone's speed in place to 105 saves",
+      "route": "/zones",
+      "priority": "P1",
+      "technique": "positive",
+      "category": "persistence",
+      "impact_ids": [
+        "IMP-2",
+        "IMP-5"
+      ],
+      "prerequisites": "Setup: save zone qa-sdet-zone-edit with speed 50 (New zone form); role: editor",
+      "steps": [
+        "Open the zones list",
+        "Double-click the Speed limit cell of qa-sdet-zone-edit",
+        "Replace the value with 105",
+        "Press Enter",
+        "Reload the zones list"
+      ],
+      "expected": "No 'Speed must be 0-100' alert; after the reload qa-sdet-zone-edit shows 105 and the list holds one row for it (AC-2)"
+    },
+    {
+      "id": "TC-4",
+      "ticket": "PROJ-2001",
+      "ac": "AC-3",
+      "title": "In-place edit accepts 130 and rejects 131 in the zones list",
+      "route": "/zones",
+      "priority": "P2",
+      "technique": "BVA",
+      "category": "boundary",
+      "impact_ids": [
+        "IMP-2",
+        "IMP-5"
+      ],
+      "prerequisites": "Setup: save zone qa-sdet-zone-edit2 with speed 50",
+      "steps": [
+        "Open the zones list",
+        "Edit the speed of qa-sdet-zone-edit2 to 130 and press Enter",
+        "Reload the list",
+        "Edit the same speed to 131 and press Enter",
+        "Reload the list"
+      ],
+      "expected": "130 is saved and shown after the reload; 131 shows an alert 'Speed must be 0-130' and the list still shows 130 (AC-3)"
+    },
+    {
+      "id": "TC-5",
+      "ticket": "PROJ-2001",
+      "ac": "AC-3",
+      "title": "Bulk import saves rows up to 130 and rejects 131 and non-numbers",
+      "route": "/zones/import",
+      "priority": "P2",
+      "technique": "EP",
+      "category": "integration",
+      "impact_ids": [
+        "IMP-3",
+        "IMP-6"
+      ],
+      "prerequisites": "Role: editor; the CSV file from test data",
+      "steps": [
+        "Open the zone import page (Speed zones > Import)",
+        "Choose the CSV file in Zones CSV",
+        "Open the zones list and reload it"
+      ],
+      "expected": "Rows with 100, 105 and 130 appear in the list with those speeds; rows with 131 and abc are not saved and are reported as invalid. See Q2 for how the page shows invalid rows"
+    },
+    {
+      "id": "TC-6",
+      "ticket": "PROJ-2001",
+      "ac": "AC-3",
+      "title": "Lower bound and invalid values on the New zone form",
+      "route": "/zones/new",
+      "priority": "P3",
+      "technique": "edge-case",
+      "category": "negative",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Role: editor",
+      "steps": [
+        "Open Speed zones > New zone",
+        "Type qa-sdet-zone-0 and 0, click Save",
+        "Type -1 in Speed limit, click Save",
+        "Type 12.5 in Speed limit, click Save",
+        "Type abc in Speed limit, click Save",
+        "Clear Speed limit, click Save"
+      ],
+      "expected": "0 saves; -1 shows 'Speed must be 0-130'; 12.5 and abc show 'Speed must be a whole number'; a blank limit: See Q3"
+    }
+  ],
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "New zone page",
+      "route": "/zones/new",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Save checks the speed with the shared speed check the fix changed",
+      "risk": "High",
+      "evidence": "Source-verified",
+      "component": "Speed limit field",
+      "expected": "Speeds 0 to 130 save; 131 shows 'Speed must be 0-130'",
+      "context": "role editor",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/validation/speed.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/pages/ZoneForm.tsx"
+        }
+      ],
+      "covering_cases": [
+        "TC-1",
+        "TC-2",
+        "TC-6"
+      ]
+    },
+    {
+      "id": "IMP-2",
+      "area": "Zones list",
+      "route": "/zones",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "The in-place speed edit uses the same shared speed check",
+      "risk": "High",
+      "evidence": "Source-verified",
+      "component": "Speed limit column (edit in place)",
+      "expected": "An edited speed from 0 to 130 saves and stays after a reload",
+      "context": "any signed-in user; at least one zone",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/validation/speed.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/pages/ZoneGrid.tsx"
+        }
+      ],
+      "covering_cases": [
+        "TC-3",
+        "TC-4"
+      ]
+    },
+    {
+      "id": "IMP-3",
+      "area": "Zone import",
+      "route": "/zones/import",
+      "layer": "workflow",
+      "dependency_kind": "indirect",
+      "relationship": "Each CSV row's speed goes through the same shared speed check before it is saved",
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "component": "Zones CSV upload",
+      "expected": "Rows with a speed from 0 to 130 are saved; others are reported",
+      "context": "role editor",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/validation/speed.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/pages/ZoneImport.tsx"
+        }
+      ],
+      "covering_cases": [
+        "TC-5"
+      ]
+    },
+    {
+      "id": "IMP-4",
+      "area": "Server-side speed check on save",
+      "route": "/zones/new",
+      "layer": "api",
+      "dependency_kind": "downstream",
+      "relationship": "Every page saves through the zone save call, and the server applies its own speed limit of 120, a copy the fix did not change",
+      "risk": "High",
+      "evidence": "Source-verified",
+      "component": "Save response for speeds 121 to 130",
+      "expected": "The server accepts every speed up to 130, as the ticket says",
+      "context": "role editor",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "backend/Zones/ZoneMutations.cs"
+        },
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/api/zones.ts"
+        }
+      ],
+      "covering_cases": [
+        "TC-1",
+        "TC-2"
+      ]
+    },
+    {
+      "id": "IMP-5",
+      "area": "Server-side speed check on in-place edit",
+      "route": "/zones",
+      "layer": "api",
+      "dependency_kind": "downstream",
+      "relationship": "The in-place edit saves through the same zone save call, where the server applies its own limit of 120",
+      "risk": "High",
+      "evidence": "Source-verified",
+      "component": "Save response for speeds 121 to 130",
+      "expected": "The server accepts every speed up to 130, as the ticket says",
+      "context": "any signed-in user; at least one zone",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "backend/Zones/ZoneMutations.cs"
+        },
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/api/zones.ts"
+        }
+      ],
+      "covering_cases": [
+        "TC-3",
+        "TC-4"
+      ]
+    },
+    {
+      "id": "IMP-6",
+      "area": "Server-side speed check on import",
+      "route": "/zones/import",
+      "layer": "api",
+      "dependency_kind": "downstream",
+      "relationship": "Each valid import row is saved through the same zone save call, where the server applies its own limit of 120",
+      "risk": "Medium",
+      "evidence": "Source-verified",
+      "component": "Save of rows with speeds 121 to 130",
+      "expected": "Rows up to 130 are saved by the server",
+      "context": "role editor",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "backend/Zones/ZoneMutations.cs"
+        },
+        {
+          "repo": "/tmp/qa-impact-ub7o6ue8/src",
+          "src": "frontend/src/api/zones.ts"
+        }
+      ],
+      "covering_cases": [
+        "TC-5"
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "text": "Q1 [HIGH] The server rejects speeds above 120 while the ticket and the screen say 130. Is 130 the limit everywhere? The cases expect 130 (from the ticket), so 121 to 130 failing on save would be a defect.",
+      "ticket": "PROJ-2001"
+    },
+    {
+      "text": "Q2 [HIGH] When a CSV import has invalid rows, how should the page show them (message, list)? The source builds the list but shows nothing.",
+      "ticket": "PROJ-2001"
+    },
+    {
+      "text": "Q3 [LOW] Should a blank Speed limit be refused? The check treats blank as 0.",
+      "ticket": "PROJ-2001"
+    }
+  ],
+  "may_change": [],
+  "source_analysis": {
+    "revision": "main@93ac93e",
+    "summary": "The fix commit raised the shared speed limit to 130. The New zone form, the zones list and the CSV import all use it. The server keeps its own limit of 120 and every page saves through it.",
+    "files": [
+      {
+        "repo": "/tmp/qa-impact-ub7o6ue8/src",
+        "src": "frontend/src/validation/speed.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-ub7o6ue8/src",
+        "src": "frontend/src/pages/ZoneForm.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-ub7o6ue8/src",
+        "src": "frontend/src/pages/ZoneGrid.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-ub7o6ue8/src",
+        "src": "frontend/src/pages/ZoneImport.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-ub7o6ue8/src",
+        "src": "backend/Zones/ZoneMutations.cs"
+      }
+    ],
+    "navigation": [
+      {
+        "route": "/zones/new",
+        "text": "Speed zones > New zone"
+      },
+      {
+        "route": "/zones/import",
+        "text": "Speed zones > Import"
+      }
+    ],
+    "preconditions": [
+      {
+        "route": "/zones/new",
+        "text": "Requires the editor role",
+        "role": "editor"
+      },
+      {
+        "route": "/zones/import",
+        "text": "Requires the editor role",
+        "role": "editor"
+      }
+    ],
+    "observations": [
+      {
+        "status": "confirmed",
+        "text": "Server limit is 120 while the screen limit is 130 (Source-verified); the ticket says 130 (Intended)."
+      }
+    ],
+    "ruled_out": [],
+    "memory_verified": true,
+    "out_of_scope_findings": [
+      "Saving an edited zone adds a new row instead of updating the existing one",
+      "The zones list saves when the cell loses focus, not only on Enter as its comment says",
+      "The CSV import ignores a header row and never shows its list of invalid rows"
+    ]
+  }
+}

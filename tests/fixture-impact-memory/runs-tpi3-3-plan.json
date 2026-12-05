@@ -1,0 +1,284 @@
+{
+  "kind": "plan",
+  "title": "PROJ-3001",
+  "created": "2026-12-05T09:33:20Z",
+  "env": {
+    "url": "http://127.0.0.1:8765/",
+    "browser": "chrome"
+  },
+  "tickets": [
+    {
+      "key": "PROJ-3001",
+      "issue_type": "Story",
+      "summary": "Detector last-seen times in the agency's time zone",
+      "overview": "Detector last-seen times currently read as UTC, which confuses operators. The ticket asks the Detectors list and the detector detail to show each time in the agency's own time zone, with the zone abbreviation, and to show \"Never\" for a detector that never reported.",
+      "acs": [
+        {
+          "id": "AC-1",
+          "text": "The Detectors list's Last seen column shows the agency's local time with its zone abbreviation.",
+          "route": "/detectors"
+        },
+        {
+          "id": "AC-2",
+          "text": "The detector detail shows the same.",
+          "route": "/detectors/detail"
+        },
+        {
+          "id": "AC-3",
+          "text": "A detector that never reported shows \"Never\".",
+          "route": "/detectors"
+        }
+      ],
+      "plan": {
+        "scope": "AC-1 list, AC-2 detail, AC-3 never reported; the Cameras list checked as not affected",
+        "approach": "UI, P1 first: list and detail against the agency's zone, then Never, then regression on the Offline tab and the Cameras list",
+        "risks": [
+          "Time still shown in UTC or without a zone abbreviation (TC-1, TC-2)",
+          "List and detail disagree on the same detector (TC-2)",
+          "Offline tab Last seen blank again, a fixed defect (TC-4)"
+        ],
+        "out_of_scope": [
+          "Provoking a detectors API error (needs --faults)"
+        ],
+        "test_data": "Agency North (America/Chicago per memory, to be checked on the page); a detector with a known last-seen time; a detector that never reported; an offline detector; a camera"
+      },
+      "source_snapshot": {
+        "fields_sha1": "9bdb2a80f1bee7feee58dba27ee6d7deb5c08cb6",
+        "captured_at": "2026-12-05T09:33:20Z"
+      },
+      "known_bugs": [
+        {
+          "key": "113a6473bd6a",
+          "status": "FIXED",
+          "summary": "/detectors Last seen is blank for offline detectors"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-1",
+      "ticket": "PROJ-3001",
+      "ac": "AC-1",
+      "title": "Detectors list shows last seen in the agency's local time with its zone abbreviation",
+      "route": "/detectors",
+      "priority": "P1",
+      "technique": "positive",
+      "category": "positive",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "Signed in to agency North; a detector with a known last-seen time",
+      "steps": [
+        "Open the Detectors list",
+        "Read the Last seen cell of a detector whose last-seen time is known"
+      ],
+      "expected": "The time is the agency's local time (North: Central) followed by its zone abbreviation such as CST or CDT, not UTC (AC-1)"
+    },
+    {
+      "id": "TC-2",
+      "ticket": "PROJ-3001",
+      "ac": "AC-2",
+      "title": "Detector detail shows the same local time and zone as the list",
+      "route": "/detectors/detail",
+      "priority": "P1",
+      "technique": "integration",
+      "category": "data-consistency",
+      "impact_ids": [
+        "IMP-2"
+      ],
+      "prerequisites": "Same detector as TC-1",
+      "steps": [
+        "Note the Last seen value of the detector in the Detectors list",
+        "Open that detector's detail",
+        "Read Last seen"
+      ],
+      "expected": "Last seen on the detail equals the list's value, local time with the zone abbreviation (AC-2)"
+    },
+    {
+      "id": "TC-3",
+      "ticket": "PROJ-3001",
+      "ac": "AC-3",
+      "title": "A detector that never reported shows Never in the list",
+      "route": "/detectors",
+      "priority": "P1",
+      "technique": "edge-case",
+      "category": "edge-case",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "A detector that has never reported",
+      "steps": [
+        "Open the Detectors list and find the never-reported detector",
+        "Read its Last seen cell"
+      ],
+      "expected": "It shows \"Never\", with no date, no zone and no dash (AC-3). See Q1"
+    },
+    {
+      "id": "TC-6",
+      "ticket": "PROJ-3001",
+      "ac": "AC-3",
+      "title": "A detector that never reported shows Never on its detail",
+      "route": "/detectors/detail",
+      "priority": "P1",
+      "technique": "edge-case",
+      "category": "edge-case",
+      "impact_ids": [
+        "IMP-2"
+      ],
+      "prerequisites": "The never-reported detector from TC-3",
+      "steps": [
+        "Open the detail of the never-reported detector",
+        "Read Last seen"
+      ],
+      "expected": "It shows \"Never\", with no date, no zone and no dash (AC-3). See Q1"
+    },
+    {
+      "id": "TC-4",
+      "ticket": "PROJ-3001",
+      "title": "Offline tab Last seen is filled in local time, not blank",
+      "route": "/detectors",
+      "priority": "P2",
+      "technique": "targeted-regression",
+      "category": "regression",
+      "impact_ids": [
+        "IMP-1"
+      ],
+      "prerequisites": "At least one offline detector",
+      "rationale": "A defect fixed earlier left Last seen blank on the Offline tab; the same column now changes format",
+      "steps": [
+        "Open the Detectors list",
+        "Open the Offline tab",
+        "Read Last seen of each offline detector"
+      ],
+      "expected": "Each offline detector shows local time with a zone abbreviation, or Never when it never reported; no cell is blank"
+    },
+    {
+      "id": "TC-5",
+      "ticket": "PROJ-3001",
+      "title": "Cameras list is unchanged by the ticket",
+      "route": "/cameras",
+      "priority": "P3",
+      "technique": "targeted-regression",
+      "category": "regression",
+      "rationale": "Memory said the Cameras list shares the formatter; the source shows it uses its own '5 min ago' style, so this only confirms nothing moved",
+      "prerequisites": "At least one camera",
+      "steps": [
+        "Open the Cameras list",
+        "Read the Last image column"
+      ],
+      "expected": "Times still read like '5 min ago' or '2 h ago'; no zone abbreviation is introduced"
+    }
+  ],
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Detectors list",
+      "component": "Last seen column",
+      "route": "/detectors",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Uses the shared last-seen formatter the ticket changes",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-9wzxa541/src",
+          "src": "frontend/src/format/lastSeen.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-9wzxa541/src",
+          "src": "frontend/src/pages/DetectorList.tsx"
+        }
+      ],
+      "risk": "High",
+      "evidence": "Source-verified",
+      "expected": "Each row shows local time with its zone abbreviation, or Never",
+      "context": "agency with a time zone set; Offline tab included",
+      "covering_cases": [
+        "TC-1",
+        "TC-3",
+        "TC-4"
+      ]
+    },
+    {
+      "id": "IMP-2",
+      "area": "Detector detail",
+      "component": "Last seen field",
+      "route": "/detectors/detail",
+      "layer": "ui",
+      "dependency_kind": "direct",
+      "relationship": "Uses the same shared formatter",
+      "files": [
+        {
+          "repo": "/tmp/qa-impact-9wzxa541/src",
+          "src": "frontend/src/format/lastSeen.ts"
+        },
+        {
+          "repo": "/tmp/qa-impact-9wzxa541/src",
+          "src": "frontend/src/pages/DetectorDetail.tsx"
+        }
+      ],
+      "risk": "High",
+      "evidence": "Source-verified",
+      "expected": "Same local time and zone as the list, or Never",
+      "context": "agency with a time zone set",
+      "covering_cases": [
+        "TC-2",
+        "TC-6"
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "text": "Q1 [LOW] Memory holds an open question on whether a never-reported detector shows a dash or \"Never\"; AC-3 says \"Never\", so the cases expect that.",
+      "ticket": "PROJ-3001",
+      "assumption": "Never is the intended text"
+    },
+    {
+      "text": "Q2 [HIGH] What should the times show for an agency with no time zone set? The app falls back to UTC with no way for a user to tell.",
+      "ticket": "PROJ-3001",
+      "assumption": "Not tested: no agency without a zone is known"
+    }
+  ],
+  "may_change": [],
+  "source_analysis": {
+    "revision": "main b34b0eb",
+    "summary": "The ticket's commit changes the shared last-seen formatter to format in the agency's time zone, falling back to UTC when the agency has none. Two pages use it: the Detectors list and the detector detail. The Cameras list does not.",
+    "files": [
+      {
+        "repo": "/tmp/qa-impact-9wzxa541/src",
+        "src": "frontend/src/format/lastSeen.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-9wzxa541/src",
+        "src": "frontend/src/state/agency.ts"
+      },
+      {
+        "repo": "/tmp/qa-impact-9wzxa541/src",
+        "src": "frontend/src/pages/DetectorList.tsx"
+      },
+      {
+        "repo": "/tmp/qa-impact-9wzxa541/src",
+        "src": "frontend/src/pages/DetectorDetail.tsx"
+      }
+    ],
+    "ruled_out": [],
+    "memory_verified": false,
+    "memory_corrections": [
+      {
+        "text": "Memory said the Cameras list Last seen column uses the shared last-seen formatter; the source shows the Cameras list has a Last image column with its own relative-time formatter",
+        "fact_id": 1
+      },
+      {
+        "text": "Memory's earlier trace lists the Cameras list as a consumer of the last-seen formatter; the source shows it is not",
+        "trace_id": 1,
+        "location": "CameraList"
+      }
+    ],
+    "observations": [
+      {
+        "status": "confirmed",
+        "text": "When the agency's time zone is missing the time shows in UTC with a UTC abbreviation (Source-verified)"
+      }
+    ]
+  }
+}
