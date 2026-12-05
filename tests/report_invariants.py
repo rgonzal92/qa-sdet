@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import audit, core, impact_map, md, plan_file, report, report_sections, results
+from qa_sdet import core, impact_map, md, plan_file, report, report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## ([^:\n]+)(?:: (.+))?$")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
@@ -314,24 +314,20 @@ def written(run_dir):
 
 
 def _read(run_dir):
-    """The run folder as these checks read it, again: its load, the signals and audit the report reads beside it
-    (report._checks), its results (results.folder_results), its tickets and each one's Jira comment file."""
-    d = results.load_run(run_dir)
-    tickets = plan_file.tickets(d.plan)
+    """The run folder as these checks read it, again: the judged read the renderer builds from (report.judged_read: its
+    load, signals, audit and results, the unknown-AC warnings included), its tickets and each one's Jira comment file."""
+    got = report.judged_read(run_dir, core.config())
+    tickets = plan_file.tickets(got.d.plan)
     names = {t["key"]: "jira-comment.txt" if len(tickets) == 1 else f"jira-comment-{t['key']}.txt" for t in tickets}
-    _, baseline = report._db_report_context()
-    tri, triaged, changed = report._triage(run_dir, d.runs, core.config(), baseline)
-    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
-    fr = results.folder_results(run_dir, d, report._checks(d.runs, triaged, audited))
     return SimpleNamespace(
-        d=d,
-        fr=fr,
+        d=got.d,
+        fr=got.fr,
         tickets=tickets,
         multi=len(tickets) > 1,
         names=names,
-        ran=fr.impact.ran,
+        ran=got.fr.impact.ran,
         run_dir=run_dir,
-        changed=changed,
+        changed=got.changed,
     )
 
 

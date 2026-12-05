@@ -2605,6 +2605,23 @@ class Validation(Rendering):
         self.assertEqual(free, [True, True])  # history_error and report_error
 
 
+class JudgedRead(Rendering):
+    """report.judged_read, the one read of a run folder the renderer builds its Report from and the invariants check."""
+
+    def test_the_read_holds_what_the_report_prints_the_unknown_ac_warning_included(self):
+        cases = [PLAN1["cases"][0], {**PLAN1["cases"][1], "ac": "AC-9"}]  # PROJ-1 has no AC-9
+        d = self.rundir("PROJ-1", plan={**PLAN1, "cases": cases}, runs=[("form", RUN1)])
+        report.write_report(d)
+        got = report.judged_read(d, core.config())
+        warning = "TC-2 names AC-9, which PROJ-1 doesn't have: fix the case's `ac` in plan.json"
+        self.assertIn(warning, got.fr.warnings)
+        self.assertIn(report_sections.sentence(warning), (d / "REPORT.md").read_text())
+        self.assertEqual([name for name, _ in got.d.runs], [name for name, _ in results.load_run(d).runs])
+        self.assertEqual([target for target, _ in got.triaged], ["/form"])
+        self.assertEqual([target for target, _ in got.changed], ["/form"])
+        self.assertEqual(got.audited, {})  # no bug, no audit
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -445,19 +445,45 @@ def _checks(runs, triaged, audited):
     )
 
 
-def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None) -> Report:
-    """The Report record of a folder `d` (results.load_run's read of it): each run file's signals triaged once (`known`:
-    _triage's), the memory DB opened read-only once, then its results decided once (results.folder_results)."""
-    plan, runs = d.plan, d.runs
+@core.record
+class Judged:
+    """A run folder's judged read (judged_read): what the renderer builds its Report from and the tests' invariants
+    check, read in one order."""
+
+    d: results.FolderRead  # results.load_run's read of the folder
+    states: dict[str, Any]  # each bug's state in memory (bug_memory.states); {} without a DB
+    tri: dict[str, signals.Triage]  # per run file name, its signal triage (signals.triage_signals)
+    triaged: list[tuple[Any, Any]]  # per run file, (target, its unexplained signals) (signals.run_signals)
+    changed: list[tuple[Any, Any]]  # per run file, (target, the changes it made in the app) (signals.run_changes)
+    audited: dict[str, Any]  # per bug id, the audit of its draft and spec (audit.audit_bugs); {} with no bug
+    fr: results.FolderResults  # its results, decided once; their warnings hold the unknown-AC ones (plan_lint)
+
+
+def judged_read(
+    run_dir: str | Path, cfg: JsonObj, d: results.FolderRead | None = None, known: Known | None = None
+) -> Judged:
+    """The judged read of the run folder `run_dir` (`d`: results.load_run's read of it, else read here): the memory DB
+    opened read-only once for the bug states and signal baseline, each run file's signals triaged once (`known`:
+    _triage's), the bug audit, then its results decided once (results.folder_results), a case naming an AC its ticket
+    lacks named among their warnings."""
+    run_dir = Path(run_dir)
+    d = results.load_run(run_dir) if d is None else d
     states, baseline = _db_report_context()
-    tri, triaged, changed = _triage(run_dir, runs, cfg, baseline, known)
-    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in runs) else {}
-    fr = results.folder_results(run_dir, d, _checks(runs, triaged, audited))
-    kind, bugs, tickets = fr.kind, fr.bugs, plan_file.tickets(plan)
-    fr.warnings.extend(plan_lint.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
+    tri, triaged, changed = _triage(run_dir, d.runs, cfg, baseline, known)
+    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
+    fr = results.folder_results(run_dir, d, _checks(d.runs, triaged, audited))
+    fr.warnings.extend(plan_lint.unknown_acs(plan_file.tickets(d.plan), fr.cases))  # such a case covers nothing
+    return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr)
+
+
+def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None) -> Report:
+    """The Report record of a folder `d` (results.load_run's read of it), built from its judged read (judged_read)."""
+    got = judged_read(run_dir, cfg, d, known)
+    fr, runs, triaged, changed = got.fr, d.runs, got.triaged, got.changed
+    kind, bugs, tickets = fr.kind, fr.bugs, plan_file.tickets(d.plan)
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     rep = Report(
-        folder=_folder(run_dir, cfg, cases, bugs, d, audited, states),
+        folder=_folder(run_dir, cfg, cases, bugs, d, got.audited, got.states),
         runs=runs,
         kind=kind,
         with_status=kind not in ("analysis", "plan"),
