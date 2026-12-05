@@ -804,20 +804,54 @@ class GraphqlAndSections(Base):
         self.config(sourceRoots=[str(ws)])  # the config's roots: the same sweep
         self.assertEqual(sorted(self.routes(walk(self, "--ticket", "PROJ-31", "--repo", str(app)))), ["/zones"])
 
-    def test_the_sweep_includes_at_most_three_siblings_and_counts_the_rest(self):
-        from qa_sdet import trace
+    def test_a_sibling_whose_newest_matches_name_longer_keys_still_names_the_ticket(self):  # #54 change 1
+        ws, app, api = self.workspace()
+        for n in range(5):  # PROJ-310 to PROJ-314 contain PROJ-31: git's five newest matches, none of them its
+            git(api, "commit", "-q", "--allow-empty", "-m", f"PROJ-31{n} another ticket")
+        found = walk(self, "--ticket", "PROJ-31", "--repo", str(app), "--workspace", str(ws))
+        self.assertEqual(sorted(self.routes(found)), ["/zones"])
+        [sibling] = found["siblings"]["repos"]
+        self.assertEqual([c["subject"] for c in sibling["commits"]], ["PROJ-31: zones by agency"])
 
-        ws = self.t / "many"
-        for i in range(5):
-            repo = git_repo(ws / f"r{i}", {"a.txt": "a\n"})
-            (repo / "a.txt").write_text("b\n")
-            git(repo, "commit", "-qam", f"proj-40 part {i}")
-        git_repo(ws / "r9", {"a.txt": "a\n"})  # proj-400 is another ticket
-        git(ws / "r9", "commit", "-q", "--allow-empty", "-m", "PROJ-400")
-        found = trace.sibling_repos([str(ws)], "PROJ-40", known=[str((ws / "r0").resolve())])
-        self.assertEqual(len(found["repos"]), 3)
-        self.assertEqual(found["more"], 1)  # r1-r4 name it; r0 is a --repo already; r9 names another ticket
-        self.assertNotIn(str((ws / "r0").resolve()), [r["repo"] for r in found["repos"]])
+    def test_a_sibling_git_could_not_read_in_its_seconds_is_a_discovery_gap(self):  # #54 change 2
+        ws, app, api = self.workspace()
+        slow = str(api.resolve())
+
+        def run(argv, **kw):
+            if argv[0] == "git" and argv[argv.index("-C") + 1] == slow and "log" in argv:
+                raise subprocess.TimeoutExpired("git", kw.get("timeout"))
+            return REAL_RUN(argv, **kw)
+
+        try:
+            with mock.patch.object(subprocess, "run", side_effect=run):
+                found = walk(self, "--ticket", "PROJ-31", "--repo", str(app), "--workspace", str(ws))
+        finally:
+            core.GIT_SLOW.clear()
+        self.assertEqual((found["routes"], "siblings" in found), ([], False))
+        [gap] = found["unresolved"]
+        self.assertEqual((gap["kind"], gap["file"]), ("history-not-read", "PROJ-31"))
+        self.assertEqual(
+            gap["text"],
+            "git could not read the history of the sibling repo api in 3 s: PROJ-31's commits there are not searched",
+        )
+
+    def test_dirty_crosses_from_an_uncommitted_resolver_and_gaps_other_backend_source(self):  # #54 change 3
+        app = self.repo(GQL, name="app")
+        (app / "api/Zones/ZoneQueries.cs").write_text(GQL["api/Zones/ZoneQueries.cs"].replace("null", "Zone.All"))
+        (app / "api/Util/Clock.cs").write_text("public class Clock { public DateTime Now() => DateTime.Now; }\n")
+        found = walk(self, "--dirty", "--repo", str(app))
+        self.assertEqual(sorted(self.routes(found)), ["/zones"])
+        self.assertEqual([e["endpoint"] for e in found["endpoints"]], ["POST /graphql#GetZones"])
+        self.assertIn({"seed": "--dirty", "files": ["api/Util/Clock.cs", "api/Zones/ZoneQueries.cs"]}, found["seeds"])
+        [gap] = found["unresolved"]
+        self.assertEqual(
+            (gap["kind"], gap["file"], gap["files"]), ("change-not-read", "--dirty", ["api/Util/Clock.cs"])
+        )
+        self.assertEqual(
+            gap["text"],
+            "1 backend source file changed and not committed is one the walk does not read (api/Util/Clock.cs): the "
+            "pages it affects are not searched",
+        )
 
     SECTIONS = {
         "src/routes.tsx": "import { Workspace } from './Workspace';\n"
@@ -1007,16 +1041,15 @@ class CommitSeeds(Base):
 
     def test_commits_naming_the_key_seed_the_walk_with_their_changed_files(self):
         self.commit("PROJ-7: a border on the table", {"src/ui/Table.tsx": "export const Table = () => <table b />;\n"})
-        self.commit("PROJ-70 raise the limit", {"src/lib/limits.ts": "export const max = 140;\n"})  # another ticket
         self.commit("Tidy the badge\n\nRefs proj-7.", {"src/ui/Badge.tsx": "export const Badge = () => <b />;\n"})
-        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))  # which commits: test_ticket_change
         self.assertEqual(
             self.routes(found),
             {
                 "/": ["src/ui/Table.tsx", "src/ui/index.ts", "src/pages/Home.tsx"],
                 "/stats": ["src/ui/Badge.tsx", "src/ui/index.ts", "src/pages/Stats.tsx"],
             },
-        )  # never /zones: PROJ-70 is not PROJ-7
+        )
         commits = found["ticket"]["commits"]
         self.assertEqual(
             [(c["subject"], c["files"], c["seeds"]) for c in commits],

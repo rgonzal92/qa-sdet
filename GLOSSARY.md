@@ -44,6 +44,14 @@ _Avoid_: unknown, blind spot
 qa-sdet's own walk through the app's source, from a ticket's changed files up to the routes that use them: the cross-check on a dependency trace.
 _Avoid_: consumers, finder (alone)
 
+**Ticket's change**:
+What a ticket changed, as git and Jira say it: the commits on HEAD whose message names its key as a whole word, with the files they changed, in the `--repo` folders and its sibling repos; the histories git could not read; the files changed and not committed; and, when no commit names it, the pull requests Jira counts.
+_Avoid_: the diff, the commits (alone)
+
+**Sibling repo**:
+A git repo directly under a workspace folder (config `sourceRoots`, `--workspace`) whose commits name a ticket: it joins the `--repo` folders for that ticket.
+_Avoid_: workspace repo, neighbour repo
+
 **Seed**:
 A file the consumer finder's walk starts from: one the planner names (or that exports an identifier the planner names), one a ticket's commits changed (with `--dirty`, one changed and not committed), or a frontend file that calls a changed `.graphql` document's operations.
 _Avoid_: start file, root

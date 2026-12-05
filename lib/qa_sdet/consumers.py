@@ -6,9 +6,9 @@ the router names, and at the app shell (an entry file whose imports lead to the 
 frontend files that call it (`cross`, the one crossing): a handler, a seed or one the climb reaches (a service's
 importer), by its endpoints; a resolver by its GraphQL operations; a changed .graphql document by its operations'
 callers. The climb goes on from them; what a handler calls downward is not followed. Read-only: it reads the
---repo folders and the code map's route and endpoint rows, and with `--ticket` the commits naming the key (`git log`, and
-`git rev-parse` for a folder inside a larger repository, whose changed files outside it are named but never read) and,
-when none does, Jira's Development field count (an acli view), nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
+--repo folders and the code map's route and endpoint rows, and with `--ticket` the ticket's change as `ticket_change`
+reads it from git and Jira (changed files outside the folders are named but never read), nothing else; `--save` writes
+the result to `<run-folder>/.data/consumers.json`."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import sqlite3
 from collections import deque
 from pathlib import Path
 
-from . import codemap, core, run_folder, source_files
+from . import codemap, core, run_folder, source_files, ticket_change
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -34,11 +34,6 @@ ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
 SHOWN = 3  # files a gap's text names before "and N more"
 CHAINS = 8  # the chains a route keeps, one per file that leads into it
-# the pull request count in Jira's Development field: its summary string (`pullrequest={..., stateCount=2}`), or the
-# JSON inside it (`"pullrequest":{"overall":{"count":2, ...`)
-_PR_COUNT = re.compile(
-    r"\bpullrequest=\{[^{}]*?\bstateCount=(\d+)|\"pullrequest\"\s*:\s*\{\s*\"overall\"\s*:\s*\{[^{}]*?\"count\"\s*:\s*(\d+)"
-)
 
 # tokens the import regexes must not look inside: comments (dropped, newlines kept), strings (kept as they are) and
 # regex literals (a quote, backtick or brace inside one is no string or block: `/["'`{]/`), read as a regex only after
@@ -185,18 +180,6 @@ class Endpoint:
     shown: str  # as the code map or the source writes it ('PUT /api/agency-settings')
     ref: tuple[str, str]  # (METHOD or '', path): codemap.api_ref's shape
     callers: list[str]  # the frontend files that call it (absolute)
-
-
-@core.record
-class KeyCommit:
-    """One commit on HEAD whose message names a ticket's key, as one --repo folder's git log reads it."""
-
-    sha: str  # its full id
-    subject: str  # its message's first line
-    top: str  # the git top-level folder the folder sits in (the folder itself when it is the repository's own)
-    prefix: str  # the folder relative to `top`, '/'-ended ('' at the top)
-    inside: list[str]  # the files it changed inside the folder, relative to the folder
-    outside: list[str]  # the files it changed outside the folder, relative to `top`
 
 
 def _strip(src: str, path: str) -> str:
@@ -933,7 +916,6 @@ _TOP_EXPORT = re.compile(
     r"(function\b\s*\*?|class\b|const\b|let\b|var\b|enum\b|interface\b|type\b)?\s*([A-Za-z_$][\w$]*)?"
 )
 _GOES_ON = tuple(".?:+-*/&|,=)]}>")  # a line at the top level that carries on the statement above it
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 
 
 def _chunks(text: str) -> list[list]:
@@ -1008,29 +990,15 @@ def _changed_exports(mod: Mod, spans: Sequence[tuple[int, int]]) -> set[str] | N
     return names or None
 
 
-def _hunks(repo: str, sha: str, prefix: str, rels: Sequence[str]) -> dict[str, list[tuple[int, int]]]:
-    """{file relative to the folder: its changed new-side lines (first, count)} of one commit's diff of `rels`; a file
-    git gave no plain hunk for (a merge's combined diff, a binary) is not in it."""
-    out: dict[str, list[tuple[int, int]]] = {}
-    diff = core.git(repo, "show", "--no-show-signature", "--no-renames", "--unified=0", "--format=", sha, "--", *rels)
-    for part in (diff or "").split("\n+++ ")[1:]:
-        head, _, body = part.partition("\n")
-        name = head[2:] if head.startswith("b/") else ""
-        if name.startswith(prefix) and (spans := [(int(a), int(b or 1)) for a, b in _HUNK.findall(body)]):
-            out[name[len(prefix) :]] = spans
-    return out
-
-
-def _narrowed(idx: Index, repo: str, c: KeyCommit, files: dict[str, str]) -> dict[str, set[str]]:
+def _narrowed(idx: Index, c: ticket_change.KeyCommit, files: dict[str, str]) -> dict[str, set[str]]:
     """{file: the exports the commit changed} of the commit's files ({file: name in the folder}) still as the commit
     left them (`git diff` against the working tree names none of them), each changing only whole exports."""
     rels = sorted(files.values())
-    since = core.git(repo, "diff", "--name-only", "--no-renames", c.sha, "--", *rels)
-    if since is None:
+    moved = ticket_change.changed_since(c, rels)
+    if moved is None:
         return {}
-    moved = {n[len(c.prefix) :] for n in since.split("\n") if n.startswith(c.prefix)}
     still = [r for r in rels if r not in moved]
-    hunks = _hunks(repo, c.sha, c.prefix, still) if still else {}  # no path: git would show the whole commit
+    hunks = ticket_change.hunks(c, still) if still else {}  # no path: git would show the whole commit
     out = {}
     for f, rel in files.items():
         if rel in still and rel in hunks and (names := _changed_exports(idx.mods[f], hunks[rel])):
@@ -1038,59 +1006,12 @@ def _narrowed(idx: Index, repo: str, c: KeyCommit, files: dict[str, str]) -> dic
     return out
 
 
-def _key_commits(repo: str, key: str) -> list[KeyCommit] | None:
-    """Each commit on HEAD whose message names `key` as a whole word, any case, newest first: one read-only `git log`,
-    and for a folder inside a larger repository one `git rev-parse` once a commit names the key; [] outside git, None
-    for a git folder whose history git could not read (it failed or timed out)."""
-    out = core.git(
-        repo,
-        "log",
-        "--no-show-signature",
-        "--fixed-strings",
-        "--regexp-ignore-case",
-        f"--grep={key}",  # PROJ-7 finds PROJ-70 too: the word check below drops it
-        "--name-only",  # every file, named from the top-level: a folder inside a larger repository has files outside
-        "--format=%x1e%H%x1f%B%x1f",
-        "HEAD",
-        "--",
-    )
-    if out is None and (
-        repo in core.GIT_SLOW
-        or os.path.exists(os.path.join(repo, ".git"))
-        or core.git(repo, "rev-parse", "--git-dir") is not None
-    ):
-        return None
-    word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", re.I)
-    found = []
-    for part in (out or "").split("\x1e")[1:]:
-        sha, _, rest = part.partition("\x1f")
-        message, _, names = rest.partition("\x1f")
-        if word.search(message):
-            found.append((sha, message.strip().split("\n")[0], [n for n in names.split("\n") if n.strip()]))
-    if os.path.exists(os.path.join(repo, ".git")):  # the repository's own folder: every file is inside it
-        top, prefix = repo, ""
-    else:
-        top_and_prefix = core.git(repo, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
-        top, _, prefix = (top_and_prefix or "").rstrip("\n").partition("\n")
-    if not top:
-        return []
-    return [
-        KeyCommit(
-            sha=sha,
-            subject=subject,
-            top=top,
-            prefix=prefix,
-            inside=[n[len(prefix) :] for n in names if n.startswith(prefix)],
-            outside=[n for n in names if not n.startswith(prefix)],
-        )
-        for sha, subject, names in found
-    ]
-
-
-def _origin(idx: Index, key: str, after: Crossing) -> tuple[dict[str, set[str]], JsonObj, list[Spot], Crossing]:
-    """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gap, the crossing from
-    the change, continuing `after`, the seeds'): each commit on HEAD in a --repo folder whose message names the key,
-    with the files it changed inside them; the ones the walk reads are seeds, the backend source and .graphql documents
+def _origin(
+    idx: Index, change: ticket_change.TicketChange, after: Crossing
+) -> tuple[dict[str, set[str]], JsonObj, list[Spot], Crossing]:
+    """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gaps, the crossing from
+    the change, continuing `after`, the seeds'): each commit naming the key (ticket_change), with the files it changed
+    inside the folders; the ones the walk reads are seeds, the backend source and .graphql documents
     among them cross (`cross`), and the source it neither reads nor crosses from, with the source outside every --repo
     folder (_outside_source), is a `change-not-read` gap."""
     seeds: dict[str, set[str]] = {}
@@ -1099,41 +1020,37 @@ def _origin(idx: Index, key: str, after: Crossing) -> tuple[dict[str, set[str]],
     from_top: dict[str, str] = {}  # file -> its name from its git top-level folder, for a gap with files outside
     outside_files: set[str] = set()  # of the unread, those outside every --repo folder
     frontend = False  # one of them is frontend source (outside the folders): not all are backend
-    unknown: list[str] = []  # the --repo folders whose history git could not read
-    by_file: dict[str, list[tuple[str, KeyCommit, str]]] = {}  # seed -> each (folder, commit, name) that changed it
+    key = change.key
+    by_file: dict[str, list[tuple[ticket_change.KeyCommit, str]]] = {}  # seed -> each (commit, name) that changed it
     documents = set(idx.graphql)
     changed_documents: dict[str, str] = {}  # each .graphql document the commits change -> its name from its top level
     documents_of: dict[str, set[str]] = {}  # commit -> the documents it changed
-    for repo in idx.repos:
-        if (found := _key_commits(repo, key)) is None:
-            unknown.append(repo)
-            continue
-        for c in found:
-            top_name = os.path.basename(c.top)
-            in_repo = {os.path.normpath(os.path.join(repo, r)): r for r in c.inside}
-            files = [p for p in in_repo if idx.inside(p)]
-            seeds |= {f: {ALL} for f in files if f in idx.mods}
-            for f in files:
-                if f in documents:
-                    changed_documents[f] = f"{top_name}/{c.prefix}{in_repo[f]}"
-                    documents_of.setdefault(c.sha, set()).add(f)
-            for f in files:
-                if f in idx.mods:
-                    by_file.setdefault(f, []).append((repo, c, in_repo[f]))
-            for f in files:
-                if _backend_source(idx.show(f)) or (f not in idx.mods and _outside_source(idx.show(f))):
-                    # backend source, or frontend source the walk has no file for (deleted, too large to read)
-                    unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
-                    frontend = frontend or not _backend_source(idx.show(f))
-            for name in c.outside:  # one inside another --repo folder is that folder's own commit file
-                p = os.path.normpath(os.path.join(c.top, name))
-                if p not in unread and not idx.inside(p) and _outside_source(name):
-                    unread[p] = from_top[p] = f"{top_name}/{name}"
-                    outside_files.add(p)
-                    frontend = frontend or not _backend_source(name)
-            entry = commits.setdefault(c.sha, {"commit": c.sha[:12], "subject": c.subject, "files": [], "seeds": []})
-            entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
-            entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
+    for c in change.commits:
+        repo, top_name = c.folder, os.path.basename(c.top)
+        in_repo = {os.path.normpath(os.path.join(repo, r)): r for r in c.inside}
+        files = [p for p in in_repo if idx.inside(p)]
+        seeds |= {f: {ALL} for f in files if f in idx.mods}
+        for f in files:
+            if f in documents:
+                changed_documents[f] = f"{top_name}/{c.prefix}{in_repo[f]}"
+                documents_of.setdefault(c.sha, set()).add(f)
+        for f in files:
+            if f in idx.mods:
+                by_file.setdefault(f, []).append((c, in_repo[f]))
+        for f in files:
+            if _backend_source(idx.show(f)) or (f not in idx.mods and _outside_source(idx.show(f))):
+                # backend source, or frontend source the walk has no file for (deleted, too large to read)
+                unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
+                frontend = frontend or not _backend_source(idx.show(f))
+        for name in c.outside:  # one inside another --repo folder is that folder's own commit file
+            p = os.path.normpath(os.path.join(c.top, name))
+            if p not in unread and not idx.inside(p) and _outside_source(name):
+                unread[p] = from_top[p] = f"{top_name}/{name}"
+                outside_files.add(p)
+                frontend = frontend or not _backend_source(name)
+        entry = commits.setdefault(c.sha, {"commit": c.sha[:12], "subject": c.subject, "files": [], "seeds": []})
+        entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
+        entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
     crossed = cross(idx, [*changed_documents, *(f for f in unread if idx.inside(f))], after)
     calling = {f for d in changed_documents for f in crossed.whole.get(d, ())}  # every export of each is a seed
     for f in calling:
@@ -1149,19 +1066,18 @@ def _origin(idx: Index, key: str, after: Crossing) -> tuple[dict[str, set[str]],
     per_commit: dict[tuple[str, str], dict[str, str]] = {}
     for f, made in by_file.items():
         if len(made) == 1:  # two commits: the older one's lines are not the file's now
-            repo, c, rel = made[0]
-            per_commit.setdefault((repo, c.sha), {})[f] = rel
-    commit_of = {(repo, c.sha): c for made in by_file.values() for repo, c, _ in made}
-    for (repo, sha), named in per_commit.items():
+            c, rel = made[0]
+            per_commit.setdefault((c.folder, c.sha), {})[f] = rel
+    commit_of = {(c.folder, c.sha): c for made in by_file.values() for c, _ in made}
+    for at, named in per_commit.items():
         if own := {f: r for f, r in named.items() if f not in calling}:
-            changed |= _narrowed(idx, repo, commit_of[(repo, sha)], own)
+            changed |= _narrowed(idx, commit_of[at], own)
     seeds |= changed
     # what it neither reads nor crossed from (a resolver it read for its GraphQL: the pages its operations reach are
     # walked): the change it does not read
     not_read = {f: name for f, name in unread.items() if f not in crossed.accounted}
     frontend = frontend and any(not _backend_source(n) for n in not_read.values())
-    # a commit names it: the change is local, Jira is not asked; nor when a history is unread (its commits are unknown)
-    prs = None if commits or unknown else pull_requests(key)
+    prs = change.pull_requests  # asked only when no commit names it and every history was read
     spots = [
         Spot(
             "history-not-read",
@@ -1171,7 +1087,18 @@ def _origin(idx: Index, key: str, after: Crossing) -> tuple[dict[str, set[str]],
             "there are not searched",
             {},
         )
-        for repo in unknown
+        for repo in change.unread
+    ]
+    spots += [
+        Spot(
+            "history-not-read",
+            key,
+            None,
+            f"git could not read the history of the sibling repo {os.path.basename(repo)} in "
+            f"{ticket_change.SIBLING_TIMEOUT} s: {key}'s commits there are not searched",
+            {},
+        )
+        for repo in (change.siblings.unread if change.siblings else ())
     ]
     if prs:
         text = (
@@ -1237,24 +1164,6 @@ def _outside_source(rel: str) -> bool:
     return read == "backend" or (
         read == "walked" and not source_files.skipped(rel) and not source_files.classes(rel, among={"generated"})
     )
-
-
-def pull_requests(key: str) -> int | None:
-    """The pull requests Jira's Development field counts for `key`, from one read-only `acli jira workitem view` of
-    every field (the field's id differs per site: the custom field shaped like its summary is read); None with no acli,
-    a failed view or no Development field. acli has no dev-status command: the count is all Jira gives."""
-    from . import jira
-
-    acli = jira.acli_path()
-    data, _ = jira.view_workitem(acli, key, "*all") if acli else (None, None)
-    fields = data.get("fields") if isinstance(data, dict) else None
-    counts = [
-        int(a or b)
-        for name, value in (fields.items() if isinstance(fields, dict) else ())
-        if name.startswith("customfield_") and isinstance(value, str) and value.startswith("{")
-        for a, b in _PR_COUNT.findall(value)
-    ]
-    return max(counts) if counts else None
 
 
 # ---------- the crossing ----------
@@ -1630,40 +1539,51 @@ def _app_of(idx: Index, path: str) -> str:
     return here
 
 
-def _dirty(idx: Index, repo: str) -> list[str]:
-    """The source files of a --repo folder changed or added since HEAD and not committed (staged or not), absolute:
-    ones the walk reads, and backend source."""
-    tracked = core.git(repo, "diff", "--name-only", "--relative", "--no-renames", "HEAD", "--")
-    added = core.git(repo, "ls-files", "--others", "--exclude-standard")
-    names = {n for n in [*(tracked or "").split("\n"), *(added or "").split("\n")] if n.strip()}
-    files = {os.path.normpath(os.path.join(repo, n)): n for n in names}
-    return sorted(f for f, n in files.items() if idx.inside(f) and _read_as(n) in ("walked", "backend"))
+def _uncommitted_backend(idx: Index, files: Sequence[str], after: Crossing) -> tuple[Crossing, list[Spot]]:
+    """(the crossing from the uncommitted backend source `files`, continuing `after`; the `change-not-read` gap of the
+    ones it does not cross from), as a ticket's committed backend source is read."""
+    crossed = cross(idx, files, after)
+    names = sorted(idx.show(f) for f in files if f not in crossed.accounted)
+    if not names:
+        return crossed, []
+    n = len(names)
+    text = (
+        f"{n} backend source file{'' if n == 1 else 's'} changed and not committed {'is one' if n == 1 else 'are ones'}"
+        f" the walk does not read ({_listed(names)}): the pages {'it affects' if n == 1 else 'they affect'} are not "
+        "searched"
+    )
+    return crossed, [Spot("change-not-read", "--dirty", None, text, {"files": names})]
 
 
-def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bool = False) -> JsonObj:
-    """`consumers`: the walk from the seeds (files and identifiers, and with a `ticket` key the files its commits
-    changed) over the --repo folders (real paths), as JSON: `routes` (each reached route with its component, file and
-    chain), `shells`, `endpoints` (each endpoint a seed or reached handler serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
-    ticket, `ticket` (its commits and Jira's pull request count). Same seeds, same source: same output."""
-    idx = Index(repos)
+def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool = False) -> JsonObj:
+    """`consumers`: the walk from the seeds (files and identifiers, the files a ticket's commits changed, and with
+    `dirty` the uncommitted ones) over the change's folders (real paths: the --repo folders, then the sibling repos that
+    joined them), as JSON: `routes` (each reached route with its component, file and chain), `shells`, `endpoints` (each
+    endpoint a seed or reached handler serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with
+    a one-line `text`), `seeds`, `routers` and, with a ticket, `ticket` (its commits and Jira's pull request count) and
+    `siblings`. Same seeds, same source: same output."""
+    idx = Index(change.folders)
+    ticket = change.key
     route_files, routers, spots = routes(idx)
     shells = _shells(idx, set(routers), set(route_files))
     seeds, listed, seed_spots, crossed = _seeds(idx, given)
     origin: JsonObj = {}
     if ticket:
-        from_commits, origin, gap, crossed = _origin(idx, ticket, crossed)
+        from_commits, origin, gap, crossed = _origin(idx, change, crossed)
         for f, keys in from_commits.items():
             seeds.setdefault(f, set()).update(keys)
         seed_spots += gap
-    if dirty or (ticket and not origin["commits"]):  # never seeded unasked: a dirty tree is no ticket's change
-        changed = [f for r in idx.repos for f in _dirty(idx, r)]
-        names = sorted(idx.show(f) for f in changed)
+    if dirty or (ticket and not change.commits):  # never seeded unasked: a dirty tree is no ticket's change
+        files = {f: n for f, n in change.uncommitted.items() if idx.inside(f) and _read_as(n) in ("walked", "backend")}
+        names = sorted(idx.show(f) for f in files)
         if dirty:
-            for f in changed:
+            for f in files:
                 seeds.setdefault(f, set()).update({ALL} if f in idx.mods else set())
             seeds = {f: k for f, k in seeds.items() if k}
             listed.append({"seed": "--dirty", "files": names})
-        elif changed:
+            crossed, gap = _uncommitted_backend(idx, [f for f, n in files.items() if _read_as(n) == "backend"], crossed)
+            seed_spots += gap
+        elif files:
             text = (
                 f"no commit on HEAD names {ticket}, but {len(names)} source file{'s' if len(names) != 1 else ''} "
                 f"{'are' if len(names) != 1 else 'is'} changed and not committed ({_listed(names)}): not walked; "
@@ -1740,24 +1660,30 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "", dirty: bo
     unresolved.sort(key=lambda u: (u["file"], u.get("line") or 0, u["kind"], u["text"]))
     from . import trace_memory
 
-    heads = {r: m["head"] for r, m in trace_memory.live_repo_meta(repos).items() if m.get("head")}
-    return {
-        "repos": list(repos),
-        "repo_heads": heads,
-        "seeds": listed,
-        "routers": [idx.show(r) for r in routers],
-        "routes": sorted(out_routes, key=lambda r: (r["route"], r["file"], r["component"])),
-        "shells": [
-            {"file": idx.show(f), "chain": [idx.show(x) for x in _chain(taint, f)]} for f in sorted(reached & shells)
-        ],
-        "endpoints": [
-            {"endpoint": e.shown, "file": idx.show(e.file)}
-            | ({"line": e.line} if e.line else {})
-            | {"callers": [idx.show(c) for c in e.callers]}
-            for e in endpoints
-        ],
-        "unresolved": unresolved,
-    } | ({"ticket": origin} if ticket else {})
+    heads = {r: m["head"] for r, m in trace_memory.live_repo_meta(change.folders).items() if m.get("head")}
+    sib = change.siblings
+    return (
+        {
+            "repos": list(change.folders),
+            "repo_heads": heads,
+            "seeds": listed,
+            "routers": [idx.show(r) for r in routers],
+            "routes": sorted(out_routes, key=lambda r: (r["route"], r["file"], r["component"])),
+            "shells": [
+                {"file": idx.show(f), "chain": [idx.show(x) for x in _chain(taint, f)]}
+                for f in sorted(reached & shells)
+            ],
+            "endpoints": [
+                {"endpoint": e.shown, "file": idx.show(e.file)}
+                | ({"line": e.line} if e.line else {})
+                | {"callers": [idx.show(c) for c in e.callers]}
+                for e in endpoints
+            ],
+            "unresolved": unresolved,
+        }
+        | ({"ticket": origin} if ticket else {})
+        | ({"siblings": ticket_change.sibling_block(sib)} if sib and (sib.repos or sib.more) else {})
+    )
 
 
 # ---------- the run folder ----------

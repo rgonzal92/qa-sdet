@@ -402,7 +402,7 @@ def cmd_consumers(args: list[str]) -> int | None:
     """The consumer finder (ADR 0014): here, not in cli_memory, so no memory DB is made; it reads the code map's route
     and endpoint rows when there is one. `--ticket` seeds it from the commits naming the key too. `--save` writes the JSON it prints
     to <run-folder>/.data/consumers.json."""
-    from . import consumers, trace, workspace
+    from . import consumers, ticket_change, trace, workspace
 
     o = usage.parse("consumers", args)
     if not (o["_"] or "--ticket" in o or "--dirty" in o) or not o.get("--repo"):
@@ -414,11 +414,8 @@ def cmd_consumers(args: list[str]) -> int | None:
         consumers.save_target(o["--save"])  # a wrong folder fails before the walk
     repos = trace.explicit_repos(o["--repo"])
     roots = [*core.strs(core.config(), "sourceRoots"), *o.get("--workspace", [])] if ticket else []
-    siblings = trace.sibling_repos(roots, ticket, repos) if roots else {}
-    repos += [s["repo"] for s in siblings.get("repos", [])]
-    found = consumers.find(o["_"], repos, ticket, "--dirty" in o)
-    if siblings.get("repos") or siblings.get("more"):
-        found["siblings"] = siblings
+    change = ticket_change.read(repos, ticket, roots, dirty="--dirty" in o)
+    found = consumers.find(o["_"], change, "--dirty" in o)
     if "--save" in o:
         consumers.save(o["--save"], found)
     print(json.dumps(found, indent=1, ensure_ascii=False))

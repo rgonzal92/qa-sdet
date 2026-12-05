@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import bug_memory, core, jira, md, plan_file, results, run_folder, runstate, scrub, workspace
+from . import bug_memory, core, jira, md, plan_file, results, run_folder, runstate, scrub, ticket_change, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -581,9 +581,9 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
     }
     roots = [*core.strs(cfg, "sourceRoots"), *workspaces]
     siblings = {
-        k: s["repos"]
+        k: ticket_change.sibling_block(s)["repos"]
         for k in keys
-        if roots and (s := trace.sibling_repos(roots, k, [r["path"] for r in found_repos]))["repos"]
+        if roots and (s := ticket_change.siblings(roots, k, [r["path"] for r in found_repos])).repos
     }
     if siblings:  # the workspace repos whose commits name a ticket: a dependency trace adds them as --repo folders
         bundle["source"]["sibling_commits"] = siblings
