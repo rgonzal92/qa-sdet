@@ -217,7 +217,7 @@ A problem in the app under test that a run reproduced (CONFIRMED) or saw but cou
 _Avoid_: defect, issue, finding (outside the report)
 
 **Known bug**:
-A bug already in Jira that a run must not report as its own new bug; a run may still report its regression.
+A bug memory or Jira already has, that a run must not report as its own new bug; a run may still report its regression.
 _Avoid_: existing bug
 
 **Bug status**:
