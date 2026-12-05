@@ -10,7 +10,11 @@ result), never its route or prerequisites. `wrong`: the routes of impact_map ent
 or acceptable regression route for; `unrouted`: entries with no route. `required`: whether each
 of the key's required cases has a case on a page that shows the change (the origin or an affected location's route)
 that says one of its words. `gaps_reported`: per discovery gap in
-the key, whether the plan's source_analysis says one of its words."""
+the key, whether the plan's source_analysis says one of its words. Structure beside the words: `wiring_ok` (every
+entry's covering_cases and its cases' impact_ids agree), `ac_covered` (per AC, a case names it), `ruled_out_ok` (every
+ruled-out entry has a route and a reason), `lint_warnings` (the plan lint's count, plan_lint.write_warnings),
+`exact_duplicates`, `scope_violations` (cases on a page that shows no change), and with the key's
+`out_of_scope_findings` / `memory_corrections` match words, whether the plan's source_analysis lists them."""
 
 from __future__ import annotations
 
@@ -22,10 +26,63 @@ from urllib.parse import urlsplit
 DEFAULT_KEY = Path(__file__).resolve().parents[1] / "tests/fixture-impact/expected-impact.json"
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
 def _route(value):
-    """A route as the key writes it: the path only (no origin, query or fragment), with its leading slash."""
-    path = urlsplit(str(value or "").strip()).path
-    return ("/" + path.lstrip("/")) if path else ""
+    """A route as the key writes it: the path with its leading slash, no origin or query; a fragment only when it is a
+    route (`/workspace#/section/rec/entry/exit`: a section's made-up route, ADR 0015)."""
+    parts = urlsplit(str(value or "").strip())
+    path = ("/" + parts.path.lstrip("/")) if parts.path else ""
+    return path + (f"#{parts.fragment}" if path and parts.fragment.startswith("/") else "")
+
+
+def _lint(plan):
+    """(the plan lint's warnings on the plan in an empty run folder, its exact duplicates)."""
+    import tempfile
+
+    sys.path.insert(0, str(ROOT / "lib"))
+    from qa_sdet import plan_lint
+
+    with tempfile.TemporaryDirectory() as d:
+        warnings = plan_lint.write_warnings(plan, d)
+    cases = [c for c in plan.get("cases") or [] if isinstance(c, dict)]
+    return warnings, plan_lint._duplicates(cases)
+
+
+def _structure(plan, key, known):
+    """The structural fields of score()."""
+    entries = [x for x in plan.get("impact_map") or [] if isinstance(x, dict)]
+    cases = [x for x in plan.get("cases") or [] if isinstance(x, dict)]
+    claims = {(str(c.get("id")), str(i)) for c in cases for i in c.get("impact_ids") or []}
+    named = {(str(t), str(e.get("id"))) for e in entries for t in e.get("covering_cases") or []}
+    acs = [(t.get("key"), str(a.get("id"))) for t in plan.get("tickets") or [] if isinstance(t, dict)
+           for a in t.get("acs") or [] if isinstance(a, dict) and a.get("id")]  # fmt: skip
+    case_acs = {(c.get("ticket"), a.strip()) for c in cases for a in str(c.get("ac") or "").split(",") if a.strip()}
+    sa = plan.get("source_analysis") if isinstance(plan.get("source_analysis"), dict) else {}
+    ruled = sa.get("ruled_out")
+    warnings, dupes = _lint(plan)
+    said = lambda field, words: any(w.lower() in _text(sa.get(field)) for w in words)
+    return {
+        "wiring_ok": claims == named,
+        "ac_covered": {a: (k, a) in case_acs or (None, a) in case_acs for k, a in acs},
+        "ruled_out_ok": ruled is None
+        or (
+            isinstance(ruled, list)
+            and all(isinstance(r, dict) and r.get("route") and str(r.get("reason") or "").strip() for r in ruled)
+        ),
+        "lint_warnings": len(warnings),
+        "exact_duplicates": len(dupes),
+        "scope_violations": [
+            c.get("id") for c in cases if _route(c.get("route")) and _route(c.get("route")) not in known
+        ],
+        "out_of_scope_findings_captured": all(
+            said("out_of_scope_findings", f["match"]) for f in key.get("out_of_scope_findings", [])
+        ),
+        "memory_corrections_found": all(
+            said("memory_corrections", m["match"]) for m in key.get("memory_corrections", [])
+        ),
+    }
 
 
 SAYS = ("area", "component", "relationship", "expected", "title", "steps")  # what an item claims, not where it is
@@ -81,7 +138,7 @@ def score(plan, key):
         "gaps_reported": {g["file"]: any(w.lower() in analysis for w in g["match"]) for g in key["discovery_gaps"]},
         "entries": len(entries),
         "cases": len(cases),
-    }
+    } | _structure(plan, key, known)
 
 
 if __name__ == "__main__":

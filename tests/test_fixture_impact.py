@@ -207,6 +207,43 @@ class Scoring(unittest.TestCase):
         got = score({}, self.KEY)
         self.assertEqual((got["found"], got["missed"], got["wrong"]), ([], ["L1", "L2", "L3", "L4", "L5"], []))
 
+    def test_the_structural_fields_score_wiring_scope_duplicates_and_memory(self):
+        """Roadmap 4.1.1: what a plan's structure says beside its words, the existing keys unchanged."""
+        key = dict(
+            self.KEY, out_of_scope_findings=[{"match": ["audit log"]}], memory_corrections=[{"match": ["signals page"]}]
+        )
+        plan = {
+            "kind": "plan",
+            "tickets": [{"key": "PROJ-1234", "acs": [{"id": "AC-1", "text": "label", "route": "/agency/settings.html"},
+                                                      {"id": "AC-2", "text": "default", "route": "/agency/settings.html"}]}],
+            "impact_map": [{"id": "IMP-1", "area": "Running badge", "route": "/agency/signals.html", "covering_cases": ["TC-2"]}],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1234", "ac": "AC-1", "title": "Label saved", "route": "/agency/settings.html",
+                 "priority": "P1", "steps": ["Pick Plan"], "expected": "Saved"},
+                {"id": "TC-2", "ticket": "PROJ-1234", "title": "Badge says Plan", "route": "/agency/signals.html",
+                 "priority": "P2", "impact_ids": [], "steps": ["Open"], "expected": "Plan 3"},
+                {"id": "TC-3", "ticket": "PROJ-1234", "title": "Badge says Plan", "route": "/agency/signals.html",
+                 "priority": "P2", "steps": ["Open"], "expected": "Plan 3"},
+                {"id": "TC-4", "ticket": "PROJ-1234", "ac": "AC-1", "title": "Audit", "route": "/agency/audit.html",
+                 "priority": "P3", "steps": ["Open"], "expected": "x"},
+            ],
+            "source_analysis": {"ruled_out": [{"route": "/agency/map.html"}],
+                                "out_of_scope_findings": ["The audit log sorts dates as text"],
+                                "memory_corrections": [{"text": "Memory said the label shows only on the signals page", "fact_id": 2}]},
+        }  # fmt: skip
+        got = score(plan, key)
+        self.assertEqual(got["wiring_ok"], False)  # IMP-1 names TC-2, whose impact_ids don't list it
+        self.assertEqual(got["ac_covered"], {"AC-1": True, "AC-2": False})
+        self.assertEqual(got["ruled_out_ok"], False)  # an entry with no reason
+        self.assertEqual(got["exact_duplicates"], 1)
+        self.assertEqual(got["scope_violations"], ["TC-4"])  # on a page that shows no change
+        self.assertEqual((got["out_of_scope_findings_captured"], got["memory_corrections_found"]), (True, True))
+        self.assertGreater(got["lint_warnings"], 0)
+        self.assertEqual(
+            score({"impact_map": [{"route": "/workspace#/section/rec/entry/exit"}]}, self.KEY)["wrong"],
+            ["/workspace#/section/rec/entry/exit"],
+        )  # a section's route keeps its fragment
+
 
 if __name__ == "__main__":
     unittest.main()
