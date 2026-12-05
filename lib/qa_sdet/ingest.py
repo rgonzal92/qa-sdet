@@ -543,9 +543,10 @@ def _apply_corrections(con, corrections):
     """A plan's structured memory_corrections (ADR 0018): `fact_id` marks that fact stale when the user didn't pin it
     (never deleted: a run that sees it again makes it current), `trace_id` with `location` or `route` drops that one
     confirmed location from the trace. A plain line, or an id memory doesn't have, changes nothing. The caller holds
-    the transaction. {facts, consumers}: how many changed."""
+    the transaction. A correction written alone, not in a list, is read as a list of one. {facts, consumers}: how many
+    changed."""
     done = {"facts": 0, "consumers": 0}
-    for c in corrections if isinstance(corrections, list) else []:
+    for c in corrections if isinstance(corrections, list) else [corrections]:
         if not isinstance(c, dict):
             continue
         fact, tid = c.get("fact_id"), c.get("trace_id")

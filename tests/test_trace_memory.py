@@ -1045,3 +1045,12 @@ class MemoryCorrections(MemBase):
         left = json.loads(self.con.execute("SELECT consumers FROM trace_knowledge WHERE id=?", (tid,)).fetchone()[0])
         self.assertEqual([c["area"] for c in left], ["Zone list"])
         self.assertEqual(trace_memory.invalidate_consumer(self.con, tid, route="/nowhere"), 0)
+
+    def test_a_correction_written_alone_not_in_a_list_is_applied_too(self):
+        ingest.ingest(self.con, run(route="/zones", facts=[{"kind": "rule", "text": "Badge shows on /zones"}]))
+        fact = self.con.execute("SELECT id FROM facts").fetchone()[0]
+        correction = {"text": "Memory said the badge shows on the zone list; it moved", "fact_id": fact}
+        plan = {"kind": "ticket", "tickets": [{"key": "PROJ-1"}], "source_analysis": {"memory_corrections": correction}}
+        res = ingest.ingest_plan(self.con, plan, core.now())
+        self.assertEqual(res["corrected"], {"facts": 1, "consumers": 0})
+        self.assertEqual(self.con.execute("SELECT stale FROM facts WHERE id=?", (fact,)).fetchone()[0], 1)
