@@ -1216,7 +1216,7 @@ class ApiProbe(BrowserBase):
         self.assertIn("to another host", err)
 
 
-@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed: run with the system python3")
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed: make setup puts it in .venv")
 class Evidence(BrowserBase):
     """`qa-mem evidence` on a real page: where the red box lands in the image."""
 

@@ -632,7 +632,7 @@ def verify_capture(path: Path, boxes, vw=None, vh=None) -> None:
     for x, y, w, h in boxes:
         if x >= W or y >= H or x + w <= 0 or y + h <= 0:
             raise core.BadInput(f"evidence: the box {x},{y},{w},{h} is outside the {W}x{H} image; nothing saved")
-    if all(lo == hi for lo, hi in extrema):
+    if all(lo == hi for lo, hi in extrema):  # type: ignore[misc]  # RGB: a (lo, hi) per band; the stub allows one band
         raise core.BadInput(
             f"evidence: captured image {path.name} is a single solid color (blank page or unpainted render); nothing saved"
         )
@@ -1109,7 +1109,7 @@ def annotate(path, boxes, label):
     except ImportError:
         return False
     try:
-        img = Image.open(path)
+        img: Image.Image = Image.open(path)  # converted below: no longer the file it was read from
         img.load()
     except (
         OSError,

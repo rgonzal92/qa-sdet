@@ -4,7 +4,7 @@
 - Words: `GLOSSARY.md`; use its terms in code, docs and commits. Why a constraint exists: `docs/adr/`, before changing the guard, the run file, verdicts, Jira writes, `qa-out/` or runtime dependencies.
 - Before you commit: `make check`; `make format` fixes layout. Every target: `docs/GUIDE.md` "Development".
 - Before a push to main: `make bump`, without asking. It prints the level (major, minor or patch) and why, or `no bump`; say that line in the report. Then `git push --follow-tags`.
-- The plugin runs on the user's system `python3` (3.12+) with the standard library only. Code in `lib/`, `hooks/` and `bin/` never imports a dev dependency and never relies on `.venv`; `make test-runtime` checks it on 3.12.
+- The plugin runs on the user's system `python3` (3.12+) with the standard library only. Code in `lib/`, `hooks/` and `bin/` never imports a dev dependency (Pillow, the one optional extra, only when it is there: ADR 0011) and never relies on `.venv`; `make test-runtime` checks it on 3.12.
 - `hooks/guard.py` and its `guard_*.py` modules are the trust root and import nothing from `lib/` (`make architecture`). Rules lib keeps a copy of (host checks, plugin-log masks) are pinned to the guard's by `LibMirrorsGuard` in `tests/test_guard.py`.
 - Imports for annotations only go under a module-level `TYPE_CHECKING = False` / `if TYPE_CHECKING:` block: importing `typing` costs every `qa-mem` call about 5 ms. `lib/qa_sdet/contracts.py` holds the JSON types the code imports (`JsonObj`, `Verdict`, `Marker`); runtime validation stays in `run_folder.check_run` and the hooks.
 - Arguments that travel together are a record: a class under `@core.record` with one typed, commented field per line. mypy reads it as a dataclass; importing `dataclasses` costs every call about 6 ms. Its module starts with `from __future__ import annotations`, and a function that takes one annotates it (`stamp: Stamp`), so mypy checks every field it reads. `make lint` fails a function with 8 or more parameters.
@@ -15,7 +15,7 @@
 - One file: `.venv/bin/python -m unittest discover -s tests -p 'test_steps.py'`. Tests import each other (`support`, `test_runfile`), so run them through `discover -s tests` or from inside `tests/`, never by path.
 - One class or test: `cd tests && ../.venv/bin/python -m unittest test_steps.BatchFrames`.
 - A browser test: `cd tests && QA_SDET_BROWSER=1 ../.venv/bin/python -m unittest test_browser.RunCases` (opt-in, needs playwright-cli and Chrome or Edge).
-- `.venv` has no Pillow, so `make check` skips the image tests (`skipUnless(HAVE_PIL)` in `test_evidence.py`, `test_console_card.py`); after touching evidence code run them with the system `python3`.
+- `.venv` has Pillow, so `make check` runs the image tests; `make test-runtime` (standard library only) skips them (`skipUnless(HAVE_PIL)` in `test_evidence.py`, `test_console_card.py`), and the no-Pillow path is tested by mocking `evidence.has_pillow`.
 - Doc budgets (`tests/test_docs.py`): the explorer's first read (`agents/qa-explorer.md` + `references/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`) stays at most 37,000 bytes; `references/ticket-tips.md` stays under a third of `playwright-cli-tips.md`, and a section the two share is byte-identical; no `docs/GUIDE.md` line is over 1,500 characters. A new rule replaces words rather than adding them.
 
 ## Guard changes

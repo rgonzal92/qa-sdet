@@ -15,6 +15,8 @@ dev = [
     "hypothesis",
     "pre-commit",
     "pip-audit",
+    "pillow",  # the plugin's one optional extra (ADR 0011): the evidence and console-card tests draw with it
+    "markdown-it-py",  # tests/support.py's CommonMark check of REPORT.md (loose_lists)
 ]
 analysis = ["vulture"]
 mutation = ["mutmut", "pytest"]  # pytest only runs the unittest suite for mutmut
@@ -74,10 +76,6 @@ disable_error_code = ["var-annotated"]  # modules set TYPE_CHECKING = False: imp
 module = ["qa_sdet.core", "qa_sdet.scrub", "qa_sdet.contracts"]
 disallow_untyped_defs = true
 enable_error_code = ["var-annotated"]
-
-[[tool.mypy.overrides]]
-module = ["PIL", "PIL.*"]  # optional at run time (evidence labels); not a dev dependency
-ignore_missing_imports = true
 
 [tool.coverage.run]
 branch = true
