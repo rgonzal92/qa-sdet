@@ -1091,6 +1091,11 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
     frontend = False  # one of them is frontend source (outside the folders): not all are backend
     unknown: list[str] = []  # the --repo folders whose history git could not read
     by_file: dict[str, list[tuple[str, KeyCommit, str]]] = {}  # seed -> each (folder, commit, name) that changed it
+    documents, ops = (
+        set(idx.graphql),
+        None,
+    )  # a changed .graphql document seeds the files that hold or call its operations
+    calling: set[str] = set()  # those files: every export of each is a seed
     for repo in idx.repos:
         if (found := _key_commits(repo, key)) is None:
             unknown.append(repo)
@@ -1100,6 +1105,17 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             in_repo = {os.path.normpath(os.path.join(repo, r)): r for r in c.inside}
             files = [p for p in in_repo if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
+            callers: set[str] = set()
+            for f in files:
+                if f in documents:
+                    ops = _operations(idx) if ops is None else ops
+                    if not (calls := _document_callers(f, ops)):  # a schema, a fragment alone, no caller found
+                        unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
+                        frontend = True
+                    callers |= calls
+            calling |= callers
+            for f in callers:
+                seeds.setdefault(f, {ALL})
             for f in files:
                 if f in idx.mods:
                     by_file.setdefault(f, []).append((repo, c, in_repo[f]))
@@ -1116,7 +1132,7 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
                     frontend = frontend or not _backend_source(name)
             entry = commits.setdefault(c.sha, {"commit": c.sha[:12], "subject": c.subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
-            entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
+            entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in [*files, *callers] if f in idx.mods)})
     changed: dict[str, set[str]] = {}  # a file one commit changed in whole exports alone: those seed it, not every one
     per_commit: dict[tuple[str, str], dict[str, str]] = {}
     for f, made in by_file.items():
@@ -1125,7 +1141,8 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             per_commit.setdefault((repo, c.sha), {})[f] = rel
     commit_of = {(repo, c.sha): c for made in by_file.values() for repo, c, _ in made}
     for (repo, sha), named in per_commit.items():
-        changed |= _narrowed(idx, repo, commit_of[(repo, sha)], named)
+        if own := {f: r for f, r in named.items() if f not in calling}:
+            changed |= _narrowed(idx, repo, commit_of[(repo, sha)], own)
     seeds |= changed
     resolvers = _graphql_bridge(idx, [f for f in unread if idx.inside(f) and _backend_source(idx.show(f))])
     for f in {e.file for e in resolvers}:  # read for its GraphQL: the pages its operations reach are walked
@@ -1376,6 +1393,20 @@ def _operations(idx: Index) -> dict[str, tuple[set[str], set[str]]]:
         if place and place[0] in idx.mods and op:
             ops.setdefault(op.group(1), (set(), set()))[1].add(place[0])
     return ops
+
+
+def _document_callers(path: str, ops: dict[str, tuple[set[str], set[str]]]) -> set[str]:
+    """The frontend files that hold or call the operations a .graphql document defines (_operations: its importers,
+    codegen exports, gql literals and code map rows naming them)."""
+    # shortcut: a document imported through a path alias, not a relative path, is not counted as imported (_operations);
+    # its change is then a gap unless another caller names the operation. Upgrade if real tickets show such gaps.
+    try:
+        if os.path.getsize(path) > source_files.MAX_FILE_BYTES:
+            return set()
+        text = _strip_graphql(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return set()
+    return {f for o in _GQL_OP.finditer(text) if o.group(2) in ops for f in ops[o.group(2)][1]}
 
 
 def _strip_graphql(text: str) -> str:

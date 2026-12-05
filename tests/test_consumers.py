@@ -680,6 +680,26 @@ class GraphqlAndSections(Base):
         found = walk(self, "--ticket", "PROJ-21", "--repo", str(app))
         self.assertEqual(sorted(self.routes(found)), ["/zones"])
 
+    def test_a_ticket_commit_to_a_graphql_document_reaches_the_pages_that_import_it(self):
+        app = self.repo(GQL, name="app")
+        (app / "web/src/gql/sites.graphql").write_text(
+            GQL["web/src/gql/sites.graphql"].replace("{ id }", "{ id name }")
+        )
+        git(app, "commit", "-qam", "PROJ-22 site names")
+        found = walk(self, "--ticket", "PROJ-22", "--repo", str(app))
+        self.assertEqual(self.routes(found), {"/sites": ["web/src/pages/Sites.tsx"]})
+        self.assertEqual(found["ticket"]["commits"][0]["seeds"], ["web/src/pages/Sites.tsx"])
+        self.assertEqual(found["unresolved"], [])
+
+    def test_a_ticket_commit_to_a_graphql_document_nothing_calls_is_a_gap(self):
+        app = self.repo(GQL | {"web/src/gql/schema.graphql": "type Site { id: ID }\n"}, name="app")
+        (app / "web/src/gql/schema.graphql").write_text("type Site { id: ID name: String }\n")
+        git(app, "commit", "-qam", "PROJ-23 site name in the schema")
+        found = walk(self, "--ticket", "PROJ-23", "--repo", str(app))
+        self.assertEqual(found["routes"], [])
+        [gap] = found["unresolved"]
+        self.assertEqual((gap["kind"], gap["files"]), ("change-not-read", ["web/src/gql/schema.graphql"]))
+
     def workspace(self):
         """A workspace folder of sibling repos: the app's frontend (the --repo), its GraphQL API, an unrelated repo,
         a plain folder; the API's commit names the ticket."""
