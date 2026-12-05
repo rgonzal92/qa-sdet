@@ -804,6 +804,21 @@ def sharing_pages(con, route):
     return _with_aliases(out, bound)
 
 
+def app_wide_calls(con, route):
+    """["GET api/lookups (7 other pages)", …]: the endpoints this page calls that more than APP_WIDE_CALLERS other
+    pages call too, which sharing_pages leaves out (what prep tells a plan it left out)."""
+    bound = _module_bindings(con)
+    group = code_group(con, route, bound)
+    calls = _calls_by_page(con)
+    mine = set().union(*(calls.get(p, ()) for p in group)) if route != "*" else set()
+    by_tail, out = _calls_by_tail(con), []
+    for ref in sorted(mine):
+        pages = {p for p, c in by_tail.get(endpoint_tail(ref[1]), ()) if p not in group and same_call(ref, c)}
+        if len(pages) > APP_WIDE_CALLERS:
+            out.append(f"{(ref[0] + ' ') if ref[0] else ''}{ref[1]} ({len(pages)} other pages)")
+    return out
+
+
 def _app_wide(con, ref, group):
     """More than APP_WIDE_CALLERS pages outside `group` call `ref`."""
     callers = {p for p, c in _calls_by_tail(con).get(endpoint_tail(ref[1]), ()) if p not in group and same_call(ref, c)}

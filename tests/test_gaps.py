@@ -994,3 +994,58 @@ class BlindSpots(ObservedEndpoints):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RouteRisk(MemBase):
+    """prep's `context.route_risk`: per candidate route, what memory says makes it risky, compact (empty keys left
+    out, routes with nothing left out), never the browser's console signals."""
+
+    def test_a_routes_bug_history_rules_states_and_deferrals_in_one_compact_entry(self):
+        with self.con:
+            for kind, label, value, page in (
+                ("rule", "end date", "after start", "/zones"),
+                ("api", "save", "POST /api/zones", "/zones"),
+                ("rule", "POST /api/zones end", "must follow start", "*"),
+            ):
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page, kind, label, value, "src/Z.jsx:1", "/repo", "frontend" if page != "*" else "backend",
+                     core.now(), "src/Z.jsx"),
+                )  # fmt: skip
+        ingest.ingest(
+            self.con,
+            {
+                "run_id": "r1",
+                "build": "2.0",
+                "target": "/zones",
+                "pages": [{"route": "/zones", "states": [{"key": "tab: History", "status": "seen"}],
+                           "not_tested": []}],
+                "bugs": [
+                    {"route": "/zones", "title": "End date lost", "symptom": "lost", "severity": "HIGH"},
+                    {"route": "/zones", "title": "Old crash", "symptom": "crash", "severity": "LOW"},
+                ],
+            },
+            "2026-01-05T00:00:00Z",
+        )  # fmt: skip
+        with self.con:
+            self.con.execute("UPDATE bugs SET status='FIXED' WHERE title='Old crash'")
+            self.con.execute(
+                "INSERT INTO blind_spots VALUES('/zones', 'role', 'viewer role', '2.0', 't', 't', 2, 'r2', 0)"
+            )
+            self.con.execute("INSERT INTO pages(route) VALUES('/quiet')")
+            self.con.execute(
+                "INSERT INTO signals(page, kind, sig_key, sample, seen_runs) "
+                "VALUES('/zones', 'console', 'k', 'TypeError: x is undefined', 3)"
+            )
+        risk = gaps.route_risk(self.con, ["/zones", "/quiet", "/nowhere"])
+        self.assertEqual([r["route"] for r in risk], ["/zones"])  # nothing to say of /quiet: left out
+        z = risk[0]
+        self.assertGreaterEqual(z["hotspot"], 4)
+        self.assertEqual(z["open_bugs"], 1)
+        self.assertEqual(z["unrechecked_fixed"], 1)
+        self.assertIn("end date", z["untested_rules"])
+        self.assertIn("[server] POST /api/zones end", z["untested_rules"])
+        self.assertIn("tab: History", z["unvisited_states"])
+        self.assertEqual(z["not_tested"], ["role: viewer role (2 runs)"])
+        self.assertNotIn("TypeError", json.dumps(risk))  # console noise never reaches a plan
+        self.assertTrue(all(v not in ([], {}, "", 0, False, None) for v in z.values()), z)

@@ -196,6 +196,102 @@ def _ranked_page(ctx: Survey, pg):
     return ranked
 
 
+def _survey(con, pages, current, bound, changed_only=False, routes=None):
+    """(Survey, repos git couldn't read) of `pages`: what `gaps` reads once before it ranks each page. `routes`: the
+    pages (with their module and shell pages) the reads are limited to; None reads every page."""
+    verified = coverage.last_visits(con, pages)
+    src = coverage.Sources(coverage.git_floor(con, verified, current, routes), {})
+    changed, unchecked = coverage.source_changes(con, verified, src)
+    on = f" AND page IN ({','.join('?' * len(routes))})" if routes is not None else ""
+    args = tuple(routes or ())
+    fixed: dict[str, list[str]] = {}
+    for page, h in con.execute("SELECT page, hash FROM bugs WHERE status='FIXED'" + on, args):
+        fixed.setdefault(page, []).append(h)
+    ctx = Survey(
+        con=con,
+        current=current,
+        bound=bound,
+        changed=changed,
+        carried=coverage.carried_since(con, current, routes, src),  # the same git log answers every page
+        changed_only=changed_only,
+        forms=_pages_with_forms(con, bound),
+        hot=_hotspots(con),
+        regressed={p for (p,) in con.execute("SELECT DISTINCT page FROM bugs WHERE status='REGRESSED'" + on, args)},
+        src=src,
+        open_bugs=dict(
+            con.execute(
+                f"SELECT page, count(*) FROM bugs WHERE status IN (?,?,?){on} GROUP BY page", (*core.VISIBLE, *args)
+            ).fetchall()
+        ),
+        fixed=fixed,
+        rechecks=coverage.rechecks(con, routes) if fixed else {},
+        settled=coverage.settled(con, src, routes) if fixed else {},
+        states=coverage.states_by_page(con, routes),
+        observed=coverage.observed_by_route(con, routes),
+        incoming=incoming_transitions(con) if any("/:id" in pg["route"] for pg in pages) else None,
+        coverage={},
+    )
+    return ctx, unchecked
+
+
+RISK_ITEMS = 8  # list items a route_risk entry gives per key
+
+
+def route_risk(con, routes):
+    """[{route, …}]: per route memory has (a plan's top candidate routes), what makes it risky, from the reads `gaps`
+    ranks pages by: bug history (hotspot, open, regressed, FIXED ones not re-checked), source changed since the last
+    visit, untested rules (the page's and the linked server's), unvisited states, unexercised endpoints, what runs
+    left untested again and again, and the way in to a detail page. Keys with nothing to say are left out, and so is
+    a route with nothing at all; console signals never are in it (mostly noise)."""
+    bound = codemap.module_bindings(con)
+    wanted = list(dict.fromkeys(core.norm_route(r) for r in routes if r and r != "*"))
+    rows = {
+        pg["route"]: pg
+        for pg in con.execute("SELECT route, name, build, last_verified, explored FROM pages WHERE route != '*'")
+    }
+    pages = [rows[r] for r in wanted if r in rows]
+    if not pages:
+        return []
+    group_of = {pg["route"]: sorted(codemap.page_group(con, pg["route"], bound)) for pg in pages}
+    ctx, _ = _survey(
+        con, pages, core.meta(con, "build"), bound, routes=sorted({p for g in group_of.values() for p in g})
+    )
+    deferred: dict[str, list] = {}
+    for x in con.execute(
+        "SELECT page, category, text, seen_runs FROM blind_spots WHERE resolved=0 AND seen_runs >= 2 "
+        "ORDER BY seen_runs DESC, last_seen DESC, rowid"
+    ):
+        deferred.setdefault(x["page"], []).append(
+            {"category": x["category"], "text": x["text"], "runs": x["seen_runs"]}
+        )
+    out = []
+    for pg in pages:
+        info = next(iter(_ranked_page(ctx, pg)), (None, None, {}))[2]
+        r, group, b = pg["route"], group_of[pg["route"]], ctx.current or pg["build"]
+        cov = [c for p in group if (c := ctx.coverage.get(b, {}).get(p))]
+        targets = set().union(*(c.targets for c in cov))
+        entry = {
+            "hotspot": info.get("hotspot"),
+            "open_bugs": info.get("open_bugs"),
+            "regressed": r in ctx.regressed or None,
+            "unrechecked_fixed": info.get("unrechecked_fixed"),
+            "changed_files": (info.get("changed_files") or [])[:RISK_ITEMS],
+            "untested_rules": coverage.untested_rules(con, r, targets)[:RISK_ITEMS],
+            "unvisited_states": list(
+                dict.fromkeys(x["state_key"] for p in group for x in coverage.due_states(con, p, b, ctx.states))
+            )[:RISK_ITEMS],
+            "unexercised_apis": (info.get("unexercised_apis") or [])[:RISK_ITEMS],
+            "not_tested": [
+                f"{x['category']}: {x['text']} ({x['runs']} runs)" for x in _group_deferrals(deferred, group)
+            ][:RISK_ITEMS],
+            "entry_chain": info.get("entry_chain"),
+        }
+        entry = {k: v for k, v in entry.items() if v}
+        if entry:
+            out.append({"route": r, **entry})
+    return out
+
+
 def gaps(con, changed_only=False, top=None, as_json=False):
     """`gaps`: every page, the most urgent to explore first: never explored, its source changed since the last visit,
     verified on an older build, un-rechecked FIXED bugs, then the most untried heuristics and untested fields, then open bugs."""
@@ -209,40 +305,8 @@ def gaps(con, changed_only=False, top=None, as_json=False):
         if as_json:
             return json.dumps({"build": current or core.UNKNOWN, "pages": [], "unchecked_repos": []}, indent=1)
         return "no pages yet: /qa-sdet:qa-init maps them from the source, or /qa-sdet:qa-explore <route> visits one"
-    verified = coverage.last_visits(con, pages)
-    src = coverage.Sources(coverage.git_floor(con, verified, current), {})
-    changed, unchecked = coverage.source_changes(con, verified, src)
-    hot = _hotspots(con)
-    regressed = {p for (p,) in con.execute("SELECT DISTINCT page FROM bugs WHERE status='REGRESSED'")}
-    forms = _pages_with_forms(con, bound)
-    fixed: dict[str, list[str]] = {}
-    for page, h in con.execute("SELECT page, hash FROM bugs WHERE status='FIXED'"):
-        fixed.setdefault(page, []).append(h)
+    ctx, unchecked = _survey(con, pages, current, bound, changed_only)
     ranked = []
-    ctx = Survey(
-        con=con,
-        current=current,
-        bound=bound,
-        changed=changed,
-        carried=coverage.carried_since(con, current, None, src),  # the same git log answers every page
-        changed_only=changed_only,
-        forms=forms,
-        hot=hot,
-        regressed=regressed,
-        src=src,
-        open_bugs=dict(
-            con.execute(
-                "SELECT page, count(*) FROM bugs WHERE status IN (?,?,?) GROUP BY page", core.VISIBLE
-            ).fetchall()
-        ),
-        fixed=fixed,
-        rechecks=coverage.rechecks(con) if fixed else {},
-        settled=coverage.settled(con, src) if fixed else {},
-        states=coverage.states_by_page(con),
-        observed=coverage.observed_by_route(con),
-        incoming=incoming_transitions(con) if any("/:id" in pg["route"] for pg in pages) else None,
-        coverage={},
-    )
     for pg in pages:
         ranked += _ranked_page(ctx, pg)
     ranked.sort(key=lambda x: x[0])

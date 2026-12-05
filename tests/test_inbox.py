@@ -1462,6 +1462,91 @@ class Prep(Base):
         code = data["context"]["code"]["/zones"]
         self.assertEqual(sorted(code), ["[api] GET api/zones: list", "[rule] end date: after start"])  # no locator
 
+    def test_prep_route_code_ranks_by_the_tickets_words_and_keeps_backend_rules(self):
+        """Roadmap 1.2.4: a busy page's 60 frontend rows no longer push the linked server rules out of its 40, and the
+        rows the ticket's words name come first."""
+        from qa_sdet import core, inbox
+
+        con = core.connect()
+        with con:
+            con.execute("INSERT INTO pages(route) VALUES('/zones')")
+            rows = [("/zones", "rule", f"field {i:02}", "required", "frontend") for i in range(60)]
+            rows += [("/zones", "api", "save", "POST /api/zones", "frontend")]
+            rows += [("*", "rule", f"POST /api/zones check {i}", "server rule", "backend") for i in range(20)]
+            rows += [("/zones", "rule", "corridor width", "max 5", "frontend")]
+            for page, kind, label, value, area in rows:
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page, kind, label, value, "src/Z.jsx:1", "/repo", area, core.now(), "src/Z.jsx"),
+                )
+        code = inbox._route_code(con, ["/zones"], ["corridor"])["/zones"]
+        con.close()
+        self.assertEqual(len(code), 40)
+        self.assertTrue(code[0].startswith("[rule] corridor width"), code[:2])
+        self.assertEqual(sum("server rule" in x for x in code), 15)
+
+    def test_prep_adds_route_risk_open_questions_and_memory_state(self):
+        """Roadmap 1.2.3-4: the candidate routes' risk, the open questions on them, the deployed build, the last tenant
+        and how far the code map is behind its repos reach the plan in prep's context."""
+        from support import done
+
+        from qa_sdet import core, ingest
+
+        self.config(jiraKeyPrefix="PROJ")
+        con = core.connect()
+        ingest.ingest(
+            con,
+            {"run_id": "r1", "build": "2.0", "target": "/zones", "env": {"tenant": "North"},
+             "pages": [{"route": "/zones", "name": "Zones"}],
+             "bugs": [{"route": "/zones", "title": "End date lost", "symptom": "lost", "severity": "HIGH"}]},
+        )  # fmt: skip
+        with con:
+            con.execute(
+                "INSERT INTO questions(page, text, status, last_seen) VALUES('/zones', 'Is 0 valid?', 'open', 't')"
+            )
+        con.close()
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Zones end date", "description": "On /zones"}})
+        with fake_acli(acli({"PROJ-1": done(0, out=view)})):
+            ctx = json.loads(cli("prep", str(self.proj), "1")[1])["context"]
+        self.assertEqual(ctx["route_risk"][0]["route"], "/zones")
+        self.assertEqual(ctx["route_risk"][0]["open_bugs"], 1)
+        self.assertTrue(any("Is 0 valid?" in x for x in ctx["open_questions"]))
+        self.assertEqual((ctx["deployed_build"], ctx["last_tenant"]), ("2.0", "North"))
+        self.assertNotIn("codemap_behind", ctx)  # no code map from git: nothing to say
+
+    def test_prep_memory_reads_stay_fast_on_a_busy_database(self):
+        """Roadmap 1.2: the context prep adds (ticket_context, route_risk, the code rows) stays under 150 ms on a
+        500-row memory, without acli (whose ~2 s dominates prep on a real laptop)."""
+        import time
+
+        from qa_sdet import core, inbox, ingest, memory
+
+        con = core.connect()
+        for i in range(100):
+            ingest.ingest(
+                con,
+                {"run_id": f"r{i}", "build": "2.0", "target": f"/p{i}",
+                 "pages": [{"route": f"/p{i}", "facts": [{"kind": "rule", "text": f"zone {i} limit {i % 7}"}],
+                            "states": [{"key": f"tab: T{i}", "status": "seen"}]}],
+                 "bugs": [{"route": f"/p{i}", "title": f"zone bug {i}", "symptom": "s", "severity": "LOW"}]},
+            )  # fmt: skip
+        with con:
+            for i in range(300):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (f"/p{i % 100}", "rule", f"zone field {i}", "required", "src/P.jsx:1", "/repo", "frontend", "t", "src/P.jsx"),
+                )  # fmt: skip
+        times = []
+        for _ in range(5):
+            t0 = time.perf_counter()
+            ctx = memory.ticket_context(con, "Zone limit on /p3 and /p7 zone field")
+            routes = [x["route"] for x in ctx["candidate_routes"]]
+            inbox._route_code(con, routes, ctx["terms"])
+            inbox._memory_state(con, routes)
+            times.append(time.perf_counter() - t0)
+        con.close()
+        self.assertLess(max(times), 0.150, times)  # the first, cold read included
+
     def zones_map(self):
         """The memory DB with a /zones page and its code-map rows in repo self.proj/app, as qa-init leaves it."""
         from support import run

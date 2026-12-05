@@ -440,19 +440,51 @@ def _config_missing(cfg):
     return missing + ([] if cfg.get("browser") in BROWSERS else ["browser"])
 
 
-def _route_code(con, routes):
+BACKEND_ROWS = 15  # of a route's CODE_ROWS, the slots kept for the linked server rules and endpoints (page '*')
+RISK_ROUTES = 5  # the top candidate routes prep gives route_risk for
+
+
+def _route_code(con, routes, terms=()):
     """{route: ["[rule|api] label: value", …]}: the code map's rules and endpoints of the routes a ticket points at,
-    so a plan cites them without a `qa-mem code` call per route."""
+    so a plan cites them without a `qa-mem code` call per route. The rows naming the ticket's words come first; up to
+    BACKEND_ROWS of the CODE_ROWS go to the linked server rows, so a busy page's own rows never push its server
+    validation out."""
     from . import codemap
 
+    words = [w.rstrip("s") for w in terms if w]
+    hits = lambda x: sum(w in f"{x['label']} {x['value']}".lower() for w in words)
     out = {}
     for r in routes[:CODE_ROUTES]:
         rows = [x for x in codemap.codemap_rows(con, r) if x["kind"] in ("rule", "api")]
+        rows = sorted(rows, key=lambda x: -hits(x))  # stable: the code map's order breaks ties
+        server = [x for x in rows if x["page"] == "*"]
+        own = [x for x in rows if x["page"] != "*"]
+        kept_server = server[: max(BACKEND_ROWS, CODE_ROWS - len(own))]
+        kept = {id(x) for x in own[: CODE_ROWS - len(kept_server)] + kept_server}
         if rows:
             out[r] = [
-                f"[{x['kind']}] {core.short(x['label'], 60)}: {core.short(x['value'], 100)}" for x in rows[:CODE_ROWS]
+                f"[{x['kind']}] {core.short(x['label'], 60)}: {core.short(x['value'], 100)}"
+                for x in rows
+                if id(x) in kept
             ]
     return out
+
+
+def _memory_state(con, routes):
+    """What prep's context adds about memory itself: the risk of the top candidate routes (gaps.route_risk), the build
+    deployed now, the last tenant a run saw, and how far each mapped repo's code map is behind its HEAD; empty keys
+    left out."""
+    from . import codemap, gaps
+
+    mapped = con.execute("SELECT DISTINCT repo, area FROM codemap WHERE repo IS NOT NULL AND repo != ''").fetchall()
+    behind = codemap._codemap_behind(con, mapped) if mapped else ""
+    state = {
+        "route_risk": gaps.route_risk(con, routes[:RISK_ROUTES]),
+        "deployed_build": core.meta(con, "build"),
+        "last_tenant": core.last_tenant(con),
+        "codemap_behind": behind if behind and behind != "not from git" else "",
+    }
+    return {k: v for k, v in state.items() if v}
 
 
 def prep(con, project, key_args, *, query="", repos=()):
@@ -491,7 +523,9 @@ def prep(con, project, key_args, *, query="", repos=()):
     state = _with_drift(raw_state, tickets, ac_field) if raw_state is not None else None
     context = memory.ticket_context(con, "\n".join(said)) if said else {}
     if context:
-        context["code"] = _route_code(con, [x["route"] for x in context.get("candidate_routes") or []])
+        candidates = [x["route"] for x in context.get("candidate_routes") or []]
+        context["code"] = _route_code(con, candidates, context.get("terms") or [])
+        context |= _memory_state(con, candidates)
     bundle = {
         "keys": keys,
         "acli": acli_ok,

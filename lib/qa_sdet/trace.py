@@ -259,6 +259,7 @@ def source_bundle_from_repos(
         )
     )
     sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
+    wide = {p: w for p in sharing if (w := codemap.app_wide_calls(con, p))} if con is not None else {}
     live = {str(r["path"]): r for r in repos if isinstance(r, dict) and r.get("path")}
     prior = trace_memory.prior_traces(con, terms, pages, live_repos=live) if con is not None else []
     files = [*named_files(text), *(str(h["file"] or "") for h in hits)]
@@ -269,6 +270,7 @@ def source_bundle_from_repos(
         "terms": terms,
         "codemap_hits": hits,
         "sharing_pages": sharing,
+        **({"shared_endpoints_omitted": wide} if wide else {}),  # too many callers to list as sharing pages
         "prior_traces": prior,
         "suggested_locations": locs,
         **({"suggested_locations_omitted": more} if more else {}),

@@ -463,6 +463,24 @@ class TraceContext(Base):
         finally:
             con.close()
 
+    def test_source_bundle_names_the_shared_endpoints_too_many_pages_call(self):
+        """Roadmap 1.2.5: an endpoint more than APP_WIDE_CALLERS other pages call links no sharing page (cards stay
+        short), but prep says it left one out, with its caller count, so a plan knows the change may reach far."""
+        con = core.connect()
+        try:
+            with con:
+                for i in range(8):
+                    con.execute(
+                        "INSERT INTO codemap(page,kind,label,value,file,repo,area,src) VALUES(?,?,?,?,?,?,?,?)",
+                        (f"/p{i}", "api", "GET /api/lookups", "fetch", "src/A.jsx:1", FE, "frontend", "src/A.jsx"),
+                    )
+            bundle = trace.source_bundle(con, self.proj, {}, "Change lookups on /p0")
+            self.assertEqual(bundle["sharing_pages"]["/p0"], [])
+            self.assertEqual(bundle["shared_endpoints_omitted"]["/p0"], ["GET api/lookups (7 other pages)"])
+            self.assertNotIn("shared_endpoints_omitted", trace.source_bundle(con, self.proj, {}, "on /nowhere"))
+        finally:
+            con.close()
+
     def test_discover_repos_runs_multi_repo_info_concurrently_preserving_order(self):
         import threading
 
