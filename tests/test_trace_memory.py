@@ -478,6 +478,31 @@ class PlanIngestAndLifecycle(MemBase):
         self.assertEqual(ingest.PARKED, [])
         self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 2)
 
+    def test_a_dirty_repo_trace_skip_is_shown_and_kept_once_the_repo_is_clean(self):
+        """Roadmap 1.3.4: the skip was swallowed and the sentinel blocked every retry. The hook now says it, and the
+        next ingest after the repo is clean keeps the trace, without asking the plan's questions twice or applying
+        its memory corrections again."""
+        repo = self.make_repo("dirtyhook")
+        self.config(sourcePaths=[str(repo)])
+        (repo / "api/zones.js").write_text("// work in progress\n")
+        d = self.rundir("tickets/PROJ-45-dirty", plan=self.make_plan(repo))
+        plan_path = run_folder.plan(d)
+        post = load_hook("posttooluse_dirty_test", Path(FIX).parents[1] / "hooks/posttooluse.py")
+        note = post.file_lint(
+            {"tool_name": "Write", "tool_input": {"file_path": str(plan_path)}, "cwd": str(self.proj)}
+        )
+        self.assertIn("not kept in memory", note or "")
+        self.assertIn("dirty repo", note or "")
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
+        self.assertEqual(ingest.ingest_pending(self.home), 1)  # still dirty: tried again, still pending
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
+        git(repo, "commit", "-qam", "done")
+        with mock.patch.object(ingest, "_apply_corrections", side_effect=AssertionError("applied twice")):
+            self.assertEqual(ingest.ingest_pending(self.home), 1)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 1)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 1)
+        self.assertEqual(ingest.ingest_pending(self.home), 0)  # kept: nothing pending any more
+
     def test_forget_findings_preserves_traces_while_forget_page_and_codemap_forget_clean(self):
         repo = self.make_repo("cleanapp")
         real_repo = os.path.realpath(repo)

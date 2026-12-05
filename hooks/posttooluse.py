@@ -206,6 +206,9 @@ def file_lint(data):
             lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's
                 ingest.ingest_pending(qa_out, only=p)
+            held = _trace_held(p) if name == "plan.json" else ""
+            if held:
+                lint_note = " ".join(x for x in (lint_note, held) if x)
         note = lint_note
     who = role(data) or "main"
     if lint_note:
@@ -221,6 +224,22 @@ def file_lint(data):
             {"agent": who, "kind": "draft_match", "run": run_name, "detail": match_note},
         )
     return note
+
+
+def _trace_held(plan):
+    """The note for a plan whose trace a dirty repo held back (its sentinel's trace-pending line), else ''."""
+    from qa_sdet import ingest
+
+    try:
+        lines = plan.with_name(plan.name + ".ingested").read_text().splitlines()
+    except OSError:
+        return ""
+    why = next((x[len(ingest.TRACE_PENDING) :] for x in lines if x.startswith(ingest.TRACE_PENDING)), "")
+    return (
+        f"qa-sdet: plan.json's trace was not kept in memory ({why}); it is kept at the next ingest once that repo is clean."
+        if why
+        else ""
+    )
 
 
 def append_progress(path, expires, rec):

@@ -558,23 +558,28 @@ def _apply_corrections(con, corrections):
     return done
 
 
-def ingest_plan(con, plan, ts, project=None, notice_at=None):
+TRACE_PENDING = "trace-pending: "  # a plan sentinel's line: its trace waits for a clean repo (retried, trace only)
+
+
+def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False):
     """A plan.json's questions (app-wide '*', tagged with their ticket), its structured memory corrections, and any
     reusable source-trace knowledge from clean repos (`source_analysis` + verified `impact_map`). Trace extraction is
     best effort so missing or partial optional fields never fail question ingestion or park `plan.json`. Returns
-    {corrected: {facts, consumers}, trace: save_trace's result or None}."""
+    {corrected: {facts, consumers}, trace: save_trace's result or None}. trace_only: the retry of a trace a dirty repo
+    held back; the questions and corrections were kept the first time."""
     out = {"corrected": {"facts": 0, "consumers": 0}, "trace": None}
     if not isinstance(plan, dict):
         return out
     tickets = t if isinstance(t := plan.get("tickets"), list) else []
     keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
     sa = plan.get("source_analysis")
-    with con:
-        _store_questions(
-            con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, tenant=core.last_tenant(con)
-        )
-        if isinstance(sa, dict):
-            out["corrected"] = _apply_corrections(con, sa.get("memory_corrections"))
+    if not trace_only:
+        with con:
+            _store_questions(
+                con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, tenant=core.last_tenant(con)
+            )
+            if isinstance(sa, dict):
+                out["corrected"] = _apply_corrections(con, sa.get("memory_corrections"))
     if not isinstance(sa, dict):
         return out
     fallbacks = [
@@ -659,8 +664,9 @@ def _run_dirs(root):
 
 
 def _pending(root, only=None):
-    """[(file, bytes, mtime, sha1, its stat line or None, its logs line)] for the run files, plan.json and code-map-*.json
-    whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), oldest first. Sentinels
+    """[(file, bytes, mtime, sha1, its stat line or None, its logs line, trace only)] for the run files, plan.json and
+    code-map-*.json whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), or a plan
+    whose trace a dirty repo held back (trace only: TRACE_PENDING), oldest first. Sentinels
     hold the sha1 of the file they cover, so clock skew or copied mtimes can't cause loops; the file's stat once it had
     settled, so an unchanged file is not read again; and its logs' stats."""
     out, settled_by = [], time.time_ns() - SETTLE_NS
@@ -680,7 +686,8 @@ def _pending(root, only=None):
             lines = _lines(done)
             logs = _logs_stamp(f)
             same_logs = next((x for x in lines[1:] if x.startswith("logs: ")), "") == logs
-            if stamp in lines[1:] and same_logs:
+            held = any(x.startswith(TRACE_PENDING) for x in lines[1:])  # a plan's trace a dirty repo held back
+            if stamp in lines[1:] and same_logs and not held:
                 continue
             data = f.read_bytes()
         except OSError:
@@ -688,6 +695,9 @@ def _pending(root, only=None):
         digest = hashlib.sha1(data, usedforsecurity=False).hexdigest()
         # racy-git: a write within SETTLE_NS of the last one may leave the same stat behind (a coarse clock)
         settled = max(st.st_mtime_ns, st.st_ctime_ns) <= settled_by
+        if lines[:1] == [digest] and same_logs and held:  # the same plan: retry its trace alone
+            out.append((f, data, st.st_mtime, digest, stamp if settled else None, logs, True))
+            continue
         if lines[:1] == [digest] and same_logs:
             if settled:  # ingested before it settled (or by an older qa-mem): its stat is safe to keep now
                 try:
@@ -696,7 +706,7 @@ def _pending(root, only=None):
                     pass  # a read-only folder: it is read and hashed each time, as before
             continue
         if _first_line(f.with_name(f.name + ".error")) != digest:
-            out.append((f, data, st.st_mtime, digest, stamp if settled else None, logs))
+            out.append((f, data, st.st_mtime, digest, stamp if settled else None, logs, False))
     return sorted(out, key=lambda x: x[2])
 
 
@@ -903,19 +913,22 @@ def _store_extras(con, doc, f, ts, known: Known | None = None):
 
 def _ingest_files(con, pending, known: Known | None = None):
     n = 0
-    for f, data, mtime, digest, stamp, logs in pending:
+    for f, data, mtime, digest, stamp, logs, trace_only in pending:
         done, err = f.with_name(f.name + ".ingested"), f.with_name(f.name + ".error")
         ts = finished(mtime)
         try:
             note = ""
             if f.name == "plan.json":
-                ingest_plan(
+                res = ingest_plan(
                     con,
                     scrub.redact_json(json.loads(data)),
                     ts,
                     project=core.project_of(f.parent.parent),
                     notice_at=f,
+                    trace_only=trace_only,
                 )
+                reason = str((res["trace"] or {}).get("reason") or "")
+                note = f"{TRACE_PENDING}{reason}\n" if reason.startswith("dirty repo:") else ""
             elif f.name.startswith("code-map-"):
                 cm = scrub.redact_json(json.loads(data))
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)
