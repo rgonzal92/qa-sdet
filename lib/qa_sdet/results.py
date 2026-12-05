@@ -6,7 +6,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import core, impact_map, md, run_folder, scrub, workspace
+from . import core, impact_map, md, plan_file, run_folder, scrub, workspace
+from .plan_file import entries
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -89,16 +90,11 @@ def load_run(run_dir: str | Path) -> dict[str, Any]:
                     )
         elif r is not None:
             warnings.append(f"{f.name} is not an object")
-    if plan is not None and plan.get("kind") in ("analysis", "plan") and (runs or unread):
-        # qa-plan (an analysis too) writes the ticket's folder, qa-out/tickets/<KEY>-<slug>/, which may hold its earlier runs: they ran
-        warnings.append(f"plan.json has kind `{plan['kind']}`, but this folder has test runs: read as a ticket run")
-        plan = {**plan, "kind": "ticket"}
+    if plan and (kind := plan_file.kind(plan)) != (read_as := plan_file.kind(plan, ran=bool(runs or unread))):
+        if plan.get("kind") == kind:  # a plan with no kind was told so at write (plan_lint)
+            warnings.append(f"plan.json has kind `{kind}`, but this folder has test runs: read as a ticket run")
+        plan = {**plan, "kind": read_as}
     return {"plan": plan or {}, "runs": runs, "warnings": warnings, "unread": unread}
-
-
-def entries(obj, key):
-    v = obj.get(key) if isinstance(obj, dict) else None
-    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
 def plan_tickets(plan):
@@ -1171,7 +1167,7 @@ class FolderResults:
     confidence(reasons, its outcome is Passed): the outcome of a folder is REPORT.md's (report_sections.folder_outcome),
     the one output that prints a Confidence."""
 
-    kind: str  # the plan's kind, else the first run's mode, else explore
+    kind: str  # the plan's kind (plan_file.kind); with no plan, the first run's mode, else explore
     cases: list[JsonObj]  # its cases, merged: a pass kept from an earlier build is marked `prior`
     prior: list[JsonObj]  # the passes kept from an earlier build, not re-run here (kept())
     bugs: list[JsonObj]  # its bugs, merged
@@ -1192,7 +1188,11 @@ def folder_results(
     outcomes, cases and bugs (the inbox, the run index, history): the impact map and the evidence images are not read,
     and no AC status, location, gap or folder reason is worked out (the impact map is empty)."""
     plan, runs = d["plan"], d["runs"]
-    kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
+    kind = (
+        plan_file.kind(plan, bool(runs or d["unread"]))
+        if plan
+        else str((runs[0][1].get("mode") if runs else "") or "explore")
+    )
     warnings = list(d["warnings"])
     cases, bugs = merged_cases(plan, runs, warnings), run_bugs(runs, warnings)
     ran = kind not in ("analysis", "plan")
@@ -1270,7 +1270,7 @@ def testing_of(
         impact=impact,
         checks=checks,
         no_evidence=frozenset(evidence_gaps(own, run_dir)),
-        planned=plan.get("kind") != "analysis",
+        planned=plan_file.kind(plan) != "analysis",
     )
 
 

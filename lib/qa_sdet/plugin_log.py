@@ -365,7 +365,7 @@ def _fill_run_meta(run_dir, ctx):
     """The mode and route of the run: the page's (ctx's slug) from this attempt's run file (run_folder.attempt), else
     from its brief (dispatched again, nothing recorded yet); the newest run file's in the folder when no page is named;
     else the plan's kind."""
-    from . import run_folder
+    from . import plan_file, run_folder
 
     slug = ctx.get("slug")
     if slug:
@@ -385,8 +385,8 @@ def _fill_run_meta(run_dir, ctx):
             ctx["route"] = core.norm_route(doc["target"])
         return
     plan, _ = run_folder.read(run_folder.plan(run_dir))
-    if isinstance(plan, dict) and plan.get("kind"):
-        ctx["mode"] = str(plan["kind"])
+    if isinstance(plan, dict):
+        ctx["mode"] = plan_file.kind(plan)
 
 
 def add_note(project: Path, text: str, kind: str = "nuisance", severity: str | None = None) -> JsonObj:

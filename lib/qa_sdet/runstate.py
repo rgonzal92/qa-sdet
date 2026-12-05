@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from . import core, results, run_folder, scrub, workspace
+from . import core, plan_file, results, run_folder, scrub, workspace
 
 
 def _clip(s, n):
@@ -151,7 +151,7 @@ def _run_state(run_dir):
         and all(c["status"] in ("BLOCKED", "NOT_RUN") for c in cases)
         and all(results.first_word(r.get("status")) == "blocked" for _, r in runs)
     )
-    kind = str(plan.get("kind") or "")
+    kind = plan_file.kind(plan)
     return {
         "run_dir": str(run_dir),
         "name": run_dir.name,

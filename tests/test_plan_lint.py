@@ -19,17 +19,21 @@ class Gated(unittest.TestCase):
     """One rule decides which plans dispatch gates: a ticket run of a plan that has cases (not an analysis)."""
 
     def test_which_plans_are_gated(self):
-        for kind, mode, want in (
-            ("plan", None, True),
-            ("ticket", None, True),
-            (None, None, True),  # dispatch runs it as a ticket run: it is gated, so the lint says so at write
-            ("explore", None, False),
-            ("analysis", None, False),
-            ("explore", "ticket", True),  # a ticket run asked of an explore plan
-            ("plan", "explore", False),  # a bug hunt on a plan's page
+        for plan, mode, want in (
+            ({"kind": "plan"}, None, True),
+            ({"kind": "ticket"}, None, True),
+            (
+                {"cases": [{"id": "TC-1"}]},
+                None,
+                True,
+            ),  # no kind, cases: a plan, run as a ticket run, so the lint says so
+            ({}, None, False),  # no kind, no cases: an analysis (plan_file.kind)
+            ({"kind": "explore"}, None, False),
+            ({"kind": "analysis"}, None, False),
+            ({"kind": "explore"}, "ticket", True),  # a ticket run asked of an explore plan
+            ({"kind": "plan"}, "explore", False),  # a bug hunt on a plan's page
         ):
-            plan = {"kind": kind} if kind else {}
-            self.assertEqual(plan_lint.is_gated(plan, mode), want, (kind, mode))
+            self.assertEqual(plan_lint.is_gated(plan, mode), want, (plan, mode))
 
     def test_an_analysis_run_as_a_ticket_run_is_refused_for_having_no_cases(self):
         with self.assertRaisesRegex(core.BadInput, "kind 'analysis'"):

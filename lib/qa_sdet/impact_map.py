@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import core, md, run_folder
+from . import core, md, plan_file, run_folder
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -66,11 +66,6 @@ class ImpactMap:
     discovery_gaps: list[str]  # each open discovery gap, one plain line in the app's words
     warnings: list[str]  # the plan lint's impact part, one finding each
     refusals: list[str]  # the dispatch gate's impact part: each uncovered location, unaccounted route, unreadable walk
-
-
-def _dicts(o: object, k: str) -> list[JsonObj]:
-    v = o.get(k) if isinstance(o, dict) else None
-    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
 def _one_line(v: object) -> str:
@@ -181,7 +176,7 @@ def _status(cases: list[JsonObj], excluded: str, ran: bool) -> LocationStatus:
 
 def _own_cases(plan: JsonObj) -> dict[str, JsonObj]:
     """The plan's cases by id, an id's first case (the one the merge keeps)."""
-    return {str(c.get("id")): c for c in reversed(_dicts(plan, "cases"))}
+    return {str(c.get("id")): c for c in reversed(plan_file.entries(plan, "cases"))}
 
 
 def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ran: bool) -> Location:
@@ -210,7 +205,7 @@ def _locations(plan: JsonObj, cases: list[JsonObj] | None) -> list[Location]:
     own = _own_cases(plan)
     by_id = {**own, **{str(c.get("id")): c for c in reversed(cases or [])}}
     out: dict[str, Location] = {}
-    for x in _dicts(plan, "impact_map"):
+    for x in plan_file.entries(plan, "impact_map"):
         iid = str(x.get("id") or "")
         if IMP_ID.fullmatch(iid) and iid not in out:
             out[iid] = _location(x, own, by_id, cases is not None)
@@ -235,7 +230,11 @@ def _unaccounted(
     its first `routes` entry, the route normalized."""
     known = (
         {x.route for x in locations}
-        | {core.norm_route(a.get("route")) for t in _dicts(plan, "tickets") for a in _dicts(t, "acs")}
+        | {
+            core.norm_route(a.get("route"))
+            for t in plan_file.entries(plan, "tickets")
+            for a in plan_file.entries(t, "acs")
+        }
         | {x["route"] for x in ruled}
     )
     out = []
@@ -256,7 +255,7 @@ def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
         return []
     if not isinstance(items, list):
         return ["`impact_map` must be a list of objects (references/planning.md)"]
-    analysis = plan.get("kind") == "analysis"
+    analysis = plan_file.kind(plan) == "analysis"
     own = _own_cases(plan)
     first = {x.id: x for x in locations}
     out: list[str] = []
@@ -289,7 +288,7 @@ def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
             )
         if not analysis and loc is first[iid] and loc.status == "uncovered":
             out.append(_uncovered_said(loc))
-    for c in _dicts(plan, "cases"):
+    for c in plan_file.entries(plan, "cases"):
         for i in _impact_ids(c):
             if i not in seen:
                 out.append(f"{c.get('id')} names {i}, which impact_map does not list")
@@ -343,7 +342,7 @@ def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: 
 
 def has_cases(plan: JsonObj) -> bool:
     """Whether a plan has test cases to gate: not an analysis (its cases come with the plan)."""
-    return plan.get("kind") != "analysis"
+    return plan_file.kind(plan) != "analysis"
 
 
 def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path | None = None) -> ImpactMap:
@@ -355,8 +354,8 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     ruled = _ruled_out(plan)
     walk, routes, unresolved = _saved_walk(run_dir)
     unaccounted = _unaccounted(plan, locations, ruled, routes)
-    traced = isinstance(plan.get("impact_map"), list) and plan.get("kind") != "explore"
-    tickets = [t for t in _dicts(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
+    traced = isinstance(plan.get("impact_map"), list) and plan_file.kind(plan) != "explore"
+    tickets = [t for t in plan_file.entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
     unchecked = traced and bool(tickets) and run_dir is not None and walk == "missing"
     gated = has_cases(plan)  # an analysis has no cases yet: nothing of it is a gap
     uncovered = [x for x in locations if x.status == "uncovered"] if gated else []

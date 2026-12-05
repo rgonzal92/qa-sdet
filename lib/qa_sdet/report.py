@@ -18,6 +18,7 @@ from . import (
     core,
     jira_dups,
     md,
+    plan_file,
     plan_lint,
     report_blocks,
     report_jira,
@@ -631,7 +632,7 @@ def render_index(qa_out, loaded=None):
             m = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
             date, kind, verdicts, n, ts = (m.group(0) if m else ""), "?", f"unreadable ({type(e).__name__})", "?", 0.0
             label = p.name
-        if kind in ("explore", "map", "locators"):  # an exploration's (an older version's): in qa-out/runs now
+        if kind == "explore":  # an exploration's (an older version's map or locators too): in qa-out/runs now
             continue
         name = md.one_line(label).replace("[", "\\[").replace("]", "\\]")
         rows.append(((date, ts), md.row(date, md.Raw(f"[{name}]({_index_link(qa_out, p)})"), kind, verdicts, n)))
@@ -664,12 +665,7 @@ def _write_history(run_dir, d, notices):
     f = run_folder.history(run_dir)
     try:
         plan, runs = d["plan"], d["runs"]
-        if (
-            str(plan.get("kind") or "") != "ticket"
-            or not (runs or d["unread"])
-            or f.parent.is_symlink()
-            or f.is_symlink()
-        ):
+        if plan_file.kind(plan) != "ticket" or not (runs or d["unread"]) or f.parent.is_symlink() or f.is_symlink():
             return  # nothing ran yet, or a link: never written through
         fr = results.folder_results(run_dir, d, judged=False)  # its verdicts and cases alone
         date, build = _history_stamp(run_dir, runs)

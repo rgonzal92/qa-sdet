@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import core, impact_map, md, results, run_folder, workspace
+from . import core, impact_map, md, plan_file, results, run_folder, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -17,8 +17,8 @@ if TYPE_CHECKING:  # NOSONAR
 
 
 def mode_of(plan: JsonObj) -> str:
-    """The mode `dispatch` runs a plan in when not told: explore for an explore plan, else ticket."""
-    return "explore" if plan.get("kind") == "explore" else "ticket"
+    """The mode `dispatch` runs a plan in when not told: explore for an explore plan (plan_file.kind), else ticket."""
+    return "explore" if plan_file.kind(plan) == "explore" else "ticket"
 
 
 def is_gated(plan: JsonObj, mode: str | None = None) -> bool:
@@ -40,7 +40,9 @@ def gate(plan: JsonObj, run: Path, mode: str) -> None:
     yet), else naming each refusal that keeps a gated plan's cases from running. A plan made before the finder (no
     saved walk) is gated on its ACs and entries only, and told so."""
     if mode == "ticket" and not impact_map.has_cases(plan):
-        raise core.BadInput("dispatch: plan.json has kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first")
+        raise core.BadInput(
+            "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
+        )
     if not is_gated(plan, mode):
         return
     m = impact_map.read(plan, None, run)
@@ -121,12 +123,27 @@ def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
     ]
 
 
+def _kind_said(plan: JsonObj) -> list[str]:
+    """How the plan's `kind` is read when it is none of plan_file.KINDS: what the plan holds, or explore for an older
+    version's."""
+    said, kind = plan.get("kind"), plan_file.kind(plan)
+    if isinstance(said, str) and said in plan_file.KINDS:
+        return []
+    if kind == "explore":
+        return [f"`kind` {said!r} is an older version's: read as `explore`"]
+    holds = f"read as `{kind}` (it has {'cases' if kind == 'plan' else 'no cases'})"
+    if "kind" not in plan or said is None:
+        return [f"`kind` is missing: {holds}"]
+    return [f"`kind` {said!r} is none of {', '.join(plan_file.KINDS)}: {holds}"]
+
+
 def plan_shape_warnings(plan: JsonObj) -> list[str]:
-    """The plan lint's warnings for what every check reads past: `tickets` or `cases` that is no list, a ticket with no
-    text key (it gets no verdict), `acs` that is no list, an AC with no id or one its ticket repeats (none is checked
-    as an AC)."""
-    out = [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
-           if k in plan and not isinstance(plan[k], list)]  # fmt: skip
+    """The plan lint's warnings for what every check reads past: a `kind` none of plan_file.KINDS (how it is read),
+    `tickets` or `cases` that is no list, a ticket with no text key (it gets no verdict), `acs` that is no list, an AC
+    with no id or one its ticket repeats (none is checked as an AC)."""
+    out = _kind_said(plan)
+    out += [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
+            if k in plan and not isinstance(plan[k], list)]  # fmt: skip
     tickets = plan.get("tickets")
     for n, t in enumerate(tickets if isinstance(tickets, list) else [], 1):
         key = t.get("key") if isinstance(t, dict) else None
@@ -176,7 +193,7 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
     out = []
     for t in results.plan_tickets(plan):
         overview = core.as_text(t.get("overview")).strip()
-        if not overview and plan.get("kind") in ("analysis", "plan", "ticket"):
+        if not overview and plan_file.kind(plan) in ("analysis", "plan", "ticket"):
             out.append(
                 f"{t['key']} has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a "
                 "user sees after it (references/planning.md)"
@@ -280,7 +297,7 @@ def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
             known.add(rid)
             named = _ids(r.get("covering_cases"))
             high = core.as_text(r.get("severity")).strip().lower() in ("high", "critical")
-            if high and not named and not _filled(r.get("exclusion_reason")) and plan.get("kind") != "analysis":
+            if high and not named and not _filled(r.get("exclusion_reason")) and plan_file.kind(plan) != "analysis":
                 out.append(
                     f"{t['key']} risk {rid} is {r.get('severity')} and no case covers it: cover it, or give an exclusion_reason"
                 )

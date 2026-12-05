@@ -566,7 +566,7 @@ qa-mem codemap-forget ~/work/traffic-ui-qa
 
 ### 7.8 Ticket and run status
 
-**`qa-mem plan-find <project> (--keys K1,K2 | --run DIR)`** — Finds a ticket's existing plan and latest run.
+**`qa-mem plan-find <project> (--keys K1,K2 | --run DIR)`** — Finds a ticket's existing plan and latest run. A `plan.json` with no `kind`, or one none of `analysis`, `plan`, `ticket` and `explore`, reads as what it holds, here and everywhere: with cases a plan (offered for reuse, listed in `qa-out/README.md`), without an analysis (`dispatch` refuses it); an older version's `map` or `locators` reads as an exploration. The plan lint says so when it is written.
 ```
 qa-mem plan-find . --keys 1234
 ```
