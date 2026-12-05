@@ -122,9 +122,16 @@ def _section_line(section: core.Section) -> str:
     )
 
 
+def _cases_line(job: Job) -> str:
+    """The head's `cases:` line: the ids of the given cases, the ones the run owes a status (results.given_cases reads
+    them back); `none` for none, since a head line needs a value."""
+    ids = dict.fromkeys(cid for c in job.given if (cid := _flat(c.get("id"))))
+    return "cases: " + (", ".join(ids) or "none")
+
+
 def _brief_head(job: Job):
-    """The brief's first part: the target and flags, how to open a record, the config, what the run may change, the
-    charter and the project's qa-rules.md."""
+    """The brief's first part: the target and flags, the given cases, how to open a record, the config, what the run
+    may change, the charter and the project's qa-rules.md."""
     from . import gaps
 
     out = [
@@ -139,6 +146,7 @@ def _brief_head(job: Job):
         f"refs: {REFS}",
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
+        _cases_line(job),
     ]
     if tenant := core.last_tenant(job.con):  # the card's: `record` says so when the run's env.tenant differs
         out.append(f"tenant: {_flat(tenant)}")

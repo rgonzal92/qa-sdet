@@ -5,6 +5,7 @@ A fake playwright-cli stands in for the browser."""
 
 import json
 import os
+import re
 import threading
 import time
 import unittest
@@ -12,9 +13,9 @@ from unittest import mock
 
 import report_invariants
 
-from support import BASE, RID, Browser, Closing, FakeBrowser, brief, cli, triage
+from support import BASE, PLAN, RID, Browser, Closing, FakeBrowser, brief, cli, triage
 
-from qa_sdet import report, results, run_folder, session
+from qa_sdet import core, report, results, run_folder, session
 
 
 class BriefFields(Closing):
@@ -325,6 +326,17 @@ class Case(Closing):
         brief(self.d, slug="zones", route="/zones")  # a page the plan gives no case: its own checks are cases
         code, out = self.qa("case", "TC-9", "PASS", "--note", "Shown", slug="zones")
         self.assertEqual(code, 0, out)
+
+    def test_a_brief_from_before_the_cases_line_gives_the_plans_cases_on_its_route(self):
+        """A run folder dispatched before dispatch wrote `cases:` (#44): its brief gives the plan's cases on its
+        `route:`, to `qa-mem case` and to the stop check alike."""
+        brief(self.d, cases=None)
+        self.assertNotIn("\ncases: ", self.brief.read_text().split("## ")[0])
+        code, out = self.qa("case", "TC-3", "PASS", "--note", "Newest first")
+        self.assertEqual(code, 2, out)
+        self.assertIn("your brief gives (TC-1, TC-2)", out)
+        self.qa("case", "TC-1", "PASS", "--note", "Saved")
+        self.assertIn("TC-2 missing", " ".join(self.owed().todo))
 
     def test_not_run_says_why(self):  # the stop check asks for it when the run ended before a case
         code, out = self.qa("case", "TC-2", "NOT_RUN", "--note", "the session expired before it")
@@ -897,3 +909,118 @@ class TenantNotice(Closing):
         self.assertEqual(len(said), 1, said)
         self.assertIn("env.tenant", said[0])
         self.assertEqual(self.notices({"env": {"tenant": "Tenant B"}}), [])
+
+
+class GivenCases(Closing):
+    """#44: the cases `dispatch` gives are the ones `qa-mem case`, `run-cases`, the stop check and close_blocked use.
+    The brief's `cases:` line carries them; the close used to work them out again from its `route:` line alone."""
+
+    def plan(self, *routes):
+        """A plan of PROJ-1 with one case per route: TC-1 on the first, TC-2 on the next, …"""
+        cases = [{**PLAN["cases"][0], "id": f"TC-{n}", "ac": f"AC-{n}", "route": r} for n, r in enumerate(routes, 1)]
+        run_folder.plan(self.d).write_text(json.dumps({**PLAN, "tickets": PLAN["tickets"][:1], "cases": cases}))
+
+    def dispatched(self, route, *flags):
+        """The slug `qa-mem dispatch` gave the page."""
+        code, out, err = cli("dispatch", str(self.d), "--route", route, *flags)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)["slug"]
+
+    def run_cases(self, slug, cid):
+        """(exit code, what it printed) of `run-cases` with one step for `cid`, no browser open: a refused id is exit 2
+        before any browser call, an accepted one reaches the browser and finds it closed (exit 1)."""
+        from test_steps import Clock, Page
+
+        from qa_sdet import steps
+
+        clock = Clock()
+        with FakeBrowser(Page(clock, is_open=False)), mock.patch.object(steps, "time", clock):
+            code, out, err = cli("run-cases", str(self.d), "--slug", slug, "--steps", json.dumps({cid: [["reload"]]}))
+        return code, out + err
+
+    def missing(self, slug):
+        """The ids the stop check says have no status yet."""
+        m = re.search(
+            r"give every case of your brief a status in `cases`: (.+?) missing", " ".join(self.owed(slug).todo)
+        )
+        return m.group(1).split(", ") if m else []
+
+    def assert_given(self, slug, *ids):
+        """Each id is accepted by run-cases and `qa-mem case`, and the close owes exactly those."""
+        for cid in ids:
+            code, out = self.run_cases(slug, cid)
+            self.assertEqual(code, 1, out)
+            self.assertIn("no browser open", out)
+        self.qa("record", '{"summary": "started"}', slug=slug)  # the run file the stop check reads
+        self.assertEqual(self.missing(slug), list(ids))
+        for cid in ids:
+            code, out = self.qa("case", cid, "BLOCKED", "--note", "no record to open", slug=slug)
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.missing(slug), [])
+
+    def assert_refused(self, slug, cid):
+        code, out = self.run_cases(slug, cid)
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"{cid} is no case the brief gives", out)
+        code, out = self.qa("case", cid, "PASS", "--note", "x", slug=slug)
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"{cid} is not one of the cases your brief gives", out)
+
+    def test_a_module_page_gives_the_cases_on_its_shell_and_module_routes(self):
+        """`dispatch --route /m/zones` opens the shell route /traffic/zones: a case written on the module route is
+        recorded and run, and the close asks for it (change 2)."""
+        con = core.connect()
+        with con:
+            con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "/traffic/zones",
+                    "route",
+                    "Zones",
+                    "module m1 at /m/zones",
+                    "menu.json:1",
+                    "/repo",
+                    "frontend",
+                    "t",
+                    "menu.json",
+                ),
+            )
+        con.close()
+        self.plan("/traffic/zones", "/m/zones")
+        slug = self.dispatched("/m/zones")
+        self.assertEqual(run_folder.brief_fields(self.d, slug)["route"], "/traffic/zones")
+        self.assert_given(slug, "TC-1", "TC-2")
+
+    def test_a_route_split_with_cases_owes_only_the_cases_each_dispatch_gave(self):
+        """`--cases TC-1`, then `--cases TC-2` (references/run-setup.md, for a route with many cases): the first
+        explorer closes without TC-2, which waits for the dispatch that gives it (change 1)."""
+        self.plan("/form", "/form")
+        slug = self.dispatched("/form", "--cases", "TC-1")
+        self.assert_refused(slug, "TC-2")
+        self.qa("record", '{"summary": "started"}')
+        self.assertEqual(self.missing(slug), ["TC-1"])
+        (self.d / "evidence/TC-1.png").write_bytes(b"png")
+        self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(self.d / "evidence/TC-1.png"))
+        self.qa("record", '{"summary": "s", "stop_reason": "saturated"}')
+        code, out = self.finish()
+        self.assertEqual((code, self.doc()["status"]), (0, "COMPLETED"), out)
+        self.assertEqual(self.dispatched("/form", "--cases", "TC-2"), slug)
+        self.qa("record", '{"summary": "started"}')
+        self.assertEqual(self.missing(slug), ["TC-2"])
+        self.assertEqual(self.run_cases(slug, "TC-2")[0], 1)
+
+    def test_open_record_gives_the_list_pages_cases_on_the_detail_pages_brief(self):
+        """--open-record: the list page's cases, given on the detail page's brief, are owed at the close and accepted
+        by `qa-mem case` and run-cases (change 3)."""
+        self.plan("/incidents", "/incidents/:id")
+        slug = self.dispatched("/incidents", "--open-record", "--target-route", "/incidents/:id")
+        self.assertEqual(run_folder.brief_fields(self.d, slug)["route"], "/incidents/:id")
+        self.assert_given(slug, "TC-1", "TC-2")
+
+    def test_a_blocked_run_closes_only_the_given_cases_as_not_run(self):
+        """close_blocked marks NOT_RUN the given cases a BLOCKED run never recorded: the brief's, not the route's."""
+        self.plan("/form", "/form", "/form")
+        self.dispatched("/form", "--cases", "TC-1,TC-3")
+        self.qa("record", '{"status": "BLOCKED", "block_scope": "session", "summary": "the session expired"}')
+        self.finish("--close")
+        self.assertEqual({c["id"]: c["status"] for c in self.doc()["cases"]}, {"TC-1": "NOT_RUN", "TC-3": "NOT_RUN"})

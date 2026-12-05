@@ -697,11 +697,16 @@ class Dispatch(Base):
         return run_folder.prior(self.run_dir, "form")
 
     def given(self, out):
-        """The case ids under the brief's Given cases, and its RESUME: line (or None)."""
+        """The case ids under the brief's Given cases, and its RESUME: line (or None). Its head's `cases:` line names
+        the same ids: the set qa-mem case, run-cases and the close read back (results.given_cases, #44)."""
+        from qa_sdet import results
+
         brief = Path(out["brief"]).read_text()
         part = brief.split("## Given cases", 1)[1].split("\n## ", 1)[0] if "## Given cases" in brief else ""
         resume = next((x for x in brief.splitlines() if x.startswith("RESUME:")), None)
-        return [x.split()[1] for x in part.splitlines() if x.startswith("- ")], resume
+        ids = [x.split()[1] for x in part.splitlines() if x.startswith("- ")]
+        self.assertEqual(results.given_cases(self.run_dir, out["slug"]), ids)
+        return ids, resume
 
     def test_a_route_dispatched_again_gets_only_the_cases_without_a_result(self):  # a 12-case page ran 4 times
         prior = self.form_run("INCOMPLETE", TC_1="PASS", TC_2="NOT_RUN", TC_3="BLOCKED")
@@ -806,6 +811,14 @@ class Dispatch(Base):
         self.assertTrue(log.is_file())
         self.assertEqual(self.dispatch("/form")[0], 0)  # control: a new attempt starts without it
         self.assertFalse(log.is_file())
+
+    def test_the_briefs_head_names_its_given_cases_or_none(self):
+        """`cases: TC-1, TC-2`, or `cases: none` for a page with no given case: a head line needs a value."""
+        self.form_run()
+        self.assertIn("\ncases: TC-1, TC-2, TC-3\n", Path(self.dispatch("/form")[1]["brief"]).read_text())
+        out = self.dispatch("/zones")[1]
+        self.assertIn("\ncases: none\n", Path(out["brief"]).read_text())
+        self.assertEqual(self.given(out), ([], None))
 
     def test_a_completed_run_file_gives_only_its_blocked_case(self):
         self.form_run("COMPLETED", TC_1="PASS", TC_2="QUESTION", TC_3="BLOCKED")

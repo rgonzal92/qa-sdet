@@ -301,7 +301,7 @@ def read_text(path):
 
 
 def brief_head(text: str) -> dict[str, str]:
-    """The `name: value` lines of a brief's head (brief._brief_head writes them: route, target, out, slug, run_id,
+    """The `name: value` lines of a brief's head (brief._brief_head writes them: route, target, out, slug, run_id, cases,
     mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {} for no
     text."""
     out: dict[str, str] = {}

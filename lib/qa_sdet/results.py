@@ -47,9 +47,13 @@ def mtime(path):
 
 
 def given_cases(run_dir: str | Path, slug: str) -> list[str]:
-    """The ids of the plan's cases on the route of the page's brief: each needs a status in its run file before its
-    explorer stops (audit.owed)."""
-    route = run_folder.brief_fields(run_dir, slug).get("route")
+    """The ids of the cases the page's brief gives, as dispatch wrote them on its `cases:` line (`none`: no case): each
+    needs a status in its run file before its explorer stops (audit.owed). A brief written before that line: the plan's
+    cases on its route."""
+    head = run_folder.brief_fields(run_dir, slug)
+    if (said := head.get("cases")) is not None:
+        return [] if said == "none" else [x for x in (cid.strip() for cid in said.split(",")) if x]
+    route = head.get("route")
     plan = load_json(run_folder.plan(run_dir), [])
     return [
         str(c["id"])
