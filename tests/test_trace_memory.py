@@ -980,3 +980,43 @@ class FreshnessParityAndOwnership(MemBase):
         self.assertEqual((row["trace_id"], row["role"]), (a, "editor"))  # not taken, role not blanked
         trace_memory.forget_trace(self.con, b)  # the newer trace goes: the older one's hint stays
         self.assertIsNotNone(self.con.execute("SELECT 1 FROM trace_hints WHERE text=?", (hint["text"],)).fetchone())
+
+
+class MemoryCorrections(MemBase):
+    """Roadmap 1.3.3 (ADR 0018): a plan's structured memory_corrections mark the contradicted unpinned fact stale
+    (never deleted, never a pinned one) and drop only the contradicted consumer from its trace."""
+
+    make_repo = TraceMemoryCore.make_repo
+    sample_payload = TraceMemoryCore.sample_payload
+
+    def test_a_correction_stales_one_unpinned_fact_and_prunes_one_consumer(self):
+        ingest.ingest(self.con, run(route="/zones", facts=[{"kind": "rule", "text": "Badge shows on /zones"}]))
+        cli("remember", "/zones", "rule", "The user's own rule")
+        fact, mine = (r[0] for r in self.con.execute("SELECT id FROM facts ORDER BY id"))
+        repo = self.make_repo()
+        consumers = [
+            {"area": "Zone list", "route": "/zones", "layer": "ui", "relationship": "Renders the badge"},
+            {"area": "Badge", "component": "SpeedBadge", "route": "/form.html", "relationship": "Shows the limit"},
+        ]
+        tid = trace_memory.save_trace(self.con, self.sample_payload(repo, consumers=consumers))["id"]
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "PROJ-1"}],
+            "source_analysis": {
+                "memory_corrections": [
+                    {"text": "Memory said the badge shows on the zone list; it moved", "fact_id": fact},
+                    {"text": "The user's rule no longer holds", "fact_id": mine},
+                    {"text": "The badge is not on the form any more", "trace_id": tid, "location": "SpeedBadge"},
+                    "A plain line changes nothing",
+                    {"text": "An unknown fact", "fact_id": 9999},
+                ]
+            },
+        }
+        res = ingest.ingest_plan(self.con, plan, core.now())
+        self.assertEqual(res["corrected"], {"facts": 1, "consumers": 1})
+        stale = dict(self.con.execute("SELECT id, stale FROM facts").fetchall())
+        self.assertEqual((stale[fact], stale[mine]), (1, 0))  # the pinned fact untouched
+        self.assertEqual(self.con.execute("SELECT count(*) FROM facts").fetchone()[0], 2)  # nothing deleted
+        left = json.loads(self.con.execute("SELECT consumers FROM trace_knowledge WHERE id=?", (tid,)).fetchone()[0])
+        self.assertEqual([c["area"] for c in left], ["Zone list"])
+        self.assertEqual(trace_memory.invalidate_consumer(self.con, tid, route="/nowhere"), 0)

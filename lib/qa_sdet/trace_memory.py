@@ -1222,6 +1222,27 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
     return "\n".join(lines)
 
 
+def invalidate_consumer(con: sqlite3.Connection, tid: int, *, location: str = "", route: str = "") -> int:
+    """Drop from trace #tid's confirmed locations (`consumers`) the ones a plan found the source contradicts: those
+    whose component or area is `location` (case aside), or whose route is `route`; the rest of the trace stays. How
+    many were dropped (0 for an unknown trace or no match). The caller holds the transaction."""
+    if not _has_tables(con) or not (location.strip() or route.strip()):
+        return 0
+    row = con.execute("SELECT consumers FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
+    if row is None:
+        return 0
+    name, page = location.strip().casefold(), core.norm_route(route) if route.strip() else ""
+    consumers = [c for c in _parse_json(row["consumers"], []) if isinstance(c, dict)]
+    hit = lambda c: bool(
+        (name and name in (str(c.get("component") or "").casefold(), str(c.get("area") or "").casefold()))
+        or (page and c.get("route") == page)
+    )
+    keep = [c for c in consumers if not hit(c)]
+    if len(keep) != len(consumers):
+        con.execute("UPDATE trace_knowledge SET consumers=? WHERE id=?", (json.dumps(keep, ensure_ascii=False), tid))
+    return len(consumers) - len(keep)
+
+
 def forget_trace(con: sqlite3.Connection, tid: int) -> sqlite3.Row | None:
     """Remove trace #tid and all its trace_hints. Returns the removed row or None."""
     if not _has_tables(con):

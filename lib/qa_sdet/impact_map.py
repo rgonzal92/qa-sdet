@@ -79,8 +79,10 @@ def _one_line(v: object) -> str:
 
 
 def _texts(v: object) -> list[str]:
-    """A plan field written as one text or a list of them, as a list of non-empty texts."""
+    """A plan field written as one text or a list of them, as a list of non-empty texts; an item written as an object
+    (a structured memory correction, ADR 0018) is its `text`."""
     items = v if isinstance(v, list) else [v]
+    items = [x.get("text") if isinstance(x, dict) else x for x in items]
     return [" ".join(core.as_text(x).split()) for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
 
 

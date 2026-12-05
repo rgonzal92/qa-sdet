@@ -12,6 +12,7 @@ from support import GOOD_SPEC, ROOT, RUN_FORM, RUN_LIST, Rendering, good_draft
 from qa_sdet import core, report
 
 IMPACT_PLAN = json.loads((ROOT / "tests/fixture-impact/baseline-plan.json").read_text())
+IMPACT_PLAN["source_analysis"]["memory_corrections"] = ["Memory said the label shows only on the signals page"]
 
 
 def enriched(plan):
@@ -25,6 +26,11 @@ def enriched(plan):
         ]
     for c in p.get("cases") or []:
         c["risk_ids"] = ["R-1"]
+    sa = p.get("source_analysis") or {}
+    if sa.get("memory_corrections"):  # structured: the same line, with what memory should mark (ADR 0018)
+        sa["memory_corrections"] = [
+            {"text": t, "fact_id": 1, "trace_id": 2, "location": "Badge"} for t in sa["memory_corrections"]
+        ]
     return p
 
 

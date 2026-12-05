@@ -539,27 +539,51 @@ def _store_observed(con, run, f, ts, known: Known | None = None):
             )
 
 
+def _apply_corrections(con, corrections):
+    """A plan's structured memory_corrections (ADR 0018): `fact_id` marks that fact stale when the user didn't pin it
+    (never deleted: a run that sees it again makes it current), `trace_id` with `location` or `route` drops that one
+    confirmed location from the trace. A plain line, or an id memory doesn't have, changes nothing. The caller holds
+    the transaction. {facts, consumers}: how many changed."""
+    done = {"facts": 0, "consumers": 0}
+    for c in corrections if isinstance(corrections, list) else []:
+        if not isinstance(c, dict):
+            continue
+        fact, tid = c.get("fact_id"), c.get("trace_id")
+        if isinstance(fact, int) and not isinstance(fact, bool):
+            done["facts"] += con.execute("UPDATE facts SET stale=1 WHERE id=? AND pinned=0", (fact,)).rowcount
+        if isinstance(tid, int) and not isinstance(tid, bool):
+            done["consumers"] += trace_memory.invalidate_consumer(
+                con, tid, location=core.as_text(c.get("location")), route=core.as_text(c.get("route"))
+            )
+    return done
+
+
 def ingest_plan(con, plan, ts, project=None, notice_at=None):
-    """A plan.json's questions (app-wide '*', tagged with their ticket) and any reusable source-trace knowledge from
-    clean repos (`source_analysis` + verified `impact_map`). Trace extraction is best effort so missing or partial
-    optional fields never fail question ingestion or park `plan.json`."""
+    """A plan.json's questions (app-wide '*', tagged with their ticket), its structured memory corrections, and any
+    reusable source-trace knowledge from clean repos (`source_analysis` + verified `impact_map`). Trace extraction is
+    best effort so missing or partial optional fields never fail question ingestion or park `plan.json`. Returns
+    {corrected: {facts, consumers}, trace: save_trace's result or None}."""
+    out = {"corrected": {"facts": 0, "consumers": 0}, "trace": None}
     if not isinstance(plan, dict):
-        return
+        return out
     tickets = t if isinstance(t := plan.get("tickets"), list) else []
     keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
+    sa = plan.get("source_analysis")
     with con:
         _store_questions(
             con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, tenant=core.last_tenant(con)
         )
-    if not isinstance(plan.get("source_analysis"), dict):
-        return
+        if isinstance(sa, dict):
+            out["corrected"] = _apply_corrections(con, sa.get("memory_corrections"))
+    if not isinstance(sa, dict):
+        return out
     fallbacks = [
         *core.strs(core.config(), "sourcePaths"),
         *(r for r, _, _ in codemap.codemap_repos(con)),
         *([str(project)] if project else []),
     ]
     try:
-        trace_memory.ingest_plan_trace(con, plan, ts, fallback_repos=fallbacks)
+        out["trace"] = trace_memory.ingest_plan_trace(con, plan, ts, fallback_repos=fallbacks)
     except sqlite3.OperationalError:
         raise
     except (OSError, ValueError, TypeError, sqlite3.DatabaseError) as e:
@@ -570,6 +594,7 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None):
                 "ingest_partial",
                 {"part": "trace", "file": "plan.json", "error_type": type(e).__name__, "detail": str(e)},
             )
+    return out
 
 
 def _tree(root):
