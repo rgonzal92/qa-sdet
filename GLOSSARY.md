@@ -106,7 +106,7 @@ _Avoid_: tester
 The agent that reads one area of the app's source (frontend, backend or tests) to build the code map.
 
 **Brief**:
-What one explorer is told before a run: its page, its cases, its approved changes, the known bugs to leave alone and its charter.
+What one explorer is told before a run: its page, its cases, its approved changes, the known bugs to leave alone and its charter. Its cases are the given cases, the ones the run owes a status: dispatch names them once on the brief's `cases:` line, and the close reads them back from there.
 _Avoid_: prompt, dispatch
 
 **Charter**:
