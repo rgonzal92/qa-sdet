@@ -511,6 +511,26 @@ class Hooks(Base):
         good = dict(run(facts=[{"kind": "note", "text": "ok"}]))
         self.assertEqual(self.written(".data/run-form.json", json.dumps(good)), "")
 
+    def test_what_the_gate_refuses_and_what_no_check_reads_is_said_when_the_plan_is_written(self):  # qa-plan audit
+        acs = [{"id": "AC-1", "text": "Saves 130"}, {"id": "AC-2", "text": "Rejects 131"}]
+        cases = [{"id": "TC-1", "ticket": "P-1", "ac": "AC-1", "route": "/form"}]
+        plan = lambda kind, **t: json.dumps(
+            {"kind": kind, "tickets": [{"key": "P-1", "acs": acs, **t}], "cases": cases}
+        )
+        uncovered = "P-1 AC-2 (Rejects 131) has no case: dispatch refuses the plan until it has one."
+        self.assertIn(uncovered, self.written(".data/plan.json", plan("plan"), agent=""))
+        self.assertNotIn("has no case", self.written(".data/plan.json", plan("analysis"), agent=""))
+        for t, want in (
+            ({"acs": "AC-1: saves 130"}, "P-1: `acs` must be a list of objects"),
+            ({"acs": [*acs, {"text": "Shows units"}]}, "P-1: AC 3 needs an `id`"),
+            ({"acs": [*acs, {"id": "ac-1 "}]}, "P-1 repeats AC id ac-1"),
+            ({"key": ""}, "ticket 1 needs a text `key`"),
+        ):
+            with self.subTest(t):
+                self.assertIn(want, self.written(".data/plan.json", plan("plan", **t), agent=""))
+        odd = json.dumps({"kind": "plan", "tickets": [{"key": "P-1"}], "cases": {"TC-1": {}}})
+        self.assertIn("`cases` must be a list of objects", self.written(".data/plan.json", odd, agent=""))
+
     def test_a_plans_impact_map_is_checked_as_it_is_written(self):  # references/planning.md, "impact_map"
         cases = [{"id": "TC-1", "title": "a", "impact_ids": ["IMP-1", "IMP-9"]}]
         impact = [

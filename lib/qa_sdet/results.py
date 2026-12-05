@@ -541,6 +541,44 @@ def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
     return [a for a in entries(ticket, "acs") if ac_id(a) and ac_key(ac_id(a)) not in covered]
 
 
+def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
+    """Each AC no case of its ticket covers, in the dispatch gate's words; the plan lint says them when plan.json is
+    written."""
+    said = lambda a: core.short(" ".join(core.as_text(a.get("text")).split()), 80) or "?"
+    return [
+        f"{t['key']} {ac_id(a)} ({said(a)}) has no case"
+        for t in plan_tickets(plan)
+        for a in uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
+    ]
+
+
+def plan_shape_warnings(plan: JsonObj) -> list[str]:
+    """The plan lint's warnings for what every check reads past: `tickets` or `cases` that is no list, a ticket with no
+    text key (it gets no verdict), `acs` that is no list, an AC with no id or one its ticket repeats (none is checked
+    as an AC)."""
+    out = [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
+           if k in plan and not isinstance(plan[k], list)]  # fmt: skip
+    tickets = plan.get("tickets")
+    for n, t in enumerate(tickets if isinstance(tickets, list) else [], 1):
+        key = t.get("key") if isinstance(t, dict) else None
+        name = key if isinstance(key, str) and key else f"ticket {n}"
+        if name != key:
+            out.append(f"{name} needs a text `key`: without one it gets no verdict and its ACs are not checked")
+        acs = t.get("acs") if isinstance(t, dict) else None
+        if acs is not None and not isinstance(acs, list):
+            out.append(f"{name}: `acs` must be a list of objects, each with its `id`: none is checked as it is")
+            continue
+        seen: set[str] = set()
+        for m, a in enumerate(acs or [], 1):
+            aid = ac_id(a) if isinstance(a, dict) else ""
+            if not aid:
+                out.append(f"{name}: AC {m} needs an `id` (AC-<n>): an AC without one is not checked")
+            elif ac_key(aid) in seen:
+                out.append(f"{name} repeats AC id {aid}")
+            seen.add(ac_key(aid))
+    return out
+
+
 def blocked_runs(cases, runs):
     """[(file name, run)] of the runs that ended BLOCKED on one of these cases' pages or reporting one of them: their
     PASS results can't be trusted. The one rule for verdict() and for what a partial --retest must re-run."""

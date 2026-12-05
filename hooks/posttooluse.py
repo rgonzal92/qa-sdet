@@ -239,6 +239,11 @@ def file_lint(data):
                 warnings += may_change_cut(workspace, doc)
                 impact = impact_map.read(doc, None, p.parent.parent)
                 warnings += [w + "." for w in impact.warnings]
+                warnings += [w + "." for w in results.plan_shape_warnings(doc)]
+                if doc.get("kind") in ("plan", "ticket"):  # an analysis has no cases yet
+                    warnings += [
+                        w + ": dispatch refuses the plan until it has one." for w in results.uncovered_said(doc, cases)
+                    ]
                 warnings += [w + "." for w in results.unknown_acs(results.plan_tickets(doc), cases)]
                 warnings += [w + "." for w in results.plain_words_warnings(doc, impact)]
             lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None

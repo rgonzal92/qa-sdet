@@ -361,14 +361,8 @@ def _gate(plan: JsonObj, run: Path) -> None:
     on its ACs and entries only, and told so."""
     from . import impact_map, results
 
-    cases = results.merged_cases(plan, [], [])
-    said = lambda a: core.short(" ".join(core.as_text(a.get("text")).split()), 80) or "?"
     m = impact_map.read(plan, None, run)
-    gaps = [
-        f"{t['key']} {results.ac_id(a)} ({said(a)}) has no case"
-        for t in results.plan_tickets(plan)
-        for a in results.uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
-    ] + m.refusals
+    gaps = results.uncovered_said(plan, results.merged_cases(plan, [], [])) + m.refusals
     if gaps:
         raise core.BadInput(
             f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
