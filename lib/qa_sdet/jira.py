@@ -3,6 +3,7 @@ turned into text, and the fingerprint a plan keeps of its ticket. Never a write.
 
 import json
 import re
+import shutil
 import subprocess
 from datetime import UTC, datetime
 
@@ -13,9 +14,20 @@ def field_name(v):
     return str(v.get("name") or v.get("value") or "") if isinstance(v, dict) else str(v or "")
 
 
+def acli_path():
+    """Where acli is installed, or None: the one lookup of every read-only Jira call (tests swap it with acli_run)."""
+    return shutil.which("acli")
+
+
+def acli_run(argv, timeout=30):
+    """One read-only acli call (`argv` starts with acli's path), as subprocess.run gives it, its output as text. The
+    one seam of every Jira read; bug_ticket's write runs acli itself (ADR 0009)."""
+    return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)  # NOSONAR
+
+
 def acli_json(acli, argv, timeout=30):
     try:
-        r = subprocess.run([acli, *argv], capture_output=True, text=True, errors="replace", timeout=timeout)
+        r = acli_run([acli, *argv], timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, str(e)
     if r.returncode != 0:
@@ -228,6 +240,8 @@ def search_error(data):
     msgs = data.get("errorMessages")
     if isinstance(msgs, list):
         parts += [str(m).strip() for m in msgs if isinstance(m, str) and m.strip()]
+    elif msgs and str(msgs).strip():  # one message written alone
+        parts.append(str(msgs).strip())
     errs = data.get("errors")
     if isinstance(errs, dict) and errs:
         parts += [f"{k}: {v}" for k, v in errs.items() if str(v).strip()]
@@ -363,18 +377,19 @@ def tickets(acli, keys, ac_field):
     return tickets, ""
 
 
+ITEM_KEYS = ("issues", "workItems", "values")  # where a search answer that is an object holds its items
+
+
+def has_items(data):
+    """Whether an acli search answer holds a list of items: is one, or has one under ITEM_KEYS."""
+    return isinstance(data, list) or (isinstance(data, dict) and any(isinstance(data.get(k), list) for k in ITEM_KEYS))
+
+
 def items(data):
-    """The work items of an acli search answer: a list, or one under issues / workItems / values."""
+    """The work items of an acli search answer: a list, or one under issues / workItems / values; else []."""
     if isinstance(data, list):
         return data
-    return next(
-        (
-            data[k]
-            for k in ("issues", "workItems", "values")
-            if isinstance(data, dict) and isinstance(data.get(k), list)
-        ),
-        [],
-    )
+    return next((data[k] for k in ITEM_KEYS if isinstance(data, dict) and isinstance(data.get(k), list)), [])
 
 
 def ticket_text(tickets, ac_field=""):

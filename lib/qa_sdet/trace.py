@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sqlite3
 from datetime import datetime
 
@@ -314,7 +313,7 @@ def _tickets_from(
 def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[JsonObj], list[str]]:
     """(acli usable, its sign-in problem, the tickets, warnings) for the keys, through inbox's read-only acli calls;
     acli None when no ticket was asked for."""
-    return _tickets_from(shutil.which("acli") if keys else None, keys, ac_field)
+    return _tickets_from(jira.acli_path() if keys else None, keys, ac_field)
 
 
 def trace_context(
@@ -343,7 +342,7 @@ def trace_context(
             con = None
         db_warnings.append(f"memory DB not readable ({type(e).__name__}: {core.short(str(e), 120)}): memory left out")
     try:
-        acli_bin = shutil.which("acli") if keys else None
+        acli_bin = jira.acli_path() if keys else None
         if acli_bin:
             from concurrent.futures import ThreadPoolExecutor
 

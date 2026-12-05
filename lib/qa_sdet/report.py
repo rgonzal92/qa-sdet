@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote
 from . import (
     audit,
     bug_draft,
+    bug_memory,
     core,
     jira_dups,
     md,
@@ -71,20 +72,8 @@ def _history_stamp(run_dir, runs):
     return date, ", ".join(_run_builds(runs)) or core.UNKNOWN
 
 
-def _bug_states(con):
-    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None)}."""
-    seen: dict[str, set[str]] = {}
-    for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
-        seen.setdefault(h, set()).add(rid)
-    # a DB no qa-mem of this version has opened lacks the column: no filing is known
-    q = "SELECT hash, status, jira_key, filed_runs FROM bugs"
-    if "filed_runs" not in {r[1] for r in con.execute("PRAGMA table_info(bugs)")}:
-        q = "SELECT hash, status, jira_key, NULL FROM bugs"
-    return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3])) for r in con.execute(q)}
-
-
 def _db_report_context():
-    """(bug states, signal baseline) from the memory DB, opened read-only once: each bug's state (_bug_states) and the
+    """(bug states, signal baseline) from the memory DB, opened read-only once: each bug's state (bug_memory.states) and the
     signals seen before (signals.signal_baseline); ({}, {}) without a DB (the report renders without it)."""
     import sqlite3
 
@@ -94,7 +83,7 @@ def _db_report_context():
             return {}, {}
         try:
             try:
-                states = _bug_states(con)
+                states = bug_memory.states(con)
             except sqlite3.Error:  # each read stands alone: an odd bugs table still leaves the baseline
                 states = {}
             return states, signals.signal_baseline(con)
@@ -102,15 +91,6 @@ def _db_report_context():
             con.close()
     except sqlite3.Error:
         return {}, {}
-
-
-def _filed_runs(text):
-    """The run ids memory stored with a bug's Jira key (memory.set_bug_status), or None when it stored none."""
-    try:
-        runs = json.loads(text) if text else None
-    except ValueError:
-        return None
-    return frozenset(map(str, runs)) if isinstance(runs, list) else None
 
 
 def _safe_key(key):

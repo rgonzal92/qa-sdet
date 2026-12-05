@@ -504,20 +504,13 @@ BUG_SYNC_WORKERS = 6
 def _view_resolution(key):
     """A single Done item's resolution via read-only `acli jira workitem view` (acli rejects `resolution` on `search`):
     '' when it has none, None when it couldn't be read (no acli, auth, timeout, odd output)."""
-    import shutil
     import subprocess
 
-    acli = shutil.which("acli")
+    acli = jira.acli_path()
     if not acli:
         return None
     try:
-        r = subprocess.run(
-            [acli, "jira", "workitem", "view", key, "--fields", "resolution", "--json"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=20,
-        )
+        r = jira.acli_run([acli, "jira", "workitem", "view", key, "--fields", "resolution", "--json"], timeout=20)
         if r.returncode != 0:
             return None
         data = json.loads(r.stdout)

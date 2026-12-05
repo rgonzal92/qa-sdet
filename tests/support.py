@@ -77,6 +77,23 @@ def done(code, out="", err=""):
     return mock.Mock(returncode=code, stdout=out, stderr=err)
 
 
+@contextlib.contextmanager
+def fake_acli(reply=None, *, returns=None, installed=True):
+    """A fake read-only acli behind jira's one seam (jira.acli_path, jira.acli_run), as FakeBrowser fakes playwright-cli:
+    each call, its argv starting with acli's path, is answered by `reply` (a function of (argv, **kw), or an exception
+    to raise) or else `returns` (one finished run, done()'s, for every call). Not `installed`: no acli is found and
+    nothing may run it. Yields jira.acli_run's mock. bug_ticket's write runs acli itself and is not faked here."""
+    from qa_sdet import jira
+
+    if not installed:
+        reply = AssertionError("acli ran, but no acli is installed")
+    with (
+        mock.patch.object(jira, "acli_path", return_value="/usr/bin/acli" if installed else None),
+        mock.patch.object(jira, "acli_run", side_effect=reply, return_value=returns) as run,
+    ):
+        yield run
+
+
 class FakeBrowser:
     """playwright-cli faked at the adapter, session.pw_run, for every module above it: each command, as playwright-cli
     gets it (["playwright-cli", "-s=qa", ...]), is kept in `calls` and answered by `reply`, a function of the command

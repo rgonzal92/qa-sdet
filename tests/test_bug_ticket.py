@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PLAN1, RUN1, Base, cli, core
+from support import PLAN1, RUN1, Base, cli, core, fake_acli
 
 from qa_sdet import bug_ticket, run_folder
 
@@ -287,7 +287,7 @@ class Context(Base):
         self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
 
     def context(self, **kw):
-        with mock.patch("shutil.which", return_value=None):  # no acli: no Jira search
+        with fake_acli(installed=False):  # no acli: no Jira search
             return bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(**kw))
 
     def test_a_run_draft_brings_its_run(self):
@@ -561,8 +561,7 @@ class DuplicateDetection(Base):
             },
         ]
         with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch("subprocess.run", side_effect=self._mock_acli(calls, open_hits=open_hits)),
+            fake_acli(self._mock_acli(calls, open_hits=open_hits)),
         ):
             code, out, err = cli(
                 "bug-context",
@@ -649,8 +648,7 @@ class DuplicateDetection(Base):
         run_folder.jira_dups(d).write_text(json.dumps(v2_ok))
         calls = []
         with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch("subprocess.run", side_effect=self._mock_acli(calls)),
+            fake_acli(self._mock_acli(calls)),
         ):
             ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1"))
         self.assertTrue(ctx["jira_duplicates"]["cached"])
@@ -664,8 +662,7 @@ class DuplicateDetection(Base):
             }
         ]
         with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch("subprocess.run", side_effect=self._mock_acli(calls, open_hits=open_hit)),
+            fake_acli(self._mock_acli(calls, open_hits=open_hit)),
         ):
             ctx2 = bug_ticket.bug_context(
                 self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1", searches=("velocity",))
@@ -686,8 +683,7 @@ class DuplicateDetection(Base):
             run_folder.jira_dups(d).write_text(json.dumps(bad_cache))
             calls.clear()
             with (
-                mock.patch("shutil.which", return_value="/usr/bin/acli"),
-                mock.patch("subprocess.run", side_effect=self._mock_acli(calls, open_hits=open_hit)),
+                fake_acli(self._mock_acli(calls, open_hits=open_hit)),
             ):
                 ctx3 = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1"))
             self.assertFalse(ctx3["jira_duplicates"]["cached"])
@@ -726,8 +722,7 @@ class DuplicateDetection(Base):
         run_folder.jira_dups(d).write_text(json.dumps(single_proj_cache))
         calls = []
         with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch("subprocess.run", side_effect=self._mock_acli(calls)),
+            fake_acli(self._mock_acli(calls)),
         ):
             ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1"))
         self.assertFalse(ctx["jira_duplicates"]["cached"])

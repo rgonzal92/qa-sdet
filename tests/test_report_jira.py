@@ -7,7 +7,19 @@ from unittest import mock
 
 from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, TEMPLATES, Rendering, cli, section
 
-from qa_sdet import core, inbox, ingest, md, report, report_blocks, report_jira, results, run_folder, runstate
+from qa_sdet import (
+    core,
+    inbox,
+    ingest,
+    jira_dups,
+    md,
+    report,
+    report_blocks,
+    report_jira,
+    results,
+    run_folder,
+    runstate,
+)
 
 
 class JiraDraft(Rendering):
@@ -1037,7 +1049,7 @@ class DupCheckAll(Rendering):
         (self.d / "bugs/BUG-1.md").write_text(
             "\n# Speed accepts 131 on the zone form\n\n## Actual behaviour\nVelocity ceiling ignored.\n"
         )
-        sig = inbox._draft_signals_map(self.d, results.load_run(self.d), skip_linked=False)["BUG-1"]
+        sig = jira_dups._draft_signals_map(self.d, results.load_run(self.d), skip_linked=False)["BUG-1"]
         self.assertEqual(sig.title, "Speed accepts 131 on the zone form")
         self.assertIn("velocity", sig.symptom_terms)
         self.assertIn("ceiling", sig.symptom_terms)

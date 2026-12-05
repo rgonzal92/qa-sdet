@@ -177,6 +177,32 @@ def filed(con):
     ).fetchall()
 
 
+def linked_hashes(con):
+    """The hashes of the bugs memory has linked to a Jira key."""
+    return {str(r[0]) for r in con.execute("SELECT hash FROM bugs WHERE jira_key IS NOT NULL AND jira_key != ''")}
+
+
+def states(con):
+    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None)}."""
+    seen: dict[str, set[str]] = {}
+    for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
+        seen.setdefault(h, set()).add(rid)
+    # a DB no qa-mem of this version has opened lacks the column: no filing is known
+    q = "SELECT hash, status, jira_key, filed_runs FROM bugs"
+    if "filed_runs" not in {r[1] for r in con.execute("PRAGMA table_info(bugs)")}:
+        q = "SELECT hash, status, jira_key, NULL FROM bugs"
+    return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3])) for r in con.execute(q)}
+
+
+def _filed_runs(text):
+    """The run ids memory stored with a bug's Jira key (set_status), or None when it stored none."""
+    try:
+        runs = json.loads(text) if text else None
+    except ValueError:
+        return None
+    return frozenset(map(str, runs)) if isinstance(runs, list) else None
+
+
 def prune_sightings(con):
     """The sightings of runs memory no longer keeps go."""
     con.execute("DELETE FROM sightings WHERE run_id NOT IN (SELECT id FROM runs)")

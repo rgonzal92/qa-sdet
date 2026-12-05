@@ -279,7 +279,7 @@ def cmd_run_cases(args: list[str]) -> int | None:
 
 
 def cmd_dup_check(args: list[str]) -> int | None:
-    from . import inbox, jira_dups
+    from . import jira_dups
 
     o = usage.parse("dup-check", args)
     pos, bad = o["_"], f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}"
@@ -293,7 +293,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
             raise core.BadInput(bad)
         excl = [o["--exclude"]] if "--exclude" in o else []
         print(
-            inbox.dup_query(
+            jira_dups.dup_query(
                 o["--query"],
                 jira_project=o.get("--jira-project", ""),
                 exclude=excl,
@@ -310,7 +310,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
             or any(k in o for k in ("--match", "--reason", "--search", "--jira-project", "--exclude", "--no-enrich"))
         ):
             raise core.BadInput(bad)
-        said, wrote = inbox.dup_check_all(pos[0], as_json=bool(o.get("--json")))
+        said, wrote = jira_dups.dup_check_all(pos[0], as_json=bool(o.get("--json")))
         if wrote and not o.get("--no-report"):  # hits saved: render report unless caller passes --no-report
             from . import report
 
@@ -325,7 +325,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
         ):
             raise core.BadInput(bad)
         print(
-            inbox.dup_assess(
+            jira_dups.dup_assess(
                 pos[0],
                 pos[1],
                 o["--assess"],
@@ -342,7 +342,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
             or any(k in o for k in ("--match", "--reason", "--jira-project", "--exclude", "--no-enrich"))
         ):
             raise core.BadInput(bad)
-        print(inbox.dup_check_bug(pos[0], pos[1], o["--search"], as_json=bool(o.get("--json"))))
+        print(jira_dups.dup_check_bug(pos[0], pos[1], o["--search"], as_json=bool(o.get("--json"))))
         return 0
     # Legacy stdin pipe mode: <acli search JSON> | qa-mem dup-check <run-folder> <BUG-n>
     if len(o) > 1 or len(pos) != 2 or not run_folder.data(pos[0]).is_dir() or not re.fullmatch(r"BUG-\d+", pos[1]):
@@ -351,7 +351,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
         data = json.loads(sys.stdin.read() or "[]")
     except ValueError as e:
         raise core.BadInput(f"dup-check: stdin is not the acli search JSON ({e})") from e
-    entry = inbox.save_dups(pos[0], {pos[1]: data})[pos[1]]
+    entry = jira_dups.save_dups(pos[0], {pos[1]: data})[pos[1]]
     print(jira_dups.format_summary(pos[1], entry))
     return 0
 

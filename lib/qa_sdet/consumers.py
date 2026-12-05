@@ -946,11 +946,9 @@ def pull_requests(key: str) -> int | None:
     """The pull requests Jira's Development field counts for `key`, from one read-only `acli jira workitem view` of
     every field (the field's id differs per site: the custom field shaped like its summary is read); None with no acli,
     a failed view or no Development field. acli has no dev-status command: the count is all Jira gives."""
-    import shutil
-
     from . import jira
 
-    acli = shutil.which("acli")
+    acli = jira.acli_path()
     data, _ = jira.view_workitem(acli, key, "*all") if acli else (None, None)
     fields = data.get("fields") if isinstance(data, dict) else None
     counts = [

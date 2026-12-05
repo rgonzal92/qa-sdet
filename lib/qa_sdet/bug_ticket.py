@@ -161,93 +161,6 @@ def _memory(route: str, symptom: str) -> JsonObj:
     return {"db": True, "matches": [{k: row[k] for k in keep} for _, row in hits]}
 
 
-def _dup_projects(cfg: JsonObj, req: ContextRequest, tickets: list[str]) -> tuple[str, ...]:
-    if req.jira_project.strip():
-        key = req.jira_project.strip().upper()
-        if not KEY_RE.fullmatch(key):
-            raise core.BadInput(f"bug-context: --jira-project is not a Jira project key: {req.jira_project!r}")
-        return (key,)
-    from_tickets = list(
-        dict.fromkeys(k.rsplit("-", 1)[0].upper() for k in tickets if workspace.KEY_RE.fullmatch(k.strip().upper()))
-    )
-    if from_tickets:
-        return tuple(from_tickets)
-    cfg_proj = str(cfg.get("jiraProject") or "").strip().upper()
-    return (cfg_proj,) if KEY_RE.fullmatch(cfg_proj) else ()
-
-
-def _duplicates(cfg: JsonObj, signals: jira_dups.DefectSignals, req: ContextRequest, run: JsonObj | None) -> JsonObj:
-    """Context-aware Jira duplicate search: honors --no-dup-check first, reuses valid v2 cache, else runs live
-    multi-angle search + bounded enrichment via jira_dups."""
-    tickets = [str(k).strip().upper() for k in (run["tickets"] if run else []) if k]
-    projects = _dup_projects(cfg, req, tickets)
-    proj_str = ",".join(projects)
-    if not req.dup_check:
-        return {
-            "searched": False,
-            "status": "skipped",
-            "cached": False,
-            "project": proj_str,
-            "excluded_keys": tickets,
-            "truncated": False,
-            "errors": [],
-            "why": "disabled",
-            "queries": [],
-            "items": [],
-            "assessment": None,
-        }
-    cached = run.get("cached_duplicates") if run else None
-    if (
-        not req.searches
-        and projects
-        and isinstance(cached, dict)
-        and all(jira_dups.is_usable_cache(cached, p) for p in projects)
-    ):
-        return scrub.redact_json(
-            {
-                **cached,
-                "searched": True,
-                "cached": True,
-                "why": "; ".join(cached.get("errors") or []) if cached.get("status") == "partial" else "",
-            }
-        )
-    res = jira_dups.search_duplicates(
-        signals,
-        jira_dups.SearchOptions(
-            projects=projects,
-            exclude_keys=tuple(tickets),
-            extra_searches=req.searches,
-            enrich=True,
-        ),
-    )
-    if (
-        res["status"] == "skipped"
-        and res["skip_reason"] == "no_acli"
-        and isinstance(cached, dict)
-        and cached.get("items")
-    ):
-        return scrub.redact_json(
-            {
-                **cached,
-                "searched": False,
-                "status": "partial",
-                "cached": True,
-                "why": "no acli (showing cached hits)",
-            }
-        )
-    if isinstance(cached, dict) and isinstance(cached.get("assessment"), dict) and res.get("assessment") is None:
-        res["assessment"] = cached["assessment"]
-    st = res["status"]
-    why = (
-        res.get("skip_reason") or ""
-        if st == "skipped"
-        else "; ".join(res.get("errors") or [])
-        if st in ("failed", "partial")
-        else ""
-    )
-    return scrub.redact_json({**res, "searched": st in ("complete", "partial"), "cached": False, "why": why})
-
-
 def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     """Everything a ticket rests on, in one read: the source text, a draft's run (its bug entry, failed cases,
     attachments, cached duplicates and audit warnings), the memory DB's matches, the Jira config, a duplicate search
@@ -300,7 +213,14 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
             "ac_field": str(cfg.get("jiraBugAcField") or ""),
         },
         "link_ticket": tickets[0] if len(tickets) == 1 else "",
-        "jira_duplicates": _duplicates(cfg, signals, req, run),
+        "jira_duplicates": jira_dups.for_bug_context(
+            signals,
+            cfg,
+            run,
+            explicit_project=req.jira_project,
+            searches=req.searches,
+            enabled=req.dup_check,
+        ),
         "manual_attachments": files,
         "rules": scrub.redact(workspace.read_rules(proj)),
     }

@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from support import Base, done
+from support import Base, done, fake_acli
 
 from qa_sdet import core, jira, jira_dups, run_folder
 
@@ -152,7 +152,7 @@ class JiraHelpers(unittest.TestCase):
                 return done(1, err="HTTP 400: Field 'components' does not exist")
             return done(0, out=json.dumps({"key": "PROJ-10", "fields": {"summary": "Broken save"}}))
 
-        with mock.patch.object(subprocess, "run", side_effect=run_fallback):
+        with fake_acli(run_fallback):
             data, err = jira.view_workitem(
                 "/usr/bin/acli",
                 "PROJ-10",
@@ -170,7 +170,7 @@ class JiraHelpers(unittest.TestCase):
             auth_calls.append(list(argv))
             return done(1, err="HTTP 401 Unauthorized: not signed in")
 
-        with mock.patch.object(subprocess, "run", side_effect=run_auth):
+        with fake_acli(run_auth):
             data, err = jira.view_workitem(
                 "/usr/bin/acli",
                 "PROJ-10",
@@ -203,7 +203,7 @@ class JiraHelpers(unittest.TestCase):
                 return done(0, out=json.dumps({"key": argv[4], "fields": {"summary": f"Summary {argv[4]}"}}))
             return done(0, out=json.dumps({"comments": [{"author": {"displayName": "QA"}, "body": "ok"}]}))
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_one):
+        with fake_acli(fake_one):
             got, err = jira.tickets("/usr/bin/acli", ["PROJ-1"], "")
         self.assertEqual(err, "")
         self.assertEqual([t["key"] for t in got], ["PROJ-1"])
@@ -238,7 +238,7 @@ class JiraHelpers(unittest.TestCase):
                 with lock:
                     active -= 1
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_many):
+        with fake_acli(fake_many):
             got, err = jira.tickets("/usr/bin/acli", keys, "")
         self.assertEqual(err, "")
         self.assertEqual([t["key"] for t in got], keys)
@@ -402,7 +402,7 @@ class SearchAndEnrichment(unittest.TestCase):
         }
         calls = []
 
-        def fake_acli(argv, **kw):
+        def answer(argv, **kw):
             calls.append(list(argv))
             if argv[1:4] == ["jira", "workitem", "search"]:
                 self.assertNotIn("--fields", argv)  # never passes rejected updated/resolution fields
@@ -464,7 +464,7 @@ class SearchAndEnrichment(unittest.TestCase):
 
         sig = jira_dups.extract_signals("# Speed limit accepts 131 on zone form")
         opts = jira_dups.SearchOptions(projects=("PROJ",), exclude_keys=("PROJ-1",), acli="/usr/bin/acli")
-        with mock.patch.object(subprocess, "run", side_effect=fake_acli):
+        with fake_acli(answer):
             res = jira_dups.search_duplicates(sig, opts)
 
         self.assertEqual(res["status"], "complete")
@@ -504,7 +504,7 @@ class SearchAndEnrichment(unittest.TestCase):
 
         sig = jira_dups.extract_signals("# Zone max ceiling")
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
-        with mock.patch.object(subprocess, "run", side_effect=fake_few_hits):
+        with fake_acli(fake_few_hits):
             res = jira_dups.search_duplicates(sig, opts)
         self.assertEqual(res["status"], "complete")
         self.assertIn("untyped_fallback", [q["purpose"] for q in res["queries"]])
@@ -520,7 +520,7 @@ class SearchAndEnrichment(unittest.TestCase):
                 return done(0, out=json.dumps([_search_item("PROJ-89", "Incident on zones", issuetype="Incident")]))
             return done(0, out=json.dumps(_view_item("PROJ-89", "Incident on zones", issuetype="Incident")))
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_no_bug_type):
+        with fake_acli(fake_no_bug_type):
             res2 = jira_dups.search_duplicates(sig, opts)
         self.assertEqual(res2["status"], "partial")  # primary queries errored, fallback succeeded
         self.assertIn("untyped_fallback", [q["purpose"] for q in res2["queries"]])
@@ -578,7 +578,7 @@ class SearchAndEnrichment(unittest.TestCase):
 
         sig = jira_dups.extract_signals("# Speed limit accepts 131")
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
-        with mock.patch.object(subprocess, "run", side_effect=fake_dup_link):
+        with fake_acli(fake_dup_link):
             res = jira_dups.search_duplicates(sig, opts)
         by_key = {it["key"]: it for it in res["items"]}
         self.assertIn("PROJ-50", by_key)
@@ -604,7 +604,7 @@ class SearchAndEnrichment(unittest.TestCase):
             "BUG-3": jira_dups.extract_signals("# Speed value ignores max"),
         }
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
-        with mock.patch.object(subprocess, "run", side_effect=fake_batch):
+        with fake_acli(fake_batch):
             results_map = jira_dups.search_batch(sigs, opts)
         self.assertEqual(view_calls, ["PROJ-70"])  # viewed ONCE for all 3 drafts!
         for bid in ("BUG-1", "BUG-2", "BUG-3"):
@@ -615,7 +615,7 @@ class SearchAndEnrichment(unittest.TestCase):
         sig = jira_dups.extract_signals("# Speed accepts 131")
 
         # 1. no_acli -> skipped
-        with mock.patch("shutil.which", return_value=None):
+        with fake_acli(installed=False):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",)))
         self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_acli"))
 
@@ -635,7 +635,7 @@ class SearchAndEnrichment(unittest.TestCase):
             auth_calls.append(list(argv))
             return done(1, err="HTTP 401 Unauthorized: not logged in")
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_auth):
+        with fake_acli(fake_auth):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
         self.assertIn("acli jira auth login", " ".join(res["errors"]))
@@ -643,20 +643,18 @@ class SearchAndEnrichment(unittest.TestCase):
         self.assertNotIn("untyped_fallback", [q["purpose"] for q in res["queries"]])
 
         # 5. permission 403 -> failed
-        with mock.patch.object(subprocess, "run", return_value=done(1, err="HTTP 403 Forbidden")):
+        with fake_acli(returns=done(1, err="HTTP 403 Forbidden")):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
         self.assertTrue(res["errors"])
 
         # 6. timeout / network error -> failed
-        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["acli"], 60)):
+        with fake_acli(subprocess.TimeoutExpired(["acli"], 60)):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
 
         # 7. soft JSON error envelope on exit 0 -> failed (NEVER complete with 0 hits!)
-        with mock.patch.object(
-            subprocess, "run", return_value=done(0, out=json.dumps({"errorMessages": ["JQL syntax error"]}))
-        ):
+        with fake_acli(returns=done(0, out=json.dumps({"errorMessages": ["JQL syntax error"]}))):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "failed")
         self.assertIn("JQL syntax error", " ".join(res["errors"]))
@@ -670,7 +668,7 @@ class SearchAndEnrichment(unittest.TestCase):
                 )
             return done(0, out=json.dumps(_view_item("PROJ-70", "Speed bug")))
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_truncated):
+        with fake_acli(fake_truncated):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "partial")
         self.assertTrue(res["truncated"])
@@ -681,7 +679,7 @@ class SearchAndEnrichment(unittest.TestCase):
                 return done(0, out=json.dumps([_search_item("PROJ-70", "Speed bug")]))
             return done(1, err="HTTP 503 Service Unavailable")
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_view_fail):
+        with fake_acli(fake_view_fail):
             res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
         self.assertEqual(res["status"], "partial")
         self.assertFalse(res["items"][0]["enriched"])
@@ -720,7 +718,7 @@ Payload persists 131 without validation error.
 
         sig = jira_dups.extract_signals(draft)
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
-        with mock.patch.object(subprocess, "run", side_effect=fake_context_match):
+        with fake_acli(fake_context_match):
             res = jira_dups.search_duplicates(sig, opts)
         self.assertEqual(res["status"], "complete")
         self.assertEqual([x["key"] for x in res["items"]], ["PROJ-88"])
@@ -730,7 +728,7 @@ Payload persists 131 without validation error.
         """Validation scenario 7: all queries return [] with exit 0 -> complete, truncated=False, errors=[], items=[]."""
         sig = jira_dups.extract_signals("# Completely novel defect on /billing")
         opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
-        with mock.patch.object(subprocess, "run", return_value=done(0, out="[]")):
+        with fake_acli(returns=done(0, out="[]")):
             res = jira_dups.search_duplicates(sig, opts)
         self.assertEqual(res["status"], "complete")
         self.assertFalse(res["truncated"])
