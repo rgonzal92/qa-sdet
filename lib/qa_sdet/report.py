@@ -374,7 +374,7 @@ def _folder(run_dir, cfg, cases, bugs, d, audited, states):
         run_dir=run_dir,
         date=_run_date(run_dir, d["plan"]),
         plan=d["plan"],
-        keys=[t["key"] for t in results.plan_tickets(d["plan"])],
+        keys=[t["key"] for t in plan_file.tickets(d["plan"])],
         cases=cases,
         bugs=bugs,
         cfg=cfg,
@@ -453,7 +453,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Known | None 
     tri, triaged, changed = _triage(run_dir, runs, cfg, baseline, known)
     audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in runs) else {}
     fr = results.folder_results(run_dir, d, _checks(runs, triaged, audited))
-    kind, bugs, tickets = fr.kind, fr.bugs, results.plan_tickets(plan)
+    kind, bugs, tickets = fr.kind, fr.bugs, plan_file.tickets(plan)
     fr.warnings.extend(plan_lint.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     rep = Report(
@@ -592,7 +592,7 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
     d = results.load_run(run_dir) if loaded is None else loaded
     plan, runs = d["plan"], d["runs"]
     fr = results.folder_results(run_dir, d, judged=False)  # its verdicts, cases and bugs alone
-    kind, cases, tickets = fr.kind, fr.cases, results.plan_tickets(plan)
+    kind, cases, tickets = fr.kind, fr.cases, plan_file.tickets(plan)
     if kind == "analysis":
         verdicts = f"analysis only ({report_blocks.plural(sum(len(results.entries(t, 'acs')) for t in tickets), 'AC')})"
     elif kind == "plan":
@@ -678,7 +678,7 @@ def _write_history(run_dir, d, notices):
                 return {}  # a line it can't read stays as it is
             return v if isinstance(v, dict) else {}
 
-        for t in results.plan_tickets(plan):
+        for t in plan_file.tickets(plan):
             mine = [c for c in fr.cases if c.get("ticket") == t["key"] and not c.get("prior")]  # as verdict() counts
             n = {s: sum(c["status"] == s for c in mine) for s in ("PASS", "FAIL")}
             entry = {

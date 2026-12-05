@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from . import bug_draft, bug_memory, core, jira, results, run_folder, scrub, workspace
+from . import bug_draft, bug_memory, core, jira, plan_file, results, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -1333,7 +1333,7 @@ def save_dups(run_dir, found):
     """Legacy stdin pipe: `found` `{BUG-n: acli search answer}` saved in `<run-folder>/.data/jira-dups.json` as v2 entries,
     dropping the plan's own tickets and detecting soft errors or truncation; returns `{BUG-n: v2_entry}`."""
     plan = results.load_json(run_folder.plan(run_dir), [])
-    own = sorted({t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})})
+    own = sorted({plan_file.key(t) for t in plan_file.tickets(plan)})
     own_set = set(own)
     entries = {}
     for bid, data in found.items():
@@ -1419,7 +1419,7 @@ def dup_check_all(run_dir, *, as_json=False):
     `.data/jira-dups.json`."""
     run = Path(run_dir).resolve()
     cfg, d = core.config(), results.load_run(run)
-    tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
+    tickets = [plan_file.key(t) for t in plan_file.tickets(d["plan"])]
     projects = run_projects(tickets, cfg)
     signals_map = _draft_signals_map(run, d, skip_linked=True)
     if not signals_map:
@@ -1448,7 +1448,7 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
     if not draft.is_file():
         raise core.BadInput(f"dup-check: no bug draft at {draft}")
     cfg, d = core.config(), results.load_run(run)
-    tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
+    tickets = [plan_file.key(t) for t in plan_file.tickets(d["plan"])]
     projects = run_projects(tickets, cfg)
     bugs = results.run_bugs(d["runs"])
     entry_bug = next((b for b in bugs if str(b.get("id") or "") == bid), None)

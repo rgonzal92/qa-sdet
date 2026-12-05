@@ -15,7 +15,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import bug_draft, bug_memory, cards, codemap, core, locators, memory, run_folder, scrub, trace_memory, workspace
+from . import (
+    bug_draft,
+    bug_memory,
+    cards,
+    codemap,
+    core,
+    locators,
+    memory,
+    plan_file,
+    run_folder,
+    scrub,
+    trace_memory,
+    workspace,
+)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -539,14 +552,14 @@ def _store_observed(con, run, f, ts, known: Known | None = None):
             )
 
 
-def _apply_corrections(con, corrections):
+def _apply_corrections(con, plan):
     """A plan's structured memory_corrections (ADR 0018): `fact_id` marks that fact stale when the user didn't pin it
     (never deleted: a run that sees it again makes it current), `trace_id` with `location` or `route` drops that one
     confirmed location from the trace. A plain line, or an id memory doesn't have, changes nothing. The caller holds
-    the transaction. A correction written alone, not in a list, is read as a list of one. {facts, consumers}: how many
+    the transaction. Read through plan_file.corrections: one written alone is a list of one. {facts, consumers}: how many
     changed."""
     done = {"facts": 0, "consumers": 0}
-    for c in corrections if isinstance(corrections, list) else [corrections]:
+    for c in plan_file.corrections(plan):
         if not isinstance(c, dict):
             continue
         fact, tid = c.get("fact_id"), c.get("trace_id")
@@ -571,16 +584,14 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False):
     out = {"corrected": {"facts": 0, "consumers": 0}, "trace": None}
     if not isinstance(plan, dict):
         return out
-    tickets = t if isinstance(t := plan.get("tickets"), list) else []
-    keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
+    keys = [t["key"] for t in plan_file.tickets(plan)]
     sa = plan.get("source_analysis")
     if not trace_only:
         with con:
             _store_questions(
                 con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, tenant=core.last_tenant(con)
             )
-            if isinstance(sa, dict):
-                out["corrected"] = _apply_corrections(con, sa.get("memory_corrections"))
+            out["corrected"] = _apply_corrections(con, plan)
     if not isinstance(sa, dict):
         return out
     fallbacks = [

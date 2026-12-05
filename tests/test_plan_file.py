@@ -78,6 +78,88 @@ class Text(unittest.TestCase):
             self.assertEqual((plan_file.text(v), plan_file.texts(v)), (line, texts), v)
 
 
+class Lists(unittest.TestCase):
+    """memory_corrections and known_bugs as lists (one object is a list of one), and the tickets that have a key."""
+
+    def test_the_corrections_table(self):
+        fix = {"text": "Moved", "fact_id": 3}
+        for sa, want in (
+            (None, []),  # missing
+            ({}, []),
+            ({"memory_corrections": None}, []),
+            (["memory_corrections"], []),  # a wrong type: no source_analysis object
+            ({"memory_corrections": fix}, [fix]),  # one object
+            ({"memory_corrections": "Moved"}, ["Moved"]),
+            ({"memory_corrections": [fix, "Moved"]}, [fix, "Moved"]),  # a list
+        ):
+            plan = {} if sa is None else {"source_analysis": sa}
+            self.assertEqual(plan_file.corrections(plan), want, sa)
+
+    def test_the_known_bugs_table(self):
+        bug, other = {"key": "PROJ-77", "status": "open"}, {"key": "PROJ-79"}
+        for plan, want in (
+            ({}, ("", [])),  # missing
+            ({"known_bugs": 7}, ("", [])),  # a wrong type
+            ({"known_bugs": "PROJ-77 Sort\nPROJ-79 Typo"}, ("PROJ-77 Sort\nPROJ-79 Typo", [])),  # a text, as written
+            ({"known_bugs": bug}, ("", [bug])),  # one object
+            ({"known_bugs": [bug, "PROJ-79 Typo"]}, ("", [bug, "PROJ-79 Typo"])),  # a list
+            ({"tickets": [{"key": "PROJ-1", "known_bugs": [bug]}, {"known_bugs": other}]}, ("", [bug, other])),
+            ({"known_bugs": [bug], "tickets": [{"key": "PROJ-1", "known_bugs": "PROJ-79"}]}, ("", [bug])),
+        ):
+            self.assertEqual(plan_file.known_bugs(plan), want, plan)
+
+    def test_the_tickets_that_have_a_key_and_a_key_spelled_one_way(self):
+        tickets = [{"key": " proj-1 "}, {"key": ""}, {"key": "  "}, {"key": 12}, {"key": ["P-2"]}, "P-3", {}]
+        self.assertEqual(plan_file.tickets({"tickets": tickets}), [{"key": " proj-1 "}])
+        self.assertEqual(plan_file.key({"key": " proj-1 "}), "PROJ-1")
+        for plan in ({}, {"tickets": {"key": "PROJ-1"}}, {"tickets": "PROJ-1"}, None):  # missing, one object, a text
+            self.assertEqual(plan_file.tickets(plan), [], plan)
+
+    def test_no_other_module_spells_the_list_fields(self):
+        import ast
+        from pathlib import Path
+
+        lib = Path(plan_file.__file__).parent
+        for f in sorted(lib.glob("*.py")):
+            if f.name == "plan_file.py":
+                continue
+            said = {n.value for n in ast.walk(ast.parse(f.read_text())) if isinstance(n, ast.Constant)}
+            self.assertFalse(said & {"memory_corrections", "known_bugs"}, f"{f.name} reads a list field plan_file owns")
+
+
+class OneObject(Base):
+    """A memory correction or known bug written alone, as one object, reads as a list of one in every reader."""
+
+    def test_one_correction_object_is_linted_shown_and_applied(self):
+        from support import RUN1, run
+
+        from qa_sdet import core, ingest, plan_lint
+
+        con = core.connect()
+        try:
+            ingest.ingest(con, run(route="/form", facts=[{"kind": "rule", "text": "Saves 0-130"}]))
+            fact = con.execute("SELECT id FROM facts").fetchone()[0]
+            fix = {"text": "Memory said SpeedForm.tsx saves 0-130; it moved", "fact_id": fact}
+            plan = {**PLAN1, "source_analysis": {"memory_corrections": fix}}
+            d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)])
+            self.assertIn("memory correction 1 names code", " ".join(plan_lint.write_warnings(plan, d)))
+            self.assertEqual(cli("report", str(d))[0], 0)
+            self.assertIn("more place the dependency trace could not confirm", (d / "REPORT.md").read_text())
+            self.assertEqual(ingest.ingest_plan(con, plan, core.now())["corrected"]["facts"], 1)
+        finally:
+            con.close()
+
+    def test_one_known_bug_object_reaches_the_brief(self):
+        self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], browser="chrome")
+        bug = {"key": "PROJ-77", "status": "open", "summary": "Sort breaks on ties"}
+        tickets = [{**PLAN1["tickets"][0], "known_bugs": {"key": "PROJ-79", "summary": "Typo"}}]
+        d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "known_bugs": bug, "tickets": tickets})
+        code, out, err = cli("dispatch", str(d), "--route", "/form")
+        self.assertEqual(code, 0, err)
+        known = run_folder.brief(d, json.loads(out)["slug"]).read_text().split("## Known Jira bugs", 1)[1]
+        self.assertIn("\n- PROJ-77 [open] Sort breaks on ties\n- PROJ-79 Typo", known)
+
+
 class ListedText(Base):
     """Named changes 2 to 4: a field written as a list reads as its texts joined with '; ' in the brief, the Jira
     comment, the plan lint, the dispatch gate and stored trace knowledge."""

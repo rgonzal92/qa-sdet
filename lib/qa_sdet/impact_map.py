@@ -14,6 +14,7 @@ from . import core, md, plan_file, run_folder
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Callable
     from typing import Any
 
     from .contracts import JsonObj, LocationStatus, WalkState
@@ -26,12 +27,12 @@ SEVERAL = re.compile(r"\s(?:and|&)\s|\+")  # a component field that joins two: "
 _ASIDE = re.compile(r"\([^()]*\)")
 _NUMBERS = re.compile(r"\d[\w.-]*(?:\s*(?:,|/|\+|&|\band\b)?\s*\d[\w.-]*)+")
 # discovery gaps (GLOSSARY): each plan.json place that lists spots the dependency trace could not follow or confirm, by
-# its keys from the plan's top, with the words its lines take. A new source is one more line here: REPORT.md's Could
-# not confirm lists it and it caps Confidence, with no other change.
-GAP_SOURCES = {
+# its keys from the plan's top (or plan_file's reader of it), with the words its lines take. A new source is one more
+# line here: REPORT.md's Could not confirm lists it and it caps Confidence, with no other change.
+GAP_SOURCES: dict[tuple[str, ...] | Callable[[object], list[object]], str] = {
     ("source_analysis", "inaccessible_areas"): "Not traced: {}",
     ("source_analysis", "uncertain_areas"): "Uncertain: {}",
-    ("source_analysis", "memory_corrections"): "Memory corrected: {}",
+    plan_file.corrections: "Memory corrected: {}",
 }
 # after a run, the first of these results a covering case has decides the location's status
 _AFTER_RUN: tuple[tuple[str, LocationStatus], ...] = (("FAIL", "failed"), ("BLOCKED", "blocked"))
@@ -313,7 +314,9 @@ def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: 
     out, coded = [], 0
     for path, said in GAP_SOURCES.items():
         node: Any = plan
-        for key in path:
+        if callable(path):
+            node = path(plan)
+        for key in () if callable(path) else path:
             node = node.get(key) if isinstance(node, dict) else None
         for x in _texts(node):
             if md.code_names(x):
@@ -348,7 +351,7 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     walk, routes, unresolved = _saved_walk(run_dir)
     unaccounted = _unaccounted(plan, locations, ruled, routes)
     traced = isinstance(plan.get("impact_map"), list) and plan_file.kind(plan) != "explore"
-    tickets = [t for t in plan_file.entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
+    tickets = plan_file.tickets(plan)
     unchecked = traced and bool(tickets) and run_dir is not None and walk == "missing"
     gated = has_cases(plan)  # an analysis has no cases yet: nothing of it is a gap
     uncovered = [x for x in locations if x.status == "uncovered"] if gated else []

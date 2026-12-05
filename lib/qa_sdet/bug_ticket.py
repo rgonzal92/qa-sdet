@@ -20,6 +20,7 @@ from . import (
     core,
     jira_dups,
     memory,
+    plan_file,
     results,
     run_folder,
     scrub,
@@ -139,7 +140,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
         "bug": bid,
         "entry": scrub.redact_json(entry),
         "failed_cases": scrub.redact_json(failed),
-        "tickets": [t["key"] for t in results.plan_tickets(d["plan"])],
+        "tickets": [t["key"] for t in plan_file.tickets(d["plan"])],
         "cached_duplicates": scrub.redact_json(dups),
     }
     return out, _attachments(files), warnings

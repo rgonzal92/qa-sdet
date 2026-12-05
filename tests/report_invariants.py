@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import audit, core, impact_map, md, report, report_sections, results
+from qa_sdet import audit, core, impact_map, md, plan_file, report, report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## ([^:\n]+)(?:: (.+))?$")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
@@ -317,7 +317,7 @@ def _read(run_dir):
     """The run folder as these checks read it, again: its load, the signals and audit the report reads beside it
     (report._checks), its results (results.folder_results), its tickets and each one's Jira comment file."""
     d = results.load_run(run_dir)
-    tickets = results.plan_tickets(d["plan"])
+    tickets = plan_file.tickets(d["plan"])
     names = {t["key"]: "jira-comment.txt" if len(tickets) == 1 else f"jira-comment-{t['key']}.txt" for t in tickets}
     _, baseline = report._db_report_context()
     tri, triaged, changed = report._triage(run_dir, d["runs"], core.config(), baseline)

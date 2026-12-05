@@ -12,7 +12,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import bug_memory, codemap, core, run_folder, session, subagents
+from . import bug_memory, codemap, core, plan_file, run_folder, session, subagents
 from .run_folder import EXPLORER_SUBDIRS
 from .workspace import (
     MARKER_HOURS,
@@ -24,7 +24,6 @@ from .workspace import (
     route_slug,
     ticket_folder_name,
 )
-from .workspace import dicts as _dicts
 from .workspace import flat as _flat
 from .workspace import qa_out_lock as _locked
 from .workspace import read_text as _read_text
@@ -314,7 +313,7 @@ def _earlier_run(run, slug):
         ran = datetime.fromtimestamp(run_folder.run_file(run, slug).stat().st_mtime, UTC).strftime("%Y-%m-%d")
     except OSError:
         earlier, ran = None, ""
-    done = {_flat(c.get("id")): core.case_status(c.get("status")) for c in _dicts(earlier or {}, "cases")}
+    done = {_flat(c.get("id")): core.case_status(c.get("status")) for c in plan_file.entries(earlier or {}, "cases")}
     return earlier, ran, done
 
 
@@ -378,7 +377,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     mode = order.mode or plan_lint.mode_of(plan)
     plan_lint.gate(plan, run, mode)  # ADR 0013: before anything is written
     keys = {core.route_key(page), core.route_key(asked)}
-    cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
+    cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)

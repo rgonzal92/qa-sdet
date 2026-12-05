@@ -97,16 +97,11 @@ def load_run(run_dir: str | Path) -> dict[str, Any]:
     return {"plan": plan or {}, "runs": runs, "warnings": warnings, "unread": unread}
 
 
-def plan_tickets(plan):
-    """The plan's tickets that can get a verdict: those with a text key."""
-    return [t for t in entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
-
-
 def unread_plan_key(p: str | Path, d: dict[str, Any]) -> str:
     """The key of a ticket's own folder (qa-out/tickets/<KEY>-<slug>/ or <KEY>/, `d` its load_run) that ran but whose
     plan.json gives no ticket a verdict (it can't be read): that ticket's newest run is BLOCKED, and no older folder's
     verdict stands in for it."""
-    ran_unread = (d["runs"] or d["unread"]) and not plan_tickets(d["plan"])
+    ran_unread = (d["runs"] or d["unread"]) and not plan_file.tickets(d["plan"])
     return workspace.ticket_folder_key(Path(p).name) if ran_unread else ""
 
 
@@ -251,7 +246,7 @@ def merged_cases(
     out, seen = [], set()
     plan_cases = entries(plan, "cases")
     plan_ids = {str(p["id"]) for p in plan_cases if valid_id(p.get("id"))}
-    keys = [t["key"] for t in plan_tickets(plan)]
+    keys = [t["key"] for t in plan_file.tickets(plan)]
     canon = {k.strip().upper(): k for k in keys}
     repeated = {}  # id -> the tickets of every plan case under it: which one a result belongs to can't be told
     for n, c in enumerate(plan_cases + [c for c in results.values() if str(c["id"]) not in plan_ids]):
@@ -1199,7 +1194,7 @@ def folder_results(
     unread = d["unread"] if ran else ()
     impact = impact_map.read(plan, cases if ran and (runs or unread) else None, run_dir) if judged else None
     testing = testing_of(plan, runs if ran else (), cases, unread, run_dir if judged else None, checks, impact)
-    plan_ts = plan_tickets(plan)
+    plan_ts = plan_file.tickets(plan)
     tickets = {t["key"]: ticket_verdict(t, cases, bugs, testing) for t in plan_ts}
     return FolderResults(
         kind=kind,
@@ -1255,7 +1250,7 @@ def testing_of(
 ) -> Testing:
     """What folder_results tells each ticket's verdict of the plan and the run files beyond its own cases and bugs
     (Testing): with `run_dir` (its evidence images, read once), `checks` and `impact` as folder_results gives them."""
-    keys = [t["key"] for t in plan_tickets(plan)]
+    keys = [t["key"] for t in plan_file.tickets(plan)]
     items = question_items(plan, "test plan")
     said = [q for name, r in runs for q in question_items(r, str(r.get("target") or name))]
     own = [c for c in cases if not c.get("prior")]

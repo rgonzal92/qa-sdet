@@ -9,7 +9,6 @@ from pathlib import Path
 
 from . import codemap, core, impact_map, plan_file
 from .workspace import LINE_CHARS, may_change, read_rules
-from .workspace import dicts as _dicts
 from .workspace import flat as _flat
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -93,10 +92,10 @@ def _test_data(job: Job) -> list[str]:
     Found live: the plan named a ticket's records, the brief didn't, and an explorer opened another shared record."""
     keys = {_flat(c.get("ticket")).upper() for c in job.given}
     lines = []
-    for t in _dicts(job.plan, "tickets"):
-        v = (t.get("plan") if isinstance(t.get("plan"), dict) else {}).get("test_data")
+    for t in plan_file.tickets(job.plan):
+        v = (own if isinstance(own := t.get("plan"), dict) else {}).get("test_data")
         said = re.sub(r"[\x00-\x1f\x7f]", " ", "; ".join(x for x in map(_flat, v if isinstance(v, list) else [v]) if x))
-        if said.strip() and _flat(t.get("key")).upper() in keys:
+        if said.strip() and plan_file.key(t) in keys:
             lines.append(f"- {_flat(t.get('key'))}: {said}")
     if not lines:
         return []
@@ -291,14 +290,12 @@ def _plan_questions(job: Job):
 
 
 def _known_bugs(plan: JsonObj) -> str:
-    """The plan's known bugs as the brief prints them: its `known_bugs` text as written, or the list a planner writes
-    there or on each ticket, one line an item (an object's key, [status] and summary), each line once. Found in the
-    fixture runs: planners keep them as lists, often per ticket, and a remembered FIXED bug reached no explorer."""
-    kb = plan.get("known_bugs")
-    if isinstance(kb, str):
-        return kb
-    items = [*(kb if isinstance(kb, list) else [])]
-    items += [x for t in _dicts(plan, "tickets") if isinstance(v := t.get("known_bugs"), list) for x in v]
+    """The plan's known bugs as the brief prints them (plan_file.known_bugs): its text as written, or the ones a planner
+    lists there or on each ticket, one line an item (an object's key, [status] and summary), each line once. Found in
+    the fixture runs: planners keep them as lists, often per ticket, and a remembered FIXED bug reached no explorer."""
+    text, items = plan_file.known_bugs(plan)
+    if text:
+        return text
     lines = []
     for x in items:
         if isinstance(x, dict):
@@ -336,9 +333,9 @@ def _brief_cases(job: Job):
         keys = {_flat(c.get("ticket")).upper() for c in cases}
         acs = [
             (_flat(t.get("key")), a)
-            for t in _dicts(job.plan, "tickets")
-            if _flat(t.get("key")).upper() in keys
-            for a in _dicts(t, "acs")
+            for t in plan_file.tickets(job.plan)
+            if plan_file.key(t) in keys
+            for a in plan_file.entries(t, "acs")
         ]
         if job.mode == "ticket":
             from . import results  # results sits below this module

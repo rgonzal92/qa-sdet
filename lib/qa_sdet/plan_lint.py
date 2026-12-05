@@ -82,7 +82,7 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     warnings += [w + "." for w in plan_shape_warnings(doc)]
     if is_gated(doc):
         warnings += [w + ": dispatch refuses the plan until it has one." for w in uncovered_said(doc, cases)]
-    warnings += [w + "." for w in unknown_acs(results.plan_tickets(doc), cases)]
+    warnings += [w + "." for w in unknown_acs(plan_file.tickets(doc), cases)]
     warnings += [w + "." for w in plain_words_warnings(doc, impact)]
     warnings += [w + "." for w in quality_warnings(doc, run_dir)]
     return warnings
@@ -118,7 +118,7 @@ def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
     said = lambda a: core.short(plan_file.text(a.get("text")), 80) or "?"
     return [
         f"{t['key']} {results.ac_id(a)} ({said(a)}) has no case"
-        for t in results.plan_tickets(plan)
+        for t in plan_file.tickets(plan)
         for a in results.uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
     ]
 
@@ -147,7 +147,7 @@ def plan_shape_warnings(plan: JsonObj) -> list[str]:
     tickets = plan.get("tickets")
     for n, t in enumerate(tickets if isinstance(tickets, list) else [], 1):
         key = t.get("key") if isinstance(t, dict) else None
-        name = key if isinstance(key, str) and key else f"ticket {n}"
+        name = key if isinstance(key, str) and key.strip() else f"ticket {n}"
         if name != key:
             out.append(f"{name} needs a text `key`: without one it gets no verdict and its ACs are not checked")
         acs = t.get("acs") if isinstance(t, dict) else None
@@ -191,7 +191,7 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
         return []
     rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
     out = []
-    for t in results.plan_tickets(plan):
+    for t in plan_file.tickets(plan):
         overview = plan_file.text(t.get("overview"))
         if not overview and plan_file.kind(plan) in ("analysis", "plan", "ticket"):
             out.append(
@@ -245,7 +245,7 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     correction; the saved walk of another ticket or of an older HEAD; two cases alike; a Defect fix with no
     defect_analysis."""
     cases = [c for c in raw if isinstance(c, dict)] if isinstance(raw := plan.get("cases"), list) else []
-    tickets = results.plan_tickets(plan)
+    tickets = plan_file.tickets(plan)
     return (
         _case_warnings(plan, cases, tickets)
         + _risk_warnings(plan, cases, tickets)
@@ -321,16 +321,13 @@ def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
 
 def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) -> list[str]:
     out = []
-    entries = e if isinstance(e := plan.get("impact_map"), list) else []
-    for x in (e for e in entries if isinstance(e, dict) and "evidence" in e):
+    for x in (e for e in plan_file.entries(plan, "impact_map") if "evidence" in e):
         if core.as_text(x.get("evidence")).strip() not in EVIDENCE:
             out.append(
                 f"{x.get('id') or 'an impact_map entry'} evidence {x.get('evidence')!r} is none of {', '.join(EVIDENCE)}"
             )
-    sa = a if isinstance(a := plan.get("source_analysis"), dict) else {}
-    corrections = sa.get("memory_corrections")
-    for n, x in enumerate(corrections if isinstance(corrections, list) else [corrections], 1):
-        text = x.get("text") if isinstance(x, dict) else x
+    for n, fix in enumerate(plan_file.corrections(plan), 1):
+        text = fix.get("text") if isinstance(fix, dict) else fix
         if isinstance(text, str) and (names := md.code_names(text)):
             out.append(
                 f"memory correction {n} names code ({', '.join(names)}): the report shows it; write it in the app's own words"

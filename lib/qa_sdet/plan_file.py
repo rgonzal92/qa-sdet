@@ -20,6 +20,42 @@ def entries(obj: object, key: str) -> list[JsonObj]:
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
+def _listed(v: object) -> list[object]:
+    """A field that holds a list, read as one: one item written alone is a list of one; [] for none."""
+    return v if isinstance(v, list) else [] if v is None else [v]
+
+
+def corrections(plan: object) -> list[object]:
+    """The plan's `source_analysis.memory_corrections` (ADR 0018), each a plain line or a {text, fact_id | trace_id}
+    object, as a list: one written alone is a list of one."""
+    sa = plan.get("source_analysis") if isinstance(plan, dict) else None
+    return _listed(sa.get("memory_corrections")) if isinstance(sa, dict) else []
+
+
+def known_bugs(plan: object) -> tuple[str, list[object]]:
+    """(the plan's `known_bugs` text as written, '' for none; the known bugs listed on the plan and on each ticket,
+    each a text or a {key, status, summary} object). One object written alone is a list of one; a ticket's text is
+    not read."""
+    said = plan.get("known_bugs") if isinstance(plan, dict) else None
+    if isinstance(said, str):
+        return said, []
+    items = [*_listed(said)] if isinstance(said, (list, dict)) else []  # a copy: the plan's list stays as it is
+    for t in entries(plan, "tickets"):
+        if isinstance(own := t.get("known_bugs"), (list, dict)):
+            items += _listed(own)
+    return "", items
+
+
+def tickets(plan: object) -> list[JsonObj]:
+    """The plan's tickets that have a key: a text that is not blank. Only these get a verdict."""
+    return [t for t in entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"].strip()]
+
+
+def key(ticket: JsonObj) -> str:
+    """A ticket's key spelled one way, to compare keys by: case and spaces ignored (tickets() has given it one)."""
+    return str(ticket["key"]).strip().upper()
+
+
 def texts(v: object) -> list[str]:
     """A field written as one text or a list of them, as its non-empty texts, each on one line. A number counts as
     text; true, false, null, an object or a list inside the list do not."""

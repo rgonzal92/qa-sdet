@@ -130,7 +130,7 @@ def _run_state(run_dir):
     plan, runs = d["plan"], d["runs"]
     if not plan:
         return None
-    tickets = [t["key"] for t in results.plan_tickets(plan)]
+    tickets = [t["key"] for t in plan_file.tickets(plan)]
     cases = results.merged_cases(plan, runs)
     counts = {s: sum(c["status"] == s for c in cases) for s in core.CASE_STATUSES}
     builds = sorted(
@@ -180,15 +180,15 @@ def qa_verdicts_by_key(qa_out, keys):
     found = {}
     for p in dirs:
         d = results.load_run(p)
-        tickets = results.plan_tickets(d["plan"])
-        matching = [t for t in tickets if t["key"].strip().upper() in keys and t["key"].strip().upper() not in found]
+        tickets = plan_file.tickets(d["plan"])
+        matching = [t for t in tickets if plan_file.key(t) in keys and plan_file.key(t) not in found]
         if tickets and not matching:
             continue  # nothing here for the search: its results are never worked out
         fr = results.folder_results(p, d, judged=False)  # its verdicts alone
         if fr.lost in keys and fr.lost not in found:
             found[fr.lost] = results.VERDICT_ICON["BLOCKED"]
         for t in matching:
-            found[t["key"].strip().upper()] = (
+            found[plan_file.key(t)] = (
                 fr.kind if fr.kind in ("analysis", "plan") else results.VERDICT_ICON[fr.tickets[t["key"]].v]
             )
         if len(found) == len(keys):

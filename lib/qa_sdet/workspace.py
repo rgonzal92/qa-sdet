@@ -232,11 +232,6 @@ def read_rules(project: Path | None) -> str:
         return ""
 
 
-def dicts(o, k):
-    """The dict entries of the list under key `k` of `o`; [] when it holds no list."""
-    return [x for x in o.get(k) or [] if isinstance(x, dict)] if isinstance(o.get(k), list) else []
-
-
 def flat(v):
     """A scalar as one line of text; '' for None, a dict or a list."""
     return " ".join(str(v).split()) if v is not None and (not isinstance(v, (dict, list))) else ""

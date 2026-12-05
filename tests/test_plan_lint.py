@@ -7,7 +7,7 @@ from pathlib import Path
 
 from support import PLAN, PLAN1, ROOT, Base, core, git, git_repo
 
-from qa_sdet import impact_map, md, plan_lint, results, run_folder
+from qa_sdet import impact_map, md, plan_file, plan_lint, results, run_folder
 
 
 def plain_words(plan):
@@ -102,7 +102,7 @@ class Shape(unittest.TestCase):
             ],
         )
         self.assertEqual(plan_lint.plan_shape_warnings(PLAN1), [])
-        self.assertEqual(results.plan_tickets(PLAN1)[0]["key"], "PROJ-1")
+        self.assertEqual(plan_file.tickets(PLAN1)[0]["key"], "PROJ-1")
 
 
 class UnknownAcs(unittest.TestCase):
@@ -114,7 +114,7 @@ class UnknownAcs(unittest.TestCase):
             {"id": "TC-2", "ac": ["AC-2", "AC-7"]},  # a one-ticket plan: a case naming no ticket is its ticket's
         ]
         plan = {**PLAN1, "cases": cases}
-        said = lambda p: plan_lint.unknown_acs(results.plan_tickets(p), results.merged_cases(p, [], []))
+        said = lambda p: plan_lint.unknown_acs(plan_file.tickets(p), results.merged_cases(p, [], []))
         self.assertEqual(
             said(plan),
             [

@@ -549,13 +549,12 @@ def ingest_plan_trace(
     if not files:
         return {"stored": False, "reason": "no source files in source_analysis"}
 
-    tickets = raw_t if isinstance(raw_t := plan.get("tickets"), list) else []
-    keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"].strip()]
+    keys = [t["key"] for t in plan_file.tickets(plan)]
     first_summary = next(
         (
             t["summary"]
-            for t in tickets
-            if isinstance(t, dict) and isinstance(t.get("summary"), str) and t["summary"].strip()
+            for t in plan_file.entries(plan, "tickets")
+            if isinstance(t.get("summary"), str) and t["summary"].strip()
         ),
         "",
     )
