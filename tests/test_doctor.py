@@ -97,6 +97,8 @@ class Doctor(Base):
                 ({}, "FIX  config has app"),
                 ({"sourcePaths": "/x"}, "FIX  sourcePaths is a list"),
                 ({"sourcePaths": [str(Path(self.tmp.name) / "gone")]}, "not found"),
+                ({"sourceRoots": "/x"}, "FIX  sourceRoots is a list"),
+                ({"sourceRoots": [str(Path(self.tmp.name) / "gone")]}, "sourceRoots folders exist"),
             ):
                 cfg.write_text(json.dumps(body))
                 buf = io.StringIO()

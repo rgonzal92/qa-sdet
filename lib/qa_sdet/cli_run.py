@@ -408,9 +408,17 @@ def cmd_consumers(args: list[str]) -> int | None:
     if not (o["_"] or "--ticket" in o or "--dirty" in o) or not o.get("--repo"):
         raise core.BadInput(f"usage: qa-mem consumers {usage.COMMANDS['consumers']}")
     ticket = workspace.ticket_key(o["--ticket"]) if "--ticket" in o else ""
+    if "--workspace" in o and not ticket:
+        raise core.BadInput("--workspace needs --ticket: its siblings are the repos whose commits name it")
     if "--save" in o:
         consumers.save_target(o["--save"])  # a wrong folder fails before the walk
-    found = consumers.find(o["_"], trace.explicit_repos(o["--repo"]), ticket, "--dirty" in o)
+    repos = trace.explicit_repos(o["--repo"])
+    roots = [*core.strs(core.config(), "sourceRoots"), *o.get("--workspace", [])] if ticket else []
+    siblings = trace.sibling_repos(roots, ticket, repos) if roots else {}
+    repos += [s["repo"] for s in siblings.get("repos", [])]
+    found = consumers.find(o["_"], repos, ticket, "--dirty" in o)
+    if siblings.get("repos") or siblings.get("more"):
+        found["siblings"] = siblings
     if "--save" in o:
         consumers.save(o["--save"], found)
     print(json.dumps(found, indent=1, ensure_ascii=False))

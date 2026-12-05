@@ -669,6 +669,52 @@ class GraphqlAndSections(Base):
         found = walk(self, "--ticket", "PROJ-21", "--repo", str(app))
         self.assertEqual(sorted(self.routes(found)), ["/zones"])
 
+    def workspace(self):
+        """A workspace folder of sibling repos: the app's frontend (the --repo), its GraphQL API, an unrelated repo,
+        a plain folder; the API's commit names the ticket."""
+        ws = self.t / "ws"
+        app = git_repo(ws / "app", {k[4:]: v for k, v in GQL.items() if k.startswith("web/")})
+        api = git_repo(ws / "api", {k[4:]: v for k, v in GQL.items() if k.startswith("api/")})
+        git_repo(ws / "billing", {"Bill.cs": "public class Bill {}\n"})
+        (ws / "notes").mkdir()
+        (api / "Zones/ZoneQueries.cs").write_text(GQL["api/Zones/ZoneQueries.cs"].replace("null", "Zone.All"))
+        git(api, "commit", "-qam", "PROJ-31: zones by agency")
+        return ws, app, api
+
+    def test_a_workspace_sibling_whose_commit_names_the_ticket_is_walked_too(self):
+        ws, app, api = self.workspace()
+        found = walk(self, "--ticket", "PROJ-31", "--repo", str(app), "--workspace", str(ws))
+        self.assertEqual(
+            self.routes(found),
+            {"/zones": ["api/Zones/ZoneQueries.cs", "app/src/gql/zones.ts", "app/src/pages/Zones.tsx"]},
+        )
+        self.assertEqual(found["repos"], [str(app.resolve()), str(api.resolve())])
+        sibling = found["siblings"]["repos"]
+        self.assertEqual(
+            [(s["repo"], [c["subject"] for c in s["commits"]]) for s in sibling],
+            [(str(api.resolve()), ["PROJ-31: zones by agency"])],
+        )
+        self.assertEqual([u["kind"] for u in found["unresolved"]], [])
+        alone = walk(self, "--ticket", "PROJ-31", "--repo", str(app))  # no workspace: the API is not looked at
+        self.assertEqual((alone["routes"], "siblings" in alone), ([], False))
+        self.config(sourceRoots=[str(ws)])  # the config's roots: the same sweep
+        self.assertEqual(sorted(self.routes(walk(self, "--ticket", "PROJ-31", "--repo", str(app)))), ["/zones"])
+
+    def test_the_sweep_includes_at_most_three_siblings_and_counts_the_rest(self):
+        from qa_sdet import trace
+
+        ws = self.t / "many"
+        for i in range(5):
+            repo = git_repo(ws / f"r{i}", {"a.txt": "a\n"})
+            (repo / "a.txt").write_text("b\n")
+            git(repo, "commit", "-qam", f"proj-40 part {i}")
+        git_repo(ws / "r9", {"a.txt": "a\n"})  # proj-400 is another ticket
+        git(ws / "r9", "commit", "-q", "--allow-empty", "-m", "PROJ-400")
+        found = trace.sibling_repos([str(ws)], "PROJ-40", known=[str((ws / "r0").resolve())])
+        self.assertEqual(len(found["repos"]), 3)
+        self.assertEqual(found["more"], 1)  # r1-r4 name it; r0 is a --repo already; r9 names another ticket
+        self.assertNotIn(str((ws / "r0").resolve()), [r["repo"] for r in found["repos"]])
+
     SECTIONS = {
         "src/routes.tsx": "import { Workspace } from './Workspace';\n"
         "export const routes = [{ path: '/workspace', element: <Workspace /> }];\n",

@@ -1360,6 +1360,22 @@ class Prep(Base):
         self.assertFalse(any("Speed accepts 131" in x for x in ctx["relevant_bugs"]))
         self.assertIn("bugs_open", json.loads(out))  # the full lists stay while the tickets have no run yet
 
+    def test_prep_names_the_workspace_siblings_whose_commits_name_the_ticket(self):
+        from support import done, git, git_repo
+
+        ws = Path(self.tmp.name) / "ws"
+        api = git_repo(ws / "api", {"Z.cs": "class Z {}\n"})
+        git(api, "commit", "-q", "--allow-empty", "-m", "PROJ-1 fix the zone end date")
+        git_repo(ws / "web", {"a.ts": "export const a = 1;\n"})
+        self.config(jiraKeyPrefix="PROJ", sourceRoots=[str(ws)])
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Zones end date"}})
+        with fake_acli(acli({"PROJ-1": done(0, out=view)})):
+            source = json.loads(cli("prep", str(self.proj), "1")[1])["source"]
+        self.assertEqual(
+            [(s["repo"], [c["subject"] for c in s["commits"]]) for s in source["sibling_commits"]["PROJ-1"]],
+            [(str(api.resolve()), ["PROJ-1 fix the zone end date"])],
+        )
+
     def test_prep_reads_the_issue_type_comments_and_linked_summaries(self):
         """A Defect fix's repro often sits only in a comment or a linked ticket: those words reach memory's lookup,
         the view asks for the issue type, and the plan's skeleton carries it as a name (not Jira's icon object)."""

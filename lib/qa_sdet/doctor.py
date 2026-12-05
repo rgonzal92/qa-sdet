@@ -541,7 +541,7 @@ PI_KEYS = (
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
     "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi subagents "
-    "sessionIdleMinutes sectionHosts".split()
+    "sessionIdleMinutes sectionHosts sourceRoots".split()
 )
 
 
@@ -930,6 +930,7 @@ def _check_memory_db(out, ctx, look):
             "correct buildSource or remove it (without it, record the build by hand: qa-mem stale <build>)",
         )
     paths = _check_source_paths(out, cfg)
+    _check_source_paths(out, cfg, "sourceRoots")
     if look.state != "broken":
         if look.rows:
             out.line(True, f"code map: {look.rows} rows on {look.pages} pages")
@@ -941,19 +942,21 @@ def _check_memory_db(out, ctx, look):
     _check_db_folder(out, db)
 
 
-def _check_source_paths(out, cfg):
-    """sourcePaths lists folders that exist; returns the usable entries."""
-    paths = cfg.get("sourcePaths")
+def _check_source_paths(out, cfg, key="sourcePaths"):
+    """sourcePaths (or sourceRoots: the folders holding sibling repos) lists folders that exist; returns the usable
+    entries."""
+    paths = cfg.get(key)
     if paths is not None and not (isinstance(paths, list) and all(isinstance(x, str) and x for x in paths)):
-        out.line(False, "sourcePaths is a list of folders", 'e.g. "sourcePaths": ["/home/me/work/app-ui"]')
+        out.line(False, f"{key} is a list of folders", f'e.g. "{key}": ["/home/me/work/app-ui"]')
     paths = [x for x in paths if isinstance(x, str) and x] if isinstance(paths, list) else []
     # not a vulnerability (S6549): a local path the user's own project or config names, not agent data
     gone = [x for x in paths if not os.path.isdir(os.path.expanduser(x))]  # NOSONAR
     if gone:
         out.line(
             False,
-            f"sourcePaths folders exist ({', '.join(core.short(x, 60) for x in gone)} not found)",
-            "fix the path in the config, or run /qa-sdet:qa-init with the right folders",
+            f"{key} folders exist ({', '.join(core.short(x, 60) for x in gone)} not found)",
+            "fix the path in the config"
+            + (", or run /qa-sdet:qa-init with the right folders" if key == "sourcePaths" else ""),
         )
     return paths
 

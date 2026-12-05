@@ -579,6 +579,14 @@ def prep(con, project, key_args, *, query="", repos=()):
             [x["route"] for x in context.get("candidate_routes") or []],
         ),
     }
+    roots = core.strs(cfg, "sourceRoots")
+    siblings = {
+        k: s["repos"]
+        for k in keys
+        if roots and (s := trace.sibling_repos(roots, k, [r["path"] for r in found_repos]))["repos"]
+    }
+    if siblings:  # the workspace repos whose commits name a ticket: a dependency trace adds them as --repo folders
+        bundle["source"]["sibling_commits"] = siblings
     if not (
         state and (state.get("latest_run") or {}).get("has_runs") and not state.get("drift")
     ):  # tested, unchanged: the

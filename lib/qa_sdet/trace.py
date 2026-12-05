@@ -73,6 +73,59 @@ def repo_info(path: str | Path, sources: Sequence[str], rows: int = 0) -> JsonOb
     return info
 
 
+SIBLING_REPOS = 3  # the workspace siblings a ticket's commits bring in at most
+SIBLING_WORKERS = 6  # the sibling repos asked at once
+SIBLING_TIMEOUT = 3  # seconds one sibling's `git log` may take
+
+
+def sibling_repos(roots: Iterable[str], key: str, known: Iterable[str] = ()) -> JsonObj:
+    """The git repos directly under the `roots` folders (sourceRoots, --workspace) whose last commits on HEAD name `key`
+    as a whole word: {"roots", "repos": the newest SIBLING_REPOS, each {repo, commits: [{commit, subject}]}, "more":
+    how many others name it}. Read-only: one `git log -n 5` each, SIBLING_WORKERS at once, SIBLING_TIMEOUT seconds
+    each; a repo already `known` (a --repo), one git hung on before (core.GIT_SLOW), or one never read as source
+    (source_files.repo_forbidden) is not asked."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    seen = {os.path.realpath(k) for k in known}
+    forbidden = source_files.forbidden_roots()
+    tops = [os.path.realpath(os.path.expanduser(r)) for r in roots]
+    kids = sorted(
+        {
+            real
+            for top in tops
+            if os.path.isdir(top)
+            for e in os.scandir(top)
+            if e.is_dir()
+            and os.path.exists(os.path.join(e.path, ".git"))
+            and (real := os.path.realpath(e.path)) not in seen
+            and real not in core.GIT_SLOW
+            and not source_files.repo_forbidden(real, forbidden)
+        }
+    )
+    word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", re.I)
+
+    def look(repo: str) -> tuple[int, str, list[JsonObj]]:
+        out = core.git(
+            repo, "log", "-n", "5", "--no-show-signature", "--fixed-strings", "--regexp-ignore-case", f"--grep={key}",
+            "--format=%x1e%H%x1f%ct%x1f%s%x1f%B", "HEAD", timeout=SIBLING_TIMEOUT,
+        )  # fmt: skip
+        commits, newest = [], 0
+        for part in (out or "").split("\x1e")[1:]:
+            sha, when, subject, body = (part.split("\x1f") + ["", "", ""])[:4]
+            if word.search(body or subject):
+                commits.append({"commit": sha[:12], "subject": subject})
+                newest = max(newest, int(when) if when.isdigit() else 0)
+        return newest, repo, commits
+
+    with ThreadPoolExecutor(max_workers=SIBLING_WORKERS) as pool:
+        hits = sorted((h for h in pool.map(look, kids) if h[2]), key=lambda h: (-h[0], h[1]))
+    return {
+        "roots": tops,
+        "repos": [{"repo": repo, "commits": commits} for _, repo, commits in hits[:SIBLING_REPOS]],
+        "more": max(len(hits) - SIBLING_REPOS, 0),
+    }
+
+
 def explicit_repos(repos: Iterable[str]) -> list[str]:
     """The --repo folders as real paths; BadInput for one that is no folder (a typo must not trace nothing), or one
     never read as source: /, home, qa-sdet's data or config, a credential folder (source_files.repo_forbidden)."""
