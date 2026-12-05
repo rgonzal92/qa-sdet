@@ -129,8 +129,8 @@ class Mod:
 class Spot:
     """A place the walk could not follow, before it is shown."""
 
-    # dynamic-import | alias | no-route | seed | outside-repos | change-not-local | change-not-read | route-component |
-    # no-router | custom-router | endpoint
+    # dynamic-import | alias | no-route | seed | outside-repos | change-not-local | change-not-read | history-not-read |
+    # route-component | no-router | custom-router | endpoint
     kind: str
     file: str  # the file it is in (absolute), or the seed, route or ticket key as given
     line: int | None  # where in the file
@@ -779,9 +779,10 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
     return seeds, listed, spots
 
 
-def _key_commits(repo: str, key: str) -> list[KeyCommit]:
+def _key_commits(repo: str, key: str) -> list[KeyCommit] | None:
     """Each commit on HEAD whose message names `key` as a whole word, any case, newest first: one read-only `git log`,
-    and for a folder inside a larger repository one `git rev-parse` once a commit names the key; [] outside git."""
+    and for a folder inside a larger repository one `git rev-parse` once a commit names the key; [] outside git, None
+    for a git folder whose history git could not read (it failed or timed out)."""
     out = core.git(
         repo,
         "log",
@@ -794,6 +795,12 @@ def _key_commits(repo: str, key: str) -> list[KeyCommit]:
         "HEAD",
         "--",
     )
+    if out is None and (
+        repo in core.GIT_SLOW
+        or os.path.exists(os.path.join(repo, ".git"))
+        or core.git(repo, "rev-parse", "--git-dir") is not None
+    ):
+        return None
     word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", re.I)
     found = []
     for part in (out or "").split("\x1e")[1:]:
@@ -832,15 +839,21 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
     from_top: dict[str, str] = {}  # file -> its name from its git top-level folder, for a gap with files outside
     outside_files: set[str] = set()  # of the unread, those outside every --repo folder
     frontend = False  # one of them is frontend source (outside the folders): not all are backend
+    unknown: list[str] = []  # the --repo folders whose history git could not read
     for repo in idx.repos:
-        for c in _key_commits(repo, key):
+        if (found := _key_commits(repo, key)) is None:
+            unknown.append(repo)
+            continue
+        for c in found:
             top_name = os.path.basename(c.top)
             in_repo = {os.path.normpath(os.path.join(repo, r)): r for r in c.inside}
             files = [p for p in in_repo if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
             for f in files:
-                if _backend_source(idx.show(f)):
+                if _backend_source(idx.show(f)) or (f not in idx.mods and _outside_source(idx.show(f))):
+                    # backend source, or frontend source the walk has no file for (deleted, too large to read)
                     unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
+                    frontend = frontend or not _backend_source(idx.show(f))
             for name in c.outside:  # one inside another --repo folder is that folder's own commit file
                 p = os.path.normpath(os.path.join(c.top, name))
                 if p not in unread and not idx.inside(p) and _outside_source(name):
@@ -850,8 +863,19 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             entry = commits.setdefault(c.sha, {"commit": c.sha[:12], "subject": c.subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
             entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
-    prs = None if commits else pull_requests(key)  # a commit names it: the change is local, Jira is not asked
-    spots = []
+    # a commit names it: the change is local, Jira is not asked; nor when a history is unread (its commits are unknown)
+    prs = None if commits or unknown else pull_requests(key)
+    spots = [
+        Spot(
+            "history-not-read",
+            key,
+            None,
+            f"git could not read the history of {os.path.basename(repo)} (it failed or timed out): {key}'s commits "
+            "there are not searched",
+            {},
+        )
+        for repo in unknown
+    ]
     if prs:
         text = (
             f"Jira's Development field counts {prs} pull request{'s' if prs != 1 else ''} for {key}, but no commit on "

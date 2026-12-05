@@ -755,6 +755,37 @@ class CommitSeeds(Base):
         self.assertEqual((found["routes"], found["ticket"]["commits"]), ([], []))
         self.assertNotIn("change-not-local", {u["kind"] for u in found["unresolved"]})
 
+    def test_a_git_history_that_cannot_be_read_is_a_gap_not_no_commits(self):  # audit: a hung git read as none
+        self.commit("PROJ-7: a border", {"src/ui/Table.tsx": "export const Table = () => <table b />;\n"})
+        for why, error in (("timed out", subprocess.TimeoutExpired("git", 30)), ("failed", None)):
+
+            def run(argv, error=error, **kw):
+                self.calls.append(list(argv))
+                if argv[0] == "git" and "log" in argv:
+                    if error:
+                        raise error
+                    return done(128, err="fatal: bad object HEAD")
+                return REAL_RUN(argv, **kw)
+
+            with self.subTest(why), mock.patch.object(subprocess, "run", side_effect=run):
+                found = walk(self, "--ticket", "PROJ-7", "--repo", str(self.web))
+                self.assertEqual(
+                    [(u["kind"], u["file"]) for u in found["unresolved"]], [("history-not-read", "PROJ-7")]
+                )
+                self.assertEqual((found["ticket"]["commits"], found["routes"]), ([], []))
+                self.assertEqual(
+                    self.acli_calls(), []
+                )  # unknown commits: Jira's count can't say the change isn't local
+            core.GIT_SLOW.clear()
+
+    def test_a_deleted_page_component_is_a_change_the_walk_does_not_read(self):  # audit: neither seed nor gap
+        self.commit("Add a badge", {"src/ui/Old.tsx": "export const Old = () => <i />;\n"})
+        git(self.web, "rm", "-q", "src/ui/Old.tsx")
+        git(self.web, "commit", "-qm", "PROJ-7: drop the old badge")
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        [gap] = found["unresolved"]
+        self.assertEqual((gap["kind"], gap["files"]), ("change-not-read", ["src/ui/Old.tsx"]))
+
     def test_a_ticket_key_is_checked_and_a_walk_needs_seeds_or_a_ticket(self):
         for args in (("--ticket", "not a key", "--repo", str(self.web)), ("--ticket", "--repo", str(self.web))):
             with self.subTest(args):
