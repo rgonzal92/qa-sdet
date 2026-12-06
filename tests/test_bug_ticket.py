@@ -408,6 +408,27 @@ class TheMergedBug(Base):
         self.assertEqual(run["entry"]["seen_on"], ["/list", "/list"])
         self.assertTrue(run["entry"]["hash"].startswith(self.h), run["entry"])
 
+    def test_a_route_filled_from_the_runs_target_comes_after_the_page_the_draft_or_route_names(self):
+        """A merged bug's route is its run's target when its entry recorded none: that guess comes after the page the
+        draft or --route names, so memory's lookup goes to the bug's own page; with neither, it is the only route."""
+        run = {**RUN1, "target": "/list", "cases": [], "bugs": [{"title": "Zone list empties", "symptom": "empty"}]}
+        d = self.rundir("PROJ-2", plan=PLAN1, runs=[("list", run)])
+        draft = d / "bugs/BUG-1.md"
+        for text, kw, first in (
+            ("# Zone list empties\n\n**Route:** /zones/7\n", {}, "/zones/:id"),  # as memory spells it
+            ("# Zone list empties\n\nbody\n", {"route": "/zones/7"}, "/zones/7"),
+            ("# Zone list empties\n\nbody\n", {}, "/list"),
+        ):
+            with self.subTest(text=text, kw=kw):
+                draft.write_text(text)
+                with fake_acli(installed=False):
+                    ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(file=draft, **kw))
+                self.assertEqual(ctx["routes"][0], first)
+                self.assertIn("/list", ctx["routes"])
+        # a route the entry recorded itself still comes first
+        ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(self.d), bug="BUG-1", route="/x"))
+        self.assertEqual(ctx["routes"][0], "/form")
+
     def test_dup_check_and_bug_context_search_jira_with_the_same_bug_and_cases(self):
         searched = []
         real = jira_dups.extract_signals

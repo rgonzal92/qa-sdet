@@ -121,8 +121,9 @@ def _exists(p: Path) -> bool:
         return False
 
 
-def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]:
-    """(the run's part of the context, its attachments, the audit's warnings) of a draft in <run-folder>/bugs/."""
+def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str], bool]:
+    """(the run's part of the context, its attachments, the audit's warnings, whether a sighting recorded the bug's
+    route: else it is its run's target, a guess) of a draft in <run-folder>/bugs/."""
     run, bid = draft.parent.parent, draft.stem
     d = results.load_run(run)
     merged = results.folder_results(run, d, judged=False)  # the bug its sightings make, and the merged cases
@@ -143,7 +144,12 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
         "tickets": [t["key"] for t in plan_file.tickets(d.plan)],
         "cached_duplicates": scrub.redact_json(dups.to_dict()) if dups else None,
     }
-    return out, _attachments(files), warnings
+    recorded = any(
+        run_folder.bug_id(b) == entry.get("id") and core.norm_route(b.get("route"))
+        for _, r in d.runs
+        for b in results.entries(r, "bugs")
+    )
+    return out, _attachments(files), warnings, recorded
 
 
 def _memory(route: str, symptom: str) -> JsonObj:
@@ -174,7 +180,7 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
         raise core.BadInput("bug-context: give a file, --run or --ticket with --bug, or --query '<what happens>'")
     text = _read_source(path) if path else scrub.redact(req.query.strip())
     is_draft = path is not None and path.parent.name == "bugs" and core.is_run_dir(path.parent.parent)
-    run, files, warnings = _run_context(path, text) if is_draft and path else (None, [], [])
+    run, files, warnings, recorded = _run_context(path, text) if is_draft and path else (None, [], [], False)
     if path and not is_draft:
         _, found, _ = strip_local_refs(text, [path.parent, proj])
         files = _attachments(found)
@@ -184,8 +190,9 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     head = parsed.title if parsed else bug_draft.first_title(text)
     title = (head or (text.splitlines()[0] if text.strip() else "")).strip()[:SUMMARY_CAP]
     routes = list(dict.fromkeys([*([scrub.redact(req.route)] if req.route else []), *trace.named_routes(text)]))
-    if run and run["entry"].get("route"):
-        routes.insert(0, str(run["entry"]["route"]))
+    if run and run["entry"].get("route"):  # a recorded route first; the run's target after the page the text names
+        route = str(run["entry"]["route"])
+        routes = [route, *routes] if recorded else list(dict.fromkeys([*routes, route]))
     tickets = run["tickets"] if run else []
     signals = jira_dups.extract_signals(
         text,
