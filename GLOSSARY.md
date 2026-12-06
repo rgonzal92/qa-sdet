@@ -280,6 +280,10 @@ _Avoid_: reproduction
 **Evidence**:
 The screenshots, videos and logs that show a case result or a bug.
 
+**Annotated image**:
+An evidence screenshot with a red box around what it proves and a label saying what it shows, checked before it is kept. Any other screenshot is a plain image.
+_Avoid_: highlighted, marked
+
 **Bug ticket**:
 A Jira issue made from a bug draft, a report or a description, created only after the user approves it word for word.
 
