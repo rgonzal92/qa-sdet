@@ -873,7 +873,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
                 p = None
             cap_pngs[k] = p
             if p is not None:
-                entry["png"] = str(evidence.staged(p))  # evidence.finish names it once checked
+                entry["png"] = str(run_folder.staged(p))  # evidence.finish names it once checked
         items.append(entry)
     data: dict = {"steps": items, "budget": budget, "settle": SETTLE_MS, "flush": FLUSH_MS}
     if cr.frames:  # a framed app: a locator that names no frame is looked for in its frame first
@@ -885,7 +885,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
     res = a.obj
     if res is None:  # the browser tool failed, or gave no answer: the batch, not one of its steps
-        caps = [f for p in cap_pngs.values() if p is not None for f in (p, evidence.staged(p))]
+        caps = [f for p in cap_pngs.values() if p is not None for f in (p, run_folder.staged(p))]
         _torn(st, seg, _error(a.why()), [*caps, *([Path(data["end"]["png"])] if "end" in data else [])])
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
@@ -966,7 +966,7 @@ def _end_image(cr: CaseRun, st: CaseState) -> dict | None:
     """The case's image as its last batch takes it (BATCH_JS's D.end): its file, the earlier batches' mismatched
     (fail) or last found (pass) element, whether a capture step ran, and the statuses that take it unboxed."""
     try:
-        png = str(evidence.staged(_capture_png(cr.run, cr.case_id, "")))  # evidence.finish names it once checked
+        png = str(run_folder.staged(_capture_png(cr.run, cr.case_id, "")))  # evidence.finish names it once checked
     except core.BadInput:
         return None
     fail = evidence.locator_target(st.loc) if st.loc else None

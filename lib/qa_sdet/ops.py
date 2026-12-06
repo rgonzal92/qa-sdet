@@ -353,14 +353,14 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
     newest run (a new build's re-run stopped before this page). An earlier run file is saved with the ids
     given as its prior copy (run_folder.prior): results.carry_prior merges it into what the explorer writes; the given
-    cases' earlier images are moved aside (set_aside_evidence). The earlier explorer's browser files
+    cases' earlier images are moved aside (results.set_aside_evidence). The earlier explorer's browser files
     (run_folder.browser_files) go: a new browser numbers its requests from 1 again. open_record: the explorer starts
     on the list page `route` and tests the detail page it leads to, so its brief, cases, card and slug are that detail
     page's (the list page's own brief and run file stay); without a known detail page the slug is
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page)."""
     from . import brief as briefs  # its card, code map and gaps reads cost a call that dispatches nothing
-    from . import plan_lint, scrub
+    from . import plan_lint, results, scrub
 
     order = order or briefs.Order()
     run, plan = _plan_of_run(run)
@@ -408,7 +408,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out = briefs.lines(job)
     for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
         (run / sub).mkdir(exist_ok=True)
-    set_aside_evidence(run, [_flat(c.get("id")) for c in given])
+    results.set_aside_evidence(run, [_flat(c.get("id")) for c in given])
     if earlier:  # outside the run files, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
         if run_folder.is_attempt(run, slug, earlier):  # what the brief its run file was written under approved: asked
@@ -431,24 +431,6 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
         "prompt": f"brief={brief}\nmode={mode}\nrefs={briefs.REFS}\ntarget={target}",
     }
-
-
-def set_aside_evidence(run: str | Path, case_ids: list[str]) -> None:
-    """Each given case's images an earlier attempt left in evidence/ (<cid>.png, <cid>-<slug>.png:
-    results.case_image_re) moved into the data folder's prior-evidence/ (run_folder.prior_evidence), over an older
-    attempt's there: the report and the stop check find a case's images by name, and the earlier attempt's are no
-    evidence of this one. A case held back is not given, so its images stay."""
-    from . import results
-
-    ev = Path(run) / "evidence"
-    pats = [results.case_image_re(c) for c in case_ids if c]
-    if not pats or not ev.is_dir() or ev.is_symlink():
-        return
-    if found := [p for p in ev.iterdir() if any(r.fullmatch(p.name) for r in pats)]:
-        aside = run_folder.prior_evidence(run)
-        aside.mkdir(exist_ok=True)
-        for p in found:
-            os.replace(p, aside / p.name)
 
 
 def _run_id(mode, slug, used):
@@ -602,7 +584,7 @@ def _remove_tree(top):
 def prune(project, days=7, t=None, run=None):
     """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
     folder of the project, of qa-out/ and of each run folder. With a run folder also that
-    run's temp files: its page snapshots and map images (run_folder.temp_files), its scratch/ and .playwright-cli/ folders and qa-out's
+    run's temp files: its page snapshots, map images and evidence/ dot-temp files (run_folder.temp_files), its scratch/ and .playwright-cli/ folders and qa-out's
     (removed whole: qa-out keeps a ticket's results only), and the snapshots taken since the run began (its newest
     brief: the dispatch of the explorer it tears down; without one its oldest file); its bugs/, evidence/ and repro/
     when left empty (an empty bugs/ reads as "bugs were found"). Evidence, bug drafts, repro specs, the JSON files and

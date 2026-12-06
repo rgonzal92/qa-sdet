@@ -3,6 +3,8 @@ verdict per ticket."""
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 from pathlib import Path
 
@@ -1313,6 +1315,57 @@ def stored_hash(b):
     )
 
 
+def set_aside_evidence(run_dir: str | Path, case_ids: list[str]) -> None:
+    """dispatch's, for the cases it gives: each one's images in evidence/ (<cid>.png, <cid>-<slug>.png: case_image_re)
+    moved into the data folder's prior-evidence/ (run_folder.prior_evidence), over an older attempt's there: the
+    report and the stop check find a case's images by name, and an earlier attempt's are no evidence of this one. A
+    case held back is not given, so its images stay."""
+    ev, aside = Path(run_dir) / "evidence", run_folder.prior_evidence(run_dir)
+    pats = [case_image_re(c) for c in case_ids if c]
+    if not pats or not ev.is_dir() or ev.is_symlink():
+        return
+    found = [p for p in ev.iterdir() if any(r.fullmatch(p.name) for r in pats)]
+    lent = {p.name for p in found if _lent(p, aside)}  # carry_prior put them back: that result is still the one kept
+    if aside.is_dir() and not aside.is_symlink():  # an older attempt's images of a result no longer kept
+        for q in aside.iterdir():
+            if q.name not in lent and any(r.fullmatch(q.name) for r in pats):
+                q.unlink(missing_ok=True)
+    if found:
+        aside.mkdir(exist_ok=True)
+    for p in found:
+        if p.name in lent:
+            p.unlink()  # its copy aside is the same file
+        else:
+            os.replace(p, aside / p.name)
+
+
+def _lent(p: Path, aside: Path) -> bool:
+    """Whether evidence image `p` is the very file kept aside under its name (put back by carry_prior, linked)."""
+    try:
+        return os.path.samefile(p, aside / p.name)
+    except OSError:
+        return False
+
+
+def _put_back(run_dir: str | Path, kept: set[str], ran: set[str]) -> None:
+    """carry_prior's images of the cases given again (set_aside_evidence moved them aside): a case whose earlier result
+    it keeps gets that attempt's images back, linked from prior-evidence/ (the copy there stays for the next dispatch),
+    each under a name this attempt left free; a case run again since gives back any it got, so only this attempt's
+    images show. The stop hook merges while its explorer may go on: a case it runs after is a case run again."""
+    ev, aside = Path(run_dir) / "evidence", run_folder.prior_evidence(run_dir)
+    if not (kept or ran) or not aside.is_dir() or aside.is_symlink() or not ev.is_dir() or ev.is_symlink():
+        return
+    back, gone = [case_image_re(c) for c in kept], [case_image_re(c) for c in ran]
+    for q in aside.iterdir():
+        p = ev / q.name
+        if any(r.fullmatch(q.name) for r in back) and not p.exists() and not p.is_symlink():
+            # no link on this disk: the kept result shows no image, never a wrong one
+            with contextlib.suppress(OSError):
+                os.link(q, p)
+        elif any(r.fullmatch(q.name) for r in gone) and _lent(p, aside):
+            p.unlink()
+
+
 def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     """Merge the page's prior copy (run_folder.prior: the earlier run file, the date it was written and the case ids
     given since, saved by dispatch) into its run file: an explorer dispatched again writes only what it ran, and a rewrite must not lose
@@ -1331,7 +1384,8 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     next report or dispatch to merge. The copy is removed unless `keep` (the stop hook: a bounced explorer may write
     its file again). The read, merge and write are one step under the run file's lock, at dispatch,
     in the stop hook, in finish and in the report alike. The run file put back keeps the earlier attempt's run id: it
-    is no record of this attempt (run_folder.attempt). Untouched, it keeps its time too: the builds and dates go by it."""
+    is no record of this attempt (run_folder.attempt). Untouched, it keeps its time too: the builds and dates go by it.
+    A given case's earlier result kept comes with its earlier images (_put_back)."""
     try:
         if not run_folder.prior(run_dir, slug).exists():
             return
@@ -1365,9 +1419,10 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
         out = dict(new)
         bare = lambda r: {k: v for k, v in r.items() if k != "change_approvals"}  # what an explorer writes
         untouched = bare(new) == bare(old)
+        ids = g if isinstance(g := prior.get("given"), list) else []
+        given = {str(x) for x in ids if isinstance(x, (str, int))}
+        kept = given & {str(c.get("id")) for c in entries(old, "cases")}  # untouched: the earlier file stands
         if not untouched:  # equal: the explorer wrote nothing, and the earlier file stands as it is
-            ids = g if isinstance(g := prior.get("given"), list) else []
-            given = {str(x) for x in ids if isinstance(x, (str, int))}
             stamp = {"build": core.norm_build(old.get("build"))}
             if isinstance(prior.get("ran"), str):
                 stamp["ran"] = prior["ran"]
@@ -1409,13 +1464,13 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
                 core.case_status(news[cid].get("status")) == "FAIL"
                 and core.case_status(olds[cid].get("status")) != "FAIL"
             )
+            renewed = lambda cid: cid in news and (ran_again(cid) or cid in redo or outran(cid) or failed(cid))
             cases = [
-                news[cid]
-                if cid in news and (ran_again(cid) or cid in redo or outran(cid) or failed(cid))
-                else {**stamp, **c, **({"prior": True} if unordered(cid) else {})}
+                news[cid] if renewed(cid) else {**stamp, **c, **({"prior": True} if unordered(cid) else {})}
                 for cid, c in olds.items()
                 if cid in news or cid not in redo
             ]
+            kept = {cid for cid in olds if cid in given and not renewed(cid) and (cid in news or cid not in redo)}
             cases += [c for c in entries(new, "cases") if str(c.get("id")) not in olds]
             if olds:
                 out["cases"] = cases
@@ -1463,6 +1518,7 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
             out["change_approvals"] = {**under(new), **made}
         if out != new or not rf.exists():
             run_folder.save(run_dir, slug, out, keep_time=untouched)  # still the earlier attempt's file: its time stays
+        _put_back(run_dir, kept, given - kept)
     if not keep:
         pf.unlink(missing_ok=True)
 

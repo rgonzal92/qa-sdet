@@ -426,7 +426,7 @@ def rc_data(code):
 
 def shot_file(cmd):
     """Where a faked browser command writes its screenshot: a screenshot command's --filename, a run-code's data
-    `png` (the staged name, evidence.staged), else None."""
+    `png` (the staged name, run_folder.staged), else None."""
     for word in cmd:
         if str(word).startswith("--filename="):
             return Path(word.split("=", 1)[1])
@@ -588,7 +588,7 @@ class Evidence(Base):
         self.assertEqual([c[2:4] for c in calls], [["--raw", "run-code"]])  # no screenshot command of its own
         data = rc_data(calls[0][-1])
         self.assertEqual(data["targets"], [{"kind": "selector", "value": sel, "raw": sel}])
-        self.assertEqual(data["png"], str(evidence.staged(self.png)))  # its evidence name once checked
+        self.assertEqual(data["png"], str(run_folder.staged(self.png)))  # its evidence name once checked
         self.assertEqual(calls[0][-1].replace(json.dumps(data), "__DATA__"), evidence.EVIDENCE_RC)
         self.assertEqual(ann.call_args[0][1:], ([(10, 20, 30, 40)], LABEL))
         code, out, calls, _, err = self.run_evidence(
@@ -973,7 +973,7 @@ class Pipeline(Base):
     def finish(self, res, pillow=True, **shot):
         """finish's Taken for the page's answer `res` (its screenshot written when it says shot), and annotate's mock."""
         if res.get("shot"):
-            evidence.staged(self.png).write_bytes(sample_png(1280, 720))
+            run_folder.staged(self.png).write_bytes(sample_png(1280, 720))
         with (
             mock.patch.object(evidence, "has_pillow", return_value=pillow),
             mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
@@ -1051,7 +1051,7 @@ class Pipeline(Base):
         answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True, "marked": True}
         taken, calls, (data,), _, _ = self.lookup(answer, "#msg", pillow=False, mark=True)
         self.assertEqual(len(calls), 1)
-        self.assertEqual((data["png"], data["mark"]), (str(evidence.staged(self.png)), evidence.HIGHLIGHT_STYLE))
+        self.assertEqual((data["png"], data["mark"]), (str(run_folder.staged(self.png)), evidence.HIGHLIGHT_STYLE))
         self.assertEqual(taken.method, "highlight")
 
     def test_a_locator_the_lookup_cannot_build_is_boxed_through_the_tools_own_locator(self):
@@ -1060,7 +1060,7 @@ class Pipeline(Base):
         loc = "getByRole('checkbox', { checked: true })"
         taken, calls, data, timeouts, drawn = self.lookup({}, loc, plain=["missing"])
         self.assertEqual(data, [])  # no lookup of its own: the tool reads the locator
-        shot = ["screenshot", f"--filename={evidence.staged(self.png)}"]
+        shot = ["screenshot", f"--filename={run_folder.staged(self.png)}"]
         self.assertEqual([c[:2] for c in calls], [["--raw", "eval"], shot])
         self.assertEqual(calls[0][3], loc)
         self.assertEqual((taken.error, taken.boxes, taken.href), ("", 1, "http://h/x"))
@@ -1079,10 +1079,10 @@ class Pipeline(Base):
         # says it is invalid
 
     def test_an_image_gets_its_evidence_name_only_once_checked_and_annotated(self):
-        """#68 C14: the page writes its screenshot under a dot-temp name beside the evidence name (staged), which no
-        reader of evidence/ lists; finish renames it once checked and annotated. A refused one goes, and the evidence
-        name keeps what it had: a late write of a killed call never lands under it."""
-        staged = evidence.staged(self.png)
+        """#68 C14: the page writes its screenshot under a dot-temp name beside the evidence name (run_folder.staged),
+        which no reader of evidence/ lists; finish renames it once checked and annotated. A refused one goes, and the
+        evidence name keeps what it had: a late write of a killed call never lands under it."""
+        staged = run_folder.staged(self.png)
         self.assertEqual(staged.parent, self.png.parent)
         self.assertTrue(staged.name.startswith(".") and not staged.name.endswith(".png"), staged.name)
         seen = []
@@ -1113,7 +1113,7 @@ class Pipeline(Base):
 
         answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True}
         taken, _, (data,), _, _ = self.lookup(answer, "#msg")
-        self.assertEqual((taken.error, data["png"]), ("", str(evidence.staged(self.png))))
+        self.assertEqual((taken.error, data["png"]), ("", str(run_folder.staged(self.png))))
         self.assertTrue(self.png.is_file())
         self.assertLess(evidence.SHOT_MS, steps.CLOSE_SECONDS * 1000)
         for script in (evidence.EVIDENCE_RC, steps.BATCH_JS):
@@ -1152,12 +1152,12 @@ class Pipeline(Base):
         off = {"boxes": [[5000, 5000, 10, 10]], "vw": 1280, "vh": 720, "shot": True}
         with mock.patch.object(evidence, "annotate", return_value=True) as drawn:
             shot = evidence.Shot(png=self.png, label=LABEL)
-            evidence.staged(self.png).write_bytes(sample_png(1280, 720))
+            run_folder.staged(self.png).write_bytes(sample_png(1280, 720))
             self.assertIn("outside the 1280x720 image", evidence.finish(shot, off).error)
             self.assertFalse(self.png.exists())
-            self.assertFalse(evidence.staged(self.png).exists())
+            self.assertFalse(run_folder.staged(self.png).exists())
             shot.fallback_plain = True
-            evidence.staged(self.png).write_bytes(sample_png(1280, 720))
+            run_folder.staged(self.png).write_bytes(sample_png(1280, 720))
             taken = evidence.finish(shot, off)
         self.assertEqual((taken.error, taken.boxes), ("", 0))
         self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
@@ -1172,7 +1172,7 @@ class Pipeline(Base):
 
         with FakeBrowser(fake), mock.patch.object(evidence, "annotate", return_value=True) as drawn:
             taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL), 15)
-        self.assertEqual(calls, [["screenshot", f"--filename={evidence.staged(self.png)}"]])
+        self.assertEqual(calls, [["screenshot", f"--filename={run_folder.staged(self.png)}"]])
         self.assertEqual((taken.error, taken.method), ("", "pillow"))
         self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
 

@@ -127,16 +127,16 @@ class Owed(Closing):
 class StaleCaseImage(Closing):
     """#68 B1: a case image an earlier dispatch of the page left (--resume, --retest, a re-run) is no evidence of this
     attempt's result. The stop check and the report find <cid>.png by name; the dispatch that gives the case again
-    moves it aside (ops.set_aside_evidence)."""
+    moves it aside (results.set_aside_evidence)."""
 
     def setUp(self):
-        from qa_sdet import ops
+        from qa_sdet import results
 
         super().setUp()
         self.given("TC-1")
         (self.d / "evidence").mkdir(exist_ok=True)
         (self.d / "evidence/TC-1.png").write_bytes(b"png")  # the earlier attempt's FAIL screenshot
-        ops.set_aside_evidence(self.d, ["TC-1"])  # the dispatch that gives TC-1 again
+        results.set_aside_evidence(self.d, ["TC-1"])  # the dispatch that gives TC-1 again
         self.logs()
         self.run_file(summary="s", stop_reason="saturated", cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
 

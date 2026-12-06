@@ -1173,7 +1173,7 @@ class Batched(RunCasesBase):
             ],
         )  # fmt: skip
         self.assertEqual((data["settle"], data["flush"]), (500, 50))
-        end = str(evidence.staged(self.d / "evidence/TC-1.png"))  # its evidence name once evidence.finish checked it
+        end = str(run_folder.staged(self.d / "evidence/TC-1.png"))  # its evidence name once evidence.finish checked it
         self.assertEqual(data["end"], {"png": end, "fail": None, "pass": None,
                                        "captured": False, "plainFail": steps.UNBOXED_FAIL,
                                        "plainPass": steps.UNBOXED_PASS})  # last batch: it takes the case's image  # fmt: skip
@@ -1407,18 +1407,16 @@ STATUS = "getByRole('status')"
 
 class StaleImages(RunCasesBase):
     """#68 B1: the report finds a case's images by name (results.case_evidence_paths), so an earlier attempt's are no
-    evidence of this one: the dispatch that gives the case again moves them aside (ops.set_aside_evidence)."""
+    evidence of this one: the dispatch that gives the case again moves them aside (results.set_aside_evidence)."""
 
     BATCH = True
 
     def given_again(self, *names):
         """The earlier attempt's images of TC-1, then the dispatch that gives TC-1 again."""
-        from qa_sdet import ops
-
         (self.d / "evidence").mkdir(exist_ok=True)
         for n in names:
             (self.d / "evidence" / n).write_bytes(sample_png(200, 120))
-        ops.set_aside_evidence(self.d, ["TC-1"])
+        results.set_aside_evidence(self.d, ["TC-1"])
 
     def test_a_passing_rerun_with_a_capture_shows_only_this_attempts_image(self):
         self.given_again("TC-1.png", "TC-1-old.png")  # the earlier attempt's FAIL image and a capture it named
@@ -1468,7 +1466,7 @@ class TornBatch(RunCasesBase):
         code, out, _ = self.run_cases(script, Torn(self.clock))
         self.assertEqual(code, 0, out)
         self.assertFalse(png.exists(), out)
-        self.assertFalse(evidence.staged(png).exists(), out)
+        self.assertFalse(run_folder.staged(png).exists(), out)
         self.assertIn("FAILED steps 1-3: the batch failed: ", out)
         self.assertNotIn(str(png), out)
 

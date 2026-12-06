@@ -1023,6 +1023,74 @@ class CarryPrior(Rendering):
         said = [(e["hook"], e["slug"], e["error_type"], e["detail"]) for e in errors]
         self.assertEqual(said, [("carry_prior", "form", "ValueError", "bad prior copy")])
 
+    def images(self, d, *names, data=b"earlier"):
+        (d / "evidence").mkdir(exist_ok=True)
+        for n in names:
+            (d / "evidence" / n).write_bytes(data + b" " + n.encode())
+
+    def listed(self, d, case_id):
+        return results.case_evidence_paths(d, {"id": case_id})
+
+    def test_a_kept_result_of_a_case_given_again_gets_its_earlier_images_back(self):
+        """#68: dispatch moved the given cases' images aside (results.set_aside_evidence); a case the new attempt
+        never reached keeps its earlier FAIL, and with it its images. One run again shows only this attempt's."""
+        fails = [{"id": c, "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"} for c in ("TC-1", "TC-2")]
+        f = self.earlier(["TC-1", "TC-2"], cases=fails)
+        d = f.parent.parent
+        self.images(d, "TC-1.png", "TC-1-menu.png", "TC-2.png", "TC-2-menu.png")
+        results.set_aside_evidence(d, ["TC-1", "TC-2"])  # the dispatch
+        self.assertEqual((self.listed(d, "TC-1"), self.listed(d, "TC-2")), ([], []))
+        self.images(d, "TC-2-new.png", data=b"this attempt's")
+        cases = [{"id": "TC-1", "status": "NOT_RUN", "notes": "not reached"},
+                 {"id": "TC-2", "status": "PASS", "actual": "Error shown"}]  # fmt: skip
+        doc = self.merged(f, cases=cases)
+        self.assertEqual([(c["id"], c["status"]) for c in doc["cases"]], [("TC-1", "FAIL"), ("TC-2", "PASS")])
+        self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1.png", "evidence/TC-1-menu.png"])
+        self.assertEqual((d / "evidence/TC-1.png").read_bytes(), b"earlier TC-1.png")
+        self.assertEqual(self.listed(d, "TC-2"), ["evidence/TC-2-new.png"])
+        self.assertEqual(results.evidence_gaps(doc["cases"], d), [])
+
+    def test_a_name_this_attempt_wrote_keeps_its_image(self):
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
+        d = f.parent.parent
+        self.images(d, "TC-1.png", "TC-1-menu.png")
+        results.set_aside_evidence(d, ["TC-1"])
+        self.images(d, "TC-1.png", data=b"this attempt's")  # taken, then the case was left unrecorded
+        self.merged(f, cases=[{"id": "TC-1", "status": "NOT_RUN", "notes": "not reached"}])
+        self.assertEqual((d / "evidence/TC-1.png").read_bytes(), b"this attempt's TC-1.png")
+        self.assertEqual((d / "evidence/TC-1-menu.png").read_bytes(), b"earlier TC-1-menu.png")
+
+    def test_an_image_put_back_goes_again_once_the_case_runs(self):
+        """The stop hook merges while the explorer may still go on (keep): a case it then runs shows only this
+        attempt's images, and the next dispatch keeps aside only the images of the result it keeps."""
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
+        d = f.parent.parent
+        self.images(d, "TC-1.png")
+        results.set_aside_evidence(d, ["TC-1"])
+        f.write_text(json.dumps({**RUN1, "run_id": "r2", "status": "INCOMPLETE", "cases": []}))
+        results.carry_prior(d, "form", keep=True)  # the stop hook: TC-1 not reached yet
+        self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1.png"])
+        self.images(d, "TC-1-new.png", data=b"this attempt's")  # the explorer, sent back, runs TC-1
+        doc = self.merged(f, cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
+        self.assertEqual(doc["cases"][0]["status"], "PASS")
+        self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1-new.png"])
+        aside = run_folder.prior_evidence(d)
+        self.assertEqual((aside / "TC-1.png").read_bytes(), b"earlier TC-1.png")
+        results.set_aside_evidence(d, ["TC-1"])  # given again: the images of the result now kept go aside
+        self.assertEqual(sorted(p.name for p in aside.iterdir()), ["TC-1-new.png"])
+        self.assertEqual(self.listed(d, "TC-1"), [])
+
+    def test_an_image_put_back_for_a_result_still_kept_stays_aside_at_the_next_dispatch(self):
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
+        d = f.parent.parent
+        self.images(d, "TC-1.png")
+        results.set_aside_evidence(d, ["TC-1"])
+        self.merged(f, cases=[{"id": "TC-1", "status": "NOT_RUN", "notes": "not reached"}])
+        self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1.png"])
+        results.set_aside_evidence(d, ["TC-1"])  # given again, its earlier FAIL still the result kept
+        self.assertEqual(self.listed(d, "TC-1"), [])
+        self.assertEqual((run_folder.prior_evidence(d) / "TC-1.png").read_bytes(), b"earlier TC-1.png")
+
     def test_an_earlier_bug_the_resumed_explorer_names_by_its_hash_is_one_bug(self):  # a live run counted it twice
         f = self.earlier(
             ["TC-1"],

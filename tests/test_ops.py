@@ -1076,6 +1076,23 @@ class Prune(Base):
         with mock.patch.object(os, "lstat", side_effect=disappearing):
             self.assertEqual(ops.prune(self.proj, run=d), 0)
 
+    def test_a_run_drops_the_evidence_temp_files_a_late_write_left(self):
+        """#68: an image is written under a dot-temp name until it is checked (run_folder.staged); one a killed
+        call wrote late, or a crash left mid-write, goes with the teardown, so evidence/ can still be pruned when empty."""
+        d = self.proj / "qa-out" / "2026-11-24-r"
+        ev = d / "evidence"
+        ev.mkdir(parents=True)
+        late = run_folder.staged(ev / "TC-1.png")
+        late.write_bytes(b"late")
+        (ev / ".BUG-1.png.a1b2c3.tmp").write_bytes(b"cut")  # annotate's own temp, cut mid-write
+        self.assertEqual(ops.prune(self.proj, run=d), 2)
+        self.assertFalse(ev.exists())  # nothing else in it: pruned
+        ev.mkdir()
+        late.write_bytes(b"late")
+        (ev / "TC-1.png").write_bytes(b"png")
+        self.assertEqual(ops.prune(self.proj, run=d), 1)
+        self.assertEqual([p.name for p in ev.iterdir()], ["TC-1.png"])
+
     def test_round2_ops_browser_open_prune_and_annotate(self):
         # M3: page title containing 'already in use' on exit 0 must not trigger profile-in-use error
         self.config(browser="chrome")
