@@ -925,6 +925,8 @@ class GraphqlAndSections(Base):
         app = self.repo(GQL, name="app")
         (app / "api/Zones/ZoneQueries.cs").write_text(GQL["api/Zones/ZoneQueries.cs"].replace("null", "Zone.All"))
         (app / "api/Util/Clock.cs").write_text("public class Clock { public DateTime Now() => DateTime.Now; }\n")
+        (app / "api/obj/Gen.cs").parent.mkdir()
+        (app / "api/obj/Gen.cs").write_text("class Gen {}\n")  # build output: no seed, no gap
         found = walk(self, "--dirty", "--repo", str(app))
         self.assertEqual(sorted(self.routes(found)), ["/zones"])
         self.assertEqual([e["endpoint"] for e in found["endpoints"]], ["POST /graphql#GetZones"])
@@ -1398,6 +1400,20 @@ class CommitSeeds(Base):
             "PROJ-7's commits change 1 backend source file the walk does not read, outside the --repo folders "
             "(mono/api/Orders/Limits.cs): the pages it affects are not searched",
         )
+
+    def test_backend_files_in_dependency_or_build_folders_are_no_gap_but_bin_scripts_are(self):
+        mono = self.t / "mono"
+        mono.mkdir()
+        git_repo(mono, {f"web/{k}": v for k, v in SPA.items()})
+        built = {"vendor/foo/Bar.php": "<?php class Bar {}\n", "obj/Gen.cs": "class Gen {}\n"}
+        self.commit("PROJ-7 bump the vendored lib", {**built, "web/obj/Gen.cs": "class Gen {}\n"}, repo=mono)
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(mono / "web"))
+        self.assertNotIn("change-not-read", [u["kind"] for u in found["unresolved"]])
+        scripts = {"bin/tool.py": "x = 1\n", "src/api/x.py": "x = 1\n", "web/bin/run.py": "x = 1\n"}
+        self.commit("PROJ-8 the scripts and the vendored lib", {**built, **scripts}, repo=mono)
+        found = self.walk("--ticket", "PROJ-8", "--repo", str(mono / "web"))
+        [gap] = [u for u in found["unresolved"] if u["kind"] == "change-not-read"]
+        self.assertEqual(gap["files"], ["mono/bin/tool.py", "mono/src/api/x.py", "mono/web/bin/run.py"])
 
     def test_files_inside_and_outside_several_repo_subfolders_make_one_gap(self):
         mono = self.t / "mono"

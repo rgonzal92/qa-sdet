@@ -1073,7 +1073,7 @@ def _origin(
             if f in idx.mods:
                 by_file.setdefault(f, []).append((c, in_repo[f]))
         for f in files:
-            if _backend_source(idx.show(f)) or (f not in idx.mods and _outside_source(idx.show(f))):
+            if _backend_change(in_repo[f]) or (f not in idx.mods and _outside_source(idx.show(f))):
                 # backend source, or frontend source the walk has no file for (deleted, too large to read)
                 unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
                 frontend = frontend or not _backend_source(idx.show(f))
@@ -1192,12 +1192,20 @@ def _backend_source(rel: str) -> bool:
     return _read_as(rel) == "backend"
 
 
+def _backend_change(rel: str) -> bool:
+    """A changed backend file (`rel`, from its folder) a page may show the effect of: backend source, not in a folder
+    scan skips (vendor, obj: dependencies, build output), a `bin/` folder aside (real scripts in many repos)."""
+    return _backend_source(rel) and not source_files.skipped("/".join(p for p in rel.split("/") if p != "bin"))
+
+
 def _outside_source(rel: str) -> bool:
-    """A changed file outside every --repo folder that a page may show the effect of: backend source, or frontend
-    source the walk would read if given its folder, not in a folder scan skips (dist, vendor) nor generated."""
-    read = _read_as(rel)
-    return read == "backend" or (
-        read == "walked" and not source_files.skipped(rel) and not source_files.classes(rel, among={"generated"})
+    """A changed file outside every --repo folder that a page may show the effect of: backend source (_backend_change),
+    or frontend source the walk would read if given its folder, not in a folder scan skips (dist, vendor) nor
+    generated."""
+    return _backend_change(rel) or (
+        _read_as(rel) == "walked"
+        and not source_files.skipped(rel)
+        and not source_files.classes(rel, among={"generated"})
     )
 
 
@@ -1610,7 +1618,11 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
             seeds.setdefault(f, set()).update(keys)
         seed_spots += gap
     if dirty or (ticket and not change.commits):  # never seeded unasked: a dirty tree is no ticket's change
-        files = {f: n for f, n in change.uncommitted.items() if idx.inside(f) and _read_as(n) in ("walked", "backend")}
+        files = {
+            f: n
+            for f, n in change.uncommitted.items()
+            if idx.inside(f) and (_read_as(n) == "walked" or _backend_change(n))
+        }
         names = sorted(idx.show(f) for f in files)
         if dirty:
             for f in files:
