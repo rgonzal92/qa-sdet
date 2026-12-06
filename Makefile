@@ -16,9 +16,9 @@ ACTIONLINT_SHA256 := 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b34
 # make mutation: a bounded trial on the redactor, the host rules and the verdict (a few minutes)
 MUTANTS ?= qa_sdet.scrub.* qa_sdet.core.x_url_allowed__* qa_sdet.core.x_allowed_hosts__* qa_sdet.results.x_verdict__*
 
-.PHONY: setup hooks format lint typecheck test test-runtime test-pi test-browser coverage security validate architecture mutation bump check
+.PHONY: setup hooks format lint typecheck typecheck-pi test test-runtime test-pi test-browser coverage security validate architecture mutation bump check
 
-check: lint typecheck test test-runtime test-pi validate security ## the routine local gate (CI runs the same pieces)
+check: lint typecheck typecheck-pi test test-runtime test-pi validate security ## the routine local gate (CI runs the same pieces)
 
 setup: ## .venv from uv.lock, plus the pinned gitleaks and actionlint
 	$(UV) sync --locked
@@ -56,6 +56,15 @@ test: ## the unittest suite in .venv (property tests included)
 
 test-runtime: ## the runtime contract: the same suite on Python 3.12 with the standard library only
 	$(UV) run --no-project --python 3.12 python -m unittest discover -s tests
+
+# Pi's own install carries the types pi/ imports (its peer dependencies); the repo keeps zero npm dependencies
+PI_HOME ?= $(HOME)/.pi/agent/install
+PI_MODULES ?= $(PI_HOME)/releases/$(shell cat $(PI_HOME)/current-version 2>/dev/null)/node_modules
+
+typecheck-pi: ## tsc --noEmit on pi/ and tests/pi/ against an installed Pi's types (TypeScript pinned, fetched by npx)
+	@if [ -d "$(PI_MODULES)/@earendil-works/pi-coding-agent" ] && command -v npx >/dev/null; then \
+		npx -y -p typescript@5.9.3 tsc -p pi/tsconfig.json --baseUrl "$(PI_MODULES)" --typeRoots "$(PI_MODULES)/@types"; \
+	else echo "typecheck-pi: no Pi install at $(PI_MODULES) or no npx; skipping"; fi
 
 test-pi: ## Pi extension bridge and hook integration tests (Node 22+ strip-types, zero npm deps)
 	@if command -v node >/dev/null; then \
