@@ -1277,10 +1277,10 @@ class ApiProbe(BrowserBase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed: make setup puts it in .venv")
-class Evidence(BrowserBase):
-    """`qa-mem evidence` on a real page: where the red box lands in the image."""
+class Evidence(ScriptBase):
+    """`qa-mem evidence` on a real page (and run-cases' images, evidence's too): where the red box lands in the image."""
 
-    RED = (224, 0, 0)
+    RED, BROWSER_RED, BLUE = (224, 0, 0), (255, 0, 0), (0, 0, 255)  # Pillow's box, the browser's own (no Pillow)
 
     def shot(self, name, *args):
         png = self.run_dir / "evidence" / f"{name}.png"
@@ -1295,13 +1295,19 @@ class Evidence(BrowserBase):
         self.assertTrue(hits, f"nothing of colour {color} in the image")
         return min(x for x, _ in hits), min(y for _, y in hits), max(x for x, _ in hits), max(y for _, y in hits)
 
-    def boxed(self, img, box):
-        """Whether a red band runs just outside the left and the right side of `box`."""
+    def boxed(self, img, box, red=None):
+        """Whether a red band (Pillow's, or `red`) runs just outside the left and the right side of `box`."""
         x0, y0, x1, y1 = box
-        row = (y0 + y1) // 2
-        return any(img.getpixel((x, row)) == self.RED for x in range(x0 - 6, x0)) and any(
-            img.getpixel((x, row)) == self.RED for x in range(x1 + 1, x1 + 7)
+        row, red = (y0 + y1) // 2, red or self.RED
+        return any(img.getpixel((x, row)) == red for x in range(x0 - 6, x0)) and any(
+            img.getpixel((x, row)) == red for x in range(x1 + 1, x1 + 7)
         )
+
+    def rgb(self, png):
+        from PIL import Image
+
+        with Image.open(png) as im:
+            return im.convert("RGB")
 
     def test_the_box_lands_on_the_element_of_a_page_that_scrolls_smoothly(self):
         from PIL import Image
@@ -1460,6 +1466,88 @@ class Evidence(BrowserBase):
             raw_rgb = raw_im.convert("RGB")
             self.assertNotEqual(raw_rgb.getpixel((5, 5)), self.RED)
             self.assertFalse(self.boxed(raw_rgb, self.block(raw_rgb, (0, 170, 170))))
+
+    def test_a_target_in_a_shadow_root_is_boxed_by_its_locator_and_its_selector(self):
+        """#70 C11: the hit test saw the shadow root's host over its own button ("occluded by my-widget"), and the
+        selector's lookup (querySelectorAll) found no element inside it."""
+        self.open("/shadow.html")
+        for how in (("--locator", "getByRole('button', { name: 'Save' })"), ("--selector", "#save")):
+            with self.subTest(how[0]):
+                code, out, err, png = self.shot("TC-1", *how)
+                self.assertEqual((code, out and out["boxes"]), (0, 1), err)
+                img = self.rgb(png)
+                self.assertTrue(self.boxed(img, self.block(img, self.BLUE)))
+
+    def test_an_opacity_zero_checkbox_drawn_by_its_label_is_boxed(self):
+        """#70 C12: a component library's native checkbox, opacity 0 over the box it draws, has a size and Playwright
+        reads it as shown; it was refused as "has no size on the page"."""
+        self.open("/shadow.html")
+        code, out, err, _ = self.shot("TC-2", "--locator", "getByRole('checkbox', { name: 'Agree' })")
+        self.assertEqual((code, out and out["boxes"]), (0, 1), err)
+
+    def test_a_selector_found_only_in_a_padded_frame_is_boxed_where_it_shows_with_and_without_pillow(self):
+        """#70 C6, C17: without Pillow the browser's outline followed `playwright-cli highlight` on the top page and
+        missed a frame's element; the iframe's padding was left out of the frame's place. The hidden iframe's twin is
+        passed over."""
+        from qa_sdet import evidence
+
+        self.open("/frames.html")
+        code, out, err, png = self.shot("TC-3", "--selector", "#msg")
+        self.assertEqual((code, out and out["method"]), (0, "pillow"), err)
+        img = self.rgb(png)
+        self.assertTrue(self.boxed(img, self.block(img, self.BLUE)))
+        self.js("document.getElementById('old').remove()")
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(evidence, "annotate", return_value=False),  # any red is the browser's
+        ):
+            code, out, err, png = self.shot("TC-4", "--selector", "#msg")
+        self.assertEqual((code, out and out["method"]), (0, "highlight"), err)
+        img = self.rgb(png)
+        self.assertTrue(self.boxed(img, self.block(img, self.BLUE), self.BROWSER_RED))
+
+    def test_a_selector_with_several_shown_matches_is_refused_with_their_count(self):
+        """#70 decision 6: three shown `.error`s were boxed by the first, as --locator's strict mode refuses."""
+        self.open("/frames.html")
+        code, out, err, png = self.shot("TC-5", "--selector", ".error")
+        self.assertEqual((code, out, png.exists()), (1, None, False), err)
+        self.assertIn("matches 3 shown elements", err)
+
+    def test_a_locator_only_the_tool_reads_is_boxed_in_its_frames_place_and_a_hidden_one_is_not(self):
+        """#70 C2, C3: a frameLocator() box was read in the frame's own pixels; a display:none element was read as a
+        1x1 box at the page's corner."""
+        from qa_sdet import evidence
+
+        self.open("/frames.html")
+        png = self.run_dir / "evidence" / "TC-6.png"
+        target = evidence.locator_target("frameLocator('#cur').getByText(/Saved at/)")
+        self.assertIsNone(target["value"])  # the page script can't build it: the tool's own read
+        taken = evidence.capture(evidence.Shot(png=png, label="Saved at 131 in the module"), [target], 30)
+        self.assertEqual((taken.error, taken.boxes), ("", 1))
+        img = self.rgb(png)
+        self.assertTrue(self.boxed(img, self.block(img, self.BLUE)))
+        self.open("/evidence.html")  # its first .err is hidden
+        hidden = evidence.locator_target("getByText(/An earlier error/)")
+        taken = evidence.capture(
+            evidence.Shot(png=png.with_name("TC-7.png"), label="An earlier error shown"), [hidden], 30
+        )
+        self.assertIn("has no size on the page", taken.error)
+
+    def test_a_box_read_while_a_panel_slides_in_is_read_again_where_it_ends(self):
+        """#70 C7: animations: 'disabled' ran the 1500 ms transition to its end for the screenshot, so the box read
+        before it was about 170 px from the button. Read again after the screenshot, the image is taken again."""
+        slug = self.dispatch("/slide.html?ms=1500")
+        self.open("/slide.html?ms=1500")
+        script = {
+            "TC-1": [
+                ["click", 'getByRole("button", { name: "Open settings" })'],
+                {"capture": "panel", "target": 'getByRole("button", { name: "Apply" })', "label": "Settings panel shows Apply"},
+            ]
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertNotIn("image_error", out, out)
+        img = self.rgb(self.run_dir / "evidence/TC-1-panel.png")
+        self.assertTrue(self.boxed(img, self.block(img, self.BLUE)), out)
 
 
 class Recipes(BrowserBase):

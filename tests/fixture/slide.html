@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Audit slide</title>
+<style>
+#panel{position:fixed;top:0;right:0;width:360px;height:100%;background:#eee;transform:translateX(100%);
+  transition:transform var(--slide, 300ms) ease-out;visibility:hidden}
+#panel.open{transform:translateX(0);visibility:visible}
+#apply{margin:120px 0 0 60px;width:160px;height:44px;background:#0000ff;color:#0000ff;border:0}
+</style></head>
+<body style="margin:0"><h1>Slide-in panel</h1>
+<button id="opener" type="button" style="margin-left:40px">Open settings</button>
+<div id="panel" role="dialog" aria-label="Settings"><button id="apply" type="button">Apply</button></div>
+<span id="build">1.0.0</span>
+<script>
+const slow = new URLSearchParams(location.search).get('ms');
+if (slow) document.documentElement.style.setProperty('--slide', slow + 'ms');
+document.getElementById('opener').addEventListener('click', () => document.getElementById('panel').classList.add('open'));
+</script>
+</body></html>

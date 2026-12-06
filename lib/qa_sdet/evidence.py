@@ -119,13 +119,14 @@ GENERIC_LABELS = frozenset(
 
 @core.record
 class CaptureRequest:
-    """Targets and capture options for `qa-mem evidence`."""
+    """Targets and capture options for `qa-mem evidence`, as its options give them (_parse_targets checks them)."""
 
-    selectors: tuple[str, ...] = ()  # repeatable CSS selectors (searched in top doc, then frames)
-    locators: tuple[str, ...] = ()  # repeatable Playwright locators (parsed via steps.parse_locator_chain)
+    selectors: tuple[str, ...] = ()  # repeatable CSS selectors: each its one shown match, in the page, its frames or
+    # a shadow root (several shown: refused)
+    locators: tuple[str, ...] = ()  # repeatable Playwright locators (parse_locator_chain's forms)
     refs: tuple[str, ...] = ()  # repeatable snapshot refs (e12, f1e15)
     no_box: bool = False  # label-only contextual screenshot (mutually exclusive with targets)
-    keep_raw: bool = False  # save unmodified original to <run-folder>/.data/raw/<name>.png
+    keep_raw: bool = False  # the unmodified image kept in <run-folder>/.data/raw/<name>.png too (Pillow draws on it)
 
 
 def validate_label(label: object) -> str:
@@ -173,30 +174,36 @@ _BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|ge
 _CALL_RE = re.compile(rf"(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S)
 _TESTID_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*getByTestId\(\s*/((?:[^/\\\n]|\\.)+)/([dgimsuy]*)\s*\)")
 _ATTR = {"getByTitle": "title", "getByPlaceholder": "placeholder", "getByAltText": "alt"}
-_OPT_RE = re.compile(rf"\s*(name|exact)\s*:\s*({_STR}|true|false)\s*,?\s*", re.S)
+_OPT_RE = re.compile(rf"\s*(name|exact)\s*:\s*({_STR}|true|false)\s*(,?)\s*", re.S)
 _LINK_RE = re.compile(
     rf"(contentFrame|first|last)\(\)|nth\((\d{{1,3}})\)|filter\(\{{\s*hasText\s*:\s*({_STR})\s*,?\s*\}}\)", re.S
 )
+# a JS string's escapes: \u{1F600}, \u00e9, \x41, a line continuation, or one character
+_ESCAPE_RE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\s\S]))")
+_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "0": "\0"}
+_LINE_ENDS = frozenset({"\n", "\r", "\r\n", "\u2028", "\u2029"})  # an escaped one continues the line: it is no text
+
+
+def _js_char(m: re.Match) -> str:
+    code = m.group(1) or m.group(2) or m.group(3)
+    if code:
+        return chr(int(code, 16)) if int(code, 16) <= 0x10FFFF else m.group(0)
+    c = m.group(4)
+    return "" if c in _LINE_ENDS else _ESCAPES.get(c, c)
 
 
 def _js_str(token: str) -> str:
-    """The value of a quoted JS string token."""
-    return re.sub(
-        r"\\(u[0-9a-fA-F]{4}|.)",
-        lambda m: (
-            chr(int(m.group(1)[1:], 16)) if len(m.group(1)) == 5 else {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1))
-        ),
-        token[1:-1],
-        flags=re.S,
-    )
+    """The value of a quoted JS string token, its escapes decoded as JavaScript does."""
+    return _ESCAPE_RE.sub(_js_char, token[1:-1])
 
 
 def _options(body: str | None) -> dict[str, str] | None:
-    """{name|exact: token} of a locator's options object, or None when it holds anything else (a regex, `checked`, …)."""
+    """{name|exact: token} of a locator's options object, or None when it holds anything else (a regex, `checked`, …)
+    or two fields with no comma between them."""
     opts, pos, body = {}, 0, (body or "").strip()
     while pos < len(body):
         m = _OPT_RE.match(body, pos)
-        if not m or m.group(1) in opts:
+        if not m or m.group(1) in opts or (not m.group(3) and m.end() < len(body)):
             return None
         opts[m.group(1)] = m.group(2)
         pos = m.end()
@@ -311,14 +318,16 @@ LOCATOR_BUILD_JS = r"""const _by = (r, s) => s[0] === 'testid' ? r.getByTestId(s
 # callback passed to .evaluate() is self-contained so it works across main frames, same-origin iframes, and
 # cross-origin iframes. Its screenshot goes to the temp name `png` (run_folder.staged), within SHOT_MS.
 TARGET_HELPERS_JS = r"""const _visInfo = el => {
-    const vis = el.checkVisibility ? el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : true;
+    // shown as Playwright reads it: an element with a size, opacity 0 too (a component library's native checkbox
+    // under the box it draws)
+    const vis = el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true}) : true;
     const r = el.getBoundingClientRect();
     if (!vis || r.width <= 0 || r.height <= 0) return {hidden: true};
     let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom, cur = el;
     while (cur && cur !== document.documentElement && cur !== document.body) {
       const pos = getComputedStyle(cur).position;
       if (pos === 'fixed') break;
-      const p = pos === 'absolute' ? cur.offsetParent : cur.parentElement;
+      const p = pos === 'absolute' ? cur.offsetParent : cur.parentElement || (cur.parentNode && cur.parentNode.host);
       if (!p || p === document.documentElement || p === document.body) break;
       const cs = getComputedStyle(p);
       const cx = /^(auto|scroll|hidden|clip)$/.test(cs.overflowX), cy = /^(auto|scroll|hidden|clip)$/.test(cs.overflowY);
@@ -333,12 +342,15 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
       cur = p;
     }
     x0 = Math.max(x0, 0); y0 = Math.max(y0, 0); x1 = Math.min(x1, innerWidth); y1 = Math.min(y1, innerHeight);
+    const cs = getComputedStyle(el);  // an iframe's document starts inside its border and its padding
     return {
-      raw: [r.left, r.top, r.width, r.height], clip: [x0, y0, x1, y1],
-      vp: [innerWidth, innerHeight], ox: r.left + el.clientLeft, oy: r.top + el.clientTop,
+      raw: [r.left, r.top, r.width, r.height], clip: [x0, y0, x1, y1], vp: [innerWidth, innerHeight],
+      ox: r.left + el.clientLeft + (parseFloat(cs.paddingLeft) || 0), oy: r.top + el.clientTop + (parseFloat(cs.paddingTop) || 0),
     };
   };
   const _hitCheck = (el, clip) => {
+    // whether a contains b, across shadow roots (a node's host is its root's parent)
+    const within = (a, b) => { for (let n = b; n; n = n.parentNode || n.host) if (n === a) return true; return false; };
     const [x0, y0, x1, y1] = clip, w = x1 - x0, h = y1 - y0;
     if (w <= 0 || h <= 0) return {ok: false, occluded: 'offscreen'};
     const clamp = (x, y) => [Math.max(0, Math.min(innerWidth - 1, x)), Math.max(0, Math.min(innerHeight - 1, y))];
@@ -346,7 +358,9 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
       clamp(x0 + w * 0.5, y0 + h * 0.5), clamp(x0 + w * 0.2, y0 + h * 0.2), clamp(x0 + w * 0.8, y0 + h * 0.2),
       clamp(x0 + w * 0.2, y0 + h * 0.8), clamp(x0 + w * 0.8, y0 + h * 0.8),
     ];
-    const own = hit => hit === el || el.contains(hit) || hit.contains(el)
+    // the root it is in: in a shadow root, the document's own hit test sees only the root's host
+    const root = el.getRootNode(), at = root.elementsFromPoint ? root : document;
+    const own = hit => within(el, hit) || within(hit, el)
       || (hit.control && hit.control === el) || (el.control && el.control === hit);
     const desc = h => {
       const tag = (h.tagName || '').toLowerCase(), id = h.id ? '#' + h.id : '';
@@ -356,7 +370,7 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
     };
     let blocked = 0, topBlocker = null, centerBlocked = false;
     for (let i = 0; i < pts.length; i++) {
-      const hits = document.elementsFromPoint(pts[i][0], pts[i][1]);
+      const hits = at.elementsFromPoint(pts[i][0], pts[i][1]);
       const top = hits.find(h => getComputedStyle(h).pointerEvents !== 'none');
       if (top && !own(top)) { blocked++; if (i === 0) centerBlocked = true; if (!topBlocker) topBlocker = top; }
     }
@@ -391,11 +405,11 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
     el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
     return true;
   };
+  // two frames painted, or 100 ms: a tab the browser does not paint gets no frame at all
   const _raf2 = async f => {
-    await f.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
-    if (f !== page.mainFrame()) {
-      await page.mainFrame().evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
-    }
+    const two = () => new Promise(r => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 100); });
+    await f.evaluate(two).catch(() => {});
+    if (f !== page.mainFrame()) await page.mainFrame().evaluate(two).catch(() => {});
   };
   const _frameChain = async ownerFrame => {
     const chain = []; let f = ownerFrame;
@@ -442,7 +456,10 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
     return {ok: true};
   };
   const _prepareLocator = async (L, raw) => {
-    const handle = await L.elementHandle({timeout: 2000}).catch(() => null);
+    let why = '';
+    const handle = await L.elementHandle({timeout: 2000}).catch(e => { why = String((e && e.message) || e); return null; });
+    const many = /strict mode violation[^]*?resolved to (\d+) elements/.exec(why);
+    if (many) return {status: 'strict', target: raw, count: Number(many[1])};
     if (!handle) return {status: 'missing', target: raw};
     const ownerFrame = await handle.ownerFrame().catch(() => null);
     if (!ownerFrame) { await handle.dispose().catch(() => {}); return {status: 'missing', target: raw}; }
@@ -483,31 +500,36 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
       await page.screencast.hideOverlays().catch(() => {});
     }
   };
+  // a --selector's one shown match, in the page or any of its frames, shadow roots too (Playwright's css=); several
+  // shown are refused with their count, as a locator's strict mode is
   const _findSelector = async (sel, raw) => {
     const frames = [page.mainFrame(), ...page.frames().filter(f => f !== page.mainFrame())];
     let anyMatch = false;
+    const shown = [];
     for (const frame of frames) {
-      let hit;
+      const all = frame.locator('css=' + sel);
+      let vis;
       try {
-        hit = await frame.evaluate(css => {
-          const all = [...document.querySelectorAll(css)];
-          if (!all.length) return {count: 0, idx: -1};
-          const idx = all.findIndex(e => {
-            const vis = e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : true;
-            const r = e.getBoundingClientRect();
-            return vis && r.width > 0 && r.height > 0;
-          });
-          return {count: all.length, idx};
-        }, sel);
+        vis = await all.evaluateAll(els => els.map(e => {
+          const r = e.getBoundingClientRect();
+          return (e.checkVisibility ? e.checkVisibility({checkVisibilityCSS: true}) : true) && r.width > 0 && r.height > 0;
+        }));
       } catch (e) {
         const msg = String((e && e.message) || e);
-        if (/SyntaxError|not a valid selector/i.test(msg)) return {status: 'invalid', target: raw, detail: msg.slice(0, 200)};
+        if (/SyntaxError|not a valid selector|while parsing/i.test(msg)) return {status: 'invalid', target: raw, detail: msg.slice(0, 200)};
         continue;
       }
-      if (hit && hit.count > 0) anyMatch = true;
-      if (hit && hit.idx >= 0) return {L: frame.locator('css=' + sel).nth(hit.idx)};
+      if (vis.length) anyMatch = true;
+      if (frame !== page.mainFrame() && vis.some(Boolean)) {  // a hidden iframe's document shows nothing
+        const fe = await frame.frameElement().catch(() => null);
+        const info = fe ? await fe.evaluate(_visInfo).catch(() => null) : null;
+        if (fe) await fe.dispose().catch(() => {});
+        if (!info || info.hidden) continue;
+      }
+      vis.forEach((v, i) => { if (v) shown.push(all.nth(i)); });
     }
-    return {status: anyMatch ? 'hidden' : 'missing', target: raw};
+    if (shown.length > 1) return {status: 'strict', target: raw, count: shown.length, by: 'selector'};
+    return shown.length ? {L: shown[0]} : {status: anyMatch ? 'hidden' : 'missing', target: raw, by: 'selector'};
   };
   const _findTarget = async t => {
     if (t.kind === 'selector') return _findSelector(t.value, t.raw);
@@ -546,11 +568,28 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
     }
     return shown; }, [boxes, style]).catch(() => false);
   const _unmark = () => page.evaluate(() => document.querySelectorAll('[data-qa-sdet-mark]').forEach(d => d.remove())).catch(() => {});
+  // each found target's box read again ({boxes, vp}), or {fail} for the first no longer shown (`occ`: or covered);
+  // with several, one a later target's scroll moved off screen says so (others)
+  const _boxesNow = async (rs, occ) => {
+    const boxes = []; let vp = null;
+    for (const r of rs) {
+      const m = await _measure(r.handle, r.ownerFrame, r.chain);
+      if (m.hidden || !m.box) return {fail: {status: m.hidden ? 'hidden' : 'offscreen', target: r.raw, ...(rs.length > 1 ? {others: true} : {})}};
+      const o = occ ? await _checkOcc(m) : {ok: true};
+      if (!o.ok) return {fail: {status: 'occluded', target: r.raw, occluded: o.occluded || 'another element'}};
+      boxes.push(m.box); vp = m.vp;
+    }
+    return {boxes, vp}; };
+  // the first box of `now` more than 2 px from where `was` read it, as its target ('' when none moved)
+  const _moved = (was, now, rs) => { const i = was.findIndex((b, k) => b.some((v, j) => Math.abs(v - now[k][j]) > 2));
+    return i < 0 ? '' : rs[i].raw; };
   // the one evidence image: each target found and checked (shown, on screen, not covered), the screenshot in CSS pixels
   // to png (none: the lookup alone). A target whose status `plain` lists drops every box: the image is taken without
-  // them ({unboxed: status}). `mark`: a style the browser draws each box in (marked). Its answer: {boxes, vw, vh, href,
-  // found? (the lookup finished: every target found), shot?, error?, unboxed?, marked?, frames?: each target's frame
-  // prefix as found ('' outside the frames) on a framed app}, or a target's {status, target, ...}.
+  // them ({unboxed: status}). `mark`: a style the browser draws each box in (marked). After the screenshot each box is
+  // read again: one that moved more than 2 px (a transition the screenshot ran to its end), an element gone or another
+  // URL takes the image again once, then refuses it ({status: 'moving'}). Its answer: {boxes, vw, vh, href, found? (the
+  // lookup finished: every target found), shot?, error?, unboxed?, marked?, frames?: each target's frame prefix as
+  // found ('' outside the frames) on a framed app}, or a target's {status, target, ...}.
   const _shoot = async (targets, png, plain, mark) => {
     const resolved = [];
     let unboxed = null;
@@ -563,39 +602,43 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
         if (prep.status) { if (stop(prep)) return prep; break; }
         resolved.push(prep);
       }
-      const boxes = [];
-      let [vw, vh] = await page.evaluate(() => [innerWidth, innerHeight]);
-      for (const r of unboxed ? [] : resolved) {
-        if (resolved.length > 1) {
-          const m = await _measure(r.handle, r.ownerFrame, r.chain);
-          const st = m.hidden ? {status: 'hidden', target: r.raw} : !m.box ? {status: 'offscreen', target: r.raw} : null;
-          const occ = st ? null : await _checkOcc(m);
-          const fail = st || (occ.ok ? null : {status: 'occluded', target: r.raw, occluded: occ.occluded || 'another element'});
-          if (fail) { if (stop(fail)) return fail; break; }
-          boxes.push(m.box);
-          [vw, vh] = m.vp;
-        } else {
-          boxes.push(r.box);
-          [vw, vh] = r.vp;
+      let boxes = [], [vw, vh] = await page.evaluate(() => [innerWidth, innerHeight]);
+      if (!unboxed && resolved.length === 1) { boxes = [resolved[0].box]; [vw, vh] = resolved[0].vp; }
+      else if (!unboxed && resolved.length) {  // several: a later one's scroll may have moved an earlier one
+        const now = await _boxesNow(resolved, true);
+        if (now.fail && stop(now.fail)) return now.fail;
+        if (!now.fail) { boxes = now.boxes; [vw, vh] = now.vp; }
+      }
+      let href = page.url();
+      const more = () => ({...(unboxed ? {unboxed} : {found: true}), ...(D.frames ? {frames: targets.map(t => t.frame || '')} : {})});
+      if (!png) return {boxes, vw, vh, href, ...more()};
+      await _hideOverlays();
+      for (let again = false; ; again = true) {
+        const marked = Boolean(mark && boxes.length) && await _mark(boxes, mark);
+        try { await page.screenshot({path: png, type: 'png', scale: 'css', animations: 'disabled', timeout: __SHOT_MS__}); }
+        catch (e) { return {boxes, vw, vh, href, ...more(), error: String((e && e.message) || e).slice(0, 300)}; }
+        finally { if (mark && boxes.length) await _unmark(); }
+        const after = boxes.length ? await _boxesNow(resolved, false) : {boxes};
+        const moved = after.fail ? '' : _moved(boxes, after.boxes, resolved);
+        const why = page.url() !== href ? {target: '', detail: 'the page went to ' + page.url()}
+          : after.fail ? {target: after.fail.target, detail: 'it left the page'} : moved ? {target: moved, detail: 'it moved'} : null;
+        if (!why) return {boxes, vw, vh, href, ...more(), ...(marked ? {marked} : {}), shot: true};
+        if (again) return {status: 'moving', ...why};
+        href = page.url();
+        if (boxes.length) {  // taken again where each is now; one no longer shown is why, or drops the boxes
+          const now = await _boxesNow(resolved, true);
+          if (now.fail && !(plain || []).includes(now.fail.status)) return {status: 'moving', ...why};
+          if (now.fail) { unboxed = now.fail.status; boxes = []; } else { boxes = now.boxes; [vw, vh] = now.vp; }
         }
       }
-      if (unboxed) boxes.length = 0;
-      const href = page.url();
-      const more = {...(unboxed ? {unboxed} : {found: true}), ...(D.frames ? {frames: targets.map(t => t.frame || '')} : {})};
-      if (!png) return {boxes, vw, vh, href, ...more};
-      await _hideOverlays();
-      const marked = Boolean(mark && boxes.length) && await _mark(boxes, mark);
-      try { await page.screenshot({path: png, type: 'png', scale: 'css', animations: 'disabled', timeout: __SHOT_MS__}); }
-      catch (e) { return {boxes, vw, vh, href, ...more, error: String((e && e.message) || e).slice(0, 300)}; }
-      finally { if (mark && boxes.length) await _unmark(); }
-      return {boxes, vw, vh, href, ...more, ...(marked ? {marked} : {}), shot: true};
     } finally { for (const r of resolved) await r.dispose(); } };""".replace("__SHOT_MS__", str(SHOT_MS))
 
-# evidence's one call (_shoot): resolves every target (--selector across top doc + child frames, --locator via
-# Playwright, on a framed app in its frames first (D.frames), --ref via aria-ref), skips scrolling when >= 90% visible
-# (preserving open dropdowns), scrolls ancestor iframes + target instantly (block & inline center), awaits 2 RAFs,
-# computes clipped visible rects, verifies elementFromPoint occlusion (with 1 sticky-header adjustment retry), hides
-# screencast overlays, and captures CSS-pixel PNG with animations disabled.
+# evidence's one call (_shoot): resolves every target (--selector's one shown match across top doc + child frames and
+# shadow roots, --locator via Playwright, on a framed app in its frames first (D.frames), --ref via aria-ref), skips
+# scrolling when >= 90% visible (preserving open dropdowns), scrolls ancestor iframes + target instantly (block & inline
+# center), awaits 2 RAFs, computes clipped visible rects, verifies elementsFromPoint occlusion in the target's own root
+# (with 1 sticky-header adjustment retry), hides screencast overlays, captures CSS-pixel PNG with animations disabled
+# (the browser outlining each box without Pillow: D.mark), and reads each box again after it.
 EVIDENCE_RC = r"""async page => { const D = __DATA__;
   __BUILD__
   __HELPERS__
@@ -614,20 +657,41 @@ def has_pillow():
     return True
 
 
+def _png_size(path: Path) -> tuple[int, int]:
+    """(width, height) of a whole PNG, its chunks walked to IEND with the standard library; BadInput for anything
+    else (not a PNG, cut short)."""
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        raise core.BadInput(f"evidence: can't read {path.name} as an image ({e})") from e
+    pos, size = 8, None
+    while raw.startswith(PNG_SIG) and pos + 12 <= len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        if pos + 12 + length > len(raw) or (size is None and (ctype != b"IHDR" or length < 8)):
+            break
+        size = size or struct.unpack(">II", raw[pos + 8 : pos + 16])
+        if ctype == b"IEND":
+            return size
+        pos += 12 + length
+    raise core.BadInput(f"evidence: can't read {path.name} as an image (not a whole PNG)")
+
+
 def verify_capture(path: Path, boxes, vw=None, vh=None) -> None:
-    """Verify a newly captured PNG with Pillow: readable, matches viewport (vw x vh within ±2 px), every box inside the
-    image, and not a single solid color (blank render). Raises core.BadInput on failure; no-op when Pillow is missing."""
+    """Verify a newly captured PNG: readable, matches viewport (vw x vh within ±2 px), every box inside the image, and,
+    with Pillow, not a single solid color (blank render). Without Pillow the PNG's own chunks give its size (_png_size).
+    Raises core.BadInput on failure."""
     try:
         from PIL import Image
     except ImportError:
-        return
-    try:
-        with Image.open(path) as img:
-            img.load()
-            W, H = img.size
-            extrema = img.convert("RGB").getextrema()
-    except (OSError, ValueError, Image.DecompressionBombError) as e:
-        raise core.BadInput(f"evidence: can't read {path.name} as an image ({e})") from e
+        (W, H), extrema = _png_size(path), None
+    else:
+        try:
+            with Image.open(path) as img:
+                img.load()
+                W, H = img.size
+                extrema = img.convert("RGB").getextrema()
+        except (OSError, ValueError, Image.DecompressionBombError) as e:
+            raise core.BadInput(f"evidence: can't read {path.name} as an image ({e})") from e
     if isinstance(vw, int) and isinstance(vh, int) and vw > 0 and vh > 0 and (abs(W - vw) > 2 or abs(H - vh) > 2):
         raise core.BadInput(
             f"evidence: viewport size mismatch: captured image is {W}x{H} but viewport is {vw}x{vh}; nothing saved"
@@ -635,7 +699,7 @@ def verify_capture(path: Path, boxes, vw=None, vh=None) -> None:
     for x, y, w, h in boxes:
         if x >= W or y >= H or x + w <= 0 or y + h <= 0:
             raise core.BadInput(f"evidence: the box {x},{y},{w},{h} is outside the {W}x{H} image; nothing saved")
-    if all(lo == hi for lo, hi in extrema):  # type: ignore[misc]  # RGB: a (lo, hi) per band; the stub allows one band
+    if extrema is not None and all(lo == hi for lo, hi in extrema):  # type: ignore[misc]  # RGB: a (lo, hi) per band
         raise core.BadInput(
             f"evidence: captured image {path.name} is a single solid color (blank page or unpainted render); nothing saved"
         )
@@ -647,21 +711,27 @@ def _should_keep_raw(png: Path, keep_raw: bool) -> bool:
 
 def _save_raw(src: Path, png: Path) -> Path:
     """Atomically copy unmodified capture `src` (png's staged file) to the run folder's raw images (run_folder.raw)
-    under png's name, refusing symlinks."""
+    under png's name, refusing symlinks; BadInput when it can't be written."""
     raw_dir = run_folder.raw(png.parent.parent)
     data_dir = raw_dir.parent
     raw_path = raw_dir / png.name
     if data_dir.is_symlink() or raw_dir.is_symlink() or raw_path.is_symlink():
         raise core.BadInput(f"evidence: refusing symlink at {raw_path}")
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    raw_bytes = src.read_bytes()
-    mode = stat.S_IMODE(src.stat().st_mode)
-    fd, tmp = tempfile.mkstemp(dir=raw_dir, prefix=f".{png.name}.", suffix=".tmp")
+    try:
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        raw_bytes = src.read_bytes()
+        mode = stat.S_IMODE(src.stat().st_mode)
+        fd, tmp = tempfile.mkstemp(dir=raw_dir, prefix=f".{png.name}.", suffix=".tmp")
+    except OSError as e:
+        raise core.BadInput(f"evidence: can't keep the unmodified copy in {raw_dir} ({e}): nothing saved") from e
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw_bytes)
         os.chmod(tmp, mode)
         os.replace(tmp, raw_path)
+    except OSError as e:
+        Path(tmp).unlink(missing_ok=True)
+        raise core.BadInput(f"evidence: can't keep the unmodified copy in {raw_dir} ({e}): nothing saved") from e
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -701,29 +771,51 @@ def status_error(res: dict[str, Any]) -> str | None:
     st = res.get("status")
     if not st:
         return None
-    who = res.get("target") or ""
+    who, selector = res.get("target") or "", res.get("by") == "selector"
+    if st == "missing" and selector:
+        return f"no element matches {who!r} on the page or in its frames: nothing saved"
     if st == "missing":
         return f"no element matches {who!r} (in a frame? use --locator with .contentFrame() or --ref from `find`)"
     if st == "hidden":
         return f"what matches {who!r} has no size on the page (hidden, or empty): nothing saved"
+    if st == "offscreen" and res.get("others"):
+        return (
+            f"the element {who!r} is off screen once the other targets are scrolled to (another target's scroll moved "
+            "it): take them in separate images"
+        )
     if st == "offscreen":
         return f"the element {who!r} is not on screen after scrolling to it: nothing saved"
     if st == "occluded":
         return f"the element {who!r} is occluded by {res.get('occluded') or 'another element'}: nothing saved"
+    if st == "strict" and selector:
+        return f"selector {who!r} matches {res.get('count')} shown elements: narrow it to one (an id, or --locator)"
     if st == "strict":
         return f"locator {who!r} matched {res.get('count')} elements: narrow it (.first(), .nth(i), or by name)"
     if st == "invalid":
         return f"invalid target {who!r}: {res.get('detail') or 'syntax error'}"
     if st == "ambiguous":
         return f"{res.get('detail') or who}: nothing saved"
+    if st == "moving":
+        what = f"the element {who!r}" if who else "the page"
+        return (
+            f"{what} kept changing while the image was taken ({res.get('detail')}): nothing saved; take it once still"
+        )
     return f"element lookup failed ({st})"
 
 
 def _boxes_of(res: dict[str, Any]) -> list[tuple[int, int, int, int]]:
+    """The page's boxes as whole pixels; BadInput for one in another shape (an image is never kept without it)."""
     out: list[tuple[int, int, int, int]] = []
     for b in res.get("boxes") or ():
-        if isinstance(b, list) and len(b) == 4:
-            out.append((round(float(b[0])), round(float(b[1])), round(float(b[2])), round(float(b[3]))))
+        try:
+            if not isinstance(b, list):
+                raise TypeError
+            x, y, w, h = (round(float(v)) for v in b)
+        except (TypeError, ValueError, OverflowError):
+            raise core.BadInput(
+                f"evidence: the page gave a malformed box {core.short(json.dumps(b), 80)}: nothing saved"
+            ) from None
+        out.append((x, y, w, h))
     return out
 
 
@@ -762,6 +854,7 @@ class Taken:
     boxes: int = 0  # the boxes drawn
     label_drawn: bool = False  # Pillow drew the label above the page
     raw_path: Path | None = None  # the unmodified image kept, if any
+    raw_skipped: bool = False  # one was asked for, but the browser drew the boxes into the only image (no Pillow)
     href: str | None = None  # the page's URL as the lookup read it (None: no lookup answered)
     found: bool = False  # evidence's lookup finished and found every target, whatever became of the image
     found_in: tuple = ()  # each target's frame prefix as the lookup found it ('' outside the frames), on a framed app
@@ -798,8 +891,9 @@ def finish(shot: Shot, res: dict[str, Any]) -> Taken:
     screenshot's) at its staged name, checked and annotated, then renamed to its evidence name: a lookup that failed
     says why; the image checked (verify_capture), its unmodified copy kept for a BUG-* image or keep_raw, then its
     boxes and label drawn with Pillow. Without Pillow, an image the browser marked its boxes on (`marked`) is stamped
-    annotated. fallback_plain: a box the checks or annotate refuse is dropped and the image tried again without it.
-    Whatever becomes of it, the staged file is gone after, and a failure leaves the evidence name as it was."""
+    annotated (a stamp that fails leaves it plain), and keeps no unmodified copy: it has none. fallback_plain: a box
+    the checks refuse is dropped and the image checked again without it. Whatever becomes of it, the staged file is
+    gone after, and a failure leaves the evidence name as it was."""
     try:
         taken = _finished(shot, res)
         if not taken.error:
@@ -810,45 +904,49 @@ def finish(shot: Shot, res: dict[str, Any]) -> Taken:
 
 
 def _finished(shot: Shot, res: dict[str, Any]) -> Taken:
-    """finish's checks and drawing, on the staged image."""
-    png, raw_path = run_folder.staged(shot.png), None
-    href = res.get("href") if isinstance(res.get("href"), str) else None
-    found_in = tuple(str(f or "") for f in res["frames"]) if isinstance(res.get("frames"), list) else ()
-    found = res.get("found") is True and not res.get("error")
-    if err := status_error(res):
-        return Taken(error=err, href=href, found_in=found_in, found=found)
-    if res.get("shot") is not True or not _written(png):
-        return Taken(error="screenshot failed: no image was written", href=href, found_in=found_in, found=found)
-    boxes, vw, vh = _boxes_of(res), res.get("vw"), res.get("vh")
-    try:
-        try:
-            verify_capture(png, boxes, vw, vh)
-        except core.BadInput:
-            if not (shot.fallback_plain and boxes):
-                raise
-            boxes = []
-            verify_capture(png, boxes, vw, vh)
-        if _should_keep_raw(shot.png, shot.keep_raw):
-            raw_path = _save_raw(png, shot.png)
-        try:
-            drawn = annotate(png, boxes, shot.label)
-        except core.BadInput:
-            if not (shot.fallback_plain and boxes):
-                raise
-            boxes = []
-            drawn = annotate(png, boxes, shot.label)
-    except core.BadInput as e:
-        taken = _gone(png, e, raw_path)
-    else:
-        if drawn:
-            taken = Taken(method="pillow", boxes=len(boxes), label_drawn=True, raw_path=raw_path)
-        elif res.get("marked") and boxes:
-            stamp_png_annotated(png)
-            taken = Taken(method="highlight", boxes=len(boxes), raw_path=raw_path)
-        else:
-            taken = Taken(method="screenshot", raw_path=raw_path)
-    taken.href, taken.found_in, taken.found = href, found_in, found
+    """finish's checks and drawing, on the staged image; what the lookup said (its URL, frames, found) kept either
+    way."""
+    taken = _checked(shot, res, run_folder.staged(shot.png))
+    taken.href = res.get("href") if isinstance(res.get("href"), str) else None
+    taken.found_in = tuple(str(f or "") for f in res["frames"]) if isinstance(res.get("frames"), list) else ()
+    taken.found = res.get("found") is True and not res.get("error")
     return taken
+
+
+def _checked(shot: Shot, res: dict[str, Any], png: Path) -> Taken:
+    """The staged image `png` checked, its raw copy kept and its boxes and label drawn, or why not (removed then)."""
+    if err := status_error(res):
+        return Taken(error=err)
+    if res.get("shot") is not True or not _written(png):
+        return Taken(error="screenshot failed: no image was written")
+    raw_path, vw, vh = None, res.get("vw"), res.get("vh")
+    try:
+        boxes = _boxes_of(res)
+        try:
+            verify_capture(png, boxes, vw, vh)
+        except core.BadInput:
+            if not (shot.fallback_plain and boxes):
+                raise
+            boxes = []
+            verify_capture(png, boxes, vw, vh)
+        marked = bool(res.get("marked") and boxes)  # the browser's box is in the image: there is no unmodified one
+        if _should_keep_raw(shot.png, shot.keep_raw) and not marked:
+            raw_path = _save_raw(png, shot.png)
+        drawn = annotate(png, boxes, shot.label)
+    except core.BadInput as e:
+        return _gone(png, e, raw_path)
+    except OSError as e:  # annotate's own write
+        return _gone(png, core.BadInput(f"can't write the image ({e}): nothing saved"), raw_path)
+    raw_skipped = marked and _should_keep_raw(shot.png, shot.keep_raw)
+    if drawn:
+        return Taken(method="pillow", boxes=len(boxes), label_drawn=True, raw_path=raw_path)
+    try:
+        stamped = marked and stamp_png_annotated(png)
+    except OSError:  # a stamp that failed: the image is plain
+        stamped = False
+    if stamped:
+        return Taken(method="highlight", boxes=len(boxes), raw_path=raw_path, raw_skipped=raw_skipped)
+    return Taken(method="screenshot", raw_path=raw_path, raw_skipped=raw_skipped)
 
 
 def screenshot(shot: Shot, timeout: float, env=None, res: dict[str, Any] | None = None) -> Taken:
@@ -863,93 +961,119 @@ def screenshot(shot: Shot, timeout: float, env=None, res: dict[str, Any] | None 
 
 
 # A locator only the browser tool reads (an option or a regex name parse_locator_chain doesn't): its element scrolled
-# into view, then its box and the URL of the document it is in, read through playwright-cli's own locator (an eval on
-# it). A box read in a frame is in the frame's own pixels: the iframe's content box in the page is added (FRAME_BOX_JS).
+# into view, then its box (0 wide when it is not shown), what covers its middle, if anything, and the URL of the
+# document it is in, read through playwright-cli's own locator (an eval on it). A box read in a frame is in the frame's
+# own pixels: the iframe's content box in the page (inside its border and padding) is added (FRAME_BOX_JS).
 TOOL_BOX_JS = (
-    f"el => {{ {SCROLL}; const r = el.getBoundingClientRect(); return JSON.stringify({{box: [r.x, r.y, "
-    "Math.max(1, r.width), Math.max(1, r.height), innerWidth, innerHeight].map(Math.round).join(','), "
-    "href: location.href}); }"
+    f"el => {{ {SCROLL}; const r = el.getBoundingClientRect(), shown = (!el.checkVisibility || "
+    "el.checkVisibility({checkVisibilityCSS: true})) && r.width > 0 && r.height > 0; "
+    "const root = el.getRootNode(), at = root.elementFromPoint ? root : document; "
+    "const hit = shown ? at.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) : null; "
+    "const within = (a, b) => { for (let n = b; n; n = n.parentNode || n.host) if (n === a) return true; return false; }; "
+    "const covered = hit && !within(el, hit) && !within(hit, el) && hit.control !== el && el.control !== hit "
+    "? (hit.tagName || '').toLowerCase() + (hit.id ? '#' + hit.id : '') : ''; "
+    "return JSON.stringify({box: (shown ? [r.x, r.y, r.width, r.height] : [0, 0, 0, 0]).concat([innerWidth, "
+    "innerHeight]).map(Math.round).join(','), covered, href: location.href}); }"
 )
 FRAME_BOX_JS = (
-    "el => { const r = el.getBoundingClientRect(); return JSON.stringify({box: [r.x + el.clientLeft, "
-    "r.y + el.clientTop, r.width, r.height, innerWidth, innerHeight].map(Math.round).join(','), href: location.href}); }"
+    "el => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return JSON.stringify({box: [r.x + "
+    "el.clientLeft + (parseFloat(cs.paddingLeft) || 0), r.y + el.clientTop + (parseFloat(cs.paddingTop) || 0), "
+    "r.width, r.height, innerWidth, innerHeight].map(Math.round).join(','), href: location.href}); }"
 )
+_FRAME_LOCATOR_RE = re.compile(rf"(?<![\w$])frameLocator\(\s*({_STR})\s*\)\.", re.S)
+_STRICT_RE = re.compile(r"strict mode violation.*?resolved to (\d+) elements", re.S)
 
 
-def _box_read(target: str, js: str, timeout: float, env) -> tuple[list[int] | None, str | None]:
-    """(the six numbers of a TOOL_BOX_JS or FRAME_BOX_JS read, or None; the URL of the document it ran in, or None)."""
-    r = session.page_script(js, target=target, timeout=timeout, env=env).obj
+def _lookup_failed(a: session.PageAnswer) -> str:
+    """Why a page script gave no answer, in words: no browser open (the tool's own "is not open"), the page closed
+    under it (a tab closed), or the tool's failure."""
+    if a.failure == session.CLOSED and "is not open" in a.said.lower():
+        return "no browser open"
+    if a.failure == session.CLOSED:
+        return f"the page closed during the capture: {core.short(a.said, 200)}"
+    return f"the element lookup failed: {core.short(a.why(), 200)}"
+
+
+def _tool_read(target: str, js: str, timeout: float, env) -> dict[str, Any]:
+    """A TOOL_BOX_JS or FRAME_BOX_JS read of `target`: {n: its six numbers, href, covered}; else a lookup's status
+    ({status, target, count?}: _shoot's) or {failed: why}."""
+    a = session.page_script(js, target=target, timeout=timeout, env=env)
+    r = a.obj
+    if r is None and a.failure == session.CLOSED:
+        return {"failed": _lookup_failed(a)}
     if r is None:
-        return None, None
-    href = r["href"] if isinstance(r.get("href"), str) else None
+        many = _STRICT_RE.search(a.said)
+        return {"status": "strict", "target": target, "count": int(many.group(1))} if many else {"status": "missing", "target": target}  # fmt: skip
     try:
         n = [round(float(v)) for v in str(r.get("box")).split(",")]
     except (ValueError, OverflowError):
-        return None, href
-    return (n if len(n) == 6 else None), href
+        n = []
+    if len(n) != 6:
+        return {"failed": f"the page gave a malformed box for {target!r}: {core.short(json.dumps(r), 80)}"}
+    href = r["href"] if isinstance(r.get("href"), str) else None
+    return {"n": n, "href": href, "covered": str(r.get("covered") or "")}
 
 
-def _tool_box(loc: str, timeout: float, env) -> tuple[list[int] | None, str | None]:
-    """([x, y, w, h] of the element `loc` names, in the page's viewport, or None (none on screen, or in a frame inside
-    a frame); the page's URL, read with it, or None)."""
-    prefix, mark, _ = loc.rpartition(locators.FRAME_MARK)
-    n, href = _box_read(loc, TOOL_BOX_JS, timeout, env) if locators.FRAME_MARK not in prefix else (None, None)
-    if mark:  # a frame's own URL is not the page's: the read of the iframe element gives the page's
-        f, href = _box_read(prefix, FRAME_BOX_JS, timeout, env) if n is not None else (None, None)
-        if n is None or f is None:
-            return None, href
-        n = [n[0] + f[0], n[1] + f[1], n[2], n[3], f[4], f[5]]
-    if n is None:
-        return None, href
-    x, y, w, h, vw, vh = n
-    return ([x, y, w, h] if x < vw and y < vh and x + w > 0 and y + h > 0 else None), href
+def _tool_frame(loc: str) -> str | None:
+    """The locator of the iframe `loc` names its element in, as the tool reads it: what comes before its
+    `.contentFrame().`, or its `frameLocator('…')` read as `locator('…')`; '' for none; None for a frame in a frame."""
+    if loc.count(locators.FRAME_MARK) + len(_FRAME_LOCATOR_RE.findall(loc)) > 1:
+        return None
+    if locators.FRAME_MARK in loc:
+        return loc.rpartition(locators.FRAME_MARK)[0]
+    m = _FRAME_LOCATOR_RE.search(loc)
+    return re.sub(r"^(?:this\.)?page\.", "", f"{loc[: m.start()]}locator({m.group(1)})") if m else ""
+
+
+def _tool_box(t: dict[str, Any], timeout: float, env) -> dict[str, Any]:
+    """The box of target `t` ({kind, value, raw}) read through the tool's own locator: {box: [x, y, w, h] in the page's
+    viewport, vw, vh, href}; else why not, as _shoot says it ({status, target, ...}), or {failed: why}."""
+    loc, raw = t["raw"].strip(), t["raw"]
+    frame = _tool_frame(loc)
+    if frame is None:
+        why = "a frame inside a frame, which the tool's read can't place in the page: write it with .contentFrame()"
+        return {"status": "invalid", "target": raw, "detail": why}
+    if t["kind"] == "ref" and loc.startswith("f"):
+        why = "a frame's snapshot ref beside a locator only the tool reads is boxed in the frame's own pixels: give its locator"  # fmt: skip
+        return {"status": "invalid", "target": raw, "detail": why}
+    got = _tool_read(loc, TOOL_BOX_JS, timeout, env)
+    if "n" not in got:
+        return got | ({"target": raw} if "status" in got else {})
+    x, y, w, h, vw, vh = got["n"]
+    href = got["href"]
+    if w <= 0 or h <= 0:
+        return {"status": "hidden", "target": raw, "href": href}
+    if got["covered"]:
+        return {"status": "occluded", "target": raw, "occluded": got["covered"], "href": href}
+    if frame:  # a frame's own URL is not the page's: the read of the iframe element gives the page's
+        f = _tool_read(frame, FRAME_BOX_JS, timeout, env)
+        if "n" not in f:
+            return f | ({"target": raw} if "status" in f else {})
+        x, y, vw, vh, href = x + f["n"][0], y + f["n"][1], f["n"][4], f["n"][5], f["href"]
+    if not (x < vw and y < vh and x + w > 0 and y + h > 0):
+        return {"status": "offscreen", "target": raw, "href": href}
+    return {"box": [x, y, w, h], "vw": vw, "vh": vh, "href": href}
 
 
 def _tool_boxed(shot: Shot, targets: list, timeout: float, env, plain: list | None) -> Taken:
     """An image whose targets the page script can't build (locator_target's value None): each box read through the
-    browser tool's own locator, then the screenshot (one call more than a lookup of evidence's own). A target with no
-    box on screen takes the image without boxes when `plain` allows one, else none. Without Pillow it is plain: no
-    lookup of evidence's own draws the box."""
-    boxes, href = [], None
+    browser tool's own locator (_tool_box), then the screenshot (one call more than a lookup of evidence's own). A
+    target with no box takes the image without boxes when `plain` lists its status, else none. Without Pillow it is
+    plain: no lookup of evidence's own draws the box."""
+    boxes, size, href = [], {}, None
     for t in targets:
-        b, href = _tool_box(t["raw"], timeout, env)
-        if b is None:
-            if not plain:
-                return Taken(error=f"the element {t['raw']!r} is missing or offscreen: nothing saved", href=href)
-            boxes = []
+        got = _tool_box(t, timeout, env)
+        href = got.get("href") or href
+        if "failed" in got:
+            return Taken(error=got["failed"], href=href)
+        if "status" in got and got["status"] not in (plain or ()):
+            return Taken(error=status_error(got) or "", href=href)
+        if "status" in got:
+            boxes, size = [], {}
             break
-        boxes.append(b)
-    return screenshot(shot, timeout, env, {"boxes": boxes, **({"href": href} if href else {})})
-
-
-def _highlighted(shot: Shot, pw, targets: list[str], scroll: bool) -> Taken:
-    """The browser's own box on each target (playwright-cli highlight, a clear overlay), its screenshot, then the label
-    above it when Pillow is there; without Pillow the image is marked annotated. `scroll`: the one ref is scrolled to
-    first (an older browser tool without run-code for it)."""
-    if scroll:
-        r = pw("eval", f"el => {SCROLL}", targets[0])
-        if r.returncode:
-            return Taken(error=_said(f"no element {targets[0]!r} (take a fresh `find`)", r))
-    shot.png.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        for t in targets:
-            r = pw("highlight", t, "--style", HIGHLIGHT_STYLE)
-            if r.returncode:
-                return Taken(error=_said("highlight failed", r))
-        r = pw("screenshot", f"--filename={shot.png}")
-        if r.returncode:
-            return Taken(error=_said("screenshot failed", r))
-    finally:
-        pw("highlight", "--hide")
-    if not _written(shot.png):
-        return Taken(error="screenshot failed: no image was written")
-    try:
-        label_drawn = bool(annotate(shot.png, [], shot.label))  # Pillow there: the label above the browser's box
-    except core.BadInput as e:
-        return _gone(shot.png, e)
-    if not label_drawn:
-        stamp_png_annotated(shot.png)
-    return Taken(method="highlight", boxes=len(targets), label_drawn=label_drawn)
+        boxes.append(got["box"])
+        size = {"vw": got["vw"], "vh": got["vh"]}
+    return screenshot(shot, timeout, env, {"boxes": boxes, **size, **({"href": href} if href else {})})
 
 
 def capture(
@@ -957,62 +1081,43 @@ def capture(
     mark: bool = False,
 ) -> Taken:  # fmt: skip
     """One evidence image in its own call (references/playwright-cli-tips.md, "Evidence image"): `qa-mem evidence`'s,
-    and a run-cases image no batch took. Its `targets` ({kind, value, raw}: _shoot's) found and checked and the
-    screenshot taken in one run-code (EVIDENCE_RC, _shoot; `frames`: a framed app's, looked in first; `plain`: the
-    statuses that take it unboxed), then finish; each call waits `timeout` at most. Without Pillow the browser draws the
-    boxes: in that same call with `mark` (run-cases), else with playwright-cli highlight after the lookup. With no
-    target it is the page alone (screenshot); a locator the page script can't build is read through the tool's own
-    (_tool_boxed)."""
+    and a run-cases image no batch took. Its `targets` ({kind, value, raw}: _shoot's) found and checked, the
+    screenshot taken and each box read again after it, in one run-code (EVIDENCE_RC, _shoot; `frames`: a framed app's,
+    looked in first; `plain`: the statuses that take it unboxed), then finish; each call waits `timeout` at most.
+    Without Pillow, `mark` has the browser outline each box in that same call (else the image is plain). A lookup that
+    gave no answer is an error, never an unchecked image. With no target and no Pillow it is the page alone
+    (screenshot); a locator the page script can't build is read through the tool's own (_tool_boxed)."""
     pillow = has_pillow()
     if not targets and not pillow:
         return screenshot(shot, timeout, env)
     if any(t["kind"] == "locator" and t["value"] is None for t in targets):
         return _tool_boxed(shot, targets, timeout, env, plain)
-    marked = mark and not pillow
-    data: dict[str, Any] = {"targets": targets, "png": str(run_folder.staged(shot.png)) if pillow or marked else None}
-    if marked:
+    shot.png.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {"targets": targets, "png": str(run_folder.staged(shot.png))}
+    if mark and not pillow:
         data["mark"] = HIGHLIGHT_STYLE
     if frames:
         data["frames"] = frames
     if plain:
         data["plain"] = plain
     a = session.page_script(EVIDENCE_RC, data, timeout=timeout, env=env)
-    res, pw = a.obj, lambda *x: session.pw_raw(x, timeout, env)
-    if res is None:  # a call cut after its screenshot was written leaves it unchecked: it goes
+    if a.obj is None:  # a call cut after its screenshot was written leaves it unchecked: it goes
         run_folder.staged(shot.png).unlink(missing_ok=True)
-        if a.failure == session.CLOSED:
-            return Taken(error="no browser open")
-        if a.failure == session.TOOL_FAILED and len(targets) == 1 and targets[0]["kind"] == "ref":
-            return _highlighted(shot, pw, [targets[0]["raw"]], scroll=True)  # an older browser tool without run-code
-        return Taken(error=f"the element lookup failed: {core.short(a.why(), 200)}")
-    if pillow or marked or status_error(res):
-        return finish(shot, res)
-    found_in = tuple(str(f or "") for f in res["frames"]) if isinstance(res.get("frames"), list) else ()
-    if res.get("unboxed"):  # a status `plain` lists: the page alone
-        taken = screenshot(shot, timeout, env)
-    else:
-        at = lambda i: found_in[i] if i < len(found_in) else ""  # the frame each was found in ('': none)
-        taken = _highlighted(shot, pw, [locators.with_frame(t["raw"], at(i)) for i, t in enumerate(targets)], False)
-    taken.href = res.get("href") if isinstance(res.get("href"), str) else None
-    taken.found_in, taken.found = found_in, res.get("found") is True
-    return taken
+        return Taken(error=_lookup_failed(a))
+    return finish(shot, a.obj)
 
 
 def evidence(path, label, req: CaptureRequest | None = None):
     """`qa-mem evidence`: the evidence image in one call (capture): resolve targets (--selector, --locator, --ref,
-    repeatable, or --no-box), verify visibility/clip/occlusion, capture in CSS pixels, verify capture quality, preserve
-    unmodified originals in .data/raw/ for BUG-* or --keep-raw, and annotate with Pillow (or highlight fallback without
-    Pillow). Prints JSON summary; exit 1 on failure (saving nothing, and removing an earlier image under the name)."""
+    repeatable, or --no-box), verify visibility/clip/occlusion, capture in CSS pixels, read each box again after it,
+    verify capture quality, preserve unmodified originals in .data/raw/ for BUG-* or --keep-raw, and annotate with
+    Pillow (without it the browser outlines each box in the same call, and there is no unmodified original to keep).
+    Prints JSON summary; exit 1 on failure (saving nothing, and removing an earlier image under the name)."""
     req = req or CaptureRequest()
     label = validate_label(label)
     targets = _parse_targets(req)
     png = evidence_png(path, must_exist=False)
-    if not has_pillow() and len(targets) > 1:
-        png.unlink(missing_ok=True)
-        print("evidence: multiple targets require Pillow (python3 -m pip install --user pillow), or capture one target",
-              file=sys.stderr)  # fmt: skip
-        return 1
-    taken = capture(Shot(png=png, label=label, keep_raw=req.keep_raw), targets, 60, session.pw_env())
+    taken = capture(Shot(png=png, label=label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), mark=True)
     if taken.found:
         _learned(png, taken.href, [t["raw"] for t in targets if t["kind"] == "locator"])
     if taken.error:  # nothing saved, and no earlier image left under the name for the explorer to cite
@@ -1021,8 +1126,10 @@ def evidence(path, label, req: CaptureRequest | None = None):
         return 1
     out = {"path": str(png), "annotated": taken.method != "screenshot", "method": taken.method, "boxes": taken.boxes}
     out |= {"label_drawn": taken.label_drawn}
-    if taken.method == "screenshot":
-        out["note"] = "Pillow not installed: label not drawn"
+    if not taken.label_drawn:
+        out["note"] = "Pillow not installed: label not drawn" + (
+            "; no unmodified copy kept: the browser drew the box into the only image" if taken.raw_skipped else ""
+        )
     if taken.raw_path:
         out["raw_path"] = str(taken.raw_path)
     print(json.dumps(out))

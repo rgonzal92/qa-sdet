@@ -25,7 +25,10 @@ Planted bugs (answer key, keep out of prompts):
 
 No bug planted: `agency/*.html`, the served twin of `tests/fixture-impact/app` (a plan's affected locations are scored
 there, not bugs; `?agency=` picks the agency, `?role=viewer` the read-only role); `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
-shares a class with a shown one, an element is empty); `search.html` fetches its list 300 ms after the last key or filter
+shares a class with a shown one, an element is empty), and so are `shadow.html` (a button in a shadow root, an
+opacity-0 checkbox under the box its label draws), `frames.html` (three shown errors, an element only in a padded
+iframe, `frame-inner.html`, and its twin in a hidden one) and `slide.html` (a panel that slides in, `?ms=` slower);
+`search.html` fetches its list 300 ms after the last key or filter
 click (debounced), which the explorer's session must read after a click (playwright-cli's settle wait).
 
 Correct on purpose (not bugs): `interact.html`'s Device name and Location log each event a key fires; its hover tip,
