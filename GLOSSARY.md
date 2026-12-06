@@ -109,7 +109,7 @@ An approval-gated action a plan's cases require—a data change, a target-scope 
 _Avoid_: preflight check, proposed approval
 
 **Run approval**:
-An action the user approved for one run: an approved change, a read-only target-scope expansion or a rule-gated operational action.
+An action the user approved for one run: an approved change, a read-only target-scope expansion or a rule-gated operational action. It reaches only its cases' briefs, or every brief when it names no case.
 _Avoid_: permission, may-change line
 
 **Approved change**:

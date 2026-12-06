@@ -83,8 +83,8 @@ def _approval_blocks(job: Job) -> list[str]:
     target-scope expansions the user approved, never MAY CHANGE lines: a write on a read-only run must still show as
     unapproved, signals.run_changes) and DECLINED APPROVALS (a case that needs one blocks), each of the given cases'
     items and those naming no case, and left out when it has none."""
-    a, whole = _approved(job), approvals.for_cases(job.plan, None)
-    if not whole.may_change:
+    a = _approved(job)
+    if not a.may_change:
         out = [
             "",
             "MAY CHANGE: nothing (the user approved no change to the app's data: a case that needs a record created, "
@@ -92,10 +92,10 @@ def _approval_blocks(job: Job) -> list[str]:
         ]
     else:
         out = ["", "MAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):"]
-        out += [f"- {x}" for x in whole.may_change]
-    if whole.scope:
+        out += [f"- {x}" for x in a.may_change]
+    if a.scope:
         head = "APPROVED SCOPE (the user approved reading these targets too, beyond the rules' default; nothing here is a change):"
-        out += ["", head] + [f"- {x}" for x in whole.scope]
+        out += ["", head] + [f"- {x}" for x in a.scope]
     if a.declined:
         head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, safety; do not do it):"
         out += ["", head] + [f"- {x}" for x in a.declined]
@@ -263,9 +263,7 @@ def _brief_card(job: Job):
         focus=_ticket_focus(job) if ticket else job.order.focus,
         full_rules=not ticket,  # an explore run's every rule and endpoint: no `qa-mem code` turn for the ones cut
         # a duplicate save is a change: with none approved, `finish` records it as not tested (runfile)
-        skip=None
-        if approvals.for_cases(job.plan, None).may_change
-        else {"duplicate": "nothing may change: a duplicate save is a change"},
+        skip=None if _approved(job).may_change else {"duplicate": "nothing may change: a duplicate save is a change"},
         opts=opts,
     )
     out += ["", "## Card", _ticket_card(card) if ticket else card]

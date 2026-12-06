@@ -1210,6 +1210,30 @@ class DispatchGate(Base):
         return {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
                 "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "approved"} | kw  # fmt: skip
 
+    def test_an_approval_reaches_only_the_briefs_of_its_cases(self):  # #64, behaviour change 1
+        """Found by the fact check: TC-2's approval, which TC-2's own dispatch refuses (no target, window TBD), reached
+        TC-1's brief as a MAY CHANGE line. The gate and the brief now read one answer for the given cases."""
+        self.approvals(self.item(summary="Delete device", target="", parameters={"window": "TBD"}, cases=["TC-2"]))
+        code, out, err = self.dispatch("/form", "--cases", "TC-1")
+        self.assertEqual((code, err), (0, ""))
+        said = Path(json.loads(out)["brief"]).read_text()
+        self.assertNotIn("Delete device", said)
+        self.assertIn("\nMAY CHANGE: nothing (", said)
+        cli("marker", "stop", str(self.proj))
+        run_folder.brief(self.run_dir, "form").unlink()
+        self.assertIn("APR-1 (Delete device) is approved with no `target`", self.refused("--cases", "TC-2"))
+
+    def test_a_write_another_cases_approval_covers_is_unapproved_on_this_page(self):  # #64, behaviour change 2
+        """The close holds a run's `changes` against the MAY CHANGE lines its own brief gave: TC-2's approval, out of
+        TC-1's brief, approves nothing TC-1's run did."""
+        from qa_sdet import signals
+
+        self.approvals(self.item(summary="Delete device D-2", target="device D-2", cases=["TC-2"]))
+        self.assertEqual(self.dispatch("/form", "--cases", "TC-1")[0], 0)
+        said = signals.run_changes(self.run_dir, "run-form.json", {"changes": ["Delete device D-2"]})
+        self.assertEqual((said["allowed"], said["unapproved_said"]), ([], ["Delete device D-2"]))
+        self.assertTrue(said["unapproved"])
+
     def test_a_complete_plan_dispatches_as_before(self):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
         cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
