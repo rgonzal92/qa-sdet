@@ -242,6 +242,18 @@ class Evidence(Base):
         self.files("evidence/k.png")
         self.assertEqual(bug_draft.evidence(self.run, {"evidence": "k.png"}), [("evidence/k.png", "named")])
 
+    def test_a_text_file_the_scrub_cant_read_is_left_out_and_named(self):  # #69: it was attached unscrubbed
+        self.files("evidence/BUG-1.png", "evidence/BUG-1-network.txt")
+        (self.run / "repro/BUG-1.spec.ts").write_bytes(b"// caf\xe9\n")  # not UTF-8: a spec has no fallback
+        (self.run / "evidence/calls.json").write_bytes(b'{"token": "abc", ')  # no JSON
+        b = {"id": "BUG-1", "evidence": "evidence/calls.json"}
+        self.assertEqual(
+            bug_draft.evidence(self.run, b),
+            [("evidence/BUG-1.png", "image"), ("evidence/BUG-1-network.txt", "network")],
+        )
+        self.assertEqual(bug_draft.unscrubbable(self.run, b), ["evidence/calls.json", "repro/BUG-1.spec.ts"])
+        self.assertEqual(bug_draft.unscrubbable(self.run, {"id": "BUG-2"}), [])
+
     def test_a_linked_extra_is_left_out(self):
         self.files("evidence/BUG-1.png")
         (self.run / "evidence/BUG-1-x.png").symlink_to(self.run / "evidence/BUG-1.png")

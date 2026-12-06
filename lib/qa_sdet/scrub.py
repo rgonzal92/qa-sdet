@@ -1,5 +1,6 @@
 """Redaction of secrets from text, JSON and files: tokens with a recognisable format, credentials in URLs, auth
-headers, and the values of secret-named JSON keys. Nothing here guesses from prose."""
+headers, the values of secret-named JSON keys, and a secret name's value in text (`password=…`, `token: …`). Nothing
+here guesses from prose: a sentence that only names a secret ("the password field") stays."""
 
 from __future__ import annotations
 
@@ -31,10 +32,8 @@ SECRET_KEYS = (
     "access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
     "password[ _-]?(?:confirm(?:ation)?|repeat))"  # a form posts the password twice: password_confirmation
 )  # also 'API key', 'Session ID'
-SECRET_NAME_RE = re.compile(
-    rf"(?i)^({SECRET_HEADERS}|{SECRET_KEYS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|"
-    rf"bearer)$"
-)  # as a JSON key or header name only; in prose these are ordinary words
+SECRET_NAMES = rf"{SECRET_HEADERS}|{SECRET_KEYS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|bearer"
+SECRET_NAME_RE = re.compile(rf"(?i)^({SECRET_NAMES})$")  # a JSON key or header name (in text: NAMED_VALUE_RE)
 # Literal tokens: safe to replace anywhere, including inside code and JSON strings.
 LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
@@ -81,6 +80,20 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
 HEADER_RE = re.compile(
     rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*\\?[\"']?)(?!\[REDACTED)([^\s\"'\\][^\n\"'\\]*)"
 )
+# A secret name's value in text, outside a URL (the query rule has those): `password=hunter2`, `token: 9f8c…`,
+# `{password: 'x'}`, `**Password:** x`, up to a space, quote, `&`, `#`, `,`, `;` or closing bracket, an auth scheme
+# with it (`authorization=Token <credential>`). Not a placeholder (`<…>`, `${…}`, `[…]`, `:id`), an operator
+# (`token == null`, `token => …`) or `***`; after a colon, a space or quote first (`#password:nth-child(2)` is a
+# locator) and not a word or a dotted name: prose and code ("Password: required", "password: this.form.value.password").
+# Not a name inside a longer one (password_hint) or a path's (/oauth/token).
+_SCHEME = r"(?:bearer|basic|token)[ \t]+"
+_COLON_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]+|[A-Za-z]+(?:\.[A-Za-z]+)+)[.,;:!?)]*(?![^\s\"'`&#,;)}\]])"
+NAMED_VALUE_RE = re.compile(
+    rf"(?i)(?<![\w/-])((?:{SECRET_NAMES})[\"'`*]{{0,2}}"
+    r"(?:[ \t]*=[ \t]*[\"'`]?|"
+    rf"[ \t]*:\*{{0,2}}(?:[ \t]+[\"'`*]{{0,2}}|[\"'`]\*{{0,2}})(?:(?={_SCHEME}[^\s\[])|(?!(?-i:{_COLON_WORD})))))"
+    rf"(?!(?:{_SCHEME})?(?:[\[<{{(=>]|\$\{{|:\w))((?:{_SCHEME})?[^\s\"'`&#,;)}}\]*][^\s\"'`&#,;)}}\]]*)"
+)
 
 
 def redact_literals(text: str) -> str:
@@ -90,8 +103,10 @@ def redact_literals(text: str) -> str:
 
 
 def redact(text: str) -> str:
-    """Prose and log text: literal tokens, then the value of an Authorization / Cookie / X-Api-Key style header."""
-    return HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", redact_literals(text))
+    """Prose and log text: literal tokens, the value of an Authorization / Cookie / X-Api-Key style header, then a
+    secret name's value (`password=…`, NAMED_VALUE_RE)."""
+    text = HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", redact_literals(text))
+    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", text)
 
 
 # `"key": "value"` (or a number) anywhere in text: a JSON body embedded in a request log, even a truncated one
@@ -170,10 +185,37 @@ def scrub_file(f: Path, held: Held | None = None) -> None:
         _scrub_file(f)
 
 
+LENIENT_SUFFIXES = {".txt", ".log"}  # network captures, signal logs: a body's stray byte must not stop the scrub
+
+
+def _read(f: Path) -> str:
+    """A text file as the scrub reads it: UTF-8, a byte order mark dropped. A network capture or log keeps a byte that
+    isn't UTF-8 as a lone surrogate (surrogateescape): the rest is scrubbed and the byte written back as it was.
+    Raises OSError, UnicodeDecodeError."""
+    lenient = f.suffix.lower() in LENIENT_SUFFIXES
+    return f.read_text(encoding="utf-8-sig", errors="surrogateescape" if lenient else "strict")
+
+
+def scrubbable(f: Path) -> bool:
+    """Whether scrub_file can read `f` as its kind, so what it sends on is scrubbed: False for a text file it leaves as
+    it is (not UTF-8, JSON that doesn't parse, unreadable); True for a file of another kind (an image, a video), which
+    is not the scrub's."""
+    suf = f.suffix.lower()
+    if suf not in PROSE_SUFFIXES | JSON_SUFFIXES | CODE_SUFFIXES:
+        return True
+    try:
+        text = _read(f)
+        if suf in JSON_SUFFIXES:
+            json.loads(text)
+    except (OSError, ValueError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        return False
+    return True
+
+
 def _scrub_file(f: Path) -> None:
     try:
         before = f.stat()
-        text = f.read_text(encoding="utf-8-sig")
+        text = _read(f)
     except (OSError, UnicodeDecodeError):
         return
     same = lambda a: (a.st_ino, a.st_size, a.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
@@ -197,7 +239,8 @@ def _scrub_file(f: Path) -> None:
         # planted .<name>.scrub link can't redirect the write outside qa-out
         fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f".{f.name}.", suffix=".scrub")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
+            lenient = suf in LENIENT_SUFFIXES  # its stray bytes back as they were
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape" if lenient else "replace") as fh:
                 fh.write(clean)
             os.chmod(tmp, st.st_mode & 0o7777)
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))  # keep the run's finish time for late-ingest ordering

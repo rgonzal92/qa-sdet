@@ -576,6 +576,28 @@ class AuditBugs(Rendering):
         for rel in ("bugs/BUG-1.md", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"):
             self.assertIn(f"]({rel})", defect)  # each linked where the defect cites it
 
+    def test_a_network_capture_the_scrub_cant_decode_is_not_attached_unscrubbed(self):  # #69
+        """scrub_file skipped a file that isn't UTF-8 (one stray byte of a response body): it was still linked in
+        REPORT.md and listed to attach, its secret intact."""
+        d = self.folder(good_draft(self.H), GOOD_SPEC)
+        net = d / "evidence/BUG-1-network.txt"
+        net.write_bytes(b"POST /api/zones => 500\nAuthorization: Bearer abcdefghijklmnopqrst\n\xff\xfe body\n")
+        audit.scrub_run(d)
+        self.assertNotIn(b"abcdefghijklmnopqrst", net.read_bytes())
+
+    def test_a_file_the_scrub_cant_read_is_not_attached_and_the_handoff_says_so(self):  # #69
+        d = self.folder(good_draft(self.H), GOOD_SPEC, evidence="evidence/BUG-1-calls.json")
+        calls = d / "evidence/BUG-1-calls.json"
+        calls.write_text('{"url": "/api/zones", "token": "abcdefghijklmnopqrst", ')  # cut short: no JSON to scrub
+        report.write_report(d)
+        r = report.render_handoff(d)
+        self.assertIn("abcdefghijklmnopqrst", calls.read_text())  # left as it is
+        self.assertNotIn("BUG-1-calls.json)", r)  # no link
+        self.assertNotIn(str(calls.resolve()), r)  # nothing to attach
+        self.assertNotIn("BUG-1-calls.json", (d / "REPORT.md").read_text())
+        warnings = r.split("## Report validation warnings")[1]
+        self.assertIn("evidence/BUG-1-calls.json can't be scrubbed", warnings)
+
     def test_executed_cases_without_evidence_or_error_are_evidence_gaps(self):
         """PASS and FAIL cases need a non-empty screenshot or an evidence_error note."""
         plan = {
