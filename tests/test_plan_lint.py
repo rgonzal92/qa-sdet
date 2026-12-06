@@ -4,6 +4,7 @@ dispatch refuses, and that each refusal is a warning the lint gave first."""
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import PLAN, PLAN1, ROOT, Base, core, git, git_repo
 
@@ -310,25 +311,48 @@ class PlainWords(unittest.TestCase):
         plan["source_analysis"] = {"summary": "main.js mounts it", "files": [{"src": "src/x.js"}]}
         self.assertEqual(plain_words(plan), [])
 
-    def test_the_trace_lines_the_report_shows_are_named_too(self):
-        """REPORT.md's Affected locations shows a ruled-out route's reason and the trace's inaccessible and uncertain
-        areas (a code-named one only counted): each is read like an impact field."""
+    def test_a_ruled_out_reason_the_report_shows_is_named_too(self):
+        """REPORT.md's Affected locations shows a ruled-out route's reason: it is read like an impact field."""
         plan = self.plan()
         plan["source_analysis"] = {
-            "ruled_out": [{"route": "/help", "reason": "imports Layout.jsx only"}, {"route": "/a", "reason": "no"}],
-            "inaccessible_areas": ["the billing service", "`billingApi`"],
-            "uncertain_areas": ["the cache in src/cache.js", 5],
+            "ruled_out": [{"route": "/help", "reason": "imports Layout.jsx only"}, {"route": "/a", "reason": "no"}]
         }
         self.assertEqual(
-            [w.split(":")[0] for w in plain_words(plan)],
-            ["ruled-out /help reason names code (Layout.jsx)", "inaccessible area 2 names code (`billingApi`)",
-             "uncertain area 1 names code (src/cache.js)"],
-        )  # fmt: skip
-        plan["source_analysis"] = {"ruled_out": "odd", "inaccessible_areas": "src/x.js", "uncertain_areas": None}
-        self.assertEqual(
-            [w.split(":")[0] for w in plain_words(plan)],
-            ["inaccessible area 1 names code (src/x.js)"],
-        )  # one text is read as the report reads it; a ruled_out that is no list, the impact map names
+            [w.split(":")[0] for w in plain_words(plan)], ["ruled-out /help reason names code (Layout.jsx)"]
+        )
+        plan["source_analysis"] = {"ruled_out": "odd"}
+        self.assertEqual(plain_words(plan), [])  # a ruled_out that is no list, the impact map names
+
+    # a source-analysis discovery gap as a planner may write it, and the lint's warnings on it after the field's name
+    GAP_CASES = (
+        ("a text", "src/x.js", ["area 1 names code (src/x.js)"]),
+        ("a list of texts", ["the billing service", "`billingApi`"], ["area 2 names code (`billingApi`)"]),
+        ("an object with text", {"text": "the billingService.ts handler"}, ["area 1 names code (billingService.ts)"]),
+        ("a mixed list", [{"text": "the billingService.ts handler"}, "the invoiceApi.ts client", "the cache", 5, None],
+         ["area 1 names code (billingService.ts)", "area 2 names code (invoiceApi.ts)"]),
+    )  # fmt: skip
+
+    def test_a_code_worded_gap_is_warned_as_the_report_counts_it(self):
+        """The trace's inaccessible and uncertain areas (impact_map.GAP_SOURCES), each read as REPORT.md reads it
+        (plan_file.texts, an object as its `text`): the report counts a code-worded one instead of showing it, and the
+        lint names each of those, so the two agree."""
+
+        def coded(m):  # the report's count of the gaps it hides as worded in code
+            line = [g for g in m.discovery_gaps if g.endswith("described in code terms only.")]
+            return int(line[0].split()[0]) if line else 0
+
+        for name, said, want in self.GAP_CASES:
+            for key, label in (("inaccessible_areas", "inaccessible"), ("uncertain_areas", "uncertain")):
+                with self.subTest(name, key=key):
+                    plan = {**self.plan(), "source_analysis": {key: said}}
+                    warned = [w.split(":")[0] for w in plain_words(plan)]
+                    self.assertEqual(warned, [f"{label} {w}" for w in want])
+                    self.assertEqual(coded(impact_map.read(plan)), len(warned))
+        with mock.patch.dict(impact_map.GAP_SOURCES, {("finder", "unresolved"): "Not followed: {}"}):
+            plan = {**self.plan(), "finder": {"unresolved": ["import(widgetName) in ReportsPage.jsx"]}}
+            self.assertEqual(  # a new gap source is one more line there, for the lint too
+                [w.split(":")[0] for w in plain_words(plan)], ["unresolved area 1 names code (ReportsPage.jsx)"]
+            )
 
     def test_a_ticket_with_no_overview_is_told_to_write_one(self):
         want = [

@@ -277,12 +277,12 @@ def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[st
 
 def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[str]:
     """The plan lint's words check, warnings only: the fields a report shows people (each ticket's `overview`, each
-    affected location's `area`, `component` and `expected`, each ruled-out route's `reason`, the trace's
-    `inaccessible_areas` and `uncertain_areas`) holding a code name (md.code_names), and a ticket of an analysis, plan
-    or ticket run with no overview; `impact` is the plan's impact map (impact_map.read). The technical fields
-    (`relationship`, `files`, the rest of `source_analysis`) are the plan's own record, never read here. Kept out of the
-    impact map's warnings, which the report's validation repeats into the handoff: the plan hook says these once, as
-    the plan is written."""
+    affected location's `area`, `component` and `expected`, each ruled-out route's `reason`, the discovery gaps a
+    key of impact_map.GAP_SOURCES names: `inaccessible_areas`, `uncertain_areas`) holding a code name (md.code_names),
+    and a ticket of an analysis, plan or ticket run with no overview; `impact` is the plan's impact map
+    (impact_map.read). The technical fields (`relationship`, `files`, the rest of `source_analysis`) are the plan's
+    own record, never read here. Kept out of the impact map's warnings, which the report's validation repeats into the
+    handoff: the plan hook says these once, as the plan is written."""
     if not isinstance(plan, dict):
         return []
     rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
@@ -303,16 +303,13 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
     for r in impact.ruled_out:
         if names := md.code_names(r["reason"]):
             out.append(f"ruled-out {r['route']} reason names code ({', '.join(names)}): {rule}")
-    sa = plan.get("source_analysis")
-    sa = sa if isinstance(sa, dict) else {}
-    for key in ("inaccessible_areas", "uncertain_areas"):
-        v = sa.get(key)
-        said = v if isinstance(v, list) else [v]  # one text or a list, as the report reads it
-        for n, x in enumerate(said, 1):
-            if isinstance(x, str) and (names := md.code_names(x)):
-                out.append(
-                    f"{key.replace('_areas', '').replace('_', ' ')} area {n} names code ({', '.join(names)}): {rule}"
-                )
+    for path in impact_map.GAP_SOURCES:  # the keyed discovery gaps, read as the report reads them; memory corrections
+        if callable(path):  # have their own check (quality_warnings)
+            continue
+        label = path[-1].replace("_areas", "").replace("_", " ")
+        for n, said in enumerate(impact_map.gap_texts(plan, path), 1):
+            if names := md.code_names(said):
+                out.append(f"{label} area {n} names code ({', '.join(names)}): {rule}")
     return out
 
 

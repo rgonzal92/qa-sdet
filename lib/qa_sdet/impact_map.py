@@ -28,7 +28,8 @@ _ASIDE = re.compile(r"\([^()]*\)")
 _NUMBERS = re.compile(r"\d[\w.-]*(?:\s*(?:,|/|\+|&|\band\b)?\s*\d[\w.-]*)+")
 # discovery gaps (GLOSSARY): each plan.json place that lists spots the dependency trace could not follow or confirm, by
 # its keys from the plan's top (or plan_file's reader of it), with the words its lines take. A new source is one more
-# line here: REPORT.md's Could not confirm lists it and it caps Confidence, with no other change.
+# line here: REPORT.md's Could not confirm lists it and it caps Confidence, and the plan lint names a code-worded line of
+# a keyed one (plan_lint.plain_words_warnings), with no other change.
 GAP_SOURCES: dict[tuple[str, ...] | Callable[[object], list[object]], str] = {
     ("source_analysis", "inaccessible_areas"): "Not traced: {}",
     ("source_analysis", "uncertain_areas"): "Uncertain: {}",
@@ -307,16 +308,22 @@ def _ruled_out_warnings(plan: JsonObj) -> list[str]:
     ]
 
 
+def gap_texts(plan: JsonObj, path: tuple[str, ...] | Callable[[object], list[object]]) -> list[str]:
+    """The texts one GAP_SOURCES source holds in `plan`, as the report and the plan lint both read them
+    (plan_file.texts: an object as its `text`)."""
+    node: Any = path(plan) if callable(path) else plan
+    for key in () if callable(path) else path:
+        node = node.get(key) if isinstance(node, dict) else None
+    return plan_file.texts(node)
+
+
 def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: bool) -> list[str]:
     """Each open discovery gap, plain, one line each, unescaped: the plan's (GAP_SOURCES) as written, those its planner
     wrote in code terms counted instead; the spots the saved walk could not follow, counted; a saved walk that can't be
     read; a traced plan with no saved walk."""
     out, coded = [], 0
     for path, said in GAP_SOURCES.items():
-        node: Any = path(plan) if callable(path) else plan
-        for key in () if callable(path) else path:
-            node = node.get(key) if isinstance(node, dict) else None
-        for x in plan_file.texts(node):
+        for x in gap_texts(plan, path):
             if md.code_names(x):
                 coded += 1
             else:
