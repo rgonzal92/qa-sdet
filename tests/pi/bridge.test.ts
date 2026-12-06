@@ -816,7 +816,7 @@ describe("GitHub Copilot & Pi model resolution", () => {
 
 describe("skill expansion and slash aliases", () => {
   const delegates = ["qa-verify", "qa-run", "qa-explore", "qa-init"]; // they start subagents
-  const asks = ["qa-verify", "qa-run", "qa-explore"]; // they ask the may_change question
+  const asks = ["qa-verify", "qa-run", "qa-explore"]; // they ask the run approvals
 
   it("lists every skill folder on disk, and only those", () => {
     const onDisk = fs.readdirSync(path.join(ROOT, "skills")).filter((d) => fs.existsSync(path.join(ROOT, "skills", d, "SKILL.md")));

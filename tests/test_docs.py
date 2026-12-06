@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from support import load_hook
 
-from qa_sdet import core, doctor, report, results, run_folder, runstate, usage, workspace
+from qa_sdet import core, doctor, plan_lint, report, results, run_folder, runstate, usage, workspace
 
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
@@ -1104,11 +1104,18 @@ class Docs(unittest.TestCase):
 
         explorer = text("agents/qa-explorer.md")
         brief_input = explorer.split("## Input", 1)[1].split("\n## ", 1)[0]
-        for label in ("`MAY CHANGE:`", "`TEST DATA:`", "`RULES:`"):  # the brief's labels the explorer must read
+        labels = ("`MAY CHANGE:`", "`APPROVED SCOPE:`", "`DECLINED APPROVALS:`", "`TEST DATA:`", "`RULES:`")
+        for label in labels:  # the brief's labels the explorer must read
             self.assertIn(label, brief_input, label)
         src = text("lib/qa_sdet/brief.py")  # the brief writes them
-        self.assertIn('"MAY CHANGE', src)
-        self.assertIn('"TEST DATA (', src)
+        for head in (
+            '"MAY CHANGE',
+            '"APPROVED SCOPE (',
+            '"DECLINED APPROVALS (',
+            '"TEST DATA (',
+            "a hard ban outranks",
+        ):
+            self.assertIn(head, src, head)
         lines = explorer.splitlines()
         shared = next(x for x in lines if x.startswith("- QA data is shared"))
         for word in ("`MAY CHANGE:`", "`needs_setup`", "BLOCKED"):  # only approved changes; a missing setup blocks
@@ -1125,7 +1132,10 @@ class Docs(unittest.TestCase):
         self.assertIn("pressSequentially", text("references/bug-draft.md"))  # a repro types as the run did
         self.assertIn("qa-mem probe keyboard", text("references/heuristics.md"))
         plan = json.loads(re.search(r"```json\n(.*?)```", text("references/planning.md"), re.S).group(1))
-        self.assertEqual(workspace.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes
+        approved = workspace.plan_approvals(plan)  # the example is a block the tool reads, its change a MAY CHANGE line
+        self.assertEqual((approved.reviewed, approved.malformed), (True, []))
+        self.assertEqual(workspace.may_change(plan), ([workspace.format_approval_line(approved.items[0])], False))
+        self.assertEqual(plan_lint.approval_warnings(plan), [])
         for skill in ("qa-verify", "qa-run", "qa-explore"):  # they ask the user at every run, or take the flag
             self.assertIn("--may-change", text(f"skills/{skill}/SKILL.md").split("---\n")[1], skill)
 

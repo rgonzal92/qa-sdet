@@ -534,7 +534,7 @@ def ingest_plan_trace(
     fallback_repos: Sequence[str] = (),
 ) -> JsonObj:
     """Extract reusable trace knowledge from plan.json's `source_analysis` and verified `impact_map` entries
-    (ignoring ticket ACs, cases, `may_change`, `out_of_scope_findings`, and questions). Never raises on missing or
+    (ignoring ticket ACs, cases, `may_change`, `approvals`, `out_of_scope_findings`, and questions). Never raises on missing or
     partial optional fields."""
     if not isinstance(plan, dict):
         return {"stored": False, "reason": "no plan"}

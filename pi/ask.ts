@@ -11,7 +11,7 @@ const QaAskParams = Type.Object({
   question: Type.String({ description: "Question or approval prompt for the user" }),
   options: Type.Array(OptionSchema, { description: "Choices to present" }),
   multiSelect: Type.Optional(
-    Type.Boolean({ description: "Allow selecting zero or more options (e.g. may_change approvals). Default: false." }),
+    Type.Boolean({ description: "Allow selecting zero or more options (e.g. run approvals). Default: false." }),
   ),
 });
 
@@ -98,7 +98,7 @@ export function registerQaAskTool(pi: ExtensionAPI): void {
     name: "qa_ask",
     label: "QA Ask",
     description:
-      "Ask the user a single-select or multi-select question (replaces AskUserQuestion for qa-sdet workflows such as may_change approvals).",
+      "Ask the user a single-select or multi-select question (replaces AskUserQuestion for qa-sdet workflows such as run approvals).",
     parameters: QaAskParams,
     executionMode: "sequential",
 

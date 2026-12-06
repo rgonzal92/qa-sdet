@@ -88,7 +88,7 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
       event.systemPromptOptions.sections["qa-sdet-pi"] = [
         "qa-sdet is running in Pi (`qa-mem` is on PATH).",
         "- Use `/qa-*` (or `/skill:qa-*` / `/qa-sdet:qa-*`) workflows; when invoking subagents from qa-sdet skills or references, call `qa_agent` (`qa-explorer` sequentially, `qa-mapper` up to 10 in parallel) instead of Claude's `Agent` tool.",
-        "- For structured single/multi-select prompts (such as `may_change` approvals), call `qa_ask` instead of `AskUserQuestion`.",
+        "- For structured single/multi-select prompts (such as run approvals: `approvals` / `may_change`), call `qa_ask` instead of `AskUserQuestion`.",
       ].join("\n");
     }
   });

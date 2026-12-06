@@ -151,6 +151,7 @@ DEFAULT_UNTRIED = ["happy-path", "boundary", "keyboard-a11y"] + [
 
 PLAN = {
     "kind": "ticket",
+    "approvals": {"reviewed": True, "items": []},  # the run's approval review: nothing to approve
     "title": "PROJ-1, PROJ-2",
     "created": "2026-11-23T18:00:00Z",
     "env": {"url": "https://qa.example", "browser": "chrome"},
@@ -578,6 +579,7 @@ SESSION_CFG = dict(  # a QA app behind a sign-in, its build read from the page
 
 PLAN1 = {
     "kind": "ticket",
+    "approvals": {"reviewed": True, "items": []},
     "title": "PROJ-1",
     "created": "2026-11-23T18:00:00Z",
     "env": {"url": "https://qa.example", "browser": "chrome"},

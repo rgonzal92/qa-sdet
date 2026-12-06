@@ -65,7 +65,7 @@ def make_rundir(project, label, day=None, plan=False):
 def init_explore_plan(run, route, title):
     """The plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
     `created` now, env (qaBaseUrl + the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no
-    `may_change` yet (run-setup's What the run may change fills it)."""
+    `may_change` yet (run-setup's Run approvals fills it)."""
     f = run_folder.plan(run)
     if f.exists() or f.is_symlink():
         return
@@ -375,13 +375,14 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or plan_lint.mode_of(plan)
-    plan_lint.gate(plan, run, mode)  # ADR 0013: before anything is written
     # the plan is read scrubbed (`?session_id=[REDACTED]`): the route asked is matched as the scrub spells it
     keys = {core.route_key(scrub.redact(r)) for r in (page, asked)}
     cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
+    # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
+    plan_lint.gate(plan, run, mode, given_ids=[_flat(c.get("id")) for c in given])
     brief = run_folder.brief(run, slug)
     used = re.findall(r"^run_id: (\S+)$", _read_text(brief), re.M) + ([_flat(earlier.get("run_id"))] if earlier else [])
     job = briefs.Job(

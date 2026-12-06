@@ -540,6 +540,40 @@ class Dispatch(Base):
         plan.write_text(json.dumps({**data, "may_change": "create zones named qa-sdet-…"}))  # one line, not a list
         self.assertIn(approved + "- create zones named qa-sdet-…\n", brief())
 
+    def test_the_brief_splits_run_approvals_into_writes_read_only_scope_and_declined(self):
+        """Structured run approvals (ADR 0007): approved data changes and operational actions are MAY CHANGE lines with
+        their target and parameters; an approved target-scope expansion is APPROVED SCOPE only, so a write on that
+        read-only run still shows as unapproved; a declined item of a given case is named so its case blocks."""
+        from qa_sdet import workspace
+
+        plan = run_folder.plan(self.run_dir)
+        data = json.loads(plan.read_text())
+        base = {"id": "APR-1", "kind": "target_scope", "summary": "Read device D-2 as well", "target": "device D-2",
+                "cases": ["TC-1"], "parameters": {}, "status": "approved"}  # fmt: skip
+        brief = lambda: Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
+        plan.write_text(json.dumps({**data, "approvals": {"reviewed": True, "items": [base]}}))
+        said = brief()
+        self.assertIn("\nMAY CHANGE: nothing (", said)
+        self.assertIn("\nAPPROVED SCOPE (", said)
+        self.assertIn("\n- Read device D-2 as well (target: device D-2)\n", said)
+        self.assertEqual(workspace.brief_may_change(said), [])  # a write on this run is still unapproved
+        self.assertIn("NOT APPLICABLE", Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text())
+        cli("marker", "stop", str(self.proj))
+        write = base | {"kind": "operational", "summary": "Send one test command", "parameters": {"window": "10:00"}}
+        declined = base | {"id": "APR-2", "kind": "data_change", "summary": "Delete all zones", "status": "declined"}
+        other = declined | {"id": "APR-3", "summary": "Edit group", "cases": ["TC-2"]}  # no case of this brief
+        plan.write_text(json.dumps({**data, "approvals": {"reviewed": True, "items": [write, declined, other]}}))
+        said = brief()
+        line = "Send one test command (target: device D-2; window: 10:00)"
+        self.assertIn(f"\nMAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):\n- {line}\n", said)  # fmt: skip
+        self.assertEqual(workspace.brief_may_change(said), [line])
+        self.assertNotIn("\nAPPROVED SCOPE (", said)
+        self.assertIn("\nDECLINED APPROVALS (", said)
+        self.assertIn("\n- TC-1: Delete all zones (target: device D-2)\n", said)
+        self.assertNotIn("Edit group", said)
+        self.assertLess(said.index("DECLINED APPROVALS"), said.index("RULES"))
+        self.assertIn("hard ban", said[: said.index("\nRULES:\n")].rsplit("\n", 1)[1])  # the line above RULES:
+
     def test_a_ticket_brief_carries_the_test_data_of_its_cases_tickets(self):
         """Found live: the plan named the records a ticket's cases use, the brief didn't pass them on, and an explorer
         opened another record of the shared QA data. A ticket brief carries the test data of the tickets whose cases it
@@ -558,7 +592,10 @@ class Dispatch(Base):
             {**data["tickets"][1], "plan": {"test_data": ["site North", "record qa-sdet-incident-3"]}},
         ]
         plan.write_text(json.dumps({**data, "tickets": tickets}))
-        head = "\nTEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here):\n"
+        head = (
+            "\nTEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here, or a "
+            "target a MAY CHANGE or APPROVED SCOPE line names):\n"
+        )
         one = brief("/list?a=1")  # TC-1, a PROJ-1 case
         self.assertIn(head + "- PROJ-1: role editor; qa-sdet-zone-10 Authorization: [REDACTED]\n\n", one)
         self.assertNotIn("abcdefghijklmnopqrst", one)
@@ -1165,6 +1202,39 @@ class DispatchGate(Base):
         code, out, err = self.dispatch()
         self.assertEqual((code, err), (0, ""))  # a complete plan dispatches as today, its missing finder output a gap
         self.assertEqual(json.loads(out)["case_count"], 2)
+
+    def approvals(self, *items, reviewed=True, **plan):
+        self.write({**self.plan, **plan, "approvals": {"reviewed": reviewed, "items": list(items)}})
+
+    def item(self, **kw):
+        return {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
+                "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "approved"} | kw  # fmt: skip
+
+    def test_a_legacy_ticket_plan_without_approvals_is_refused_until_the_run_asks(self):
+        self.write({k: v for k, v in self.plan.items() if k != "approvals"})
+        self.assertIn("- `approvals` is missing", self.refused())
+
+    def test_an_unreviewed_plan_or_an_undecided_item_is_refused_and_named(self):
+        self.approvals(self.item(status="pending"), reviewed=False, kind="plan")
+        err = self.refused()
+        self.assertIn("- `approvals.reviewed` is not true", err)
+        self.assertIn("- APR-1 (Save speed 130) is pending: ask the user to approve or decline it", err)
+        self.approvals(self.item(parameters={"cleanup": ""}))
+        self.assertIn("- APR-1 (Save speed 130) is approved with no value for cleanup", self.refused())
+
+    def test_a_declined_item_never_refuses(self):
+        self.approvals(self.item(status="declined"))
+        self.assertEqual(self.dispatch()[0], 0)
+
+    def test_a_pending_item_refuses_only_the_dispatch_that_gives_its_cases(self):
+        self.approvals(self.item(status="pending", cases=["TC-2"]))
+        code, out, err = self.dispatch("/form", "--cases", "TC-1")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["case_count"], 1)
+        cli("marker", "stop", str(self.proj))
+        for f in run_folder.data(self.run_dir).glob("brief-*.md"):
+            f.unlink()
+        self.assertIn("APR-1", self.refused("--cases", "TC-2"))
 
     def test_a_complete_plan_dispatches_as_before(self):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]

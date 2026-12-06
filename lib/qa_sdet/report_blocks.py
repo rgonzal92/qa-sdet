@@ -199,6 +199,45 @@ def changes_lines(changed):
     return out
 
 
+def approval_plan_lines(plan: JsonObj) -> list[str]:
+    """Before a run, the handoff's Approvals needed before running: each needed approval the run will ask the user
+    about, its kind, target, cases and the parameters still blank. Never in REPORT.md or the Jira comment."""
+    items = workspace.plan_approvals(plan).items
+    out = []
+    for i in items:
+        bits = [f"on {md.one_line(i.target)}" if i.target else "no target named"]
+        bits += [f"cases {md.one_line(', '.join(i.cases))}" if i.cases else "no case named"]
+        bits += [f"needs a value for {md.one_line(', '.join(i.missing_params))}"] if i.missing_params else []
+        what = md.one_line(i.kind.replace("_", " ")) or "?"
+        out.append(f"- {md.one_line(i.id)} ({what}): {md.one_line(i.summary) or '?'} — {'; '.join(bits)}")
+    if not out:
+        return []
+    return [
+        "## Approvals needed before running",
+        f"The run asks you to approve or decline each of these {plural(len(out), 'item')} before its first page:",
+        bullets(out),
+    ]
+
+
+def approved_scope_line(plan: JsonObj) -> str:
+    """After a run's approval review, the read-only target scope the user approved for it ('' for none)."""
+    lines = workspace.approved_scope(plan)
+    return f"**Approved scope** for this test (read only): {md.one_line('; '.join(lines))}." if lines else ""
+
+
+def declined_todos(plan: JsonObj) -> list[str]:
+    """The What to do line for what the user declined: those cases ended BLOCKED; approving it on the next run tests
+    them."""
+    lines = workspace.declined_approvals(plan)
+    if not lines:
+        return []
+    return [
+        f"You declined {md.one_line('; '.join(lines[:5]))}"
+        + (f"; +{len(lines) - 5} more" if len(lines) > 5 else "")
+        + ": its cases stay BLOCKED. To test them, approve it when the run asks again (`--retest` or `--resume`)."
+    ]
+
+
 def unapproved_todo(target, c):
     """The What to do line of a run that was approved to change nothing and says, or shows, that it changed something."""
     said = (

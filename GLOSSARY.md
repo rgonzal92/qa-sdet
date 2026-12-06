@@ -73,11 +73,11 @@ A route the consumer finder reached that the plan places outside the change's ef
 _Avoid_: excluded route, ignored route
 
 **Plan lint**:
-The warnings qa-sdet gives while a plan is written, about its cases, approved changes, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
+The warnings qa-sdet gives while a plan is written, about its cases, needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
 _Avoid_: plan check, plan validation
 
 **Dispatch gate**:
-The check that refuses to start a ticket's run while its plan leaves an acceptance criterion, an affected location or a route the consumer finder reached unaccounted for.
+The check that refuses to start a ticket's run while its plan leaves an acceptance criterion, an affected location, a route the consumer finder reached or a needed approval unaccounted for.
 _Avoid_: preflight, plan gate
 
 **Feature Guide**:
@@ -104,9 +104,21 @@ _Avoid_: answer, ruling
 A ticket's requirements changing after its plan was made. The user then chooses to regenerate the plan, or keep it; a ticket that keeps a drifted plan cannot get a plain PASS.
 _Avoid_: change, staleness
 
+**Needed approval**:
+An approval-gated action a plan's cases require—a data change, a target-scope expansion or an action a safety rule gates—recorded during planning and awaiting the user's decision before a run.
+_Avoid_: preflight check, proposed approval
+
+**Run approval**:
+An action the user approved for one run: an approved change, a read-only target-scope expansion or a rule-gated operational action.
+_Avoid_: permission, may-change line
+
 **Approved change**:
-A change to the app's data that the user approved before a run. A run may create, edit or delete data only under one.
-_Avoid_: may-change line, permission
+A run approval that permits creating, editing or deleting app data during that run.
+_Avoid_: may-change line, write permission
+
+**Safety rule**:
+A project limit on QA runs, either a hard ban that no approval overrides or an approval-gated rule satisfied by a matching run approval.
+_Avoid_: guardrail, rule file
 
 **Build**:
 The version of the app on the QA environment when a run happens. Results, facts and locators are judged against the build they came from.
@@ -130,7 +142,7 @@ _Avoid_: tester
 The agent that reads one area of the app's source (frontend, backend or tests) to build the code map.
 
 **Brief**:
-What one explorer is told before a run: its page, its cases, its approved changes, the known bugs to leave alone and its charter. Its cases are the given cases, the ones the run owes a status: dispatch names them once on the brief's `cases:` line, and the close reads them back from there.
+What one explorer is told before a run: its page, its cases, its run approvals, the known bugs to leave alone and its charter. Its cases are the given cases, the ones the run owes a status: dispatch names them once on the brief's `cases:` line, and the close reads them back from there.
 _Avoid_: prompt, dispatch
 
 **Charter**:

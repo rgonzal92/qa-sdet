@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import codemap, core, impact_map, plan_file
-from .workspace import LINE_CHARS, may_change, read_rules
+from .workspace import LINE_CHARS, approved_scope, declined_approvals, may_change, read_rules
 from .workspace import flat as _flat
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -87,6 +87,33 @@ def _may_change(plan):
     ]
 
 
+def _approved_scope(plan: JsonObj) -> list[str]:
+    """The brief's APPROVED SCOPE block: the read-only target-scope expansions the user approved (none: no block).
+    Never MAY CHANGE lines: a write on a read-only run must still show as unapproved (signals.run_changes)."""
+    lines = approved_scope(plan)
+    if not lines:
+        return []
+    head = "APPROVED SCOPE (the user approved reading these targets too, beyond the rules' default; nothing here is a change):"
+    return ["", head] + [f"- {x}" for x in lines]
+
+
+def _declined_approvals(job: Job) -> list[str]:
+    """The brief's DECLINED APPROVALS block: what the user declined for the given cases (none: no block)."""
+    lines = declined_approvals(job.plan, [_flat(c.get("id")) for c in job.given])
+    if not lines:
+        return []
+    head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, safety; do not do it):"
+    return ["", head] + [f"- {x}" for x in lines]
+
+
+# how a rule meets an approval, the line above RULES: here, not in the explorer's prompt, whose first read is at its
+# size budget (tests/test_docs.py)
+RULES_NOTE = (
+    "Of the RULES below, a hard ban outranks every approval; a rule that asks for approval is met by a MAY CHANGE or "
+    "APPROVED SCOPE line naming that action with every parameter the rule asks for, else the case is BLOCKED, safety."
+)
+
+
 def _test_data(job: Job) -> list[str]:
     """A ticket brief's TEST DATA block: the plan's `test_data` of each ticket whose cases it gives, one line a ticket.
     Found live: the plan named a ticket's records, the brief didn't, and an explorer opened another shared record."""
@@ -99,7 +126,10 @@ def _test_data(job: Job) -> list[str]:
             lines.append(f"- {_flat(t.get('key'))}: {said}")
     if not lines:
         return []
-    head = "TEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here):"
+    head = (
+        "TEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here, or a target a "
+        "MAY CHANGE or APPROVED SCOPE line names):"
+    )
     return ["", head, core.short("\n".join(lines), TEST_DATA_CAP)]
 
 
@@ -164,13 +194,13 @@ def _brief_head(job: Job):
             )
     out.append(TENANT_LINE)
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
-    out += _may_change(job.plan)
+    out += _may_change(job.plan) + _approved_scope(job.plan) + _declined_approvals(job)
     if job.mode == "ticket":
         out += _test_data(job)
     if job.order.focus:
         out += ["", f"FOCUS: {_flat(job.order.focus)}"]
     if rules := read_rules(core.project_of(job.run)):
-        out += ["", "RULES:", rules]
+        out += ["", RULES_NOTE, "RULES:", rules]
     return out
 
 

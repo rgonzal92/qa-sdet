@@ -113,8 +113,8 @@ def _leftovers(runs):
 # ---------- the handoff: what the operator does next, printed by `qa-mem report --handoff` and teardown
 def _todo(rep: Report, open_qs):
     """What to do, in order: a change a run made unapproved, each bug, each open question, calls that can have made such
-    a change, setup a run lacked, test data left in the app, severe signals, then the Jira comments to post; the
-    questions and caveats as results decided them."""
+    a change, setup a run lacked, what the user declined, test data left in the app, severe signals, then the Jira
+    comments to post; the questions and caveats as results decided them."""
     unapproved = [(target, c) for target, c in rep.changed if c and c["unapproved"]]
     todo = [
         report_blocks.unapproved_todo(target, c) for target, c in unapproved if c["unapproved_said"]
@@ -137,6 +137,7 @@ def _todo(rep: Report, open_qs):
                 f"(`--may-change '<what>'`): {md.one_line('; '.join(lacked[:5]))}"
                 + (f"; +{len(lacked) - 5} more under Not covered in REPORT.md" if len(lacked) > 5 else "")
             )
+    todo += report_blocks.declined_todos(rep.folder.plan)
     todo += [
         f"Answer the question {md.one_line(cid)} raised: see Questions in REPORT.md."
         for cid in report_sections.reason_ids(rep, "unexplained question")
@@ -230,6 +231,8 @@ def _plan_head(rep: Report, open_qs):
             "## Questions",
             report_blocks.bullets([f"- {report_blocks.question_text(q, bare=True)}" for q in open_qs]),
         ]
+    if rep.kind == "plan":
+        blocks += report_blocks.approval_plan_lines(rep.folder.plan)
     return blocks
 
 
@@ -264,6 +267,8 @@ def _head_blocks(rep: Report, open_qs):
     may = workspace.may_change(rep.folder.plan)[0]
     if may and rep.runs and not any(c and c["allowed"] for _, c in rep.changed):  # no brief says what was approved
         blocks.append(f"**Approved data changes** for this test: {md.one_line('; '.join(may))}.")
+    if scope := report_blocks.approved_scope_line(rep.folder.plan):
+        blocks.append(scope)
     if rep.folder.plan or rep.runs:
         todo = _todo(rep, open_qs)
         posts = [(t["key"], rep.run_abs / rep.info[t["key"]].name) for t in _to_post(rep)]

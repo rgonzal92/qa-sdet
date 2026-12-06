@@ -3,7 +3,7 @@ A failed Bash call fires only PostToolUseFailure.
 - A qa-mapper hears at once when the code map it just wrote can't be saved. At its stop it could be too late: a parallel
   mapper's stop hook may have read the file first.
 - A file written or edited in a run folder is checked as it lands: a bug draft or repro spec (references/bug-draft.md),
-  a plan.json (case ids, may_change), so the agent fixes it while its context is still there; a plan.json is saved to
+  a plan.json (case ids, may_change, approvals), so the agent fixes it while its context is still there; a plan.json is saved to
   memory at once (no main-session Stop hook does it later). A bug draft that looks like a NOT A BUG or an already fixed
   bug in memory says so (a read-only lookup; it never blocks the write).
 - During a live run an explorer's calls get one line each in qa-out/.active.progress, the time the call ended: with the

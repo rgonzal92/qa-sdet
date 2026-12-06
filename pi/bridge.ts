@@ -894,7 +894,7 @@ export function piHostNoteForSkill(skillName: string): string {
     );
   }
   if (skillName === "qa-verify" || skillName === "qa-run" || skillName === "qa-explore") {
-    lines.push("- Use `qa_ask` (with `multiSelect: true`) in place of `AskUserQuestion` for `may_change` approvals.");
+    lines.push("- Use `qa_ask` (with `multiSelect: true`) in place of `AskUserQuestion` for run approvals (`approvals` / `may_change`): one list per ticket.");
   }
   if (skillName === "qa-setup") {
     lines.push(

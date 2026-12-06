@@ -16,6 +16,9 @@ from qa_sdet import ingest, memory, run_folder, workspace
 GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Python only in a qa project
 
 
+REVIEWED = {"approvals": {"reviewed": True, "items": []}}  # the run asked: no needed approval
+
+
 class OldPython(unittest.TestCase):
     """Below the 3.12 floor the code can't even import: the guard must deny QA work (Claude Code lets a crashed hook's
     call through), qa-mem must say what to install, and the other hooks must stay quiet."""
@@ -502,7 +505,7 @@ class Hooks(Base):
         self.assertIn("repeats id TC-1", self.written(".data/plan.json", json.dumps(plan), agent=""))
         # an approval the tool can't read approves nothing: the coordinator hears it when it writes the plan
         ticket = {"key": "P-1", "overview": "Speed limits over 130 are refused. A user sees an error."}
-        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v})
+        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v, **REVIEWED})
         for odd in ("create zones", {"zones": "create"}, ["create zones", 7], ["none"]):
             said = self.written(".data/plan.json", plan(odd), agent="")
             self.assertIn("`may_change` must be a list of plain lines", said, odd)
@@ -598,7 +601,7 @@ class Hooks(Base):
 
         n, chars = workspace.MAY_CHANGE_LINES, workspace.LINE_CHARS
         ticket = {"key": "P-1", "overview": "Speed limits over 130 are refused. A user sees an error."}
-        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v})
+        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v, **REVIEWED})
         said = self.written(".data/plan.json", plan([f"create zone {i}" for i in range(n + 3)]), agent="")
         self.assertIn(f"`may_change` has {n + 3} lines", said)
         self.assertIn(f"only the first {n}", said)

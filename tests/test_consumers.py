@@ -720,8 +720,11 @@ class ShellRoutes(Base):
         map_rows(self.web, MENU_ROW)
         ticket = {"key": "PROJ-1", "summary": "Speed limit", "overview": "The speed limit is now 130."}
         ticket["acs"] = [{"id": "AC-1", "text": "Saves 0-130", "route": "/traffic/zones"}]
+        approved = {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130 on zone qa-sdet-zone-1",
+                    "target": "zone qa-sdet-zone-1", "cases": ["TC-1"], "status": "approved"}  # fmt: skip
         plan = {
-            "kind": "plan",
+            "kind": "ticket",
+            "approvals": {"reviewed": True, "items": [approved]},
             "tickets": [ticket],
             "cases": [
                 {

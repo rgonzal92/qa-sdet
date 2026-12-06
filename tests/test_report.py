@@ -341,6 +341,44 @@ class Report(Base):
         self.assertIn("analysis · 2026-11-23 · not planned yet · 3 ACs", h)
         self.assertIn("- PROJ-1: Speed limit form — 2 AC\n- PROJ-2: Incident list — 1 AC\n", h)
 
+    def test_the_handoff_says_what_the_run_will_ask_approval_for_and_the_report_never_does(self):
+        """Structured run approvals: before a run the handoff lists each needed approval (kind, target, cases, a
+        parameter still blank); after it, the approved read-only scope and what the user declined. REPORT.md and the
+        Jira comment never carry approval ids or mechanics."""
+        items = [
+            {"id": "APR-1", "kind": "data_change", "summary": "Create zone qa-sdet-zone-10", "target": "zone qa-sdet-zone-10",
+             "cases": ["TC-1"], "parameters": {"cleanup": ""}, "status": "pending"},
+            {"id": "APR-2", "kind": "target_scope", "summary": "Read device D-2", "target": "device D-2",
+             "cases": ["TC-3"], "status": "pending"},
+        ]  # fmt: skip
+        d = self.rundir(
+            "2026-11-23-plan-PROJ-1", plan={**PLAN, "kind": "plan", "approvals": {"reviewed": False, "items": items}}
+        )
+        h = report.render_handoff(d)
+        self.assertIn("## Approvals needed before running", h)
+        self.assertIn("- APR-1 (data change): Create zone qa-sdet-zone-10 — on zone qa-sdet-zone-10; cases TC-1; needs a value for cleanup", h)  # fmt: skip
+        self.assertIn("- APR-2 (target scope): Read device D-2 — on device D-2; cases TC-3", h)
+        self.assertEqual(cli("report", str(d))[0], 0)
+        self.assertEqual(report_invariants.written(d), [])
+        for name, text in [("REPORT.md", (d / "REPORT.md").read_text()), *report_invariants.drafts_of(d).items()]:
+            self.assertNotIn("APR-", text, name)
+            self.assertNotIn("approval", text.lower(), name)
+        items[0] |= {"status": "declined", "parameters": {"cleanup": "delete it"}}
+        items[1] |= {"status": "approved"}
+        plan = {**PLAN, "approvals": {"reviewed": True, "items": items}}
+        d = self.rundir(plan=plan, runs=[("form", RUN_FORM)])
+        h = report.render_handoff(d)
+        self.assertNotIn("Approvals needed", h)
+        self.assertIn("**Approved scope** for this test (read only): Read device D-2 (target: device D-2).", h)
+        todo = h.split("## What to do", 1)[1]
+        self.assertIn("You declined TC-1: Create zone qa-sdet-zone-10 (target: zone qa-sdet-zone-10; cleanup: delete it)", todo)  # fmt: skip
+        self.assertIn("--retest", todo)
+        self.assertEqual(cli("report", str(d))[0], 0)
+        self.assertEqual(report_invariants.written(d), [])
+        for name, text in [("REPORT.md", (d / "REPORT.md").read_text()), *report_invariants.drafts_of(d).items()]:
+            self.assertNotIn("APR-", text, name)
+            self.assertNotIn("device D-2", text, name)
+
     def test_plan_questions_render(self):
         q = {**PLAN, "kind": "plan", "questions": ["Q1 [BLOCKING] Is 0 a valid speed?", "Q2 [LOW] Units?"]}
         h = report.render_handoff(self.rundir("2026-11-23-plan-PROJ-1", plan=q))

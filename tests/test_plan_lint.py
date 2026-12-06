@@ -62,6 +62,21 @@ class GateAndLintAgree(Base):
         yield "an unaccounted route", {**self.plan, "impact_map": impact[:1]}, walk
         yield "an unreadable walk", self.plan, '{"routes": ['
         yield "no kind", {k: v for k, v in self.plan.items() if k != "kind"} | {"cases": cases[1:]}, None
+        apr = {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
+               "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "approved"}  # fmt: skip
+        yield "no approvals", {k: v for k, v in self.plan.items() if k != "approvals"}, None
+        yield "unreviewed approvals", {**self.plan, "approvals": {"reviewed": False, "items": []}}, None
+        yield (
+            "a pending item",
+            {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"status": "pending"}]}},
+            None,
+        )
+        yield (
+            "an approved item with no target",
+            {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"target": ""}]}},
+            None,
+        )
+        yield "a blank parameter", {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"parameters": {"cleanup": "TBD"}}]}}, None  # fmt: skip
 
     def test_each_refusal_is_a_warning_at_write(self):
         for what, plan, walk in self.plans():
@@ -82,6 +97,108 @@ class GateAndLintAgree(Base):
         self.assertEqual(plan_lint.refusals(self.plan, self.run_dir), [])
         plan_lint.gate(self.plan, self.run_dir, "ticket")
         self.assertFalse([w for w in plan_lint.write_warnings(self.plan, self.run_dir) if "dispatch refuses" in w])
+
+    def test_the_one_exception_is_a_plans_approval_review_which_only_the_run_makes(self):
+        """A plan of kind `plan` records needed approvals, all pending and unreviewed: the lint says nothing of it
+        (warning there would push qa-plan to approve for the user), and the gate refuses it until Stage 3 asks."""
+        item = {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
+                "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "pending"}  # fmt: skip
+        plan = {**self.plan, "kind": "plan", "approvals": {"reviewed": False, "items": [item]}}
+        self.assertFalse([w for w in plan_lint.write_warnings(plan, self.run_dir) if "approv" in w.lower()])
+        refused = plan_lint.refusals(plan, self.run_dir)
+        self.assertEqual(len(refused), 2, refused)  # unreviewed, and APR-1 pending
+        with self.assertRaisesRegex(core.BadInput, "APR-1"):
+            plan_lint.gate(plan, self.run_dir, "ticket")
+
+
+class Approvals(Base):
+    """ADR 0013's fourth refusal and the plan lint's approval warnings (structured run approvals, ADR 0007)."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan = json.loads(json.dumps(PLAN))
+        self.run_dir = self.rundir("2026-11-25-PROJ-1+PROJ-2", plan=self.plan)
+
+    def item(self, **kw):
+        return {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
+                "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "approved"} | kw  # fmt: skip
+
+    def with_items(self, *items, reviewed=True, kind="ticket"):
+        return {**self.plan, "kind": kind, "approvals": {"reviewed": reviewed, "items": list(items)}}
+
+    def approval_warnings(self, plan):
+        """The approval warnings, after checking the plan hook says each as a sentence."""
+        said = plan_lint.approval_warnings(plan)
+        written = plan_lint.write_warnings(plan, self.run_dir)
+        self.assertTrue(all(w + "." in written for w in said), (said, written))
+        return said
+
+    def test_planning_never_pre_approves(self):
+        for plan in (
+            self.with_items(self.item(status="pending"), reviewed=True, kind="plan"),
+            self.with_items(self.item(), reviewed=False, kind="plan"),
+        ):
+            said = self.approval_warnings(plan)
+            self.assertTrue(any("planning never approves" in w for w in said), said)
+
+    def test_a_plan_without_approvals_is_told_to_record_them(self):
+        plan = {k: v for k, v in self.plan.items() if k != "approvals"} | {"kind": "plan"}
+        self.assertTrue(any(w.startswith("`approvals` is missing") for w in self.approval_warnings(plan)))
+
+    def test_a_decided_ticket_plan_is_not_refused(self):
+        plan = self.with_items(self.item(), self.item(id="APR-2", status="declined", cases=["TC-2"]))
+        self.assertEqual(plan_lint.approval_refusals(plan), [])
+        plan_lint.gate(plan, self.run_dir, "ticket")
+
+    def test_a_pending_item_blocks_only_the_dispatch_that_gives_its_cases(self):
+        plan = self.with_items(self.item(status="pending", cases=["TC-3"]))
+        self.assertEqual(plan_lint.approval_refusals(plan, given_ids=["TC-1"]), [])
+        plan_lint.gate(plan, self.run_dir, "ticket", given_ids=["TC-1"])
+        self.assertTrue(plan_lint.approval_refusals(plan, given_ids=["TC-3"]))
+        self.assertTrue(plan_lint.approval_refusals(plan))  # the lint: every case
+        unreviewed = self.with_items(self.item(status="pending", cases=["TC-3"]), reviewed=False)
+        self.assertTrue(plan_lint.approval_refusals(unreviewed, given_ids=["TC-1"]))
+
+    def test_an_item_naming_no_case_blocks_every_dispatch_until_decided(self):
+        plan = self.with_items(self.item(status="pending", cases=[]))
+        self.assertTrue(plan_lint.approval_refusals(plan, given_ids=["TC-1"]))
+
+    def test_an_explore_run_is_never_gated(self):
+        plan_lint.gate(self.with_items(self.item(status="pending"), reviewed=False), self.run_dir, "explore")
+
+    def test_what_planning_misses_is_named(self):
+        cases = [
+            {**self.plan["cases"][0], "steps": ["Open form", "Click Delete on qa-sdet-zone-1"]},  # no item names it
+            {
+                **self.plan["cases"][1],
+                "prerequisites": "Zone qa-sdet-zone-2 exists",
+                "steps": ["Create zone qa-sdet-zone-2", "Type 131"],
+            },
+            *self.plan["cases"][2:],
+        ]
+        items = [
+            self.item(id="APR-1", status="pending", cases=["TC-2", "TC-9"], target=""),
+            self.item(id="APR-2", status="pending", kind="write", cases=[]),
+        ]
+        plan = self.with_items(*items, reviewed=False, kind="plan") | {"cases": cases}
+        said = self.approval_warnings(plan)
+        for want in (
+            "TC-1's steps change data",
+            "TC-2 lists qa-sdet-zone-2 under `prerequisites` and creates it",
+            "APR-1 names TC-9, which no case has",
+            "APR-1 has no `target`",
+            "APR-2: `kind` must be one of",
+            "APR-2 names no case",
+        ):
+            self.assertTrue(any(want in w for w in said), (want, said))
+
+    def test_a_case_whose_write_an_item_names_is_not_warned(self):
+        cases = [
+            {**self.plan["cases"][0], "steps": ["Open form", "Click Delete on qa-sdet-zone-1"]},
+            *self.plan["cases"][1:],
+        ]
+        plan = self.with_items(self.item(status="pending"), reviewed=False, kind="plan") | {"cases": cases}
+        self.assertFalse([w for w in self.approval_warnings(plan) if "TC-1's steps" in w])
 
 
 class Shape(unittest.TestCase):
@@ -254,6 +371,7 @@ if __name__ == "__main__":
 
 BVA = {  # a valid boundary plan: two values on one field are two cases, never duplicates
     "kind": "ticket",
+    "approvals": {"reviewed": True, "items": []},
     "tickets": [{"key": "PROJ-7", "issue_type": "Story", "acs": [{"id": "AC-1", "text": "Speed max 130", "route": "/form"}],
                  "plan": {"risks": [{"id": "R-1", "text": "131 saved", "severity": "High", "covering_cases": ["TC-1", "TC-2"]},
                                     "plain text risks stay valid"]}}],

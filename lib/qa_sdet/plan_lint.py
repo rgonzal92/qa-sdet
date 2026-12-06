@@ -5,6 +5,7 @@ map's warnings and `unknown_acs`."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from . import core, impact_map, md, plan_file, results, run_folder, workspace
@@ -27,18 +28,111 @@ def is_gated(plan: JsonObj, mode: str | None = None) -> bool:
     return (mode or mode_of(plan)) == "ticket" and impact_map.has_cases(plan)
 
 
-def refusals(plan: JsonObj, run_dir: str | Path | None, impact: impact_map.ImpactMap | None = None) -> list[str]:
+def refusals(
+    plan: JsonObj,
+    run_dir: str | Path | None,
+    impact: impact_map.ImpactMap | None = None,
+    given_ids: Iterable[str] | None = None,
+) -> list[str]:
     """What the gate refuses a gated plan for: each AC no case of its ticket covers, then the impact map's refusals
     (an uncovered affected location, a saved-walk route the plan leaves unaccounted, a saved walk that can't be
-    read)."""
+    read), then its run approvals not yet decided for the cases given (approval_refusals)."""
     impact = impact or impact_map.read(plan, None, run_dir)
-    return uncovered_said(plan, results.merged_cases(plan, [], [])) + impact.refusals
+    return (
+        uncovered_said(plan, results.merged_cases(plan, [], [])) + impact.refusals + approval_refusals(plan, given_ids)
+    )
 
 
-def gate(plan: JsonObj, run: Path, mode: str) -> None:
-    """The dispatch gate (ADR 0013), for `dispatch` in `mode`: BadInput for an analysis run as a ticket run (no cases
-    yet), else naming each refusal that keeps a gated plan's cases from running. A plan made before the finder (no
-    saved walk) is gated on its ACs and entries only, and told so."""
+APPROVALS_DOC = "references/run-setup.md, Run approvals"
+
+
+def approval_refusals(plan: JsonObj, given_ids: Iterable[str] | None = None) -> list[str]:
+    """ADR 0013's fourth refusal: no `approvals`, `approvals.reviewed` not true, or an item covering a given case
+    (every case when given_ids is None; an item naming no case covers them all) still undecided, or approved with no
+    target or a parameter left blank. A declined item never refuses: the brief passes it on and its cases block."""
+    a = workspace.plan_approvals(plan)
+    if not a.present:
+        return [
+            f"`approvals` is missing: the run asks the user about each needed approval and records it ({APPROVALS_DOC})"
+        ]
+    out = (
+        []
+        if a.reviewed is True
+        else [f"`approvals.reviewed` is not true: the run's approval review has not happened ({APPROVALS_DOC})"]
+    )
+    ids = None if given_ids is None else set(given_ids)
+    for i in a.items:
+        if ids is not None and i.cases and not ids & set(i.cases):
+            continue
+        name = f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'})"
+        if i.status not in ("approved", "declined"):
+            out.append(f"{name} is {i.status or 'undecided'}: ask the user to approve or decline it")
+        elif i.status == "approved" and not i.target:
+            out.append(f"{name} is approved with no `target`: name what it acts on")
+        elif i.status == "approved" and i.missing_params:
+            out.append(f"{name} is approved with no value for {', '.join(i.missing_params)}: ask the user for it")
+    return out
+
+
+WRITE_STEP_RE = re.compile(r"\bsetup:|\b(?:create|save|edit|delete|remove|toggle|upload|import|submit)\b", re.I)
+FIXTURE_RE = re.compile(r"qa-sdet-[\w-]*\w")
+
+
+def approval_warnings(plan: JsonObj) -> list[str]:
+    """The plan lint's run-approval warnings for a plan or ticket plan with cases: on a ticket plan, what the gate will
+    refuse (approval_refusals); on a plan, a missing block or a decision planning made for the user; on both, what the
+    block can't be read as, an item naming an unknown case or none, a pending item with no target, a case whose steps
+    change data with no item naming it, and a `qa-sdet-` record a case lists as a prerequisite and creates itself."""
+    kind = plan_file.kind(plan)
+    if kind not in ("plan", "ticket") or not impact_map.has_cases(plan):
+        return []
+    a = workspace.plan_approvals(plan)
+    if kind == "ticket":
+        out = [
+            f"{r}: dispatch refuses the plan until the run records the user's decision (qa-plan never sets it)"
+            for r in approval_refusals(plan)
+        ]
+    elif not a.present:
+        out = ['`approvals` is missing: record each needed approval of the cases, `"reviewed": false` and every item '
+               '`"status": "pending"` (references/planning.md, Needed approvals)']  # fmt: skip
+    else:
+        decided = [i.id for i in a.items if i.status in ("approved", "declined")]
+        out = [
+            f"{what}: planning never approves; the run asks the user (leave `reviewed` false and every item pending)"
+            for what in (["`approvals.reviewed` is true"] if a.reviewed else []) + [f"{x} is decided" for x in decided]
+        ]
+    out += [f"`approvals`: {m}" if m.startswith("`") else m for m in a.malformed]
+    cases = plan_file.entries(plan, "cases")
+    have = {workspace.flat(c.get("id")) for c in cases}
+    for i in a.items:
+        out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
+        out += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
+        out += (
+            [f"{i.id} has no `target`: name the record, device, tenant or page"]
+            if not i.target and i.status != "approved"
+            else []
+        )
+    named = {c for i in a.items for c in i.cases}
+    for c in cases:
+        cid, steps = workspace.flat(c.get("id")), " ".join(plan_file.texts(c.get("steps")))
+        if cid and cid not in named and (m := WRITE_STEP_RE.search(steps)):
+            out.append(
+                f"{cid}'s steps change data ({m.group(0).lower()}): if they do, add a needed approval naming {cid} "
+                "(references/planning.md, Needed approvals)"
+            )
+        for name in dict.fromkeys(FIXTURE_RE.findall(plan_file.text(c.get("prerequisites")))):
+            if name in steps and re.search(r"\b(?:create|add|new)\b", steps, re.I):
+                out.append(
+                    f"{cid} lists {name} under `prerequisites` and creates it in its steps: prerequisites are what "
+                    "exists before the case; drop it there"
+                )
+    return out
+
+
+def gate(plan: JsonObj, run: Path, mode: str, given_ids: Iterable[str] | None = None) -> None:
+    """The dispatch gate (ADR 0013), for `dispatch` in `mode` of the cases `given_ids` (None: every case): BadInput
+    for an analysis run as a ticket run (no cases yet), else naming each refusal that keeps a gated plan's cases from
+    running. A plan made before the finder (no saved walk) is gated on its ACs and entries only, and told so."""
     if mode == "ticket" and not impact_map.has_cases(plan):
         raise core.BadInput(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
@@ -46,11 +140,12 @@ def gate(plan: JsonObj, run: Path, mode: str) -> None:
     if not is_gated(plan, mode):
         return
     m = impact_map.read(plan, None, run)
-    gaps = refusals(plan, run, m)
+    gaps = refusals(plan, run, m, given_ids)
     if gaps:
         raise core.BadInput(
             f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
-            "source_analysis.ruled_out entry (references/planning.md), then dispatch again:\n"
+            "source_analysis.ruled_out entry (references/planning.md), and each needed approval the user's decision "
+            f"({APPROVALS_DOC}), then dispatch again:\n"
             + "\n".join(f"- {g}" for g in gaps)
             + (
                 f"\nno saved consumer finder output ({run_folder.consumers(run).relative_to(run)}): its routes are not "
@@ -77,6 +172,7 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
             "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
         )
     warnings += _may_change_cut(doc)
+    warnings += [w + "." for w in approval_warnings(doc)]
     impact = impact_map.read(doc, None, run_dir)
     warnings += [w + "." for w in impact.warnings]
     warnings += [w + "." for w in plan_shape_warnings(doc)]
