@@ -1148,7 +1148,9 @@ class CommitSeeds(Base):
         self.assertEqual((found["ticket"]["key"], found["ticket"]["pull_requests"]), ("PROJ-7", None))
         self.assertEqual((found["seeds"], found["unresolved"]), ([], []))
         self.assertEqual(self.acli_calls(), [])  # a local commit names it: Jira is not asked
-        self.assertEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # files, commits, their lines: reads
+        self.assertEqual(  # files, commits, where the folder sits, their lines: reads
+            self.git_verbs(), {"ls-files", "log", "rev-parse", "show", "diff"}
+        )
 
     STORE = {
         "src/routes.tsx": "import { A } from './A';\nimport { B } from './B';\n"
@@ -1175,7 +1177,7 @@ class CommitSeeds(Base):
         found = self.walk("--ticket", "PROJ-9", "--repo", str(app))
         self.assertEqual(self.routes(found), {"/a": ["src/store.ts", "src/A.tsx"]})
         self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha"]})
-        self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # reads only
+        self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "rev-parse", "show", "diff"})  # reads only
 
     def test_module_code_types_or_two_commits_of_the_key_taint_every_export(self):
         app = self.store()
@@ -1206,7 +1208,7 @@ class CommitSeeds(Base):
         found = self.walk("--ticket", "PROJ-15", "--repo", str(app))
         self.assertEqual(self.routes(found), {"/a": ["src/store.ts", "src/A.tsx"]})
         self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha"]})
-        self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "show", "diff"})  # reads only
+        self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "rev-parse", "show", "diff"})  # reads only
 
     def test_a_later_change_in_the_export_module_code_a_type_an_import_or_between_statements_taints_every_one(self):
         for n, (why, old, new) in enumerate(

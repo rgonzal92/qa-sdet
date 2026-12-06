@@ -75,8 +75,8 @@ def _naming(key: str) -> re.Pattern:
 
 
 def _log(folder: str, key: str, timeout: float = 30) -> list[KeyCommit] | None:
-    """Each commit on HEAD whose message names `key` (_naming), newest first: one read-only `git log`, and for a
-    folder inside a larger repository one `git rev-parse` once a commit names the key; [] outside git, None for a git
+    """Each commit on HEAD whose message names `key` (_naming), newest first: one read-only `git log`, and one
+    `git rev-parse` once a commit names the key (where the folder sits in its repository); [] outside git, None for a git
     folder whose history git could not read (it failed or timed out)."""
     out = core.git(
         folder,
@@ -106,13 +106,13 @@ def _log(folder: str, key: str, timeout: float = 30) -> list[KeyCommit] | None:
         if word.search(message):
             files = [n for n in names.split("\n") if n.strip()]
             found.append((sha, int(stamp) if stamp.isdigit() else 0, message.strip().split("\n")[0], files))
-    if os.path.exists(os.path.join(folder, ".git")):  # the repository's own folder: every file is inside it
-        top, prefix = folder, ""
-    else:
-        top_and_prefix = core.git(folder, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
-        top, _, prefix = (top_and_prefix or "").rstrip("\n").partition("\n")
+    # git, not a `.git` in the folder, says where the folder sits: a stray or empty `.git` is no repository
+    top_and_prefix = core.git(folder, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
+    top, _, prefix = (top_and_prefix or "").rstrip("\n").partition("\n")
     if not top:
         return []
+    if not prefix:  # the repository's own folder: named as given
+        top = folder
     return [
         KeyCommit(
             sha=sha,

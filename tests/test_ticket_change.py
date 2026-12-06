@@ -56,6 +56,15 @@ class Commits(Base):
             (str(mono / "web"), str(mono.resolve()), "web/", ["src/a.ts"], ["api/v.py"]),
         )
 
+    def test_a_stray_git_folder_inside_a_larger_repository_leaves_its_files_split_by_git(self):
+        mono = git_repo(self.t / "mono", {"frontend/src/a.ts": "export const a = 1;\n", "backend/h.py": "x = 1\n"})
+        self.commit("PROJ-7 both", {"frontend/src/a.ts": "export const a = 2;\n", "backend/h.py": "x = 2\n"}, repo=mono)
+        (mono / "frontend" / ".git").mkdir()  # empty: no repository, git reads the one above
+        [c] = ticket_change.read([str(mono / "frontend")], "PROJ-7").commits
+        self.assertEqual(
+            (c.top, c.prefix, c.inside, c.outside), (str(mono.resolve()), "frontend/", ["src/a.ts"], ["backend/h.py"])
+        )
+
     def test_a_history_git_cannot_read_is_unread_and_jira_is_not_asked(self):
         self.commit("PROJ-7: a border", {"src/a.ts": "export const a = 2;\n"})
 
