@@ -72,6 +72,7 @@ class Redact(unittest.TestCase):
             "GET /reset?token=${token}",
             "GET /reset?token=:token",
             "the password field max 64 chars",
+            "reset your password",
             "GET /x?key=password",
             "mailto:qa@example.com",
             "see https://qa.example.com:8443/app",
@@ -243,6 +244,68 @@ class Redact(unittest.TestCase):
         ):
             self.assertEqual(scrub.redact(keep), keep)
 
+    def test_evidence_and_log_text_hides_a_secret_names_value_outside_a_url(self):  # #69: it reached a console card
+        """scrub.redact_evidence: console cards, evidence labels, network captures, signal logs and the plugin log."""
+        for text, want in (
+            ("login failed password=hunter2", "login failed password=[REDACTED]"),
+            ("token: 9f8c7d6e5b4a", "token: [REDACTED]"),
+            (
+                "[12:01:03] INFO oauth client_secret=Zk9sLmQ3cXR5 grant_type=client_credentials",
+                "[12:01:03] INFO oauth client_secret=[REDACTED] grant_type=client_credentials",
+            ),
+            ("Set-Cookie failed; JSESSIONID=1A2B3C4D5E", "Set-Cookie failed; JSESSIONID=[REDACTED]"),
+            ("Session ID: 4711 expired", "Session ID: [REDACTED] expired"),
+            ("console: {user: 'ann', password: 'hunter2'}", "console: {user: 'ann', password: '[REDACTED]'}"),
+            ('body {"password": "hunter2", "n": 1}', 'body {"password": "[REDACTED]", "n": 1}'),
+            ("**Password:** Test@123", "**Password:** [REDACTED]"),
+            ("password: `hunter2`", "password: `[REDACTED]`"),
+            ("token=1.42.0 released", "token=[REDACTED] released"),  # name=value: what it holds is not guessed
+            ("password=required", "password=[REDACTED]"),
+            ("curl -d 'authorization=Token dXNlcjpwYXNz'", "curl -d 'authorization=[REDACTED]'"),  # the scheme's too
+            ("token: Bearer abc123def", "token: [REDACTED]"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(scrub.redact_evidence(text), want)
+                self.assertEqual(scrub.redact_evidence(want), want)  # masked once
+        for keep in (  # prose that names a secret, and code, stay readable
+            "the password field",
+            "reset your password",
+            "Password: required",
+            "**Password:** required",
+            "password: Required field, at least 8 characters.",
+            "password: this.form.value.password",
+            "token: Validators.required",
+            "password: ******** (masked on the page)",
+            "password=***",
+            "if token == null the banner shows",
+            "token => refresh",
+            "password_hint: first pet",
+            "tokenCount: 5",
+            "the token expired: sign in again",
+            "a password:",
+            "reset_token=${t} in the e-mail link",
+            "password=<the user's password>",
+            "input#password:nth-child(2)",  # a locator, kept in memory as written
+            "POST /oauth/token: 401",
+        ):
+            with self.subTest(keep=keep):
+                self.assertEqual(scrub.redact_evidence(keep), keep)
+        for once in (  # what the other rules mask is masked once, as it was
+            ("Authorization: Bearer 9f8c7d6e5b4a3f2e1d0c9f8c", "Authorization: [REDACTED]"),
+            ("X-Api-Key: zonesservicekey", "X-Api-Key: [REDACTED]"),
+            ("Cookie: a=1; session=abcdef123456", "Cookie: [REDACTED]"),
+            ("GET /reset?email=a&token=9f8c7d6e5b4a", "GET /reset?email=a&token=[REDACTED]"),
+            ("export API_KEY=abcdefgh1234", "export API_KEY=[REDACTED]"),
+            ("jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghijk", "jwt=[REDACTED-JWT]"),
+            ("password: [REDACTED]", "password: [REDACTED]"),
+            ("token: Bearer 9f8c7d6e5b4a3f2e1d0c9f8c", "token: Bearer [REDACTED]"),
+        ):
+            with self.subTest(once=once[0]):
+                self.assertEqual(scrub.redact_evidence(once[0]), once[1])
+                self.assertEqual(scrub.redact(once[0]), once[1])  # as redact masks it
+        for text in ("login failed password=hunter2", "token: 9f8c7d6e5b4a", "Password: 8-64 characters"):
+            self.assertEqual(scrub.redact(text), text)  # plans, briefs, memory and bug hashes: redact as it was
+
 
 class ScrubFiles(MemBase):
     """Drafts, repro specs, reports and run files under qa-out are scrubbed in place (`qa-mem ingest` on a folder)."""
@@ -284,6 +347,72 @@ class ScrubFiles(MemBase):
         (out / "a.log").write_text('{"password": "hunter2pw"}')
         scrub.scrub_file(out / "a.log")
         self.assertEqual((out / "a.log").read_text(), '{"password": "[REDACTED]"}')
+
+    def test_a_network_capture_or_log_that_is_not_utf8_is_scrubbed_and_keeps_its_other_bytes(self):  # #69
+        """One byte of a response body that isn't UTF-8 left the whole file unscrubbed, its Authorization in clear."""
+        for name in ("BUG-1-network.txt", "requests-form.log"):
+            with self.subTest(name=name):
+                f = Path(self.tmp.name) / name
+                f.write_bytes(b"POST /api/zones => 500\n" + BEARER.encode() + b"caf\xe9 \xff body\n")
+                scrub.scrub_file(f)
+                self.assertEqual(f.read_bytes(), b"POST /api/zones => 500\n" + HIDDEN.encode() + b"caf\xe9 \xff body\n")
+                self.assertTrue(scrub.scrubbable(f))
+
+    def test_evidence_text_and_logs_lose_a_secret_names_value_and_other_files_keep_it(self):  # #69, its scope
+        run = Path(self.tmp.name) / "run"
+        line = "login failed password=hunter2; Password: 8-64 characters\n"
+        masked = "login failed password=[REDACTED]; Password: [REDACTED] characters\n"
+        files = {
+            "evidence/BUG-1-network.txt": masked,
+            ".data/requests-form.log": masked,
+            ".data/console-form.log": masked,
+            "bugs/BUG-1.md": line,  # a draft: redact as it was
+            "jira-comment.txt": line,  # rendered from the plan and the run files: not evidence
+            "notes.txt": line,
+        }
+        for rel in files:
+            (run / rel).parent.mkdir(parents=True, exist_ok=True)
+            (run / rel).write_text(line)
+            scrub.scrub_file(run / rel)
+        self.assertEqual({rel: (run / rel).read_text() for rel in files}, files)
+
+    def test_plans_briefs_memory_and_bug_hashes_keep_a_secret_names_value_as_before(self):  # #69, its scope
+        """The bare-name mask is evidence's and logs' only: a plan's rule, a remembered fact and a bug's symptom read
+        as they did, so `Password: 8-64 characters` stays and a bug's hash doesn't change."""
+        from support import cli
+
+        from qa_sdet import memory, plan_file
+
+        rule = "Password: 8-64 characters; password=Welcome1 signs in"
+        self.assertEqual(plan_file.parse(json.dumps({"cases": [{"steps": [rule]}]})), {"cases": [{"steps": [rule]}]})
+        fid = memory.remember(self.con, "/login", "rule", rule)
+        self.assertEqual(self.con.execute("SELECT text FROM facts WHERE id=?", (fid,)).fetchone()[0], rule)
+        self.assertEqual(scrub.redact(rule), rule)  # what dispatch writes a brief's lines through
+        symptom = "login failed password=x"
+        code, out, _ = cli("hash", "/login", *symptom.split())
+        self.assertEqual((code, out.strip()), (0, core.bug_hash("/login", symptom)))
+
+    def test_a_text_file_the_scrub_cant_read_as_its_kind_is_not_scrubbable(self):
+        t = Path(self.tmp.name)
+        files = {
+            "calls.json": b'{"token": "9f8c7d6e5b4a", ',  # cut short: no JSON
+            "body.json": b'{"token": "9f8c7d6e5b4a\xff"}',  # not UTF-8
+            "BUG-1.spec.ts": b"// caf\xe9\nconst t = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghijk';\n",
+        }
+        for name, body in files.items():
+            (t / name).write_bytes(body)
+            scrub.scrub_file(t / name)
+            self.assertEqual((t / name).read_bytes(), body, name)  # left as it is
+            self.assertFalse(scrub.scrubbable(t / name), name)
+        for name, body in {
+            "ok.json": b'{"a": 1}',
+            "BUG-1.png": b"\x89PNG\xff",
+            "a.webm": b"\xff",
+            "n.txt": b"\xff",
+        }.items():
+            (t / name).write_bytes(body)
+            self.assertTrue(scrub.scrubbable(t / name), name)  # an image or a video is not the scrub's
+        self.assertFalse(scrub.scrubbable(t / "gone.txt"))
 
     def test_a_bug_draft_loses_the_json_secret_values_of_a_body_it_quotes(self):
         # the draft is filed as the Jira description; the explorer quotes the request body it bypassed the page with

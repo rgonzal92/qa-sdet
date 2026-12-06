@@ -189,8 +189,19 @@ def evidence(run_dir: str | Path, b: JsonObj) -> list[tuple[str, str]]:
     image (`image`), its additional screenshots (`more`), the image its `evidence` names (`named`; its name only,
     never a path out of evidence/, and one of the bug's own files keeps its own kind), its console image (`console`),
     video (`video`), network capture (`network`) and repro spec (`spec`): the order its files are attached in. Never
-    `.data/raw/*`."""
-    run_dir, bid = Path(run_dir), core.as_text(b.get("id"))
+    `.data/raw/*`, and never a text file the scrub can't read (`unscrubbable`): it would be attached unscrubbed."""
+    return _evidence(Path(run_dir), b)[0]
+
+
+def unscrubbable(run_dir: str | Path, b: JsonObj) -> list[str]:
+    """The paths in the run folder of bug `b`'s evidence files that `evidence` leaves out: text the scrub can't read as
+    its kind (scrub.scrubbable), so their secrets may be in them still."""
+    return [rel for rel, _ in _evidence(Path(run_dir), b)[1]]
+
+
+def _evidence(run_dir: Path, b: JsonObj) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(bug `b`'s evidence files the scrub can read, the ones it can't): `evidence`'s files and order."""
+    bid = core.as_text(b.get("id"))
     named = Path(core.as_text(b.get("evidence"))).name
     rest = (
         [
@@ -210,4 +221,9 @@ def evidence(run_dir: str | Path, b: JsonObj) -> list[tuple[str, str]]:
     for rel, kind in files + rest:
         if rel not in {x for x, _ in out} and has_image(run_dir / rel):
             out.append((rel, kind))
-    return out
+    if not out:
+        return [], []
+    from . import scrub  # ~2 ms where it is not loaded yet: only a bug with files pays it
+
+    ok = [scrub.scrubbable(run_dir / rel) for rel, _ in out]
+    return [x for x, y in zip(out, ok, strict=True) if y], [x for x, y in zip(out, ok, strict=True) if not y]

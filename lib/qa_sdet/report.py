@@ -557,7 +557,8 @@ def validate_report_artifacts(
     rep: Report, report_md: str, drafts: Mapping[str, str], evidence_items: Sequence[report_sections.EvidenceItem]
 ) -> list[str]:
     """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
-    evidence file is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped
+    evidence file is this folder's and on disk (non-empty); no bug file is left out because the scrub can't read it
+    (bug_draft.unscrubbable); no file holds an unfilled placeholder or a secret-shaped
     value or a code name (md.code_names; backticked text is what a user types) or the plan's revision hash, and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
     already: the impact map's warnings (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
@@ -569,6 +570,12 @@ def validate_report_artifacts(
             issues.append(f"{rel} is cited but is no evidence file of this folder")
         elif not bug_draft.has_image(Path(rep.folder.run_dir) / rel):
             issues.append(f"{rel} is missing or empty")
+    unscrubbed = dict.fromkeys(rel for b in rep.folder.bugs for rel in bug_draft.unscrubbable(rep.folder.run_dir, b))
+    issues += [
+        f"{rel} can't be scrubbed (not UTF-8, or JSON that doesn't parse), so it is not linked or listed to attach: "
+        "take any secret out of it yourself before you attach it"
+        for rel in unscrubbed
+    ]
     issues += [
         f"REPORT.md holds a command ({x} …): commands belong in the handoff" for x in found(COMMAND_RE, report_md, 1)
     ]

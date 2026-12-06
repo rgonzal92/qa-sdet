@@ -767,7 +767,7 @@ def run_case(cr: CaseRun) -> list[str] | None:
 
 def _clean(text: str) -> str:
     """Text for an image label, secrets redacted (the PNG is never scrubbed afterwards)."""
-    return scrub.redact_json_text(scrub.redact(text))
+    return scrub.redact_json_text(scrub.redact_evidence(text))
 
 
 def _checked(cr: CaseRun, st: CaseState, k: int, step: dict, value: str) -> None:
