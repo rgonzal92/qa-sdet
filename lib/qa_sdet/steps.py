@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
-from . import core, evidence, locators, results, run_folder, scrub, session, signals, workspace
+from . import brief_format, core, evidence, locators, results, run_folder, scrub, session, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -140,7 +140,7 @@ class CaseRun:
     steps: list  # its steps, as parse checked them
     deadline: float  # time.monotonic() after which no step starts (BUDGET)
     goto: bool  # False: the page is at the target already (the first case, right after page-start)
-    frames: tuple = ()  # (prefix, its parsed chain) of each frame the brief's FRAME: line names (_brief_frames)
+    frames: tuple = ()  # (prefix, its parsed chain) of each frame the brief's FRAME: line names (brief_format.frames)
     route: str = ""  # the brief's route: the page what its steps saw work is saved under (workspace.run_page_route)
 
 
@@ -999,17 +999,6 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     return lines
 
 
-def _brief_frames(brief: str) -> tuple:
-    """(prefix, its parsed chain) of each frame the brief's FRAME: line names, in its order (the one most pages load in
-    first): run-cases looks for a locator that names no frame in them before the top document."""
-    line = re.search(r"^FRAME:.*$", brief, re.M)
-    out: dict = {}
-    for p in re.findall(r"`([^`]+\.contentFrame\(\)\.)`", line.group() if line else ""):
-        if (c := parse_locator_chain(p[:-1])) and c[-1] == ["frame"]:
-            out.setdefault(p, c)
-    return tuple(out.items())
-
-
 def _trace_records(run: Path, slug: str) -> list:
     """The explorer's call trace of this page, oldest first (None for a line that can't be read): the live one
     (qa-out/.active.progress, written around each Bash call) while a marker that has not expired names this run and
@@ -1058,25 +1047,28 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     if not run_folder.is_slug(slug):
         raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
     fields = run_folder.brief_fields(run, slug)
-    if not fields.get("run_id"):
+    if not fields.run_id:
         raise core.BadInput(f"run-cases: no brief at {run_folder.brief(run, slug)} (dispatch writes it)")
-    if fields.get("mode") != "ticket":
-        raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.get('mode') or '?'}")
+    if fields.mode != "ticket":
+        raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.mode or '?'}")
     brief = results.read_text(run_folder.brief(run, slug))
-    may = workspace.brief_may_change(brief)
+    may = brief_format.may_change(brief)
     if may is None:
         raise core.BadInput(
             "run-cases: this brief has no MAY CHANGE block, so nothing says what a script may save: run these cases "
             "by hand"
         )
     hosts = session.qa_config("run-cases")[1]
-    target = fields.get("target", "")
+    target = fields.target
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"run-cases: the brief's target is not on allowedHosts: {target}")
     script = parse(text, results.given_cases(run, slug), hosts)
     if may:
         _may_change_rules(script)
-    frames = _brief_frames(brief)
+    # run-cases looks for a locator that names no frame in the brief's frames, in its order, before the top document
+    frames = tuple(
+        (p, c) for p in brief_format.frames(brief) if (c := parse_locator_chain(p[:-1])) and c[-1] == ["frame"]
+    )
     start = time.monotonic()
     deadline, left = start + BUDGET, []
     # page-start left the page at the target and nothing drove the browser since: no second load then. Only then is
@@ -1088,7 +1080,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         return 1
     here = at.data if at is not None else None
     # a section's `#/section/...` part is a key, not an address: each case starts on its host page (ADR 0015)
-    opens = target.partition("#")[0] if core.section_of(fields.get("route")) else target
+    opens = target.partition("#")[0] if core.section_of(fields.route) else target
     for k, (cid, case) in enumerate(script.items()):
         if time.monotonic() >= deadline:
             left.append(cid)
@@ -1103,7 +1095,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
             deadline=deadline,
             goto=goto,
             frames=frames,
-            route=fields.get("route", ""),
+            route=fields.route,
         )
         lines = run_case(cr)
         if lines is None:
@@ -1114,7 +1106,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         print(f"not reached: {', '.join(left)} (time cap, {BUDGET} s a call): run them in another call")
         from . import plugin_log
 
-        cut = {"run": run.name, "slug": slug, "run_id": fields["run_id"], "reached": len(script) - len(left)}
+        cut = {"run": run.name, "slug": slug, "run_id": fields.run_id, "reached": len(script) - len(left)}
         plugin_log.notice(run, "run_cases_budget", {**cut, "left": len(left)})
     print(
         f"run-cases: {len(script) - len(left)} case(s) in {round(time.monotonic() - start)} s. Judge each from its "

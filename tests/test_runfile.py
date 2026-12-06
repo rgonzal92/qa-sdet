@@ -24,8 +24,8 @@ class BriefFields(Closing):
         self.assertEqual(code, 0, err)
         slug = json.loads(out)["slug"]
         f = run_folder.brief_fields(self.d, slug)
-        self.assertEqual((f["route"], f["mode"], f["out"]), ("/form", "ticket", str(self.d)))
-        self.assertTrue(f["run_id"].startswith(f"ticket-{slug}-"), f)
+        self.assertEqual((f.route, f.mode, f.out), ("/form", "ticket", str(self.d)))
+        self.assertTrue(f.run_id.startswith(f"ticket-{slug}-"), vars(f))
 
 
 class Case(Closing):
@@ -988,7 +988,7 @@ class GivenCases(Closing):
         con.close()
         self.plan("/traffic/zones", "/m/zones")
         slug = self.dispatched("/m/zones")
-        self.assertEqual(run_folder.brief_fields(self.d, slug)["route"], "/traffic/zones")
+        self.assertEqual(run_folder.brief_fields(self.d, slug).route, "/traffic/zones")
         self.assert_given(slug, "TC-1", "TC-2")
 
     def test_a_route_split_with_cases_owes_only_the_cases_each_dispatch_gave(self):
@@ -1014,7 +1014,7 @@ class GivenCases(Closing):
         by `qa-mem case` and run-cases (change 3)."""
         self.plan("/incidents", "/incidents/:id")
         slug = self.dispatched("/incidents", "--open-record", "--target-route", "/incidents/:id")
-        self.assertEqual(run_folder.brief_fields(self.d, slug)["route"], "/incidents/:id")
+        self.assertEqual(run_folder.brief_fields(self.d, slug).route, "/incidents/:id")
         self.assert_given(slug, "TC-1", "TC-2")
 
     def test_a_blocked_run_closes_only_the_given_cases_as_not_run(self):

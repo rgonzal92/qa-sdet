@@ -237,7 +237,7 @@ def _run_ctx(marker: JsonObj | None) -> JsonObj:
         return {}
 
     slug = str(marker.get("slug") or "")
-    rid = (run_folder.brief_fields(marker["run_dir"], slug).get("run_id") if slug else None) or marker.get("run_id")
+    rid = (run_folder.brief_fields(marker["run_dir"], slug).run_id if slug else None) or marker.get("run_id")
     found = {"run": Path(str(marker["run_dir"])).name, "slug": slug, "run_id": rid}
     return {k: str(v) for k, v in found.items() if v}
 

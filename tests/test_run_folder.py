@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import ROOT, Base
 
-from qa_sdet import core, run_folder
+from qa_sdet import brief_format, core, run_folder
 
 RID = "ticket-form-20261204-1000"
 
@@ -122,8 +122,8 @@ class Paths(Base):
     def test_a_brief_head_gives_the_fields_and_never_the_page_text_below_it(self):
         brief(self.run)
         fields = run_folder.brief_fields(self.run, "form")
-        self.assertEqual((fields["run_id"], fields["mode"], fields["route"]), (RID, "ticket", "/form"))
-        self.assertEqual(run_folder.brief_fields(self.run, "none"), {})
+        self.assertEqual((fields.run_id, fields.mode, fields.route), (RID, "ticket", "/form"))
+        self.assertEqual(vars(run_folder.brief_fields(self.run, "none")), vars(brief_format.BriefHead()))
 
 
 class Read(Base):
@@ -271,7 +271,7 @@ class Shape(Base):
     """The run file's shape: what the tool writes it from, what `record` takes, and check_run (ADR 0005)."""
 
     def test_a_skeleton_passes_the_check(self):
-        fields = {"run_id": RID, "target": "https://qa.example.com/app/form?x=1"}
+        fields = brief_format.BriefHead(run_id=RID, target="https://qa.example.com/app/form?x=1")
         doc = run_folder.skeleton(fields, {"qaBaseUrl": "https://qa.example.com/app", "browser": "chrome"}, "ticket")
         self.assertEqual(
             (doc["run_id"], doc["target"], doc["status"], doc["build"]), (RID, "/form?x=1", "INCOMPLETE", core.UNKNOWN)

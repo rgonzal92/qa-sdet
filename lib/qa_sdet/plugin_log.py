@@ -373,7 +373,7 @@ def _fill_run_meta(run_dir, ctx):
         doc = run_folder.attempt(run_dir, slug)
         if doc is None:
             head = run_folder.brief_fields(run_dir, slug)
-            doc = {"mode": head.get("mode"), "target": head.get("route")} if head.get("mode") else None
+            doc = {"mode": head.mode, "target": head.route} if head.mode else None
     else:
         newest = max(run_folder.run_files(run_dir), key=lambda p: p.stat().st_mtime, default=None)
         doc = run_folder.load(*page) if newest and (page := run_folder.page_of(newest)) else None

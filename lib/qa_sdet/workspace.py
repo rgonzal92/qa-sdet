@@ -1,6 +1,6 @@
 """The run folder's ground floor, below every module that reads a run: ticket keys and folder names, the project, the
-run marker's run and its call trace, a brief's fields and MAY CHANGE lines. Imports only core (ops builds run folders,
-dispatches and tears down on top of it; approvals reads a plan's run approvals)."""
+run marker's run and its call trace. Imports only core (ops builds run folders, dispatches and tears down on top of it;
+approvals reads a plan's run approvals; brief_format reads a brief)."""
 
 from __future__ import annotations
 
@@ -252,35 +252,11 @@ def full_lines(v: object) -> list[str]:
     return [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]
 
 
-def brief_may_change(brief: str) -> list[str] | None:
-    """What a brief told its explorer it may change: the approved lines, [] for `MAY CHANGE: nothing`, and None for a
-    brief with no such block (one written before the rule, or for an older version's locators run): it promised nothing, so nothing a run did
-    under it is held against it. The first block is dispatch's own: the card and the rules come after it."""
-    m = re.search(r"^MAY CHANGE(: nothing\b| \()[^\n]*\n((?:- [^\n]*(?:\n|$))*)", brief, re.M)
-    if not m:
-        return None
-    return [] if m.group(1).startswith(":") else [x[2:] for x in m.group(2).splitlines()]
-
-
 def read_text(path):
     try:
         return Path(path).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return ""
-
-
-def brief_head(text: str) -> dict[str, str]:
-    """The `name: value` lines of a brief's head (brief._brief_head writes them: route, target, out, slug, run_id, cases,
-    mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {} for no
-    text."""
-    out: dict[str, str] = {}
-    for line in text.splitlines():
-        if line.startswith("## "):
-            break
-        m = re.fullmatch(r"([a-z_]+): (.+)", line)
-        if m and m.group(1) not in out:
-            out[m.group(1)] = m.group(2).strip()
-    return out
 
 
 def page_route(url: object) -> str:

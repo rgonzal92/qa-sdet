@@ -18,6 +18,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Callable
 
+    from .brief_format import BriefHead
     from .contracts import JsonObj
 
 CASE_SAID = ("PASS", "FAIL", "BLOCKED", "QUESTION", "NOT_RUN")  # NOT_RUN: the run ended before it (note: why)
@@ -56,30 +57,29 @@ class CaseResult:
 
 
 # ---------- the file ----------
-def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
-    """The brief's head fields; BadInput without a brief, or for one of another mode (an older version's locators
-    run)."""
+def _brief(run: Path, slug: str, what: str) -> BriefHead:
+    """The brief's head; BadInput without a brief, or for one of another mode (an older version's locators run)."""
     if not run_folder.is_slug(slug):
         raise core.BadInput(f"{what}: --slug is the brief's `slug:` line")
     fields = run_folder.brief_fields(run, slug)
-    if not fields.get("run_id"):
+    if not fields.run_id:
         raise core.BadInput(f"{what}: no brief with a run_id at {run_folder.brief(run, slug)} (dispatch writes it)")
-    if fields.get("mode") not in ("explore", "ticket"):
+    if fields.mode not in ("explore", "ticket"):
         raise core.BadInput(
-            f"{what}: the brief is of a {fields.get('mode') or '?'} run, a mode qa-sdet no longer has (the locators mode "
+            f"{what}: the brief is of a {fields.mode or '?'} run, a mode qa-sdet no longer has (the locators mode "
             "was removed): `qa-mem locators` lists the page's locators; dispatch the page again with --mode explore to "
             "test it"
         )
     return fields
 
 
-def load_or_start(run: Path, slug: str, fields: dict[str, str]) -> JsonObj:
+def load_or_start(run: Path, slug: str, fields: BriefHead) -> JsonObj:
     """This attempt's run file (run_folder.attempt), or a new one from the brief (run_folder.skeleton) when there is
     none, it can't be read, or it is an earlier dispatch's (dispatch saved that one for results.carry_prior). The tool
     writes the brief's run id into every run file: one without it is not adopted, however new."""
-    doc = run_folder.attempt(run, slug, fields["run_id"])
-    if doc is None or doc.get("run_id") != fields["run_id"]:
-        return run_folder.skeleton(fields, core.config(), fields["mode"])
+    doc = run_folder.attempt(run, slug, fields.run_id)
+    if doc is None or doc.get("run_id") != fields.run_id:
+        return run_folder.skeleton(fields, core.config(), fields.mode)
     return doc
 
 
@@ -346,25 +346,25 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
     _stamp_bug_evidence(run, frag)
     fields = _brief(run, slug, "record")
     with run_folder.locked(run, slug):
-        doc = merged(load_or_start(run, slug, fields), frag, fields.get("route") or "/")
+        doc = merged(load_or_start(run, slug, fields), frag, fields.route or "/")
         try:
             run_folder.check_run(json.loads(json.dumps(doc)))  # it normalises routes in place: a copy
         except ValueError as e:
             raise core.BadInput(f"record: {e}; nothing was saved") from None
         f = run_folder.save(run, slug, doc)
-    route = fields.get("route") or "/"
+    route = fields.route or "/"
     return "\n".join(
         [f"record: {', '.join(frag) or 'nothing'} saved in {f.name}", *_locator_notes(frag, doc, route)]
         + _tenant_notes(frag, doc, fields)
     )
 
 
-def _tenant_notes(frag: JsonObj, doc: JsonObj, fields: dict[str, str]) -> list[str]:
+def _tenant_notes(frag: JsonObj, doc: JsonObj, fields: BriefHead) -> list[str]:
     """What `record` says of the tenant (ADR 0016). page-start can't know it (the explorer reads the app's switcher),
     so a switch is said here, once the fragment's env.tenant is not the one the brief's card was filtered for (its
     `tenant:`, memory's last); and a fact marked for the tenant while the run has none."""
     env = e if isinstance(e := doc.get("env"), dict) else {}
-    live, card = core.cap(env.get("tenant")), core.cap(fields.get("tenant"))
+    live, card = core.cap(env.get("tenant")), core.cap(fields.tenant)
     out = []
     if (
         isinstance(frag.get("env"), dict)
@@ -436,7 +436,7 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     with run_folder.locked(run, slug):
         doc = load_or_start(run, slug, fields)
         if judged.coverage:
-            doc = merged(doc, {"coverage": judged.coverage}, fields.get("route") or "/")
+            doc = merged(doc, {"coverage": judged.coverage}, fields.route or "/")
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
         run_folder.save(run, slug, doc)

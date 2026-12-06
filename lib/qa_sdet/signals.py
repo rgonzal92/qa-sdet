@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import codemap, core, probe, results, run_folder, scrub, session, workspace
+from . import brief_format, codemap, core, probe, results, run_folder, scrub, session, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -942,7 +942,7 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
     nothing, and nothing is held against it. The request log is the explorer's own file, and a form posted as a page
     load is not in it: what it shows is no proof that nothing else was changed."""
     slug = run_folder.slug_of(name)
-    allowed = workspace.brief_may_change(results.read_text(run_folder.brief(run_dir, slug)))
+    allowed = brief_format.may_change(results.read_text(run_folder.brief(run_dir, slug)))
     if allowed is None:
         return None
     t = triaged if triaged is not None else triage_signals(run_dir, slug, run, hosts)  # the report's, once a run

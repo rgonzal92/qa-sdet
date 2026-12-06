@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import bug_draft, core, results, run_folder, signals, workspace
+from . import brief_format, bug_draft, core, results, run_folder, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -255,7 +255,7 @@ def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known |
     given = (known or {}).get(at)
     t = given[1] if given and given[0] == run else signals.triage_signals(run_dir, slug, run)
     unlisted = _unlisted_changes(run_dir, slug, run, t)
-    mode = run_folder.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
+    mode = run_folder.brief_fields(run_dir, slug).mode  # the head only: page text below it names no mode
     status = results.first_word(run.get("status"))
     closed = "completed" if as_closed and status != "blocked" else status
     return Owed(
@@ -273,7 +273,7 @@ def judgement(run_dir: str | Path, slug: str, said: Owed) -> Judgement:
         return Judgement(lines=[], coverage=[], unexplained=0)
     ((run, t),) = said.known.values()
     seen = signals.drop_ignored(t, run) if t.app else t
-    mode = run_folder.brief_fields(run_dir, slug).get("mode")
+    mode = run_folder.brief_fields(run_dir, slug).mode
     blocked = results.first_word(run.get("status")) == "blocked"
     return Judgement(
         lines=signals.triage_lines(seen, run_dir, slug, quiet=True) + _unfilled(run),
@@ -378,12 +378,7 @@ def _stop_check(run_dir, slug, run, mode, status, unlisted):
                 f"capture a meaningful screenshot with `qa-mem evidence` for {', '.join(no_ev)} (or record "
                 "`--evidence-error '<why>'` if capture is not possible) and re-record with `qa-mem case`"
             )
-    brief = results.read_text(run_folder.brief(run_dir, slug))
-    open_items = [
-        k
-        for k in ("UNVISITED STATES", "UNEXERCISED ENDPOINTS", "UNTESTED TARGETS")
-        if re.search(rf"^{k} \(", brief, re.M)
-    ]
+    open_items = brief_format.open_sections(results.read_text(run_folder.brief(run_dir, slug)))
     if (
         open_items
         and status == "completed"

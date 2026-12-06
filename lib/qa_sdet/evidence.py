@@ -731,7 +731,7 @@ def _learned(png: Path, href: object, locs: list[str]) -> None:
     live = run_folder.live_run() if locs and isinstance(href, str) else None
     if not live or live.run.resolve() != png.parent.parent.resolve():
         return
-    if not (route := workspace.run_page_route(href, run_folder.brief_fields(live.run, live.slug).get("route"))):
+    if not (route := workspace.run_page_route(href, run_folder.brief_fields(live.run, live.slug).route)):
         return
     for loc in locs:
         locators.append_auto_locator(

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 
-from . import bug_draft, bug_memory, codemap, core, coverage, locators, scrub, trace_memory
+from . import brief_format, bug_draft, bug_memory, codemap, core, coverage, locators, scrub, trace_memory
 
 
 @core.record
@@ -319,7 +319,7 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codema
         more = f"; +{len(untested) - shown_n} more (qa-mem code '{r}')" if len(untested) > shown_n else ""
         on = f"build {b}" if b and b != core.UNKNOWN else "this build"
         out.append(
-            f"UNTESTED TARGETS (code rules no adversarial check covered on {on}; write the label as the "
+            f"{brief_format.UNTESTED_TARGETS} (code rules no adversarial check covered on {on}; write the label as the "
             "coverage target): " + "; ".join(untested[:shown_n]) + more
         )
     return out
@@ -355,7 +355,8 @@ def _card_unvisited(con, r, b, code_only):
     ]
     if due:
         out.append(
-            f"UNVISITED STATES (on this page, not opened on {'build ' + b if b and b != core.UNKNOWN else 'this build'}: "
+            f"{brief_format.UNVISITED_STATES} (on this page, not opened on "
+            f"{'build ' + b if b and b != core.UNKNOWN else 'this build'}: "
             "open each, check it, report it as visited): "
             + "; ".join(due[:8])
             + (f" (+{len(due) - 8})" if len(due) > 8 else "")
@@ -363,7 +364,7 @@ def _card_unvisited(con, r, b, code_only):
     apis = [] if code_only else coverage.unexercised_apis(con, r, b)
     if apis:
         out.append(
-            f"UNEXERCISED ENDPOINTS (mapped in the code, not yet observed on build {b}: exercise them or say why not in "
+            f"{brief_format.UNEXERCISED_ENDPOINTS} (mapped in the code, not yet observed on build {b}: exercise them or say why not in "
             "not_tested; a hint, never an oracle): "
             + "; ".join(apis[:4])
             + (f" (+{len(apis) - 4} more)" if len(apis) > 4 else "")

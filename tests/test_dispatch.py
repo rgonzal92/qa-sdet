@@ -468,7 +468,7 @@ class Dispatch(Base):
         con.close()
         text = brief()
         self.assertIn("\ntenant: Tenant A\n", text)
-        self.assertEqual(run_folder.brief_fields(self.run_dir, "form")["tenant"], "Tenant A")
+        self.assertEqual(run_folder.brief_fields(self.run_dir, "form").tenant, "Tenant A")
 
     def test_a_ticket_brief_labels_a_plan_answer_for_one_tenant(self):  # #29: as the card labels it once ingested
         plan = json.loads(run_folder.plan(self.run_dir).read_text())
@@ -544,7 +544,7 @@ class Dispatch(Base):
         """Structured run approvals (ADR 0007): approved data changes and operational actions are MAY CHANGE lines with
         their target and parameters; an approved target-scope expansion is APPROVED SCOPE only, so a write on that
         read-only run still shows as unapproved; a declined item of a given case is named so its case blocks."""
-        from qa_sdet import workspace
+        from qa_sdet import brief_format
 
         plan = run_folder.plan(self.run_dir)
         data = json.loads(plan.read_text())
@@ -556,7 +556,7 @@ class Dispatch(Base):
         self.assertIn("\nMAY CHANGE: nothing (", said)
         self.assertIn("\nAPPROVED SCOPE (", said)
         self.assertIn("\n- Read device D-2 as well (target: device D-2)\n", said)
-        self.assertEqual(workspace.brief_may_change(said), [])  # a write on this run is still unapproved
+        self.assertEqual(brief_format.may_change(said), [])  # a write on this run is still unapproved
         self.assertIn("NOT APPLICABLE", Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text())
         cli("marker", "stop", str(self.proj))
         write = base | {"kind": "operational", "summary": "Send one test command", "parameters": {"window": "10:00"}}
@@ -566,7 +566,7 @@ class Dispatch(Base):
         said = brief()
         line = "Send one test command (target: device D-2; window: 10:00)"
         self.assertIn(f"\nMAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):\n- {line}\n", said)  # fmt: skip
-        self.assertEqual(workspace.brief_may_change(said), [line])
+        self.assertEqual(brief_format.may_change(said), [line])
         self.assertNotIn("\nAPPROVED SCOPE (", said)
         self.assertIn("\nDECLINED APPROVALS (", said)
         self.assertIn("\n- TC-1: Delete all zones (target: device D-2)\n", said)
@@ -578,7 +578,7 @@ class Dispatch(Base):
         """Found live: the plan named the records a ticket's cases use, the brief didn't pass them on, and an explorer
         opened another record of the shared QA data. A ticket brief carries the test data of the tickets whose cases it
         gives (scrubbed, capped); an explore brief has none, nor has a brief whose plan names none."""
-        from qa_sdet import workspace
+        from qa_sdet import brief_format
 
         plan = run_folder.plan(self.run_dir)
         data = json.loads(plan.read_text())
@@ -603,7 +603,7 @@ class Dispatch(Base):
         self.assertLess(one.index("MAY CHANGE"), one.index("TEST DATA"))
         self.assertLess(one.index("TEST DATA"), one.index("RULES:"))
         self.assertIn(head + "- PROJ-2: site North; record qa-sdet-incident-3\n", brief("/list?a=2"))
-        self.assertEqual(workspace.brief_may_change(one), [])  # the block after MAY CHANGE is none of its lines
+        self.assertEqual(brief_format.may_change(one), [])  # the block after MAY CHANGE is none of its lines
         self.assertNotIn("TEST DATA", brief("/list?a=1", "--mode", "explore"))
         tickets[0]["plan"]["test_data"] = "x" * 9000
         plan.write_text(json.dumps({**data, "tickets": tickets}))
@@ -740,7 +740,7 @@ class Dispatch(Base):
         self.assertEqual(self.dispatch("/form")[1]["slug"], "form")
         if status:
             cases = [{"id": k.replace("_", "-"), "status": v, "actual": "seen"} for k, v in results.items()]
-            rid = run_folder.brief_fields(self.run_dir, "form")["run_id"]  # the run file its brief's explorer wrote
+            rid = run_folder.brief_fields(self.run_dir, "form").run_id  # the run file its brief's explorer wrote
             run = {"run_id": rid, "target": "/form", "build": "1.0", "status": status, "cases": cases}
             run_folder.run_file(self.run_dir, "form").write_text(json.dumps(run))
         return run_folder.prior(self.run_dir, "form")
@@ -906,13 +906,13 @@ class Dispatch(Base):
         self.assertEqual([n.get("run_id") for n in notes if n.get("kind") == "cases_held"], [rid])
 
     def test_a_run_id_in_the_card_or_page_text_is_no_used_run_id(self):
-        """Change 1 (#65): dispatch reads the run id a brief used from its head, as every reader does (brief_head): a
-        `run_id:` line in the card or page text below the head names no run, so it is not among the used ids."""
-        from qa_sdet import ops
+        """Change 1 (#65): dispatch reads the run id a brief used from its head, as every reader does (brief_format):
+        a `run_id:` line in the card or page text below the head names no run, so it is not among the used ids."""
+        from qa_sdet import brief_format, ops
 
         self.form_run()
         f = run_folder.brief(self.run_dir, "form")
-        rid = re.search(r"^run_id: (\S+)$", f.read_text(), re.M).group(1)
+        rid = brief_format.head(f.read_text()).run_id
         with f.open("a") as out:
             out.write("run_id: planted-by-page-text\n")  # in the brief's last section: the page text
         with mock.patch.object(ops, "_run_id", wraps=ops._run_id) as run_id:
@@ -920,6 +920,64 @@ class Dispatch(Base):
         used = run_id.call_args.args[2]
         self.assertIn(rid, used)
         self.assertNotIn("planted-by-page-text", used)
+
+    def test_a_dispatched_brief_reads_back_through_brief_format(self):
+        """#65: the brief brief.py writes, with a card cards.py and locators.py wrote into it, reads back through
+        brief_format's readers to what dispatch put in: its head, MAY CHANGE lines, FRAME: prefixes and the card's
+        open sections."""
+        from qa_sdet import brief_format, ingest
+
+        frame = "locator('#module').contentFrame()."
+        con = core.connect()
+        try:
+            rows = [
+                ("api", "GET /api/speed", "api.get('/api/speed')"),
+                ("api", "PUT /api/speed", "api.put('/api/speed')"),
+                ("rule", "speed", "max 130"),
+            ]
+            with con:
+                con.executemany(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    [("/form", *r, "src/F.tsx:1", "/repo", "frontend", "t", "src/F.tsx") for r in rows],
+                )
+                con.execute(
+                    "INSERT INTO observed_endpoints(method,path,status_class,route,build,ts) VALUES(?,?,?,?,?,?)",
+                    ("GET", "/api/speed", "2xx", "/form", "1.0", "2099-01-01T00:00:00Z"),
+                )
+            page = {
+                "route": "/form",
+                "locators": [{"name": "Speed", "locator": frame + "getByLabel('Speed')"}],
+                "states": [{"key": "tab: History", "kind": "tab", "status": "unvisited"}],
+            }
+            ingest.ingest(con, {"run_id": "r1", "build": "1.0", "env": {"tenant": "Tenant A"}, "pages": [page]})
+        finally:
+            con.close()
+        plan = run_folder.plan(self.run_dir)
+        plan.write_text(json.dumps({**json.loads(plan.read_text()), "may_change": ["create one zone qa-sdet-1"]}))
+        code, out, err = self.dispatch("/form", "--mode", "explore")
+        self.assertEqual(code, 0, err)
+        text = Path(out["brief"]).read_text()
+        rid = json.loads((self.home / ".active").read_text())["run_id"]
+        self.assertEqual(
+            vars(brief_format.head(text)),
+            vars(
+                brief_format.BriefHead(
+                    route="/form",
+                    target="https://qa.example.com/form",
+                    out=str(self.run_dir),
+                    slug=out["slug"],
+                    run_id=rid,
+                    refs=str(briefs.REFS),
+                    mode="explore",
+                    faults="no",
+                    cases=["TC-2"],  # the plan's one case on /form
+                    tenant="Tenant A",
+                )
+            ),
+        )
+        self.assertEqual(brief_format.may_change(text), ["create one zone qa-sdet-1"])
+        self.assertEqual(brief_format.frames(text), [frame])
+        self.assertEqual(brief_format.open_sections(text), list(brief_format.OPEN_SECTIONS))
 
     def seed_list_and_detail(self):
         from qa_sdet import ingest

@@ -343,7 +343,7 @@ def capture_locators(data):
     from qa_sdet import locators, run_folder, workspace
 
     run, slug = str(m["run_dir"]), str(m["slug"])
-    home = run_folder.brief_fields(run, slug).get("route", "")
+    home = run_folder.brief_fields(run, slug).route
     hints = [r["route_hint"] for r in locators.read_auto_locators(run, slug) if "route_hint" in r]
     route = hints[-1] if hints else home
     for verb, locs, url in calls:

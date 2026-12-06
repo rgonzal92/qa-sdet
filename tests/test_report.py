@@ -1339,7 +1339,7 @@ class Layout(Rendering):
             for may, run in ((first, {"changes": ["created note qa-sdet-note-1"]}), (then, {})):
                 run_folder.plan(d).write_text(json.dumps({**PLAN1_ANSWERED, "may_change": may}))
                 self.assertEqual(cli("dispatch", str(d), "--route", "/form", "--all")[0], 0)
-                rid = run_folder.brief_fields(d, "form")["run_id"]  # written by the explorer of that brief
+                rid = run_folder.brief_fields(d, "form").run_id  # written by the explorer of that brief
                 run = {**RUN1, "run_id": rid, "status": "INCOMPLETE", "cases": failed, "bugs": [bug], **run}
                 run_folder.run_file(d, "form").write_text(json.dumps(run))
                 results.carry_prior(d, "form", keep=True)  # the stop hook
@@ -1381,7 +1381,7 @@ class Layout(Rendering):
             rf, flagged = run_folder.run_file(d, "form"), not first
             self.assertEqual(cli("dispatch", str(d), "--route", "/form")[0], 0)
             cases = [RUN1["cases"][0], {"id": "TC-2", "status": "NOT_RUN"}]  # a resume gives TC-2 and keeps TC-1
-            rid = run_folder.brief_fields(d, "form")["run_id"]  # written by the explorer of that brief
+            rid = run_folder.brief_fields(d, "form").run_id  # written by the explorer of that brief
             rf.write_text(
                 json.dumps(
                     {
@@ -1400,9 +1400,7 @@ class Layout(Rendering):
                 self.assertEqual(cli("dispatch", str(d), "--route", "/form")[0], 0)
                 if written:
                     rf.write_text(
-                        json.dumps(
-                            {**RUN1, "run_id": run_folder.brief_fields(d, "form")["run_id"], "status": "COMPLETED"}
-                        )
+                        json.dumps({**RUN1, "run_id": run_folder.brief_fields(d, "form").run_id, "status": "COMPLETED"})
                     )
                 results.carry_prior(d, "form", keep=True)  # the stop hook
                 _, handoff = report.write_report_with_handoff(d)

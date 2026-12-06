@@ -724,14 +724,14 @@ class Docs(unittest.TestCase):
         ]
         self.assertEqual(left, [], "files still naming a removed skill")
 
-    def test_the_card_labels_the_explorer_and_the_stop_check_read_are_printed(self):
-        from qa_sdet import audit  # noqa: F401 - the stop check reads these labels in the brief
+    def test_the_card_labels_the_stop_check_reads_are_the_ones_the_explorer_reads(self):
+        """cards.py prints the open sections from brief_format, whose open_sections the stop check reads back
+        (test_dispatch's round trip); the explorer's docs name the same labels."""
+        from qa_sdet import brief_format
 
-        printed = text("lib/qa_sdet/cards.py") + text("lib/qa_sdet/brief.py")
-        for label in ("UNVISITED STATES", "UNEXERCISED ENDPOINTS", "UNTESTED TARGETS"):
-            self.assertIn(label, text("lib/qa_sdet/audit.py"), label)
-            self.assertIn(label, printed, label)
-        self.assertIn("UNEXERCISED ENDPOINTS", text("agents/qa-explorer.md"))
+        for label in brief_format.OPEN_SECTIONS:
+            self.assertIn(label, text("references/heuristics.md"), label)
+        self.assertIn(brief_format.UNEXERCISED_ENDPOINTS, text("agents/qa-explorer.md"))
 
     def test_plugin_log_and_feedback_skill_match_code(self):
         from qa_sdet import plugin_log

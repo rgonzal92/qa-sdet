@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 
-from . import codemap, core, run_folder, scrub
+from . import brief_format, codemap, core, run_folder, scrub
 from .workspace import read_text
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -606,13 +606,13 @@ def frame_line(con, route, own=()):
         if not x:
             return []
         return [
-            f"FRAME: no locator confirmed on this build names a frame; the newest that does (build {x['build']}) sat "
+            f"{brief_format.FRAME} no locator confirmed on this build names a frame; the newest that does (build {x['build']}) sat "
             f"in one: try `{_frame(x['locator'])}` in front of a locator that lacks it (a FROM CODE one too)"
         ]
     frame = max(pages, key=lambda f: len(pages[f]))  # a tie: this page's own, then the one seen last
     if frame in own:
         return [
-            f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it (a FROM CODE one too)"
+            f"{brief_format.FRAME} this page loads in a frame: put `{frame}` in front of a locator that lacks it (a FROM CODE one too)"
         ]
     n = len(pages[frame])
     loads, tip = (
@@ -621,10 +621,10 @@ def frame_line(con, route, own=()):
     )
     if own:
         return [
-            f"FRAME: {loads} in a frame: try `{frame}` {tip}; only if that matches nothing, `{own[0]}`, which locators "
+            f"{brief_format.FRAME} {loads} in a frame: try `{frame}` {tip}; only if that matches nothing, `{own[0]}`, which locators "
             "of this page name"
         ]
-    return [f"FRAME: no locator of this page names a frame yet; {loads} in one: try `{frame}` {tip}"]
+    return [f"{brief_format.FRAME} no locator of this page names a frame yet; {loads} in one: try `{frame}` {tip}"]
 
 
 def _frame_rank(locator, top=False):

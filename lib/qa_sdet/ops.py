@@ -12,12 +12,10 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import bug_memory, codemap, core, plan_file, run_folder, session, subagents
+from . import brief_format, bug_memory, codemap, core, plan_file, run_folder, session, subagents
 from .run_folder import EXPLORER_SUBDIRS
 from .workspace import (
     MARKER_HOURS,
-    brief_head,
-    brief_may_change,
     capture_dirs,
     live_marker,
     page_route,
@@ -37,6 +35,8 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from .brief import Order
     from .contracts import Marker
+
+    LiveBrief = tuple[Path, str, brief_format.BriefHead]  # _live_brief's (run, slug, brief head)
 
 
 # ---------- ticket keys, run folders, the run marker ----------
@@ -264,7 +264,7 @@ def _brief_slug(run, route, tag=""):
     base, n = route_slug(route) + (f"-{tag}" if tag else ""), 1
     while True:
         slug = base if n == 1 else f"{base}-{n}"
-        owner = run_folder.brief_fields(run, slug).get("route", "") if run_folder.brief(run, slug).is_file() else None
+        owner = run_folder.brief_fields(run, slug).route if run_folder.brief(run, slug).is_file() else None
         same = owner is not None and core.route_key(owner) == core.route_key(route)  # /zones/ is /zones: --resume
         if same or (owner is None and not run_folder.run_file(run, slug).exists()):
             return slug
@@ -385,8 +385,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
     plan_lint.gate(plan, run, mode, given_ids=[_flat(c.get("id")) for c in given])
     brief = run_folder.brief(run, slug)
-    # the earlier dispatch's brief names the run id it used in its head, its card's text none
-    used = [x for x in (brief_head(_read_text(brief)).get("run_id"), _flat((earlier or {}).get("run_id"))) if x]
+    said = _read_text(brief)  # the earlier dispatch's: its head names the run id it used, its card's text none
+    used = [x for x in (brief_format.head(said).run_id, _flat((earlier or {}).get("run_id"))) if x]
     job = briefs.Job(
         con=con,
         cfg=cfg,
@@ -410,7 +410,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     if earlier:  # outside the run files, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
         if run_folder.is_attempt(run, slug, earlier):  # what the brief its run file was written under approved: asked
-            prior["may_change"] = brief_may_change(_read_text(brief))  # anew at every run, carry_prior keeps it
+            prior["may_change"] = brief_format.may_change(said)  # anew at every run, carry_prior keeps it
         core.write(run_folder.prior(run, slug), json.dumps(prior, ensure_ascii=False) + "\n")
     for f in run_folder.browser_files(run, slug):  # a route dispatched again (not one refused above): the earlier
         f.unlink(missing_ok=True)  # browser is closed
@@ -663,7 +663,7 @@ def page_start(url):
     section = core.section_of(page_route(url))  # its `#/section/...` part is a key, not an address (ADR 0015)
     live = _live_brief(url)
     # a section opens on its host page, whose states and links are the host's, not the section's: no map
-    explore = live if live and live[2].get("mode") == "explore" and not section else None
+    explore = live if live and live[2].mode == "explore" and not section else None
     looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
     started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if section else url, looks=looks)
     mapped: dict = {}
@@ -679,7 +679,7 @@ def page_start(url):
     return 0 if started["status"] == "ok" else 1
 
 
-def _live_brief(url):
+def _live_brief(url: str) -> LiveBrief | None:
     """(run, slug, brief fields) of the page the live run marker names, when its brief targets url; else None."""
 
     found = run_folder.live_run()
@@ -687,12 +687,12 @@ def _live_brief(url):
         return None
     run, slug = found.run, found.slug
     fields = run_folder.brief_fields(run, slug)
-    if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket"):
+    if fields.target != url or fields.mode not in ("explore", "ticket"):
         return None
     return run, slug, fields
 
 
-def _start_probes(cfg, hosts, started, explore, looks):
+def _start_probes(cfg, hosts, started, explore: LiveBrief | None, looks):
     """The page's first look, added to `started`: `broken` (probe broken's hits, the explorer's step 5 first check), and
     with `explore` (an explore run's live brief) `map`: the states and same-host links probe map found, as the run-file
     fragment returned (states unvisited, links as transitions). `looks`: what start_code read of them (a probe it
@@ -712,12 +712,12 @@ def _start_probes(cfg, hosts, started, explore, looks):
         started["probe_failed"] = "; ".join(x for x in (started.get("probe_failed"), problem) if x)
         return {}
     states = [{"key": f"{k}: {t}", "kind": k, "trigger": t, "status": "unvisited"} for k, t in res["states"]]
-    links = probe.map_transitions(res["links"], cfg.get("qaBaseUrl"), hosts, explore[2].get("route") or "")
+    links = probe.map_transitions(res["links"], cfg.get("qaBaseUrl"), hosts, explore[2].route)
     started["map"] = {"states": [x["key"] for x in states][:15], "links": len(links)}
     return {"states": states, "transitions": links}
 
 
-def _record_start(live, started, mapped):
+def _record_start(live: LiveBrief, started, mapped):
     """What page-start found, recorded in the run file of the page the live run marker names (live: _live_brief): a
     blocker (status BLOCKED, block_scope, the reason as summary: its explorer only closes the run, `qa-mem finish
     --close`), or the build of a page that opened (the explorer's step 3 was a turn to copy it) with the states and links
@@ -728,14 +728,14 @@ def _record_start(live, started, mapped):
     run, slug, fields = live
     if started["status"] != "blocked":
         fragment = {"build": started.get("build") or core.UNKNOWN}
-        have = run_folder.attempt(run, slug, fields.get("run_id", "")) or {}  # an earlier attempt's file is not merged
+        have = run_folder.attempt(run, slug, fields.run_id) or {}  # an earlier attempt's file is not merged
         pages = have.get("pages")
         pages = pages if isinstance(pages, list) else []
         page = next(
             (
                 p
                 for p in pages
-                if isinstance(p, dict) and core.norm_route(p.get("route")) == core.norm_route(fields.get("route"))
+                if isinstance(p, dict) and core.norm_route(p.get("route")) == core.norm_route(fields.route)
             ),
             {},
         )

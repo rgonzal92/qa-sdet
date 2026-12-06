@@ -51,9 +51,9 @@ def given_cases(run_dir: str | Path, slug: str) -> list[str]:
     needs a status in its run file before its explorer stops (audit.owed). A brief written before that line: the plan's
     cases on its route."""
     head = run_folder.brief_fields(run_dir, slug)
-    if (said := head.get("cases")) is not None:
-        return [] if said == "none" else [x for x in (cid.strip() for cid in said.split(",")) if x]
-    route = head.get("route")
+    if head.cases is not None:
+        return head.cases
+    route = head.route
     plan = plan_file.load(run_dir)
     return [
         str(c["id"])

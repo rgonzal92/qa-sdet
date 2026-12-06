@@ -16,7 +16,7 @@ import os
 import re
 from pathlib import Path
 
-from . import core, workspace
+from . import brief_format, core, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -164,9 +164,9 @@ def temp_files(run: str | Path) -> list[Path]:
     return [*d.glob("snapshot*.md"), *d.glob("map-*.png")] if d.is_dir() and not d.is_symlink() else []
 
 
-def brief_fields(run: str | Path, slug: str) -> dict[str, str]:
-    """The head fields of the page's brief (workspace.brief_head); {} without a brief."""
-    return workspace.brief_head(workspace.read_text(brief(run, slug)))
+def brief_fields(run: str | Path, slug: str) -> brief_format.BriefHead:
+    """The head of the page's brief (brief_format.head); every field empty without a brief."""
+    return brief_format.head(workspace.read_text(brief(run, slug)))
 
 
 # ---------- the one read ----------
@@ -206,7 +206,7 @@ def is_attempt(run: str | Path, slug: str, doc: JsonObj, run_id: str = "") -> bo
     """Whether run file `doc` of the page is this attempt's, the one its brief (or `run_id`, the run marker's) names:
     the run id decides. The file's time decides only when it or the brief has no run id: then one older than the
     brief is an earlier dispatch's (--resume, --retest and a re-run keep the route's run file)."""
-    want = run_id or brief_fields(run, slug).get("run_id", "")
+    want = run_id or brief_fields(run, slug).run_id
     have = doc.get("run_id")
     if want and isinstance(have, str) and have:
         return have == want
@@ -251,7 +251,7 @@ def named_run(qa_out: str | Path, now: float | None = None) -> LiveRun | None:
     rdir, slug = Path(str(m["run_dir"])), str(m["slug"])
     if not (core.is_run_dir(rdir) and core.qa_out_of(rdir) == Path(qa_out)):
         return None
-    run_id = brief_fields(rdir, slug).get("run_id") or str(m.get("run_id") or "")
+    run_id = brief_fields(rdir, slug).run_id or str(m.get("run_id") or "")
     expires = workspace.marker_expiry(m, now)
     started = expires - workspace.MARKER_HOURS * 3600 if expires else 0.0
     return LiveRun(m, rdir, slug, run_id, started, workspace.is_live(m, now))
@@ -364,16 +364,16 @@ KEYS: dict[str, Callable[[JsonObj], object]] = {
 }  # fmt: skip
 
 
-def skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
+def skeleton(fields: brief_format.BriefHead, cfg: JsonObj, mode: str) -> JsonObj:
     """A run file as a tool starts it from its brief's fields (brief_fields): INCOMPLETE, build unknown, nothing found
     yet. `target` is the route the run started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
     full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)."""
-    target = fields.get("target", "")
+    target = fields.target
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
     rest = target[len(base) :] if base and target.startswith(base) else None
     start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
     return {
-        "run_id": fields.get("run_id", ""),
+        "run_id": fields.run_id,
         "mode": mode,
         "target": start,
         "build": core.UNKNOWN,
