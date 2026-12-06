@@ -7,6 +7,7 @@ decided and judges nothing. REPORT.md's own sections are report_sections', the J
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -52,7 +53,7 @@ RESULT_SAID = {
 }
 QUESTION_RANK = ("Blocking", "High", "Low")  # a question's rank in words, by results.question_rank
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
-ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
+VIDEO_ATTACH_MB = 10  # a bug's video bigger than this is said in the handoff: Jira may refuse it as an attachment
 # a ticket's drift the plan gives no words for (results.drift_of), as the Jira comment and REPORT.md say it
 DRIFT_UNSAID = "the ticket changed in Jira after its test plan was made"
 
@@ -72,6 +73,7 @@ class Folder:
     states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it, at filing)
     dups: dict[str, jira_dups.DupSearchResult]  # the saved Jira duplicate checks, by bug id (jira_dups.load_dups)
     audit: dict[str, Any]  # the audit of each bug's draft and spec
+    evidence: tuple[str, ...] | None = None  # the names in evidence/, listed once (run_folder.evidence_names)
 
 
 @core.record
@@ -87,16 +89,16 @@ class TicketResult:
 
 
 def is_plain_screenshot(run_dir: str | Path, obj: JsonObj, rel: str) -> bool:
-    """Whether `rel` is a plain (unannotated) screenshot for case/bug `obj`: checks per-image `evidence_annotated`,
-    then legacy `annotated: false`, then the PNG's own annotation chunk on disk (console cards are excluded)."""
+    """Whether `rel` is a plain screenshot, no Annotated image, for case or bug `obj` (a console card is none), failing
+    closed: the image on disk decides (evidence.png_annotated; one that is no whole PNG is plain), and `obj`'s
+    `evidence_annotated` map only when the file can't be opened. REPORT.md says "(not highlighted)" for it."""
     if not rel.lower().endswith(".png") or rel.lower().endswith("-console.png"):
         return False
-    ann_map = obj.get("evidence_annotated")
-    if isinstance(ann_map, dict) and rel in ann_map:
-        return ann_map[rel] is False
-    if obj.get("annotated") is False:
-        return True
-    return evidence.png_annotated(Path(run_dir) / rel) is False
+    p = Path(run_dir) / rel
+    if p.is_file() and os.access(p, os.R_OK):
+        return evidence.png_annotated(p) is not True
+    said = obj.get("evidence_annotated")
+    return not (isinstance(said, dict) and said.get(rel) is True)
 
 
 def bug_link(bid, run_dir):
@@ -461,9 +463,16 @@ def _filing(b, owners, folder: Folder, doubt):
                 + ": run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
             )
             cmds = _create_commands(b, owners, draft, folder.cfg)
-    attach = [run_abs / rel for rel, _ in bug_draft.evidence(run_abs, b)]  # an empty file is nothing to attach
-    if attach:
-        cmds.append("# attach (look at images and videos first): " + " ".join(shlex.quote(str(p)) for p in attach))
+    files = bug_draft.evidence(run_abs, b, folder.evidence)  # an empty file is nothing to attach
+    if files:
+        attach = " ".join(shlex.quote(str(run_abs / rel)) for rel, _ in files)
+        cmds.append(f"# attach (look at images and videos first): {attach}")
+    for rel, kind in files:
+        mb = -(-(run_abs / rel).stat().st_size // 2**20) if kind == "video" else 0  # rounded up
+        if mb > VIDEO_ATTACH_MB:
+            cmds.append(
+                f"# {rel} is {mb} MB, over {VIDEO_ATTACH_MB} MB: Jira may refuse it; trim it before you attach it"
+            )
     return [f"- {say}"], cmds
 
 
@@ -485,7 +494,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"ticket {md.one_line(', '.join(owners))}" if owners and set(owners) - set(here) else "",
         "no ticket's verdict counts it" if here and not owners else "",
     ]
-    ev = bug_draft.evidence(run_dir, b)
+    ev = bug_draft.evidence(run_dir, b, folder.evidence)
     of = lambda kind: next((rel for rel, k in ev if k == kind), "")
     named = f"evidence/{Path(core.as_text(b.get('evidence'))).name}"
     img = of("image") or (named if named in (rel for rel, _ in ev) else "")  # its own image, else the one it names
@@ -609,7 +618,7 @@ def disp_id(v):
 def case_sort_key(c):
     """TC-2 before TC-10; an id of another shape after them, by its text."""
     s = " ".join(core.as_text(c.get("id")).split())
-    m = ID_RE.fullmatch(s)
+    m = results.CASE_ID_RE.fullmatch(s)
     return (0, m.group(1).upper(), int(m.group(2)), "") if m else (1, "", 0, s)
 
 

@@ -162,6 +162,37 @@ class Staging(Base):
             self.md.write_text("# " + "x" * 300 + "\n\nbody")
             self.stage(jira_project="AB")
 
+    def test_a_secret_file_named_in_the_text_is_never_offered_as_an_attachment(self):
+        """#72 E9: every existing file a ticket names was listed to attach by hand, a key or the qa-sdet config too."""
+        key = self.home / ".ssh/id_ed25519"
+        key.parent.mkdir(parents=True)
+        key.write_text("not a real key\n")
+        _, found, _ = bug_ticket.strip_local_refs(f"Seen after copying {key} in step 2.", [self.proj])
+        self.assertEqual(found, [str(key)])
+        self.assertEqual(bug_ticket._attachments(found), [])
+        self.md.write_text(f"# Speed field accepts 131\n\nSeen after copying {key}.\n")
+        self.assertEqual(self.stage()["manual_attachments"], [])
+
+    def test_a_run_bug_brings_its_evidence_to_attach(self):
+        """#72 E10: jira-bug-ticket.md keeps local paths out of the ticket, so a ticket written as it says staged no
+        file to attach and bug-submit listed none: `--run <folder> --bug BUG-n` lists the bug's own evidence."""
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "bugs": [bug]})])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        for name in ("evidence/BUG-1.png", "evidence/BUG-1.webm", "repro/BUG-1.spec.ts"):
+            (d / name).write_bytes(b"x")
+        self.md.write_text("# Speed field accepts 131\n\nIt saves 131.\n")
+        self.assertEqual(self.stage()["manual_attachments"], [])
+        out = self.stage(run=str(d), bug="BUG-1")
+        want = [str((d / x).resolve()) for x in ("evidence/BUG-1.png", "evidence/BUG-1.webm", "repro/BUG-1.spec.ts")]
+        self.assertEqual(out["manual_attachments"], want)
+        self.assertEqual(json.loads(Path(out["staged"]).read_text())["meta"]["manual_attachments"], want)
+        self.assertEqual(self.stage(run=str(d), bug="1")["manual_attachments"], want)
+        with self.assertRaisesRegex(core.BadInput, "bug-stage: not a bug id"):
+            self.stage(run=str(d), bug="x")
+        with self.assertRaisesRegex(core.BadInput, "bug-stage"):
+            self.stage(run=str(self.t / "nowhere"), bug="BUG-1")
+
     def test_a_linked_bug_drafts_folder_is_refused(self):
         os.rename(self.drafts, self.t / "elsewhere")
         self.drafts.symlink_to(self.t / "elsewhere")
@@ -463,6 +494,8 @@ class Cli(Staging):
         self.assertFalse(Path(staged).exists())
         self.assertEqual(cli("bug-submit", str(self.proj), staged)[0], 2)  # no --confirm-hash
         self.assertEqual(cli("bug-context", str(self.proj))[0], 2)  # nothing to work from
+        for half in (("--run", str(self.proj)), ("--bug", "BUG-1")):  # a run's bug: the folder and the id, together
+            self.assertEqual(cli("bug-stage", str(self.proj), str(self.md), *half)[0], 2)
 
 
 class ReviewFixes(Submit):

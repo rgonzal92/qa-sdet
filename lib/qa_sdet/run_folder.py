@@ -96,6 +96,18 @@ def prior_evidence(run: str | Path) -> Path:
     return data(run) / "prior-evidence"
 
 
+def evidence_names(run: str | Path) -> tuple[str, ...]:
+    """The names in <run-folder>/evidence/, listed once for a report's every reader of a case's or a bug's images
+    (results.case_evidence_paths, bug_draft.evidence): () for none, or for a folder that is a link."""
+    ev = Path(run) / "evidence"
+    if ev.is_symlink() or not ev.is_dir():
+        return ()
+    try:
+        return tuple(sorted(os.listdir(ev)))
+    except OSError:
+        return ()
+
+
 def staged(png: Path) -> Path:
     """Where an evidence image is written before evidence.finish has checked and annotated it: a dot-temp name beside
     it, which no reader of evidence/ lists (it does not end in .png) and the teardown prunes (temp_files). A screenshot

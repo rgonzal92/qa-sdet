@@ -148,12 +148,8 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
             f"case: {cid} is not one of the cases your brief gives ({', '.join(given)}); a check of your own goes in "
             "`coverage` or `notes` (qa-mem record)"
         )
-    ev_ann: dict[str, bool] = {}
-    for rel in ev_list:
-        if result.unannotated:
-            ev_ann[rel] = False
-        elif (state := evidence.png_annotated(run / rel)) is not None:
-            ev_ann[rel] = state
+    # fail closed: an image is annotated only when it is a whole PNG with the marker; one that is no PNG is plain
+    ev_ann = {rel: not result.unannotated and evidence.png_annotated(run / rel) is True for rel in ev_list}
     all_plain = result.unannotated or (bool(ev_ann) and all(v is False for v in ev_ann.values()))
     entry = {
         "id": cid,
@@ -231,6 +227,8 @@ def _shape(frag: object) -> JsonObj:
         "notes" in frag and not isinstance(frag["notes"], str)
     ):
         raise core.BadInput("record: `env` is an object and `notes` a string")
+    if any("evidence_annotated" in c for c in frag.get("cases") or []):  # the image decides (report_blocks)
+        raise core.BadInput("record: `cases.evidence_annotated` is the tool's: `qa-mem case` reads each image")
     for b in frag.get("bugs") or []:
         _bug_values(b)
     return frag
@@ -317,17 +315,10 @@ def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
             if isinstance(existing, dict)
             else {}
         )
-        for rel in dict.fromkeys(rels):
+        for rel in dict.fromkeys(rels):  # the image decides, failing closed: one that is no PNG is plain
             p = ev_dir / Path(rel).name
-            if not p.is_file() or p.is_symlink():
-                continue
-            state = evidence.png_annotated(p)
-            if state is False:
-                ev_ann[rel] = False
-            elif state is True:
-                ev_ann[rel] = not (b.get("annotated") is False and rel not in ev_ann)
-            elif b.get("annotated") is False and rel not in ev_ann:
-                ev_ann[rel] = False
+            if p.is_file() and not p.is_symlink():
+                ev_ann[rel] = evidence.png_annotated(p) is True
         if ev_ann:
             b["evidence_annotated"] = ev_ann
             if all(v is False for v in ev_ann.values()):

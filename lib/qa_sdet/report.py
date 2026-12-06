@@ -373,10 +373,10 @@ def _handoff(rep: Report, issues):
 
 
 # ---------- gathering the folder once
-def _folder(run_dir, cfg, cases, bugs, d, audited, states):
+def _folder(run_dir, cfg, cases, bugs, d, got: Judged):
     """The folder as the report's blocks read it: its plan, cases and bugs, and beside the run files each bug's state in
-    memory, the saved Jira duplicate hits, and the audit of its draft and spec (`audited`, from the report's own load
-    and triage)."""
+    memory, the saved Jira duplicate hits, the audit of its draft and spec and the evidence folder's listing (`got`,
+    the report's judged read)."""
     dups = jira_dups.load_dups(run_dir)
     return report_blocks.Folder(
         run_dir=run_dir,
@@ -386,9 +386,10 @@ def _folder(run_dir, cfg, cases, bugs, d, audited, states):
         cases=cases,
         bugs=bugs,
         cfg=cfg,
-        states=states,
+        states=got.states,
         dups=dups,
-        audit=audited,
+        audit=got.audited,
+        evidence=got.evidence,
     )
 
 
@@ -465,6 +466,7 @@ class Judged:
     changed: list[tuple[Any, Any]]  # per run file, (target, the changes it made in the app) (signals.run_changes)
     audited: dict[str, Any]  # per bug id, the audit of its draft and spec (audit.audit_bugs); {} with no bug
     fr: results.FolderResults  # its results, decided once; their warnings hold the unknown-AC ones (plan_lint)
+    evidence: tuple[str, ...]  # the names in evidence/, listed once for every reader (run_folder.evidence_names)
 
 
 def judged_read(
@@ -472,16 +474,17 @@ def judged_read(
 ) -> Judged:
     """The judged read of the run folder `run_dir` (`d`: results.load_run's read of it, else read here): the memory DB
     opened read-only once for the bug states and signal baseline, each run file's signals triaged once (`known`:
-    _triage's), the bug audit, then its results decided once (results.folder_results), a case naming an AC its ticket
-    lacks named among their warnings."""
+    _triage's), the evidence folder listed once, the bug audit, then its results decided once
+    (results.folder_results), a case naming an AC its ticket lacks named among their warnings."""
     run_dir = Path(run_dir)
     d = results.load_run(run_dir) if d is None else d
     states, baseline = _db_report_context()
     tri, triaged, changed = _triage(run_dir, d.runs, cfg, baseline, known)
-    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
-    fr = results.folder_results(run_dir, d, _checks(d.runs, triaged, audited))
+    names = run_folder.evidence_names(run_dir)
+    audited = audit.audit_bugs(run_dir, d, tri, names) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
+    fr = results.folder_results(run_dir, d, core.replace(_checks(d.runs, triaged, audited), evidence=names))
     fr.warnings.extend(plan_lint.unknown_acs(plan_file.tickets(d.plan), fr.cases))  # such a case covers nothing
-    return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr)
+    return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr, evidence=names)
 
 
 def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None) -> Report:
@@ -491,7 +494,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | N
     kind, bugs, tickets = fr.kind, fr.bugs, plan_file.tickets(d.plan)
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     rep = Report(
-        folder=_folder(run_dir, cfg, cases, bugs, d, got.audited, got.states),
+        folder=_folder(run_dir, cfg, cases, bugs, d, got),
         runs=runs,
         kind=kind,
         with_status=kind not in ("analysis", "plan"),
@@ -511,7 +514,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | N
         reasons=fr.reasons,
         leftovers=_leftovers(runs),
         releases=report_blocks.releases(cfg, tickets[0]) if len(tickets) == 1 else [],
-        evidence=report_sections.build_evidence(run_dir, cases, bugs),
+        evidence=report_sections.build_evidence(run_dir, cases + fr.prior, bugs, got.evidence),
         impact=fr.impact,
     )
     _fill_tickets(rep, fr.tickets)
@@ -570,7 +573,9 @@ def validate_report_artifacts(
             issues.append(f"{rel} is cited but is no evidence file of this folder")
         elif not bug_draft.has_image(Path(rep.folder.run_dir) / rel):
             issues.append(f"{rel} is missing or empty")
-    unscrubbed = dict.fromkeys(rel for b in rep.folder.bugs for rel in bug_draft.unscrubbable(rep.folder.run_dir, b))
+    unscrubbed = dict.fromkeys(
+        rel for b in rep.folder.bugs for rel in bug_draft.unscrubbable(rep.folder.run_dir, b, rep.folder.evidence)
+    )
     issues += [
         f"{rel} can't be scrubbed (not UTF-8, or JSON that doesn't parse), so it is not linked or listed to attach: "
         "take any secret out of it yourself before you attach it"

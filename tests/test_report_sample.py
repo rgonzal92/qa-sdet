@@ -21,6 +21,7 @@ from support import (
     fenced_list_items,
     good_draft,
     loose_lists,
+    png,
     section,
     spacing_problems,
 )
@@ -54,8 +55,8 @@ class Sample(Rendering):
             {
                 "bugs/BUG-1.md": good_draft(h),
                 "repro/BUG-1.spec.ts": GOOD_SPEC,
-                "evidence/BUG-1.png": b"png",
-                "evidence/TC-2.png": b"png",  # RUN_FORM's failed case: a passing one takes no image
+                "evidence/BUG-1.png": png(),
+                "evidence/TC-2.png": png(),  # RUN_FORM's failed case: a passing one takes no image
             },
         )
         two = self.folder("PROJ-2", [("list", RUN_LIST)], {"bugs/BUG-2.md": "# Header misaligned\n"})

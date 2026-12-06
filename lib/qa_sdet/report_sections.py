@@ -11,11 +11,10 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from . import bug_draft, core, md, plan_file, results, scrub, signals, workspace
+from . import bug_draft, core, md, plan_file, results, run_folder, scrub, signals, workspace
 from .report_blocks import (
     CASE_WORD,
     DRIFT_UNSAID,
-    ID_RE,
     QUESTION_RANK,
     RESULT_SAID,
     Folder,
@@ -76,6 +75,7 @@ class EvidenceItem:
     label: str  # its link text, plain: screenshot, bug draft, repro spec
     desc: str  # what the file is and whose, as plain text
     rel: str  # its path in the run folder, as on disk (quoted when linked)
+    case: str = ""  # the case whose Test cases row links it: the first to cite it ('' for a bug's own file)
 
 
 @core.record
@@ -117,7 +117,7 @@ def id_list(ids):
     ids = list(dict.fromkeys(disp_id(i) for i in ids))
     out, k = [], 0
     while k < len(ids):
-        m, j = ID_RE.fullmatch(ids[k]), k
+        m, j = results.CASE_ID_RE.fullmatch(ids[k]), k
         while m and j + 1 < len(ids) and ids[j + 1] == f"{m.group(1)}-{int(m.group(2)) + j + 1 - k}":
             j += 1
         out.append(f"{ids[k]} – {ids[j]}" if j - k >= 2 else ", ".join(ids[k : j + 1]))
@@ -159,11 +159,6 @@ def _bold(text):
 
 
 # ---------- the evidence registry: what a case's row or a defect links, each file once
-def _case_files(run_dir, c):
-    """Ordered deduplicated non-empty screenshot relative paths for a case (never `.data/raw/*`)."""
-    return results.case_evidence_paths(run_dir, c)
-
-
 def _case_desc(cid, status, rel):
     """(link text, description) of a case's screenshot: `screenshot (zoom)`, `Failure screenshot for TC-2 (zoom)`."""
     base = f"Failure screenshot for {disp_id(cid)}" if status == "FAIL" else f"Screenshot for {disp_id(cid)}"
@@ -183,35 +178,37 @@ _BUG_FILE_SAID = {
 }
 
 
-def _bug_files(b, run_dir):
+def _bug_files(b, run_dir, names):
     """(path in the run folder, what it is) of every non-empty file a bug has: its draft, then its evidence files
-    (bug_draft.evidence; never `.data/raw/*`), the image it names last."""
+    (bug_draft.evidence, `names` the evidence folder's listing; never `.data/raw/*`), the image it names last."""
     bid = b.get("id") or ""  # BUG-n from run_folder.bug_id: a safe name
     draft = [(f"bugs/{bid}.md", "Bug draft")] if bid and bug_draft.has_image(bug_draft.file(run_dir, bid)) else []
     return draft + [
         (rel, f"Additional screenshot ({Path(rel).stem[len(bid) + 1 :]})" if kind == "more" else _BUG_FILE_SAID[kind])
-        for rel, kind in sorted(bug_draft.evidence(run_dir, b), key=lambda x: x[1] == "named")
+        for rel, kind in sorted(bug_draft.evidence(run_dir, b, names), key=lambda x: x[1] == "named")
     ]
 
 
-def build_evidence(run_dir, cases, bugs):
-    """The evidence registry: each non-empty file an executed case (PASS/FAIL/QUESTION/BLOCKED) or a bug has, once,
-    in the order Test cases and Defects cite them. Never registers `.data/raw/*`."""
+def build_evidence(run_dir, cases, bugs, names=None):
+    """The evidence registry: each non-empty file an executed case (PASS/FAIL/QUESTION/BLOCKED; a pass kept from an
+    earlier build too) of an id like TC-1 (results.CASE_ID_RE) or a bug has, once, in the order Test cases and Defects cite them, a case's file with the first
+    case that cites it (two cases failing on one bug may both name its image). Never registers `.data/raw/*`. `names`:
+    the evidence folder's listing (run_folder.evidence_names), else listed here once."""
     run_dir, out, seen = Path(run_dir), [], set()
+    names = run_folder.evidence_names(run_dir) if names is None else names
 
-    def add(rel, label, desc):
-        if rel not in seen and bug_draft.has_image(
-            run_dir / rel
-        ):  # an empty file (an interrupted capture) is no evidence
+    def add(rel, label, desc, case=""):
+        if rel not in seen and bug_draft.has_image(run_dir / rel):  # an empty file (an interrupted capture) is none
             seen.add(rel)
-            out.append(EvidenceItem(label=label, desc=desc, rel=rel))
+            out.append(EvidenceItem(label=label, desc=desc, rel=rel, case=case))
 
     for c in sorted(cases, key=case_sort_key):
-        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and ID_RE.fullmatch(str(c.get("id"))):
-            for rel in _case_files(run_dir, c):
-                add(rel, *_case_desc(c["id"], c.get("status"), rel))
+        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and results.CASE_ID_RE.fullmatch(str(c["id"])):
+            for rel in results.case_evidence_paths(run_dir, c, names):
+                label, desc = _case_desc(c["id"], c.get("status"), rel)
+                add(rel, label, desc, case=str(c["id"]))
     for b in bugs:
-        for rel, what in _bug_files(b, run_dir):
+        for rel, what in _bug_files(b, run_dir, names):
             add(
                 rel,
                 what[:1].lower() + what[1:],
@@ -681,11 +678,12 @@ def _actual(rep: Report, c):
 
 
 def _case_evidence(rep: Report, c):
-    rels = set(_case_files(rep.folder.run_dir, c)) if c["status"] in ("PASS", "FAIL", "QUESTION", "BLOCKED") else set()
+    """A case's Evidence cell: the registry's files whose row is this case's (the first case to cite one), its capture
+    error when it has none, and the bugs it names."""
     shown = [
         ev_link(x) + (" (not highlighted)" if is_plain_screenshot(rep.folder.run_dir, c, x.rel) else "")
         for x in rep.evidence
-        if x.rel in rels
+        if x.case and x.case == str(c["id"])
     ]
     err = core.as_text(c.get("evidence_error")).strip()
     if err and not shown:
@@ -839,13 +837,11 @@ def defect_blocks(rep: Report, b, owners):
         blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(draft.steps, 1)))
     elif found and plan_file.texts(found[0].get("steps")):
         blocks.append(f"Steps: as {fmt_case_id(found[0]['id'])}.")
-    ran = [c for c in all_cases(rep) if c["status"] in ("PASS", "FAIL", "QUESTION", "BLOCKED")]
-    cited = {rel for c in ran for rel in _case_files(run_dir, c)}  # linked in its case's row already
-    rels = {rel for rel, _ in _bug_files(b, rep.folder.run_dir)} - cited
-    shown = [
-        ev_link(x) + (" (not highlighted)" if is_plain_screenshot(rep.folder.run_dir, b, x.rel) else "")
+    rels = {rel for rel, _ in _bug_files(b, run_dir, rep.folder.evidence)}
+    shown = [  # a file a case's row links already is not linked again
+        ev_link(x) + (" (not highlighted)" if is_plain_screenshot(run_dir, b, x.rel) else "")
         for x in rep.evidence
-        if x.rel in rels
+        if x.rel in rels and not x.case
     ]
     return blocks + ([f"Evidence: {', '.join(shown)}"] if shown else [])
 

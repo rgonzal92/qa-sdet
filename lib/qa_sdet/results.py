@@ -147,10 +147,17 @@ def case_image_re(cid: str) -> re.Pattern[str]:
     return re.compile(rf"^{re.escape(cid)}(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.png$")
 
 
-def case_evidence_paths(run_dir: str | Path, c: JsonObj) -> list[str]:
-    """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`: explicit
-    `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then disk discovery of `<cid>.png` and
-    `<cid>-<slug>.png` (`<cid>.png` before `<cid>-*.png`)."""
+# a case id as a plan gives it (TC-1), parsed: REPORT.md orders cases by it and its evidence registry links the images
+# of such a case. Whether a case has evidence or is asked for it (evidence_gaps) never depends on its id's shape.
+CASE_ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
+NAMED_ID_RE = re.compile(r"[\w.-]{1,40}")  # an id safe to find images by: <cid>.png names no path out of evidence/
+
+
+def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] | None = None) -> list[str]:
+    """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`, whatever its id:
+    explicit `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then, for an id NAMED_ID_RE matches,
+    the folder's `<cid>.png` and `<cid>-<slug>.png` (`<cid>.png` before `<cid>-*.png`). `names`: the folder's listing
+    (run_folder.evidence_names) when the caller has it."""
     cid = str(c.get("id") or "").strip()
     ev_dir = Path(run_dir) / "evidence"
     if not ev_dir.is_dir() or ev_dir.is_symlink():
@@ -174,13 +181,14 @@ def case_evidence_paths(run_dir: str | Path, c: JsonObj) -> list[str]:
         for item in explicit:
             if isinstance(item, str) and item.strip():
                 add_name(Path(item).name)
-    if cid and re.fullmatch(r"[\w.-]{1,40}", cid):
-        pat = case_image_re(cid)
-        disk = [p.name for p in ev_dir.iterdir() if pat.fullmatch(p.name)]
-        nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s)]
-        disk.sort(key=lambda name: (0 if name == f"{cid}.png" else 1, nat(name)))
-        for name in disk:
-            add_name(name)
+    if not NAMED_ID_RE.fullmatch(cid):
+        return out
+    pat = case_image_re(cid)
+    disk = [x for x in (run_folder.evidence_names(run_dir) if names is None else names) if pat.fullmatch(x)]
+    nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s)]
+    disk.sort(key=lambda name: (0 if name == f"{cid}.png" else 1, nat(name)))
+    for name in disk:
+        add_name(name)
     return out
 
 
@@ -863,6 +871,7 @@ class Checks:
 
     severe: dict[str, list[str]]  # per run file name, the severe browser signals no bug explains
     doubted: dict[str, str]  # per bug id, what the audit doubts about its draft (audit.DOUBTS)
+    evidence: tuple[str, ...] | None = None  # the names in evidence/ (run_folder.evidence_names); None: listed here
 
 
 @core.record
@@ -940,18 +949,19 @@ def asked_by(c: JsonObj, entries: Sequence[Question]) -> str:
     )
 
 
-def evidence_gaps(cases: Iterable[JsonObj], run_dir: str | Path | None) -> list[str]:
-    """Ids of executed PASS/FAIL cases lacking both a non-empty screenshot and an evidence_error note."""
+def evidence_gaps(
+    cases: Iterable[JsonObj], run_dir: str | Path | None, names: tuple[str, ...] | None = None
+) -> list[str]:
+    """Ids of executed PASS/FAIL cases, whatever their id's shape, lacking both a non-empty screenshot and an
+    evidence_error note: the report's evidence caveat and the stop check's ask, in any mode (the one rule, I2).
+    `names`: the evidence folder's listing (run_folder.evidence_names), else listed here once."""
     if run_dir is None:
         return []
-    return [
-        str(c["id"])
-        for c in cases
-        if c.get("status") in ("PASS", "FAIL")
-        and re.fullmatch(r"[A-Za-z]+-\d+", str(c.get("id") or ""))
-        and not core.as_text(c.get("evidence_error")).strip()
-        and not case_evidence_paths(run_dir, c)
+    ran = [
+        c for c in cases if c.get("status") in ("PASS", "FAIL") and not core.as_text(c.get("evidence_error")).strip()
     ]
+    names = run_folder.evidence_names(run_dir) if ran and names is None else names
+    return [str(c.get("id")) for c in ran if not case_evidence_paths(run_dir, c, names)]
 
 
 def bug_in_line(b: JsonObj) -> str:
@@ -1295,7 +1305,7 @@ def testing_of(
         asked=question_entries(items + said, own, keys) if impact is not None else (),  # not judged: none
         impact=impact,
         checks=checks,
-        no_evidence=frozenset(evidence_gaps(own, run_dir)),
+        no_evidence=frozenset(evidence_gaps(own, run_dir, checks.evidence if checks else None)),
         planned=plan_file.kind(plan) != "analysis",
     )
 

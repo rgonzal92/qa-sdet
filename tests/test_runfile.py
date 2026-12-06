@@ -13,9 +13,10 @@ from unittest import mock
 
 import report_invariants
 
+import support
 from support import BASE, PLAN, RID, Browser, Closing, FakeBrowser, brief, cli, triage
 
-from qa_sdet import core, report, results, run_folder, session
+from qa_sdet import core, report, report_blocks, results, run_folder, session
 
 
 class BriefFields(Closing):
@@ -143,7 +144,7 @@ class Case(Closing):
     def test_a_fail_citing_its_bugs_image_renders_one_evidence_entry(self):
         """The case and its bug share evidence/BUG-1.png: REPORT.md links the file once and keeps its structure."""
         self.given("TC-1")
-        (self.d / "evidence/BUG-1.png").write_bytes(b"png")
+        (self.d / "evidence/BUG-1.png").write_bytes(support.png())
         (self.d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
         bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED",
                "ticket": "PROJ-1", "draft_path": "bugs/BUG-1.md", "evidence": "evidence/BUG-1.png"}  # fmt: skip
@@ -169,6 +170,7 @@ class Case(Closing):
         self.assertIn("--evidence", out)
         self.assertEqual(self.qa(*failed, "--evidence", str(png), "--unannotated")[0], 0)
         self.assertIs(self.doc()["cases"][0]["annotated"], False)
+        png.write_bytes(support.png(annotated=True))
         self.assertEqual(self.qa(*failed, "--evidence", str(png))[0], 0)  # boxed after all: the flag goes
         self.assertNotIn("annotated", self.doc()["cases"][0])
 
@@ -244,7 +246,7 @@ class Case(Closing):
         --evidence-error; NOT_RUN rejects --evidence; TC-10.png never matches TC-1."""
         ev = self.d / "evidence"
         for name in ("TC-1.png", "TC-1-open.png", "TC-1-saved.png", "TC-10.png"):
-            (ev / name).write_bytes(b"png")
+            (ev / name).write_bytes(support.png())
         # Multi-screenshot PASS (deduplicated in order)
         code, out = self.qa(
             "case",
@@ -267,6 +269,7 @@ class Case(Closing):
                 "status": "PASS",
                 "actual": "Dropdown updated and saved",
                 "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
+                "evidence_annotated": {"evidence/TC-1-open.png": True, "evidence/TC-1-saved.png": True},
             },
         )
         # QUESTION and BLOCKED accept --evidence too
@@ -390,6 +393,68 @@ class Case(Closing):
             for t in threads:
                 t.join()
         self.assertEqual(sorted(c["id"] for c in self.doc()["cases"]), [f"TC-{n}" for n in range(1, 9)])
+
+
+class PlainImage(Closing):
+    """#72 A4/E3, fail closed: the image on disk decides whether REPORT.md says "(not highlighted)", one that is no
+    readable PNG is plain, and the run file's `evidence_annotated` map is read only for a file that can't be opened."""
+
+    def setUp(self):
+        super().setUp()
+        self.given("TC-1")
+        self.png = self.d / "evidence/TC-1.png"
+
+    def test_record_refuses_the_annotated_map_on_a_case(self):
+        """The map is `qa-mem case`'s, from each image it reads: `record` took one as written."""
+        self.png.write_bytes(support.png(annotated=False))
+        case = {"id": "TC-1", "status": "PASS", "actual": "Saved", "evidence": ["evidence/TC-1.png"]}
+        frag = {"cases": [{**case, "evidence_annotated": {"evidence/TC-1.png": True}}]}
+        code, out = self.qa("record", json.dumps(frag))
+        self.assertEqual(code, 2, out)
+        self.assertIn("evidence_annotated", out)
+        self.assertFalse(self.f.exists())  # nothing saved
+        self.assertEqual(self.qa("record", json.dumps({"cases": [case]}))[0], 0)  # a case without it is taken
+
+    def test_a_plain_image_is_said_plain_whatever_the_run_file_claims(self):
+        self.png.write_bytes(support.png(annotated=False))
+        case = {"id": "TC-1", "evidence_annotated": {"evidence/TC-1.png": True}}
+        self.assertTrue(report_blocks.is_plain_screenshot(self.d, case, "evidence/TC-1.png"))
+
+    def test_an_image_recaptured_plain_after_case_is_said_plain(self):
+        """case stamps the map once; a later plain re-shoot of the same file (exit 1 of `qa-mem evidence`, then
+        `playwright-cli screenshot --filename`) is read again by the report."""
+        self.png.write_bytes(support.png(annotated=True))
+        self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(self.png))
+        self.assertEqual(self.doc()["cases"][0]["evidence_annotated"], {"evidence/TC-1.png": True})
+        self.png.write_bytes(support.png(annotated=False))
+        case = self.doc()["cases"][0]
+        self.assertTrue(report_blocks.is_plain_screenshot(self.d, case, "evidence/TC-1.png"))
+
+    def test_case_records_an_image_that_is_no_png_as_plain(self):
+        """runfile.set_case took png_annotated's None (no readable PNG) as nothing to say, and the report as boxed."""
+        self.png.write_bytes(b"\xff\xd8\xff\xe0" + b"\0" * 64)  # JPEG bytes under .png
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(self.png))
+        self.assertEqual(code, 0, out)
+        self.assertIn("unannotated: evidence/TC-1.png", out)
+        self.assertEqual(self.doc()["cases"][0]["evidence_annotated"], {"evidence/TC-1.png": False})
+
+    def test_record_says_a_bug_image_that_is_no_png_plain(self):
+        """runfile._stamp_bug_evidence took None as annotated unless the bug said `annotated: false`."""
+        bug = self.d / "evidence/BUG-1.png"
+        bug.write_bytes(b"png")
+        frag = {"bugs": [{"route": "/form", "title": "t", "draft_path": "bugs/BUG-1.md", "annotated": True}]}
+        self.assertEqual(self.qa("record", json.dumps(frag))[0], 0)
+        self.assertEqual(self.doc()["bugs"][0]["evidence_annotated"], {"evidence/BUG-1.png": False})
+
+    def test_the_map_is_read_only_for_a_file_that_cant_be_opened(self):
+        self.png.write_bytes(support.png(annotated=True))
+        said = {"id": "TC-1", "evidence_annotated": {"evidence/TC-1.png": True}}
+        self.png.chmod(0)
+        try:
+            self.assertFalse(report_blocks.is_plain_screenshot(self.d, said, "evidence/TC-1.png"))
+            self.assertTrue(report_blocks.is_plain_screenshot(self.d, {"id": "TC-1"}, "evidence/TC-1.png"))
+        finally:
+            self.png.chmod(0o644)
 
 
 class Record(Closing):

@@ -164,7 +164,8 @@ def _check_caveats(rep, text, found, drafts):
         if r.kind not in results.CAVEATS:
             continue
         where, line = CAVEAT_SAID[r.kind]
-        said = [line.format(report_sections.disp_id(x)) for x in r.ids] if "{}" in line else [line]
+        # an id as REPORT.md prints it, escaped (a case id of any shape reaches the evidence caveat)
+        said = [line.format(md.paragraph(report_sections.disp_id(x))) for x in r.ids] if "{}" in line else [line]
         issues += [f"{where} does not say {x!r}" for x in said if where and x not in _body(found, where)]
     for t in rep.tickets:
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""

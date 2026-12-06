@@ -1166,6 +1166,7 @@ class Hooks(Base):
                 }
             )
         )
+        (d / "evidence/TC-1.png").write_bytes(b"png")  # an executed case's image is asked for in any mode
         r = self.explorer_stop(d)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
@@ -1189,6 +1190,8 @@ class Hooks(Base):
         run_folder.prior(d, "form").write_text(json.dumps({"given": ["TC-2"], "run": earlier}))
         cases = [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]
         run_folder.run_file(d, "form").write_text(json.dumps({**run(), "run_id": "r2", "cases": cases}))
+        for cid in ("TC-1", "TC-2"):  # each executed case's image (the stop check asks for one)
+            (d / f"evidence/{cid}.png").write_bytes(b"png")
         self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
@@ -1231,6 +1234,8 @@ class Hooks(Base):
             {"id": "TC-3", "status": "NOT_RUN", "notes": "time"},
         ]
         run_folder.run_file(d, "form").write_text(json.dumps({**run(), "run_id": "r1", "cases": cases}))
+        for cid in ("TC-1", "TC-2"):  # each executed case's image (the stop check asks for one)
+            (d / f"evidence/{cid}.png").write_bytes(b"png")
         r = self.explorer_stop(d)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 

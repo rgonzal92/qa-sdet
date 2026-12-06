@@ -69,6 +69,8 @@ class StageRequest:
     labels: tuple[str, ...] = ()
     priority: str = ""  # sent as the priority field only when given (a project's screen may refuse it)
     bug_hash: str = ""  # the memory DB's bug, marked FILED once created
+    run: str | None = None  # a run folder (path or name), with `bug`: its bug's evidence files are listed to attach
+    bug: str | None = None  # BUG-n, or n, with `run`
 
 
 # ---------- reading: bug-context
@@ -87,10 +89,10 @@ def _read_source(path: Path) -> str:
         raise core.BadInput(f"bug-context: can't read {path} ({e.strerror})") from e
 
 
-def _bug_id(raw: str | None) -> str:
+def _bug_id(raw: str | None, what: str = "bug-context") -> str:
     m = re.fullmatch(r"(?:BUG-)?(\d+)", str(raw or "").strip(), re.I)
     if not m:
-        raise core.BadInput(f"bug-context: not a bug id: {raw!r} (BUG-1, or 1)")
+        raise core.BadInput(f"{what}: not a bug id: {raw!r} (BUG-1, or 1)")
     return f"BUG-{m.group(1)}"
 
 
@@ -110,8 +112,28 @@ def _draft_of(project: Path, req: ContextRequest) -> Path | None:
 
 
 def _attachments(paths) -> list[str]:
-    """The files among `paths` worth attaching: each once, real and not empty."""
-    return [str(Path(p).resolve()) for p in dict.fromkeys(paths) if _exists(Path(p)) and bug_draft.has_image(Path(p))]
+    """The files among `paths` worth attaching: each once, real and not empty, never a secret store, the qa-sdet config
+    or a credential folder's file (source_files.is_secret_path), whatever the text names."""
+    real = [Path(p) for p in paths if _exists(Path(p)) and bug_draft.has_image(Path(p))]
+    return list(dict.fromkeys(str(p.resolve()) for p in real if not source_files.is_secret_path(p)))
+
+
+def _run_files(run: Path, bid: str, entry: JsonObj) -> list[Path]:
+    """The evidence files of the run's bug `bid` (its merged `entry`, for the image it names) to attach by hand, in the
+    order bug_draft.evidence gives: a ticket names no local path (references/jira-bug-ticket.md)."""
+    return [run / rel for rel, _ in bug_draft.evidence(run, {"id": bid, "evidence": entry.get("evidence")})]
+
+
+def _staged_run_files(project: Path, req: StageRequest) -> list[Path]:
+    """bug-stage's --run with --bug: that bug's evidence files (_run_files), [] without them."""
+    if req.run is None and req.bug is None:
+        return []
+    if req.run is None or req.bug is None:
+        raise core.BadInput("bug-stage: a run's bug is --run <folder> with --bug BUG-n, both")
+    bid = _bug_id(req.bug, "bug-stage")
+    run = run_folder.require_dir(workspace.resolve_run_dir(project, req.run, "bug-stage"), "bug-stage", need_data=False)
+    merged = results.folder_results(run, results.load_run(run), judged=False)
+    return _run_files(run, bid, next((b for b in merged.bugs if b["id"] == bid), {}))
 
 
 def _exists(p: Path) -> bool:
@@ -135,7 +157,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str],
     failed = results.bug_cases({**entry, "id": bid}, merged.cases)
     dups = jira_dups.load_dups(run).get(bid)
     warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(parsed, d.plan)]
-    files = [run / rel for rel, _ in bug_draft.evidence(run, {"id": bid, "evidence": entry.get("evidence")})]
+    files = _run_files(run, bid, entry)
     out = {
         "run_dir": str(run.resolve()),
         "bug": bid,
@@ -464,6 +486,7 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     for name, v in (("--parent", req.parent), ("--link", req.link)):
         if v and not ISSUE_RE.fullmatch(v.strip().upper()):
             raise core.BadInput(f"bug-stage: {name} is not a Jira key: {v!r}")
+    own = _staged_run_files(proj, req)
     text, found, warnings = strip_local_refs(body.strip(), bases)
     found = list(dict.fromkeys([*in_title, *found]))
     payload: dict[str, Any] = {
@@ -488,7 +511,7 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
         raise core.BadInput(f"bug-stage: {staged} is a link; move it away")
     if staged.is_file() and (done := _staged(proj, staged)[1].get("submitted_key")):
         raise core.BadInput(f"bug-stage: {staged.name} was submitted as {done}; write a new ticket under another name")
-    files = _attachments(found)
+    files = _attachments([*own, *found])  # the run's bug's own files first
     meta = {"link_ticket": req.link.strip().upper(), "bug_hash": req.bug_hash, "manual_attachments": files}
     envelope = {
         "version": 1,
