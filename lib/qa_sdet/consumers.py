@@ -463,8 +463,8 @@ class Index:
         self._open.discard(path)
         waits.discard(path)
         found = None if unknown or (not names and mod.commonjs) else names
-        if not waits:
-            self._names[path] = found
+        if not waits:  # shortcut: a file of a cycle is worked out once per path into it; fine for small barrel
+            self._names[path] = found  # cycles, treat each cycle as one unit if a repo's dense one gets slow
         return found, waits
 
     def origin(self, path: str, name: str, seen: set[str] | None = None) -> list[str]:
