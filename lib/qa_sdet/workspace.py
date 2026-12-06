@@ -1,6 +1,6 @@
 """The run folder's ground floor, below every module that reads a run: ticket keys and folder names, the project, the
-run marker's run and its call trace, a brief's fields and MAY CHANGE lines, the plan's may_change and its run approvals
-(`plan_approvals`). Imports only core (ops builds run folders, dispatches and tears down on top of it)."""
+run marker's run and its call trace, a brief's fields and MAY CHANGE lines. Imports only core (ops builds run folders,
+dispatches and tears down on top of it; approvals reads a plan's run approvals)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from . import core
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterator
 
     from .contracts import JsonObj
 
@@ -237,163 +237,16 @@ def flat(v):
     return " ".join(str(v).split()) if v is not None and (not isinstance(v, (dict, list))) else ""
 
 
-MAY_CHANGE_LINES = 20  # the most `may_change` lines a brief passes on to its explorer
-
-
 LINE_CHARS = 300  # plain_lines cuts each line to this many characters
-
-
-APPROVAL_KINDS = ("data_change", "target_scope", "operational")  # a run approval's `kind` (references/planning.md)
-APPROVAL_STATUSES = ("pending", "approved", "declined")  # planning writes pending; the run, the user's decision
-WRITE_KINDS = ("data_change", "operational")  # the approved kinds the brief's MAY CHANGE block passes on
-PLACEHOLDER_RE = re.compile(r"\s*(?:tbd|\?+|<[^>]*>)?\s*", re.I)  # a parameter value nobody filled in
-
-
-@core.record
-class ApprovalItem:
-    """One needed approval of a plan's `approvals.items`, read leniently: '' or [] for what it lacks."""
-
-    id: str  # APR-<n> as written, else APR-<its place>
-    kind: str  # one of APPROVAL_KINDS as written, else what was written
-    summary: str  # the action, in the user's words
-    target: str  # the record, device, tenant or page it acts on
-    cases: list[str]  # the case ids that need it
-    parameters: dict[str, str]  # what its safety rule asks for (window, baseline, cleanup...), each value on one line
-    rule: str  # the safety rule that gates it, '' for none
-    status: str  # one of APPROVAL_STATUSES as written, else what was written
-    missing_params: list[str]  # the parameters whose value is blank or a placeholder (PLACEHOLDER_RE)
-
-
-@core.record
-class PlanApprovals:
-    """A plan's `approvals`, read without raising (plan_approvals)."""
-
-    present: bool  # the plan has an `approvals` key
-    reviewed: bool | None  # `approvals.reviewed` when it is true or false, else None
-    items: list[ApprovalItem]  # each object of `approvals.items`, in order
-    malformed: list[str]  # what of the block can't be read as written, each a phrase the plan lint says
-
-
-def plan_approvals(plan: JsonObj) -> PlanApprovals:
-    """The plan's run approvals (ADR 0007): the needed approvals planning recorded and the user's decision on each."""
-    if "approvals" not in plan:
-        return PlanApprovals(False, None, [], [])
-    v = plan["approvals"]
-    if not isinstance(v, dict):
-        return PlanApprovals(True, None, [], ["`approvals` must be an object with `reviewed` and `items`"])
-    reviewed = r if isinstance(r := v.get("reviewed"), bool) else None
-    bad = [] if reviewed is not None else ["`approvals.reviewed` must be true or false"]
-    raw = v.get("items", [])
-    if not isinstance(raw, list):
-        return PlanApprovals(True, reviewed, [], [*bad, "`approvals.items` must be a list of objects"])
-    items = []
-    for n, x in enumerate(raw, 1):
-        if not isinstance(x, dict):
-            bad.append(f"approval item {n} must be an object")
-            continue
-        it, said = _approval_item(x, n)
-        items.append(it)
-        bad += [f"{it.id}: {s}" for s in said]
-    return PlanApprovals(True, reviewed, items, bad)
-
-
-def _approval_item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
-    """One item of `approvals.items` and what of it can't be read as written."""
-    said = []
-    kind, status = flat(x.get("kind")), flat(x.get("status"))
-    if kind not in APPROVAL_KINDS:
-        said.append(f"`kind` must be one of {', '.join(APPROVAL_KINDS)}")
-    if status not in APPROVAL_STATUSES:
-        said.append(f"`status` must be one of {', '.join(APPROVAL_STATUSES)}")
-    cases = x.get("cases", [])
-    if not isinstance(cases, list):
-        said.append("`cases` must be a list of case ids")
-    params = x.get("parameters", {})
-    if not isinstance(params, dict):
-        said.append("`parameters` must be an object")
-    values = {str(k): flat(p) for k, p in (params.items() if isinstance(params, dict) else ())}
-    item = ApprovalItem(
-        id=flat(x.get("id")) or f"APR-{n}",
-        kind=kind,
-        summary=flat(x.get("summary")),
-        target=flat(x.get("target")),
-        cases=[c for c in map(flat, cases if isinstance(cases, list) else []) if c],
-        parameters=values,
-        rule=flat(x.get("rule")),
-        status=status,
-        missing_params=[k for k, p in values.items() if PLACEHOLDER_RE.fullmatch(p)],
-    )
-    return item, said
-
-
-def format_approval_line(item: ApprovalItem) -> str:
-    """One approval as the brief and the handoff say it: its summary, then its target, parameters and rule, each part
-    at most LINE_CHARS characters (the line as a whole is not cut: a rule's parameter must reach the explorer)."""
-    cut = lambda s: core.short(s, LINE_CHARS)
-    parts = [f"target: {cut(item.target)}"] if item.target else []
-    parts += [f"{cut(k)}: {cut(v)}" for k, v in item.parameters.items()]
-    parts += [f"rule: {cut(item.rule)}"] if item.rule else []
-    head = cut(item.summary) or item.id
-    return f"{head} ({'; '.join(parts)})" if parts else head
-
-
-def _approved(plan: JsonObj, kinds: tuple[str, ...]) -> list[str]:
-    """The lines of the plan's approved items of `kinds`, each once."""
-    items = plan_approvals(plan).items
-    return list(dict.fromkeys(format_approval_line(i) for i in items if i.status == "approved" and i.kind in kinds))
-
-
-def approved_scope(plan: JsonObj) -> list[str]:
-    """The approved read-only target-scope expansions: the brief's APPROVED SCOPE block, never MAY CHANGE (a write on
-    a read-only run must still show as unapproved)."""
-    return _approved(plan, ("target_scope",))
-
-
-def declined_approvals(plan: JsonObj, case_ids: Iterable[str] | None = None) -> list[str]:
-    """The items the user declined, each with the cases it blocks; with case_ids, only those naming one of them or
-    none."""
-    ids = None if case_ids is None else set(case_ids)
-    return [
-        (f"{', '.join(i.cases)}: " if i.cases else "") + format_approval_line(i)
-        for i in plan_approvals(plan).items
-        if i.status == "declined" and (ids is None or not i.cases or ids & set(i.cases))
-    ]
-
-
-def may_change(plan: JsonObj) -> tuple[list[str], bool]:
-    """(The plan's `may_change` lines, then its approved data-change and operational run approvals: what the user
-    approved this run to create, edit, delete or send in the app; whether the `may_change` field holds anything but
-    such lines.) A line is one plain text; `none` approves nothing, and neither does a number or an object. Found
-    live: an explorer whose case lacked its precondition created a shared record nobody had approved; the plan's test
-    data and the charter said otherwise and bound nothing."""
-    v = plan.get("may_change")
-    items = _may_change_items(v)
-    lines = plain_lines(items)
-    merged = list(dict.fromkeys(lines + _approved(plan, WRITE_KINDS)))
-    return merged[:MAY_CHANGE_LINES], not isinstance(v, (list, type(None))) or len(lines) != len(items)
-
-
-def may_change_cut(plan: JsonObj) -> tuple[int, int]:
-    """(How many of the plan's change lines (may_change's) come after the first MAY_CHANGE_LINES: no brief passes them
-    on; how many of the `may_change` lines it does pass on are longer than LINE_CHARS characters: it passes on only
-    their start.)"""
-    lines = _full_lines(_may_change_items(plan.get("may_change")))
-    total = len(dict.fromkeys([core.short(x, LINE_CHARS) for x in lines] + _approved(plan, WRITE_KINDS)))
-    return max(0, total - MAY_CHANGE_LINES), sum(len(x) > LINE_CHARS for x in lines[:MAY_CHANGE_LINES])
-
-
-def _may_change_items(v: object) -> list[object]:
-    """A plan's `may_change` as a list: one text written alone is one item."""
-    return v if isinstance(v, list) else [] if v is None else [v]
 
 
 def plain_lines(v: object) -> list[str]:
     """The lines of a list an agent wrote (a plan's `may_change`, a run's `changes`), each as one line of at most
     LINE_CHARS characters: only text counts, and a line that says none says nothing."""
-    return [core.short(x, LINE_CHARS) for x in _full_lines(v)]
+    return [core.short(x, LINE_CHARS) for x in full_lines(v)]
 
 
-def _full_lines(v: object) -> list[str]:
+def full_lines(v: object) -> list[str]:
     """plain_lines before the cut: each text item of the list on one line, the ones that say none left out."""
     lines = [flat(x) for x in (v if isinstance(v, list) else []) if isinstance(x, str)]
     return [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]

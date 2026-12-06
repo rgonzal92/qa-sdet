@@ -12,7 +12,20 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, bug_draft, core, evidence, jira_dups, md, plan_file, results, run_folder, scrub, workspace
+from . import (
+    approvals,
+    audit,
+    bug_draft,
+    core,
+    evidence,
+    jira_dups,
+    md,
+    plan_file,
+    results,
+    run_folder,
+    scrub,
+    workspace,
+)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -202,7 +215,7 @@ def changes_lines(changed):
 def approval_plan_lines(plan: JsonObj) -> list[str]:
     """Before a run, the handoff's Approvals needed before running: each needed approval the run will ask the user
     about, its kind, target, cases and the parameters still blank. Never in REPORT.md or the Jira comment."""
-    items = workspace.plan_approvals(plan).items
+    items = approvals.read(plan).items
     out = []
     for i in items:
         bits = [f"on {md.one_line(i.target)}" if i.target else "no target named"]
@@ -220,15 +233,15 @@ def approval_plan_lines(plan: JsonObj) -> list[str]:
 
 
 def approved_scope_line(plan: JsonObj) -> str:
-    """After a run's approval review, the read-only target scope the user approved for it ('' for none)."""
-    lines = workspace.approved_scope(plan)
+    """After a run's approval review, the read-only target scope the user approved for it, plan-wide ('' for none)."""
+    lines = approvals.for_cases(plan, None).scope
     return f"**Approved scope** for this test (read only): {md.one_line('; '.join(lines))}." if lines else ""
 
 
 def declined_todos(plan: JsonObj) -> list[str]:
     """The What to do line for what the user declined: those cases ended BLOCKED; approving it on the next run tests
-    them."""
-    lines = workspace.declined_approvals(plan)
+    them. Plan-wide: the handoff reports the whole folder."""
+    lines = approvals.for_cases(plan, None).declined
     if not lines:
         return []
     return [

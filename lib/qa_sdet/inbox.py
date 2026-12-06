@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import bug_memory, core, jira, md, plan_file, results, run_folder, runstate, ticket_change, workspace
+from . import approvals, bug_memory, core, jira, md, plan_file, results, run_folder, runstate, ticket_change, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -528,7 +528,7 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
         "plan_skeleton": {  # plan.json's head for a new plan (references/planning.md): no `date -u` turn
             "kind": "ticket",
             "created": core.now(),
-            "approvals": {"reviewed": False, "items": []},  # planning records needed approvals; the run decides
+            **approvals.skeleton(),  # planning records needed approvals; the run decides
             "env": {"url": cfg.get("qaBaseUrl"), "browser": cfg.get("browser")},
             "tickets": [  # issue_type steers the plan's Defect fix analysis; no report reads it
                 {

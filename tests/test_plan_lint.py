@@ -146,24 +146,6 @@ class Approvals(Base):
         plan = {k: v for k, v in self.plan.items() if k != "approvals"} | {"kind": "plan"}
         self.assertTrue(any(w.startswith("`approvals` is missing") for w in self.approval_warnings(plan)))
 
-    def test_a_decided_ticket_plan_is_not_refused(self):
-        plan = self.with_items(self.item(), self.item(id="APR-2", status="declined", cases=["TC-2"]))
-        self.assertEqual(plan_lint.approval_refusals(plan), [])
-        plan_lint.gate(plan, self.run_dir, "ticket")
-
-    def test_a_pending_item_blocks_only_the_dispatch_that_gives_its_cases(self):
-        plan = self.with_items(self.item(status="pending", cases=["TC-3"]))
-        self.assertEqual(plan_lint.approval_refusals(plan, given_ids=["TC-1"]), [])
-        plan_lint.gate(plan, self.run_dir, "ticket", given_ids=["TC-1"])
-        self.assertTrue(plan_lint.approval_refusals(plan, given_ids=["TC-3"]))
-        self.assertTrue(plan_lint.approval_refusals(plan))  # the lint: every case
-        unreviewed = self.with_items(self.item(status="pending", cases=["TC-3"]), reviewed=False)
-        self.assertTrue(plan_lint.approval_refusals(unreviewed, given_ids=["TC-1"]))
-
-    def test_an_item_naming_no_case_blocks_every_dispatch_until_decided(self):
-        plan = self.with_items(self.item(status="pending", cases=[]))
-        self.assertTrue(plan_lint.approval_refusals(plan, given_ids=["TC-1"]))
-
     def test_an_explore_run_is_never_gated(self):
         plan_lint.gate(self.with_items(self.item(status="pending"), reviewed=False), self.run_dir, "explore")
 

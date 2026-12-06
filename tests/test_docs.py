@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from support import load_hook
 
-from qa_sdet import core, doctor, plan_lint, report, results, run_folder, runstate, usage, workspace
+from qa_sdet import approvals, core, doctor, plan_lint, report, results, run_folder, runstate, usage
 
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
@@ -1132,9 +1132,10 @@ class Docs(unittest.TestCase):
         self.assertIn("pressSequentially", text("references/bug-draft.md"))  # a repro types as the run did
         self.assertIn("qa-mem probe keyboard", text("references/heuristics.md"))
         plan = json.loads(re.search(r"```json\n(.*?)```", text("references/planning.md"), re.S).group(1))
-        approved = workspace.plan_approvals(plan)  # the example is a block the tool reads, its change a MAY CHANGE line
+        approved = approvals.read(plan)  # the example is a block the tool reads, its change a MAY CHANGE line
         self.assertEqual((approved.reviewed, approved.malformed), (True, []))
-        self.assertEqual(workspace.may_change(plan), ([workspace.format_approval_line(approved.items[0])], False))
+        self.assertEqual(approvals.for_cases(plan, None).may_change, [approvals.line(approved.items[0])])
+        self.assertFalse(approvals.may_change_unreadable(plan))
         self.assertEqual(plan_lint.approval_warnings(plan), [])
         for skill in ("qa-verify", "qa-run", "qa-explore"):  # they ask the user at every run, or take the flag
             self.assertIn("--may-change", text(f"skills/{skill}/SKILL.md").split("---\n")[1], skill)

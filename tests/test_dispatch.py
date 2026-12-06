@@ -1210,32 +1210,6 @@ class DispatchGate(Base):
         return {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
                 "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "approved"} | kw  # fmt: skip
 
-    def test_a_legacy_ticket_plan_without_approvals_is_refused_until_the_run_asks(self):
-        self.write({k: v for k, v in self.plan.items() if k != "approvals"})
-        self.assertIn("- `approvals` is missing", self.refused())
-
-    def test_an_unreviewed_plan_or_an_undecided_item_is_refused_and_named(self):
-        self.approvals(self.item(status="pending"), reviewed=False, kind="plan")
-        err = self.refused()
-        self.assertIn("- `approvals.reviewed` is not true", err)
-        self.assertIn("- APR-1 (Save speed 130) is pending: ask the user to approve or decline it", err)
-        self.approvals(self.item(parameters={"cleanup": ""}))
-        self.assertIn("- APR-1 (Save speed 130) is approved with no value for cleanup", self.refused())
-
-    def test_a_declined_item_never_refuses(self):
-        self.approvals(self.item(status="declined"))
-        self.assertEqual(self.dispatch()[0], 0)
-
-    def test_a_pending_item_refuses_only_the_dispatch_that_gives_its_cases(self):
-        self.approvals(self.item(status="pending", cases=["TC-2"]))
-        code, out, err = self.dispatch("/form", "--cases", "TC-1")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(json.loads(out)["case_count"], 1)
-        cli("marker", "stop", str(self.proj))
-        for f in run_folder.data(self.run_dir).glob("brief-*.md"):
-            f.unlink()
-        self.assertIn("APR-1", self.refused("--cases", "TC-2"))
-
     def test_a_complete_plan_dispatches_as_before(self):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
         cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]

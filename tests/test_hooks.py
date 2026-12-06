@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import ROOT, Base, core, run, runfile
 
-from qa_sdet import ingest, memory, run_folder, workspace
+from qa_sdet import approvals, ingest, memory, run_folder, workspace
 
 GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Python only in a qa project
 
@@ -599,7 +599,7 @@ class Hooks(Base):
         cut to LINE_CHARS characters. The rest never reached the explorer, and its cases ended BLOCKED with no word why.
         """
 
-        n, chars = workspace.MAY_CHANGE_LINES, workspace.LINE_CHARS
+        n, chars = approvals.MAY_CHANGE_LINES, workspace.LINE_CHARS
         ticket = {"key": "P-1", "overview": "Speed limits over 130 are refused. A user sees an error."}
         plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v, **REVIEWED})
         said = self.written(".data/plan.json", plan([f"create zone {i}" for i in range(n + 3)]), agent="")

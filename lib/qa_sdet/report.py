@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from . import (
+    approvals,
     audit,
     bug_draft,
     bug_memory,
@@ -264,7 +265,7 @@ def _head_blocks(rep: Report, open_qs):
     if rep.kind in ("analysis", "plan"):
         return _plan_head(rep, open_qs) + _plan_post(rep)
     blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
-    may = workspace.may_change(rep.folder.plan)[0]
+    may = approvals.for_cases(rep.folder.plan, None).may_change  # plan-wide: the handoff reports the whole folder
     if may and rep.runs and not any(c and c["allowed"] for _, c in rep.changed):  # no brief says what was approved
         blocks.append(f"**Approved data changes** for this test: {md.one_line('; '.join(may))}.")
     if scope := report_blocks.approved_scope_line(rep.folder.plan):

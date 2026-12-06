@@ -7,8 +7,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import codemap, core, impact_map, plan_file
-from .workspace import LINE_CHARS, approved_scope, declined_approvals, may_change, read_rules
+from . import approvals, codemap, core, impact_map, plan_file
+from .workspace import LINE_CHARS, read_rules
 from .workspace import flat as _flat
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -73,37 +73,33 @@ class Job:
     held: list[str]  # the ids of the cases it leaves alone
 
 
-def _may_change(plan):
-    """The brief's MAY CHANGE block: the approved lines, or that there is none."""
-    lines = may_change(plan)[0]
-    if not lines:
-        return [
+def _approved(job: Job) -> approvals.Scoped:
+    """What the plan's run approvals say for the given cases: the gate read the same answer (approvals.for_cases)."""
+    return approvals.for_cases(job.plan, [_flat(c.get("id")) for c in job.given])
+
+
+def _approval_blocks(job: Job) -> list[str]:
+    """The brief's MAY CHANGE block (the approved lines, or that there are none), then APPROVED SCOPE (the read-only
+    target-scope expansions the user approved, never MAY CHANGE lines: a write on a read-only run must still show as
+    unapproved, signals.run_changes) and DECLINED APPROVALS (a case that needs one blocks), each of the given cases'
+    items and those naming no case, and left out when it has none."""
+    a, whole = _approved(job), approvals.for_cases(job.plan, None)
+    if not whole.may_change:
+        out = [
             "",
             "MAY CHANGE: nothing (the user approved no change to the app's data: a case that needs a record created, "
             "edited or deleted is BLOCKED, needs_setup)",
         ]
-    return ["", "MAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):"] + [
-        f"- {x}" for x in lines
-    ]
-
-
-def _approved_scope(plan: JsonObj) -> list[str]:
-    """The brief's APPROVED SCOPE block: the read-only target-scope expansions the user approved (none: no block).
-    Never MAY CHANGE lines: a write on a read-only run must still show as unapproved (signals.run_changes)."""
-    lines = approved_scope(plan)
-    if not lines:
-        return []
-    head = "APPROVED SCOPE (the user approved reading these targets too, beyond the rules' default; nothing here is a change):"
-    return ["", head] + [f"- {x}" for x in lines]
-
-
-def _declined_approvals(job: Job) -> list[str]:
-    """The brief's DECLINED APPROVALS block: what the user declined for the given cases (none: no block)."""
-    lines = declined_approvals(job.plan, [_flat(c.get("id")) for c in job.given])
-    if not lines:
-        return []
-    head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, safety; do not do it):"
-    return ["", head] + [f"- {x}" for x in lines]
+    else:
+        out = ["", "MAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):"]
+        out += [f"- {x}" for x in whole.may_change]
+    if whole.scope:
+        head = "APPROVED SCOPE (the user approved reading these targets too, beyond the rules' default; nothing here is a change):"
+        out += ["", head] + [f"- {x}" for x in whole.scope]
+    if a.declined:
+        head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, safety; do not do it):"
+        out += ["", head] + [f"- {x}" for x in a.declined]
+    return out
 
 
 # how a rule meets an approval, the line above RULES: here, not in the explorer's prompt, whose first read is at its
@@ -194,7 +190,7 @@ def _brief_head(job: Job):
             )
     out.append(TENANT_LINE)
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
-    out += _may_change(job.plan) + _approved_scope(job.plan) + _declined_approvals(job)
+    out += _approval_blocks(job)
     if job.mode == "ticket":
         out += _test_data(job)
     if job.order.focus:
@@ -267,7 +263,9 @@ def _brief_card(job: Job):
         focus=_ticket_focus(job) if ticket else job.order.focus,
         full_rules=not ticket,  # an explore run's every rule and endpoint: no `qa-mem code` turn for the ones cut
         # a duplicate save is a change: with none approved, `finish` records it as not tested (runfile)
-        skip=None if may_change(job.plan)[0] else {"duplicate": "nothing may change: a duplicate save is a change"},
+        skip=None
+        if approvals.for_cases(job.plan, None).may_change
+        else {"duplicate": "nothing may change: a duplicate save is a change"},
         opts=opts,
     )
     out += ["", "## Card", _ticket_card(card) if ticket else card]

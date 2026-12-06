@@ -1,47 +1,111 @@
-"""A plan's run approvals (workspace.plan_approvals): the needed approvals planning records and the user's decision on
-each, read without raising, and the lines the brief passes on from them."""
+"""A plan's run approvals (qa_sdet.approvals): the needed approvals planning records and the user's decision on each,
+read without raising, and what they say for one dispatch's given cases (`for_cases`): the gate's refusals and the
+brief's MAY CHANGE, APPROVED SCOPE and DECLINED APPROVALS lines, one scoping rule for all four."""
 
+import ast
 import unittest
 
-import support  # noqa: F401  (puts lib/ on the path)
+from support import ROOT
 
-from qa_sdet import workspace
+from qa_sdet import approvals
 
 
-def item(**kw):
-    base = {
-        "id": "APR-1",
-        "kind": "data_change",
-        "summary": "Create and delete zone qa-sdet-zone-10",
-        "target": "zone qa-sdet-zone-10 (tenant North)",
-        "cases": ["TC-1"],
-        "parameters": {"cleanup": "delete via UI and reload"},
-        "rule": "Temporary fixture rule",
-        "status": "approved",
-    }
-    return {**base, **kw}
+def item(id, kind="data_change", status="approved", cases=(), **kw):
+    return {"id": id, "kind": kind, "summary": f"{id} act", "target": "t", "cases": list(cases), "parameters": {},
+            "status": status} | kw  # fmt: skip
 
 
 def plan(*items, reviewed=True, **rest):
     return {"kind": "ticket", "approvals": {"reviewed": reviewed, "items": list(items)}, **rest}
 
 
+class ForCases(unittest.TestCase):
+    """approvals.for_cases: an item covers a dispatch when it names one of its given cases or names none."""
+
+    PLAN = plan(
+        item("A1", cases=["TC-1"]),  # a write of TC-1
+        item("A2", cases=["TC-2"]),  # a write of another case
+        item("A3", "operational", cases=[]),  # names no case: every dispatch
+        item("A4", "target_scope", cases=["TC-1"]),  # read only
+        item("A5", status="declined", cases=["TC-1"]),
+        item("A6", status="declined", cases=["TC-2"]),
+        item("A7", status="pending", cases=["TC-2"]),
+        item("A8", cases=["TC-3"], target=""),  # approved, no target
+        item("A9", cases=["TC-3"], parameters={"window": "TBD"}),  # approved, a placeholder parameter
+        may_change=["create a note", "create a note", "none", 7],  # legacy lines name no case
+    )
+
+    def test_one_rule_scopes_refusals_writes_scope_and_declined(self):
+        legacy = "create a note"
+        a = lambda n: f"A{n} act (target: t)"
+        refused = {
+            7: "A7 (A7 act) is pending: ask the user to approve or decline it",
+            8: "A8 (A8 act) is approved with no `target`: name what it acts on",
+            9: "A9 (A9 act) is approved with no value for window: ask the user for it",
+        }
+        for given, want in (
+            (["TC-1"], ([], [legacy, a(1), a(3)], [a(4)], [f"TC-1: {a(5)}"])),
+            (["TC-2"], ([refused[7]], [legacy, a(2), a(3)], [], [f"TC-2: {a(6)}"])),
+            (["TC-3"], ([refused[8], refused[9]], [legacy, a(3), "A8 act", "A9 act (target: t; window: TBD)"], [], [])),
+            (["TC-1", "TC-2"], ([refused[7]], [legacy, a(1), a(2), a(3)], [a(4)], [f"TC-1: {a(5)}", f"TC-2: {a(6)}"])),
+            ([], ([], [legacy, a(3)], [], [])),  # every case held: the items naming none
+            (
+                None,  # the whole plan: the plan lint and the handoff
+                (
+                    list(refused.values()),
+                    [legacy, a(1), a(2), a(3), "A8 act", "A9 act (target: t; window: TBD)"],
+                    [a(4)],
+                    [f"TC-1: {a(5)}", f"TC-2: {a(6)}"],
+                ),
+            ),
+        ):
+            with self.subTest(given=given):
+                s = approvals.for_cases(self.PLAN, given)
+                self.assertEqual((s.refusals, s.may_change, s.scope, s.declined), want)
+
+    def test_the_plans_own_refusals_reach_every_dispatch(self):
+        for p, want in (
+            ({"kind": "ticket"}, ["`approvals` is missing"]),
+            (plan(reviewed=False), ["`approvals.reviewed` is not true"]),
+            (plan(item("A1", status="pending", cases=["TC-2"]), reviewed=False), ["`approvals.reviewed` is not true"]),
+            (plan(item("A1", status="ok", cases=["TC-1"])), ["A1 (A1 act) is ok: ask the user"]),
+        ):
+            with self.subTest(want=want):
+                said = approvals.for_cases(p, ["TC-1"]).refusals
+                self.assertEqual(len(said), len(want), said)
+                self.assertTrue(all(r.startswith(w) for r, w in zip(said, want, strict=True)), said)
+
+    def test_a_long_target_or_parameter_is_not_cut_away(self):
+        long = "x" * 250
+        p = plan(item("A1", target=long, parameters={"cleanup": "reload " + long}))
+        (line,) = approvals.for_cases(p, None).may_change
+        self.assertIn(long, line)
+        self.assertIn("cleanup: reload", line)
+
+    def test_the_cap_counts_approved_lines_too(self):
+        p = plan(*[item(f"A{n}") for n in range(15)], may_change=[f"line {n}" for n in range(10)])
+        self.assertEqual(approvals.may_change_cut(p), (5, 0))
+        self.assertEqual(len(approvals.for_cases(p, None).may_change), approvals.MAY_CHANGE_LINES)
+
+    def test_a_may_change_that_is_not_plain_lines_is_unreadable(self):
+        for v, bad in ((None, False), ([], False), (["a"], False), ("a", True), (["none"], True), ({"a": 1}, True)):
+            with self.subTest(v=v):
+                self.assertIs(approvals.may_change_unreadable({"may_change": v}), bad)
+
+
 class Read(unittest.TestCase):
+    """approvals.read: the block as planning wrote it, never raising (the plan lint and the handoff list every item)."""
+
     def test_a_valid_block_is_read_field_by_field(self):
-        a = workspace.plan_approvals(plan(item()))
-        self.assertTrue(a.present)
-        self.assertIs(a.reviewed, True)
-        self.assertEqual(a.malformed, [])
+        a = approvals.read(plan(item("APR-1", cases=["TC-1"], parameters={"cleanup": "reload"})))
+        self.assertEqual((a.present, a.reviewed, a.malformed), (True, True, []))
         (i,) = a.items
         self.assertEqual((i.id, i.kind, i.status, i.cases), ("APR-1", "data_change", "approved", ["TC-1"]))
-        self.assertEqual(i.parameters, {"cleanup": "delete via UI and reload"})
-        self.assertEqual(i.missing_params, [])
+        self.assertEqual((i.parameters, i.missing_params), ({"cleanup": "reload"}, []))
 
     def test_no_block_is_absent_not_malformed(self):
-        a = workspace.plan_approvals({"kind": "ticket"})
-        self.assertFalse(a.present)
-        self.assertIsNone(a.reviewed)
-        self.assertEqual((a.items, a.malformed), ([], []))
+        a = approvals.read({"kind": "ticket"})
+        self.assertEqual((a.present, a.reviewed, a.items, a.malformed), (False, None, [], []))
 
     def test_malformed_json_never_raises_and_is_named(self):
         for bad, said in (
@@ -49,75 +113,36 @@ class Read(unittest.TestCase):
             ({"reviewed": "yes", "items": []}, "`approvals.reviewed`"),
             ({"reviewed": True, "items": {}}, "`approvals.items`"),
             ({"reviewed": True, "items": ["x"]}, "item 1"),
-            ({"reviewed": True, "items": [item(kind="write")]}, "`kind`"),
-            ({"reviewed": True, "items": [item(status="ok")]}, "`status`"),
-            ({"reviewed": True, "items": [item(cases="TC-1")]}, "`cases`"),
-            ({"reviewed": True, "items": [item(parameters=["x"])]}, "`parameters`"),
+            ({"reviewed": True, "items": [item("A1", kind="write")]}, "`kind`"),
+            ({"reviewed": True, "items": [item("A1", status="ok")]}, "`status`"),
+            ({"reviewed": True, "items": [item("A1") | {"cases": "TC-1"}]}, "`cases`"),
+            ({"reviewed": True, "items": [item("A1", parameters=["x"])]}, "`parameters`"),
         ):
             with self.subTest(said):
-                a = workspace.plan_approvals({"approvals": bad})
+                a = approvals.read({"approvals": bad})
                 self.assertTrue(any(said in m for m in a.malformed), a.malformed)
 
     def test_blank_and_placeholder_parameters_are_missing(self):
         params = {"window": "", "baseline": "TBD", "device": "?", "cleanup": "<how>", "target": "zone 10"}
-        (i,) = workspace.plan_approvals(plan(item(parameters=params))).items
+        (i,) = approvals.read(plan(item("A1", parameters=params))).items
         self.assertEqual(i.missing_params, ["window", "baseline", "device", "cleanup"])
 
     def test_an_item_without_an_id_gets_its_place(self):
-        raw = item()
+        raw = item("A1")
         del raw["id"]
-        (i,) = workspace.plan_approvals(plan(item(id="APR-7"), raw)).items[1:]
+        (i,) = approvals.read(plan(item("APR-7"), raw)).items[1:]
         self.assertEqual(i.id, "APR-2")
 
 
-class Lines(unittest.TestCase):
-    def test_approved_writes_join_the_legacy_may_change_lines_once(self):
-        p = plan(
-            item(),
-            item(id="APR-2", kind="operational", summary="Send one test command", parameters={"window": "10:00"}),
-            item(id="APR-3", kind="target_scope", summary="Read device D-2", parameters={}),
-            item(id="APR-4", summary="Delete all zones", status="declined"),
-            item(id="APR-5", summary="Edit group", status="pending"),
-            may_change=["create a note named qa-sdet-note-1", "create a note named qa-sdet-note-1"],
-        )
-        lines, malformed = workspace.may_change(p)
-        self.assertFalse(malformed)
-        self.assertEqual(
-            lines,
-            [
-                "create a note named qa-sdet-note-1",
-                "Create and delete zone qa-sdet-zone-10 (target: zone qa-sdet-zone-10 (tenant North); cleanup: delete "
-                "via UI and reload; rule: Temporary fixture rule)",
-                "Send one test command (target: zone qa-sdet-zone-10 (tenant North); window: 10:00; rule: Temporary "
-                "fixture rule)",
-            ],
-        )
-        self.assertEqual(workspace.approved_scope(p), ["Read device D-2 (target: zone qa-sdet-zone-10 (tenant North); "
-                                                       "rule: Temporary fixture rule)"])  # fmt: skip
-        self.assertEqual(len(workspace.declined_approvals(p)), 1)
-        self.assertIn("Delete all zones", workspace.declined_approvals(p)[0])
-
-    def test_target_scope_alone_changes_nothing(self):
-        p = plan(item(kind="target_scope"))
-        self.assertEqual(workspace.may_change(p), ([], False))
-        self.assertEqual(len(workspace.approved_scope(p)), 1)
-
-    def test_a_long_target_or_parameter_is_not_cut_away(self):
-        long = "x" * 250
-        (line,) = workspace.may_change(plan(item(target=long, parameters={"cleanup": "reload " + long})))[0]
-        self.assertIn(long, line)
-        self.assertIn("cleanup: reload", line)
-
-    def test_declined_lines_are_those_of_the_given_cases(self):
-        p = plan(item(status="declined", cases=["TC-1"]), item(id="APR-2", status="declined", cases=["TC-2"]))
-        self.assertEqual(len(workspace.declined_approvals(p, ["TC-2"])), 1)
-        self.assertIn("TC-2", workspace.declined_approvals(p, ["TC-2"])[0])
-
-    def test_the_cut_counts_approved_lines_too(self):
-        items = [item(id=f"APR-{n}", summary=f"change {n}") for n in range(15)]
-        p = plan(*items, may_change=[f"line {n}" for n in range(10)])
-        self.assertEqual(workspace.may_change_cut(p), (5, 0))
-        self.assertEqual(len(workspace.may_change(p)[0]), workspace.MAY_CHANGE_LINES)
+class OneReader(unittest.TestCase):
+    def test_only_approvals_spells_the_plans_approvals_key(self):
+        """#64: plan.json's `approvals` is read in one module, so the gate and the brief can't scope it two ways."""
+        for f in sorted((ROOT / "lib/qa_sdet").glob("*.py")):
+            if f.stem == "approvals":
+                continue
+            tree = ast.parse(f.read_text(encoding="utf-8"))
+            said = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == "approvals"]
+            self.assertEqual(said, [], f"{f.name} spells plan.json's `approvals` key: read it through approvals")
 
 
 if __name__ == "__main__":
