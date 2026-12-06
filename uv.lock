@@ -1251,7 +1251,7 @@ wheels = [
 
 [[package]]
 name = "qa-sdet"
-version = "0.82.7"
+version = "0.82.8"
 source = { virtual = "." }
 
 [package.dev-dependencies]
