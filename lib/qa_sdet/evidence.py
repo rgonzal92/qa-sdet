@@ -25,13 +25,14 @@ PNG_MARKER = b"qa-sdet\x00annotated"
 
 
 def png_annotated(path: str | Path) -> bool | None:
-    """Whether `path` is a valid PNG carrying qa-sdet's annotation tEXt chunk (True), a plain PNG without it (False),
-    or not a readable PNG (None, e.g. stub bytes in unit tests). Pure stdlib."""
+    """Whether `path` is a PNG read through to its end (IEND) carrying qa-sdet's annotation tEXt chunk (True), one
+    without it (False), or not a readable PNG (None: stub bytes, or one cut short after the chunk). Pure stdlib."""
+    marked = False
     try:
         with open(path, "rb") as f:
             if f.read(8) != PNG_SIG:
                 return None
-            for _ in range(10_000):
+            for _ in range(100_000):
                 hdr = f.read(8)
                 if len(hdr) != 8:
                     return None
@@ -42,10 +43,9 @@ def png_annotated(path: str | Path) -> bool | None:
                     data = f.read(length)
                     if len(data) != length or len(f.read(4)) != 4:
                         return None
-                    if data == PNG_MARKER:
-                        return True
+                    marked = marked or data == PNG_MARKER
                 elif ctype == b"IEND":
-                    return False
+                    return marked
                 else:
                     f.seek(length + 4, os.SEEK_CUR)
     except OSError:
@@ -129,14 +129,23 @@ class CaptureRequest:
     keep_raw: bool = False  # the unmodified image kept in <run-folder>/.data/raw/<name>.png too (Pillow draws on it)
 
 
+LABEL_CHARS = 200  # a label's cap: the strip above the page grows a line at a time with it
+
+
 def validate_label(label: object) -> str:
-    """Cleaned label text, or BadInput when blank, < 5 non-space chars, or a generic placeholder."""
+    """Cleaned label text, or BadInput when blank, < 5 non-space chars, a generic placeholder (its letters and digits
+    read in any script) or over LABEL_CHARS characters."""
     text = " ".join(str(label or "").split())
-    norm = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    norm = " ".join(re.sub(r"[\W_]+", " ", text.lower()).split())
     if len(re.sub(r"\s+", "", text)) < 5 or not norm or norm in GENERIC_LABELS:
         raise core.BadInput(
             f"evidence: --label must describe what the screenshot proves (at least 5 non-space characters, not a "
             f"generic placeholder like {text!r}; e.g. 'TC-1 PASS: 130 km/h saved' or 'Saved at 131; max is 130')"
+        )
+    if len(text) > LABEL_CHARS:
+        raise core.BadInput(
+            f"evidence: --label is {len(text)} characters: say what the screenshot proves in at most {LABEL_CHARS} "
+            "characters (the details go in the case's note or the bug)"
         )
     return text
 
@@ -161,8 +170,13 @@ def evidence_png(path, must_exist=True):
 # _shoot's page.screenshot ends within this, shorter than the shortest call that runs it (run-cases' own image, 15 s):
 # one still going when its call is killed would be written after it
 SHOT_MS = 10_000
-# transparent: the overlay's own tint would dim the very text the image is taken for
-HIGHLIGHT_STYLE = "outline: 3px solid red; background: transparent"
+MARK_RING = 5  # the browser's band, edge to edge: 1 px white, 3 px red, 1 px white (as Pillow's at 1x)
+# transparent: the overlay's own tint would dim the very text the image is taken for; the white edges are box-shadows
+# under the outline, drawn outside the box only
+HIGHLIGHT_STYLE = (
+    f"outline: 3px solid red; outline-offset: 1px; box-shadow: 0 0 0 1px #fff, 0 0 0 {MARK_RING}px #fff; "
+    "background: transparent"
+)
 # 'instant': on a page with CSS `scroll-behavior: smooth` the element is still on its way when its box is read (found
 # in an audit: the red box drawn where the element had been, with exit 0); inline: 'center' reaches horizontal tables
 SCROLL = "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'})"
@@ -550,10 +564,13 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
   // the browser's own box on each (no Pillow to draw one): an outline over the page, in its CSS pixels, for the
   // screenshot only. A manual popover where the browser has them: the top layer, above a modal <dialog> (a plain
   // element paints under it). Its style is set through the CSSOM (a page's CSP may refuse a style attribute) and read
-  // back: true only when every outline is there to be seen.
-  const _mark = (boxes, style) => page.evaluate(([bs, css]) => {
+  // back: true only when every outline is there to be seen. Its band (t px) runs just outside each box and, on a side
+  // where it would leave the viewport, just inside the box's edge: the mark is drawn t px in from that side.
+  const _mark = (boxes, style) => page.evaluate(([bs, css, t]) => {
     let shown = true;
-    for (const [x, y, w, h] of bs) {
+    for (const [bx, by, bw, bh] of bs) {
+      const l = bx < t ? t : 0, u = by < t ? t : 0, r = bx + bw + t > innerWidth ? t : 0, b = by + bh + t > innerHeight ? t : 0;
+      const x = bx + l, y = by + u, w = Math.max(0, bw - l - r), h = Math.max(0, bh - u - b);
       const d = document.createElement('div');
       d.setAttribute('data-qa-sdet-mark', '');
       const top = typeof d.showPopover === 'function';
@@ -566,7 +583,7 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
       shown = shown && cs.display !== 'none' && cs.visibility !== 'hidden' && cs.outlineStyle !== 'none'
         && parseFloat(cs.outlineWidth) > 0;
     }
-    return shown; }, [boxes, style]).catch(() => false);
+    return shown; }, [boxes, style, __MARK_RING__]).catch(() => false);
   const _unmark = () => page.evaluate(() => document.querySelectorAll('[data-qa-sdet-mark]').forEach(d => d.remove())).catch(() => {});
   // each found target's box read again ({boxes, vp}), or {fail} for the first no longer shown (`occ`: or covered);
   // with several, one a later target's scroll moved off screen says so (others)
@@ -631,7 +648,9 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
           if (now.fail) { unboxed = now.fail.status; boxes = []; } else { boxes = now.boxes; [vw, vh] = now.vp; }
         }
       }
-    } finally { for (const r of resolved) await r.dispose(); } };""".replace("__SHOT_MS__", str(SHOT_MS))
+    } finally { for (const r of resolved) await r.dispose(); } };""".replace("__SHOT_MS__", str(SHOT_MS)).replace(
+    "__MARK_RING__", str(MARK_RING)
+)
 
 # evidence's one call (_shoot): resolves every target (--selector's one shown match across top doc + child frames and
 # shadow roots, --locator via Playwright, on a framed app in its frames first (D.frames), --ref via aria-ref), skips
@@ -676,10 +695,11 @@ def _png_size(path: Path) -> tuple[int, int]:
     raise core.BadInput(f"evidence: can't read {path.name} as an image (not a whole PNG)")
 
 
-def verify_capture(path: Path, boxes, vw=None, vh=None) -> None:
+def verify_capture(path: Path, boxes, vw=None, vh=None) -> bool:
     """Verify a newly captured PNG: readable, matches viewport (vw x vh within ±2 px), every box inside the image, and,
-    with Pillow, not a single solid color (blank render). Without Pillow the PNG's own chunks give its size (_png_size).
-    Raises core.BadInput on failure."""
+    with Pillow, not a single solid color when it has a box (a blank render: the boxed element is not on it). Without
+    Pillow the PNG's own chunks give its size (_png_size). Raises core.BadInput on failure; returns whether a box-less
+    image is one colour (a page that went blank, kept: decision 8 of #67)."""
     try:
         from PIL import Image
     except ImportError:
@@ -699,10 +719,13 @@ def verify_capture(path: Path, boxes, vw=None, vh=None) -> None:
     for x, y, w, h in boxes:
         if x >= W or y >= H or x + w <= 0 or y + h <= 0:
             raise core.BadInput(f"evidence: the box {x},{y},{w},{h} is outside the {W}x{H} image; nothing saved")
-    if extrema is not None and all(lo == hi for lo, hi in extrema):  # type: ignore[misc]  # RGB: a (lo, hi) per band
+    blank = extrema is not None and all(lo == hi for lo, hi in extrema)  # type: ignore[misc]  # RGB: (lo, hi) a band
+    if blank and boxes:
         raise core.BadInput(
-            f"evidence: captured image {path.name} is a single solid color (blank page or unpainted render); nothing saved"
+            f"evidence: captured image {path.name} is a single solid color (blank page or unpainted render); nothing "
+            "saved (a page that is blank itself: --no-box)"
         )
+    return blank
 
 
 def _should_keep_raw(png: Path, keep_raw: bool) -> bool:
@@ -858,6 +881,7 @@ class Taken:
     href: str | None = None  # the page's URL as the lookup read it (None: no lookup answered)
     found: bool = False  # evidence's lookup finished and found every target, whatever became of the image
     found_in: tuple = ()  # each target's frame prefix as the lookup found it ('' outside the frames), on a framed app
+    blank: bool = False  # the image is one colour and has no box: a page that went blank, kept (verify_capture)
 
 
 def locator_target(text: str) -> dict[str, Any]:
@@ -923,12 +947,12 @@ def _checked(shot: Shot, res: dict[str, Any], png: Path) -> Taken:
     try:
         boxes = _boxes_of(res)
         try:
-            verify_capture(png, boxes, vw, vh)
+            blank = verify_capture(png, boxes, vw, vh)
         except core.BadInput:
             if not (shot.fallback_plain and boxes):
                 raise
             boxes = []
-            verify_capture(png, boxes, vw, vh)
+            blank = verify_capture(png, boxes, vw, vh)
         marked = bool(res.get("marked") and boxes)  # the browser's box is in the image: there is no unmodified one
         if _should_keep_raw(shot.png, shot.keep_raw) and not marked:
             raw_path = _save_raw(png, shot.png)
@@ -939,7 +963,7 @@ def _checked(shot: Shot, res: dict[str, Any], png: Path) -> Taken:
         return _gone(png, core.BadInput(f"can't write the image ({e}): nothing saved"), raw_path)
     raw_skipped = marked and _should_keep_raw(shot.png, shot.keep_raw)
     if drawn:
-        return Taken(method="pillow", boxes=len(boxes), label_drawn=True, raw_path=raw_path)
+        return Taken(method="pillow", boxes=len(boxes), label_drawn=True, raw_path=raw_path, blank=blank)
     try:
         stamped = marked and stamp_png_annotated(png)
     except OSError:  # a stamp that failed: the image is plain
@@ -1125,7 +1149,7 @@ def evidence(path, label, req: CaptureRequest | None = None):
         print(f"evidence: {taken.error}", file=sys.stderr)
         return 1
     out = {"path": str(png), "annotated": taken.method != "screenshot", "method": taken.method, "boxes": taken.boxes}
-    out |= {"label_drawn": taken.label_drawn}
+    out |= {"label_drawn": taken.label_drawn} | ({"blank": True} if taken.blank else {})
     if not taken.label_drawn:
         out["note"] = "Pillow not installed: label not drawn" + (
             "; no unmodified copy kept: the browser drew the box into the only image" if taken.raw_skipped else ""
@@ -1136,7 +1160,38 @@ def evidence(path, label, req: CaptureRequest | None = None):
     return 0
 
 
+# tried before Pillow's bundled font (Aileron), which draws no accented letter, dash or arrow: the first one found
+SYSTEM_FONTS = {
+    "linux": (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",  # Debian, Ubuntu
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",  # Arch
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",  # Fedora
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+    ),
+    "win32": ("segoeui.ttf", "arial.ttf"),  # in %WINDIR%\Fonts
+    "darwin": ("/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+}
+
+
+def _system_font() -> str | None:
+    """The first of this system's SYSTEM_FONTS that is there (another Unix: Linux's), else None."""
+    names = SYSTEM_FONTS.get(sys.platform, SYSTEM_FONTS["linux"])
+    if sys.platform == "win32":
+        names = tuple(os.path.join(os.environ.get("WINDIR") or r"C:\Windows", "Fonts", n) for n in names)
+    return next((f for f in names if os.path.isfile(f)), None)
+
+
 def _font(ImageFont, size):
+    """A system font at size (_system_font), else Pillow's bundled one, else (Pillow < 10.1) its fixed-size bitmap
+    font."""
+    if path := _system_font():
+        try:
+            return ImageFont.truetype(path, size)
+        except (OSError, ImportError):  # unreadable, or a Pillow built without FreeType
+            pass
     try:
         return ImageFont.load_default(size=size)
     except TypeError:  # Pillow < 10.1: fixed-size bitmap font
@@ -1145,17 +1200,40 @@ def _font(ImageFont, size):
 
 def _shown(font, text):
     """text with each character the font has no glyph for (Pillow's bundled one has none for an accented letter, a
-    euro sign, a dash, CJK) written as its code, \\u00e9: a box tells the reader nothing, the code does."""
+    euro sign, a dash, CJK) written as its code, \\u00e9: a box tells the reader nothing, the code does. A bitmap font
+    (no FreeType) can't say, and draws ASCII alone: every other character is written as its code."""
     try:
         blank = bytes(font.getmask("\U0010ffff"))  # what the font draws for a character it lacks
         gone = {c for c in set(text) if not " " <= c <= "~" and bytes(font.getmask(c)) == blank}
-    except (OSError, ValueError, TypeError):  # a bitmap font (Pillow < 10.1) can't say: the text as it is
-        return text
+    except (OSError, ValueError, TypeError):  # a bitmap font: drawing anything else raises UnicodeEncodeError
+        gone = {c for c in set(text) if not " " <= c <= "~"}
     return "".join((f"\\u{ord(c):04x}" if ord(c) < 0x10000 else f"\\U{ord(c):08x}") if c in gone else c for c in text)
 
 
+_CODE_RE = re.compile(r"\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}")  # a character's code as _shown writes it
+
+
+def _cut(word: str, n: int) -> int:
+    """n moved back to where a line may break: never inside a code _shown wrote, nor between a letter and a combining
+    mark on it; forward past them when nothing comes before."""
+    import unicodedata
+
+    for m in _CODE_RE.finditer(word):
+        if m.start() < n < m.end():
+            n = m.start() or m.end()
+    k = n
+    while 0 < k < len(word) and unicodedata.combining(word[k]):
+        k -= 1
+    if k == 0:  # the first letter's marks fill the line: the line takes them all
+        k = n
+        while k < len(word) and unicodedata.combining(word[k]):
+            k += 1
+    return k
+
+
 def _wrap(draw, text, font, width):
-    """Lines of text no wider than width px (words kept whole unless one alone is too wide)."""
+    """Lines of text no wider than width px (words kept whole unless one alone is too wide; then never cut inside a
+    character's code or before a combining mark: _cut)."""
     lines, cur = [], ""
     for word in text.split(" "):
         while draw.textlength(word, font=font) > width and len(word) > 1:  # break an over-long word
@@ -1163,6 +1241,7 @@ def _wrap(draw, text, font, width):
             while n < hi:
                 mid = (n + hi + 1) // 2
                 n, hi = (mid, hi) if draw.textlength(word[:mid], font=font) <= width else (n, mid - 1)
+            n = _cut(word, n)
             if cur:
                 lines.append(cur)
                 cur = ""
@@ -1188,23 +1267,38 @@ class Canvas:
     lw: int  # the outline's width, in pixels
 
 
-def _draw_outlines(boxes, cv: Canvas):
-    """A red band on each side of every box, just outside it and clipped to the image; returns the areas now covered."""
-    drawn = []
-    for x, y, w, h in boxes:  # four bands just outside the element, each clipped to the image: at an image edge
-        bx0, by0, bx1, by1 = x, y, x + w - 1, y + h - 1  # the band there is thinner, never moved onto the element
-        ox0, oy0, ox1, oy1 = bx0 - cv.lw, by0 - cv.lw, bx1 + cv.lw, by1 + cv.lw
-        for r in (
-            (ox0, oy0, ox1, by0 - 1),
-            (ox0, by1 + 1, ox1, oy1),
-            (ox0, by0, bx0 - 1, by1),
-            (bx1 + 1, by0, ox1, by1),
-        ):
-            cx0, cy0, cx1, cy1 = max(r[0], 0), max(r[1], 0), min(r[2], cv.width - 1), min(r[3], cv.height - 1)
-            if cx0 <= cx1 and cy0 <= cy1:
-                cv.draw.rectangle([cx0, cy0, cx1, cy1], fill=RED)
-        drawn.append((max(ox0, 0), max(oy0, 0), min(ox1, cv.width - 1), min(oy1, cv.height - 1)))
-    return drawn
+EDGE = 1  # the white edge on each side of the red band: the band stays seen on a red or a dark page
+
+
+def _inset(r: tuple[int, int, int, int], d: int) -> tuple[int, int, int, int]:
+    return r[0] + d, r[1] + d, r[2] - d, r[3] - d
+
+
+def _draw_outlines(img, boxes, cv: Canvas) -> None:
+    """A band around every box (EDGE white, cv.lw red, EDGE white) just outside it and, on a side where it would
+    leave the image, just inside the box's edge. Every band is drawn first, then the inside of every box is painted
+    back as the page had it: no band covers another box, but one boxed inside it keeps its own."""
+    from PIL import Image, ImageDraw
+
+    t, rings = cv.lw + 2 * EDGE, []  # each box's (outer, inner) rectangle, [x0, x1) by [y0, y1): its band between
+    for x, y, w, h in boxes:
+        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, cv.width), min(y + h, cv.height)
+        outer = (x0 - t * (x0 >= t), y0 - t * (y0 >= t), x1 + t * (x1 + t <= cv.width), y1 + t * (y1 + t <= cv.height))
+        rings.append((outer, _inset(outer, t)))
+    page = img.copy()
+    for outer, _ in rings:
+        for r, colour, width in ((outer, WHITE, t), (_inset(outer, EDGE), RED, cv.lw)):
+            if r[0] < r[2] and r[1] < r[3]:
+                cv.draw.rectangle([r[0], r[1], r[2] - 1, r[3] - 1], outline=colour, width=width)
+    for i, (_, inner) in enumerate(rings):
+        if inner[0] >= inner[2] or inner[1] >= inner[3]:  # a box too small for a band inside it: all band
+            continue
+        mask = None
+        for j, (o, _) in enumerate(rings):  # a box inside this one keeps its band
+            if j != i and inner[0] <= o[0] and inner[1] <= o[1] and o[2] <= inner[2] and o[3] <= inner[3]:
+                mask = mask or Image.new("L", (inner[2] - inner[0], inner[3] - inner[1]), 255)
+                ImageDraw.Draw(mask).rectangle([o[0] - inner[0], o[1] - inner[1], o[2] - inner[0] - 1, o[3] - inner[1] - 1], fill=0)  # fmt: skip
+        img.paste(page.crop(inner), inner[:2], mask)
 
 
 def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
@@ -1225,12 +1319,21 @@ def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
     return out
 
 
+def _annotated_chunk():
+    """Pillow's PNG text chunk that stamps an image it saves an Annotated image (PNG_MARKER, png_annotated)."""
+    from PIL.PngImagePlugin import PngInfo
+
+    meta = PngInfo()
+    meta.add_text("qa-sdet", "annotated")
+    return meta
+
+
 def annotate(path, boxes, label):
-    """Red outline drawn just OUTSIDE each box (so the element's own text stays readable) and the whole label, wrapped,
-    in a red strip with white text added above the screenshot (the image grows taller; the page and its boxes are not
-    covered). Line width and font grow with the image (a HiDPI 2560px screenshot gets 2x). Boxes are in the
-    screenshot's pixels; a box wholly outside the image is refused. Returns False when Pillow is missing (image
-    untouched)."""
+    """A red band with a white edge around each box (_draw_outlines: outside it, so the element's own text stays
+    readable, or just inside an edge of the image) and the whole label, wrapped, in a red strip with white text added
+    above the screenshot (the image grows taller; the page and its boxes are not covered), stamped an Annotated image.
+    Line width and font grow with the image (a HiDPI 2560px screenshot gets 2x). Boxes are in the screenshot's pixels;
+    a box wholly outside the image is refused. Returns False when Pillow is missing (image untouched)."""
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
@@ -1257,20 +1360,16 @@ def annotate(path, boxes, label):
     img = img.convert("RGBA" if alpha else "RGB")
     scale = min(max(W / 1280, 1.0), 4.0)
     cv = Canvas(draw=ImageDraw.Draw(img), width=W, height=H, scale=scale, lw=max(2, round(3 * scale)))
-    _draw_outlines(boxes, cv)
+    _draw_outlines(img, boxes, cv)
     # redacted as the console card is: an image is never scrubbed afterwards (scrub_tree reads text)
     text = " ".join(scrub.redact_json_text(scrub.redact_evidence(str(label))).split())
     if text:
         img = _draw_label(ImageDraw, ImageFont, text, img, cv)
     # a fresh temp file (O_EXCL): a planted .tmp symlink must not redirect the write outside evidence/
-    from PIL.PngImagePlugin import PngInfo
-
-    meta = PngInfo()
-    meta.add_text("qa-sdet", "annotated")
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
-            img.save(f, format="PNG", pnginfo=meta)
+            img.save(f, format="PNG", pnginfo=_annotated_chunk())
         os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
         os.replace(tmp, path)
     except BaseException:
@@ -1302,11 +1401,13 @@ def console_groups(entries, match=""):
 def console_card_lines(text, match=""):
     """The card's lines [(kind, text)] from a console log as playwright-cli prints it, secrets redacted: a "head" with
     the count of errors, then for each different message (CONSOLE_SHOWN at most) a "msg" with its count and a "src"
-    with where it came from, and a "more" counting the messages left out. [] when no error holds `match`."""
+    with where it came from, and a "more" counting the messages left out. [] when no error holds `match` (redacted
+    as the messages are: the message as the console showed it, a token in it, still matches)."""
     from . import signals
 
     # as scrub_file redacts the saved console log: an image is never scrubbed afterwards
-    groups = console_groups(signals.console_errors(scrub.redact_json_text(scrub.redact_evidence(text))), match)
+    redact = lambda s: scrub.redact_json_text(scrub.redact_evidence(s))
+    groups = console_groups(signals.console_errors(redact(text)), redact(match))
     if not groups:
         return []
     total = sum(n for _, _, n in groups)
@@ -1328,8 +1429,9 @@ def console_card_lines(text, match=""):
 
 
 def _draw_card(path, lines):
-    """The card as a PNG at path (its folder made if need be): a red heading, then each message wrapped to the card's
-    width, never cut, its source in grey under it. False when Pillow is missing (nothing written)."""
+    """The card as a PNG at path (its folder made if need be), stamped an Annotated image: a red heading, then each
+    message wrapped to the card's width, never cut, its source in grey under it. False when Pillow is missing (nothing
+    written)."""
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
@@ -1354,28 +1456,28 @@ def _draw_card(path, lines):
     for kind, t, ty in rows:
         draw.text((CARD_PAD, ty), t, fill=ink[kind], font=fonts[kind])
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.save(buf, format="PNG", pnginfo=_annotated_chunk())
     path.parent.mkdir(parents=True, exist_ok=True)
     core.write(path, buf.getvalue())
     return True
 
 
 def console_card(path, match=""):
-    """The console-error evidence image (references/playwright-cli-tips.md, "Evidence image"): the open browser's
-    console errors (`console error --all`), redacted, each different message once with its source and count, drawn as
-    a card at path (<run-folder>/evidence/<name>.png). Prints {path, made} (made false with a note when Pillow is missing: no
-    image, the draft keeps its Console line); exit 1 when the console can't be read or no error holds `match` (nothing
-    is saved then)."""
+    """The console-error evidence image (references/playwright-cli-tips.md, "Evidence image"): the open page's console
+    errors since it last loaded (`console error`: never an earlier page's, decision 11 of #67), redacted, each
+    different message once with its source and count, drawn as a card at path (<run-folder>/evidence/<name>.png).
+    Prints {path, made} (made false with a note when Pillow is missing: no image, the draft keeps its Console line);
+    exit 1 when the console can't be read or no error holds `match` (nothing is saved then)."""
 
     png = evidence_png(path, must_exist=False)
-    ok, said = session.pw(["console", "error", "--all"], CONSOLE_SECONDS)
+    ok, said = session.pw(["console", "error"], CONSOLE_SECONDS)
     if not ok:
         print(f"console-card: the browser's console could not be read: {core.short(said, 200)}", file=sys.stderr)
         return 1
     lines = console_card_lines(said, match)
     if not lines:
         what = f" whose message holds {match!r}" if match else ""
-        print(f"console-card: no console error{what} in this browser session: nothing saved", file=sys.stderr)
+        print(f"console-card: no console error{what} on this page since it last loaded: nothing saved", file=sys.stderr)
         return 1
     if not _draw_card(png, lines):
         print(json.dumps({"path": str(png), "made": False, "note": NO_PILLOW_CARD}))

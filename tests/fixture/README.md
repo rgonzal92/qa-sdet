@@ -27,7 +27,9 @@ No bug planted: `agency/*.html`, the served twin of `tests/fixture-impact/app` (
 there, not bugs; `?agency=` picks the agency, `?role=viewer` the read-only role); `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
 shares a class with a shown one, an element is empty), and so are `shadow.html` (a button in a shadow root, an
 opacity-0 checkbox under the box its label draws), `frames.html` (three shown errors, an element only in a padded
-iframe, `frame-inner.html`, and its twin in a hidden one) and `slide.html` (a panel that slides in, `?ms=` slower);
+iframe, `frame-inner.html`, and its twin in a hidden one), `slide.html` (a panel that slides in, `?ms=` slower) and
+`full.html` (one element as big as the viewport); `console-a.html` and `console-b.html` each log one console error, for
+a console card taken after the page moved from A to B;
 `late.html` is where run-cases' images are checked for timing, in flat colours (a magenta dialog, a list drawn again
 300 ms after the last key with blue camera rows and green others, an orange tooltip 100 ms after the pointer);
 `search.html` fetches its list 300 ms after the last key or filter

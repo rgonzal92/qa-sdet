@@ -89,10 +89,10 @@ class TicketResult:
 
 
 def is_plain_screenshot(run_dir: str | Path, obj: JsonObj, rel: str) -> bool:
-    """Whether `rel` is a plain screenshot, no Annotated image, for case or bug `obj` (a console card is none), failing
-    closed: the image on disk decides (evidence.png_annotated; one that is no whole PNG is plain), and `obj`'s
+    """Whether `rel` is a plain screenshot, no Annotated image (a console card is stamped one), for case or bug `obj`,
+    failing closed: the image on disk decides (evidence.png_annotated; one that is no whole PNG is plain), and `obj`'s
     `evidence_annotated` map only when the file can't be opened. REPORT.md says "(not highlighted)" for it."""
-    if not rel.lower().endswith(".png") or rel.lower().endswith("-console.png"):
+    if not rel.lower().endswith(".png"):
         return False
     p = Path(run_dir) / rel
     if p.is_file() and os.access(p, os.R_OK):

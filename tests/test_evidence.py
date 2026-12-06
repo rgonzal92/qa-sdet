@@ -7,6 +7,7 @@ import os
 import stat
 import struct
 import subprocess
+import sys
 import unittest
 import zlib
 from pathlib import Path
@@ -63,10 +64,116 @@ class Annotate(Base):
     """`evidence.annotate` draws in place (on the evidence/*.png `evidence_png` lets through) and does nothing when
     Pillow is missing."""
 
-    def png(self, w=200, h=120):
+    def png(self, w=200, h=120, data=None):
         p = self.rundir("r") / "evidence" / "BUG-1.png"
-        p.write_bytes(white_png(w, h))
+        p.write_bytes(data or white_png(w, h))
         return p
+
+    def page(self, p, h):
+        """The page part of an annotated image (the label's strip is added above it): its last h rows, as RGB."""
+        from PIL import Image
+
+        img = Image.open(p).convert("RGB")
+        return img.crop((0, img.height - h, img.width, img.height))
+
+    LIGHT, DARK = (0xEE, 0xEE, 0xEE), (0x22, 0x44, 0x88)  # sample_png's top half and its bottom half
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_box_as_big_as_the_image_is_banded_just_inside_its_edge(self):
+        """#73 A1: the band went only outside the box, so a box filling the image (a full-screen modal) had no red on
+        it at all, yet was stamped annotated. A band that would leave the image is drawn just inside the edge."""
+        p = self.png(data=sample_png(200, 120))
+        self.assertTrue(evidence.annotate(p, [(0, 0, 200, 120)], LABEL))
+        self.assertIs(evidence.png_annotated(p), True)
+        page = self.page(p, 120)
+        for xy in ((2, 90), (197, 90), (100, 2), (100, 117)):  # each side, inside the image's edge
+            self.assertEqual(page.getpixel(xy), evidence.RED, xy)
+        self.assertEqual(page.getpixel((100, 90)), self.DARK)  # the element itself stays clear
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_box_on_one_edge_is_banded_inside_that_edge_and_outside_the_others(self):
+        """#73 A1: a box touching one edge of the image lost that side's band."""
+        p = self.png(data=sample_png(200, 120))
+        evidence.annotate(p, [(0, 70, 50, 30)], LABEL)
+        page = self.page(p, 120)
+        self.assertEqual(page.getpixel((2, 85)), evidence.RED)  # left: on the image's edge, inside the box
+        self.assertEqual(page.getpixel((52, 85)), evidence.RED)  # right: outside the box
+        self.assertEqual(page.getpixel((25, 67)), evidence.RED)  # above it: outside
+        self.assertEqual(page.getpixel((25, 85)), self.DARK)  # the element itself stays clear
+        self.assertEqual(page.getpixel((5, 85)), self.DARK)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_the_band_has_a_white_edge_on_both_sides(self):
+        """#73 change 2: a red band on a red or dark page is lost; a 1 px white edge on each side keeps it seen."""
+        p = self.png(data=sample_png(200, 120))
+        evidence.annotate(p, [(60, 70, 50, 30)], LABEL)
+        page = self.page(p, 120)
+        W, R, D = evidence.WHITE, evidence.RED, self.DARK
+        self.assertEqual([page.getpixel((x, 85)) for x in range(54, 61)], [D, W, R, R, R, W, D])
+        self.assertEqual([page.getpixel((x, 85)) for x in range(109, 116)], [D, W, R, R, R, W, D])
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_band_is_never_drawn_inside_another_box(self):
+        """#73 A8: two boxes side by side (two cells, a label and its field): the band outside one covered the
+        other's edge. Every band is drawn, then the inside of every box is painted back."""
+        p = self.png(data=sample_png(200, 120))
+        before = self.page(p, 120)
+        self.assertTrue(evidence.annotate(p, [(10, 10, 50, 20), (60, 10, 50, 20)], LABEL))
+        page = self.page(p, 120)
+        for box in ((10, 10, 60, 30), (60, 10, 110, 30)):
+            self.assertEqual(page.crop(box).tobytes(), before.crop(box).tobytes(), box)
+        self.assertEqual(page.getpixel((7, 20)), evidence.RED)  # the bands outside the pair stay
+        self.assertEqual(page.getpixel((112, 20)), evidence.RED)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_box_inside_another_keeps_its_band(self):
+        """A dialog and a field in it, both boxed: the field's band is inside the dialog's box, and stays."""
+        p = self.png(data=sample_png(200, 120))
+        evidence.annotate(p, [(20, 20, 160, 90), (60, 70, 40, 20)], LABEL)
+        page = self.page(p, 120)
+        self.assertEqual(page.getpixel((57, 80)), evidence.RED)  # the field's band
+        self.assertEqual(page.getpixel((17, 80)), evidence.RED)  # the dialog's
+        self.assertEqual(page.getpixel((30, 80)), self.DARK)  # inside the dialog, outside the field: clear
+        self.assertEqual(page.getpixel((80, 80)), self.DARK)  # the field itself
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_bitmap_font_writes_a_character_it_cannot_draw_as_its_code(self):
+        """#73 A2: Pillow without FreeType draws with a bitmap font, which raised UnicodeEncodeError (a traceback) on
+        an arrow or a dash in the label."""
+        from PIL import ImageFont
+
+        with mock.patch.object(evidence, "_font", return_value=ImageFont.load_default_imagefont()):
+            _, _, drawn = self.annotated(400, 120, [(10, 10, 20, 20)], "Saved 131 → limit is 130 — wrong")
+        text = " ".join(t for _, t, _ in drawn)
+        self.assertIn("131 \\u2192 limit", text)
+        self.assertIn("\\u2014 wrong", text)
+
+    def test_a_system_font_is_tried_before_the_bundled_one_on_each_os(self):
+        """#73 change 5: DejaVu Sans or Noto Sans on Linux, Segoe UI or Arial on Windows, Arial Unicode on macOS draw
+        more of a label's characters than Pillow's bundled font; that one is the last resort."""
+        font = mock.Mock(truetype=mock.Mock(return_value="system"), load_default=mock.Mock(return_value="bundled"))
+        windir = r"C:\Windows"
+        found = {
+            "linux": ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+            "win32": (os.path.join(windir, "Fonts", "segoeui.ttf"), os.path.join(windir, "Fonts", "arial.ttf")),
+            "darwin": ("/Library/Fonts/Arial Unicode.ttf",),
+        }
+        for platform, paths in found.items():
+            for path in paths:
+                with (
+                    self.subTest(platform=platform, path=path),
+                    mock.patch.object(sys, "platform", platform),
+                    mock.patch.dict(os.environ, {"WINDIR": windir}),
+                    mock.patch.object(os.path, "isfile", lambda f, path=path: f == path),
+                ):
+                    font.truetype.reset_mock()
+                    self.assertEqual(evidence._font(font, 18), "system")
+                    font.truetype.assert_called_once_with(path, 18)
+        with mock.patch.object(os.path, "isfile", return_value=False):  # none installed
+            self.assertEqual(evidence._font(font, 18), "bundled")
+        font.truetype.side_effect = OSError("cannot open resource")  # one FreeType can't open (or no FreeType)
+        with mock.patch.object(os.path, "isfile", return_value=True):
+            self.assertEqual(evidence._font(font, 18), "bundled")
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_a_label_alone_is_a_caption_in_a_corner(self):  # an iframe shot the browser boxed: the label still fits
@@ -86,8 +193,10 @@ class Annotate(Base):
         self.assertTrue(evidence.annotate(p, [(60, 60, 50, 30), (5, 5, 10, 10)], "Speed accepts 999"))
         img = Image.open(p).convert("RGB")
         sh = img.height - 120  # the label's strip on top: the page and its boxes moved down by it
-        self.assertEqual(img.getpixel((57, sh + 75)), evidence.RED)  # outline just outside the first box's left edge
-        self.assertEqual(img.getpixel((59, sh + 75)), evidence.RED)  # 3px wide
+        self.assertEqual(img.getpixel((56, sh + 75)), evidence.RED)  # outline just outside the first box's left edge
+        self.assertEqual(img.getpixel((58, sh + 75)), evidence.RED)  # 3px wide
+        self.assertEqual(img.getpixel((59, sh + 75)), evidence.WHITE)  # its white edge, on both sides
+        self.assertEqual(img.getpixel((55, sh + 75)), evidence.WHITE)
         self.assertEqual(img.getpixel((60, sh + 75)), (255, 255, 255))  # the element itself stays clear
         self.assertEqual(img.getpixel((85, sh + 75)), (255, 255, 255))
         self.assertEqual(img.getpixel((3, sh + 10)), evidence.RED)  # second box
@@ -150,7 +259,8 @@ class Annotate(Base):
         self.assertIn("Ann", shown)  # only the secret-named key's value goes
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
+    @mock.patch.object(evidence, "_system_font", return_value=None)  # no system font: Pillow's bundled one
+    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self, _):
         # Pillow's bundled font has no glyph for an accented letter, a euro sign or a dash: each came out as a box
         label = "Zone \u00fcberschneidet sich \u2013 Preis 5 \u20ac, \u00bfqu\u00e9?"
         _, _, drawn = self.annotated(400, 300, [], label)
@@ -179,10 +289,11 @@ class Annotate(Base):
         self.assertGreater(sh, 0)
         self.assertEqual(img.getpixel((57, sh + 15)), evidence.RED)  # the left band, moved down by the strip
         self.assertEqual(img.getpixel((60, sh + 15)), evidence.WHITE)  # the element itself stays clear
-        self.assertEqual(img.getpixel((85, sh + 31)), evidence.RED)  # the band under it
-        self.assertEqual(img.getpixel((85, sh)), evidence.WHITE)  # the band above it is off the page: none drawn
+        self.assertEqual(img.getpixel((85, sh + 32)), evidence.RED)  # the band under it
+        self.assertEqual(img.getpixel((85, sh + 2)), evidence.RED)  # the one above it would be off the page: inside
+        self.assertEqual(img.getpixel((85, sh + 5)), evidence.WHITE)  # under that band, the element stays clear
         page = [img.getpixel((x, y)) for x in range(200) for y in range(sh, sh + 120)]
-        self.assertEqual(page.count(evidence.RED), 56 * 33 - 50 * 30)  # the outline (3px, clipped at the top) only
+        self.assertEqual(page.count(evidence.RED), 58 * 33 - 52 * 27)  # the outline (3px, inside at the top) only
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_a_box_at_the_image_edge_is_clipped_and_the_label_stays_off_the_page(self):
@@ -192,12 +303,11 @@ class Annotate(Base):
         evidence.annotate(p, [(150, 0, 100, 20)], "x" * 200)  # top edge, sticks out on the right
         img = Image.open(p).convert("RGB")
         sh = img.height - 120
-        self.assertEqual(img.getpixel((148, sh + 10)), evidence.RED)  # outline just outside the box
-        self.assertNotEqual(
-            img.getpixel((199, sh + 10)), evidence.RED
-        )  # the box runs off the image: no band there, element kept
-        self.assertEqual(img.getpixel((170, sh + 21)), evidence.RED)  # the band under it is drawn
-        below = [img.getpixel((x, y)) for x in range(0, 200) for y in range(sh + 23, sh + 45)]
+        self.assertEqual(img.getpixel((147, sh + 10)), evidence.RED)  # outline just outside the box
+        self.assertEqual(img.getpixel((197, sh + 10)), evidence.RED)  # the box runs off the image: inside its edge
+        self.assertEqual(img.getpixel((193, sh + 10)), evidence.WHITE)  # and the element inside that band is kept
+        self.assertEqual(img.getpixel((170, sh + 22)), evidence.RED)  # the band under it is drawn
+        below = [img.getpixel((x, y)) for x in range(0, 200) for y in range(sh + 25, sh + 45)]
         self.assertEqual(below.count(evidence.RED), 0)  # the label is not on the page
         strip = [img.getpixel((x, y)) for x in range(0, 200) for y in range(0, sh)]
         self.assertGreater(strip.count(evidence.RED), 200)
@@ -235,7 +345,8 @@ class Annotate(Base):
             img = Image.open(p).convert("RGB")
             sh = img.height - 720 * s  # the page moved down by the label's strip
             self.assertEqual(img.getpixel((8 * s, sh + 149 * s)), (0, 0, 0), s)  # the glyph is not painted over
-            self.assertEqual(img.getpixel((8 * s - 1, sh + 149 * s)), evidence.RED, s)  # the outline hugs it outside
+            self.assertEqual(img.getpixel((8 * s - 1, sh + 149 * s)), evidence.WHITE, s)  # the outline's white edge
+            self.assertEqual(img.getpixel((8 * s - 2, sh + 149 * s)), evidence.RED, s)  # the outline hugs it outside
             drop = [img.getpixel((x, y)) for x in range(49 * s, 125 * s) for y in range(sh + 106 * s, sh + 126 * s)]
             self.assertEqual(drop.count(evidence.RED), 0, s)  # dropdown left visible
             strip = [img.getpixel((x, y)) for x in range(125 * s, 700 * s) for y in range(0, sh)]
@@ -507,6 +618,41 @@ class Evidence(Base):
                 self.assertEqual((code, calls), (2, []), (bad, err))
                 self.assertIn("--label", err)
         self.assertEqual(evidence.validate_label("  TC-1 PASS: 130 saved  "), "TC-1 PASS: 130 saved")
+
+    def test_a_label_in_any_script_is_accepted_and_a_generic_one_refused_in_any_case(self):
+        """#73 A10: only [a-z0-9] was read, so a label wholly in another script (the app's own Japanese, Cyrillic or
+        Arabic message) was empty and refused as a generic placeholder."""
+        for label in ("保存されました", "Ошибка сохранения", "خطأ في الحفظ", "सहेजा नहीं गया"):
+            with self.subTest(label=label):
+                self.assertEqual(evidence.validate_label(label), label)
+        for bad in ("TEST!", "Evidence.", "-----", "・・・・・"):
+            with self.subTest(bad=bad), self.assertRaises(core.BadInput):
+                evidence.validate_label(bad)
+
+    def test_a_label_over_200_characters_is_refused(self):
+        """#73 change 5: the strip above the page grows with the label; one past 200 characters is a paragraph."""
+        self.assertEqual(evidence.validate_label("x" * 200), "x" * 200)
+        with self.assertRaisesRegex(core.BadInput, "200 characters"):
+            evidence.validate_label("x" * 201)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_one_colour_page_is_kept_with_no_box_and_said_blank(self):
+        """#73 A7, decision 8: a "page goes blank" bug could not get its --no-box image with Pillow (refused as an
+        unpainted render). With no box it is kept and said blank; with a box it is still refused."""
+        self.png.write_bytes(white_png(1280, 720))
+        self.assertIs(evidence.verify_capture(self.png, [], 1280, 720), True)
+        with self.assertRaisesRegex(core.BadInput, "single solid color"):
+            evidence.verify_capture(self.png, [(10, 10, 20, 20)], 1280, 720)
+        self.png.write_bytes(sample_png(1280, 720))
+        self.assertIs(evidence.verify_capture(self.png, [], 1280, 720), False)
+        self.png.unlink()
+        code, out, _, _, err = self.run_evidence(
+            "--no-box", "--label", "Zones page went blank", outputs=[rc_res(boxes=[], shot=True)],
+            png_bytes=white_png(1280, 720),
+        )  # fmt: skip
+        self.assertEqual((code, out["blank"], self.png.is_file()), (0, True, True), err)
+        code, out, _, _, err = self.run_evidence("--no-box", "--label", "Zones page shown", outputs=[rc_res(boxes=[], shot=True)])  # fmt: skip
+        self.assertEqual((code, "blank" in out), (0, False), err)
 
     def test_a_ref_that_looks_like_an_option_is_refused(self):  # it would reach playwright-cli as one
         code, out, calls, _, err = self.run_evidence("--ref", "--config=/tmp/x.json", "--label", LABEL)
@@ -892,6 +1038,23 @@ class Evidence(Base):
         ):
             self.assertEqual(cli("evidence", str(self.png), *args)[0], 2, args)
         self.assertEqual(cli("evidence", str(outside), "--selector", "#a", "--label", LABEL)[0], 2)
+
+    def test_a_cut_short_annotated_png_is_not_annotated(self):
+        """#73 A9: the marker comes before the image data in a PNG Pillow writes, so a file cut short after it still
+        read as annotated. Only a PNG read through to its end (IEND) is."""
+        from support import png
+
+        whole = png(annotated=True)
+        self.png.write_bytes(whole)
+        self.assertIs(evidence.png_annotated(self.png), True)
+        self.png.write_bytes(whole[:-12])  # IEND cut off: the marker is there, the end is not
+        self.assertIsNone(evidence.png_annotated(self.png))
+        if evidence.has_pillow():
+            self.png.write_bytes(sample_png(200, 120))
+            self.assertTrue(evidence.annotate(self.png, [(10, 10, 20, 20)], LABEL))
+            data = self.png.read_bytes()
+            self.png.write_bytes(data[: len(data) // 2])
+            self.assertIsNone(evidence.png_annotated(self.png))
 
     def test_png_annotation_marker_roundtrip_and_no_pillow_marked_stamp(self):
         import base64

@@ -1321,8 +1321,8 @@ class ApiProbe(BrowserBase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed: make setup puts it in .venv")
-class Evidence(ScriptBase):
-    """`qa-mem evidence` on a real page (and run-cases' images, evidence's too): where the red box lands in the image."""
+class Images:
+    """What an evidence image shows: `qa-mem evidence` run on the open page, and its colours read back."""
 
     RED, BROWSER_RED, BLUE = (224, 0, 0), (255, 0, 0), (0, 0, 255)  # Pillow's box, the browser's own (no Pillow)
 
@@ -1352,6 +1352,10 @@ class Evidence(ScriptBase):
 
         with Image.open(png) as im:
             return im.convert("RGB")
+
+
+class Evidence(Images, ScriptBase):
+    """`qa-mem evidence` on a real page (and run-cases' images, evidence's too): where the red box lands in the image."""
 
     def test_the_box_lands_on_the_element_of_a_page_that_scrolls_smoothly(self):
         from PIL import Image
@@ -1592,6 +1596,61 @@ class Evidence(ScriptBase):
         self.assertNotIn("image_error", out, out)
         img = self.rgb(self.run_dir / "evidence/TC-1-panel.png")
         self.assertTrue(self.boxed(img, self.block(img, self.BLUE)), out)
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow reads the images: make setup puts it in .venv")
+class FullViewport(Images, BrowserBase):
+    """#73 A1 on full.html: an element as big as the viewport (a full-screen modal) had its band drawn just outside
+    it, off the image: no red anywhere, yet an Annotated image. The band goes just inside the edge it would leave."""
+
+    def red_on_the_page(self, png, red):
+        img = self.rgb(png)
+        top = img.height - int(self.js("innerHeight"))  # Pillow's label strip above the page (none: 0)
+        return [(x, y) for y in range(top, img.height) for x in range(img.width) if img.getpixel((x, y)) == red]
+
+    def test_a_whole_viewport_element_is_banded_inside_its_edge_with_pillow(self):
+        self.open("/full.html")
+        code, out, err, png = self.shot("TC-1", "--selector", "#full")
+        self.assertEqual((code, out and out["method"]), (0, "pillow"), err)
+        red = self.red_on_the_page(png, self.RED)
+        self.assertTrue(red, f"no red on the page part of the image: {out}")
+        self.assertTrue({x for x, _ in red} >= {2, 1277}, "a band inside the left and the right edge")
+
+    def test_a_whole_viewport_element_is_banded_inside_its_edge_without_pillow(self):
+        from qa_sdet import evidence
+
+        self.open("/full.html")
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(evidence, "annotate", return_value=False),  # any red is the browser's
+        ):
+            code, out, err, png = self.shot("TC-2", "--selector", "#full")
+        self.assertEqual((code, out and out["method"]), (0, "highlight"), err)
+        red = self.red_on_the_page(png, self.BROWSER_RED)
+        self.assertTrue(red, f"no browser outline in the image: {out}")
+        img = self.rgb(png)
+        self.assertEqual(img.getpixel((0, 360)), (255, 255, 255))  # its white edge, then the band
+        self.assertEqual(img.getpixel((2, 360)), self.BROWSER_RED)
+
+
+class ConsoleCard(BrowserBase):
+    """#73 A11: `console-card` after the page moved from console-a.html to console-b.html listed page A's error too
+    (`console error --all`: every error since the session began)."""
+
+    def test_the_card_holds_only_the_current_pages_errors(self):
+        from qa_sdet import evidence
+
+        self.open("/console-a.html")
+        self.pw("goto", self.base + "/console-b.html")
+        png = self.run_dir / "evidence/BUG-1-console.png"
+        with mock.patch.object(evidence, "_draw_card", wraps=evidence._draw_card) as card:
+            code, out, err = cli("console-card", str(png))
+        self.assertEqual(code, 0, err)
+        text = " | ".join(t for _, t in card.call_args.args[1])
+        self.assertIn("from B", text)
+        self.assertNotIn("from A", text)
+        if json.loads(out)["made"]:
+            self.assertIs(evidence.png_annotated(png), True)
 
 
 class Recipes(BrowserBase):

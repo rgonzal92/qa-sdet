@@ -446,6 +446,20 @@ class PlainImage(Closing):
         self.assertEqual(self.qa("record", json.dumps(frag))[0], 0)
         self.assertEqual(self.doc()["bugs"][0]["evidence_annotated"], {"evidence/BUG-1.png": False})
 
+    def test_a_console_card_is_judged_by_its_stamp_not_its_name(self):
+        """#73 change 8: a `-console.png` was never a plain screenshot, whatever it held; the card is now stamped an
+        Annotated image, so the file decides as it does for every other image."""
+        card, other = self.d / "evidence/BUG-2-console.png", self.d / "evidence/BUG-3-console.png"
+        card.write_bytes(support.png(annotated=True))
+        other.write_bytes(support.png(annotated=False))  # a plain screenshot saved under a card's name
+        frag = {"bugs": [{"route": "/form", "title": f"t{i}", "draft_path": f"bugs/BUG-{i}.md", "evidence": f"evidence/{n}"}
+                         for i, n in ((1, card.name), (4, other.name))]}  # fmt: skip
+        self.assertEqual(self.qa("record", json.dumps(frag))[0], 0)
+        said = [b.get("evidence_annotated") for b in self.doc()["bugs"]]
+        self.assertEqual(said, [{"evidence/BUG-2-console.png": True}, {"evidence/BUG-3-console.png": False}])
+        self.assertFalse(report_blocks.is_plain_screenshot(self.d, {}, "evidence/BUG-2-console.png"))
+        self.assertTrue(report_blocks.is_plain_screenshot(self.d, {}, "evidence/BUG-3-console.png"))
+
     def test_the_map_is_read_only_for_a_file_that_cant_be_opened(self):
         self.png.write_bytes(support.png(annotated=True))
         said = {"id": "TC-1", "evidence_annotated": {"evidence/TC-1.png": True}}

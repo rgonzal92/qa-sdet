@@ -12,7 +12,7 @@ from qa_sdet import evidence
 
 HAVE_PIL = importlib.util.find_spec("PIL") is not None
 SECRET = "abc123secret"  # planted: the card must show it redacted
-# `console error --all` as playwright-cli prints it: one uncaught TypeError on each of three loads, a [ERROR] message
+# `console error` as playwright-cli prints it: one uncaught TypeError on each of three loads, a [ERROR] message
 # with a token in its URL, and a failed resource (the request log has those)
 CONSOLE_LOG = f"""### Result
 Total messages: 6 (Errors: 6, Warnings: 0)
@@ -81,6 +81,12 @@ class CardText(unittest.TestCase):
             [("head", "1 console error"), *[("msg", "1x  one"), ("src", "source: :1")]],
         )
         self.assertEqual(evidence.console_card_lines(CONSOLE_LOG, "no such text"), [])
+        # #73 A3: --match was compared with the redacted message, so the message as the console showed it, a token
+        # in it, never matched: it is redacted the same way first
+        self.assertEqual(
+            evidence.console_card_lines(CONSOLE_LOG, f"zones?token={SECRET}")[1],
+            ("msg", "1x  Zone sync failed for https://api.qa.example/zones?token=[REDACTED]"),
+        )
         self.assertEqual(evidence.console_card_lines("### Result\nTotal messages: 0\n"), [])
         self.assertEqual(evidence.console_card_lines(""), [])
 
@@ -149,6 +155,15 @@ class CardText(unittest.TestCase):
         self.assertEqual(evidence._wrap(Measure(), "abcde", None, 5), ["abcde"])
         self.assertEqual(evidence._wrap(Measure(), "ab", None, 1), ["a", "b"])
 
+    def test_wrapping_never_splits_a_characters_code_or_a_letter_from_its_mark(self):
+        """#73 A14: an over-long word was broken at any character: inside the \\u code written for a character the
+        font lacks (`\\u00` then `e9`), or between a letter and the combining mark drawn on it."""
+        self.assertEqual(evidence._wrap(Measure(), "ab\\u00e9cd", None, 6), ["ab", "\\u00e9", "cd"])
+        self.assertEqual(evidence._wrap(Measure(), "x\\U0001f600y", None, 8), ["x", "\\U0001f600", "y"])
+        self.assertEqual(evidence._wrap(Measure(), "\\u00e9", None, 4), ["\\u00e9"])  # wider than a line: whole
+        self.assertEqual(evidence._wrap(Measure(), "abcdéf", None, 5), ["abcd", "éf"])
+        self.assertEqual(evidence._wrap(Measure(), "é́́x", None, 2), ["é́́", "x"])
+
     def test_an_unbroken_message_wraps_in_few_measurements(self):
         """Found trying a 5000-character message with no space (a minified bundle's error, base64): 12 s to draw,
         as each line was found by measuring every shorter prefix. The break is searched by halves."""
@@ -213,9 +228,19 @@ class ConsoleCardCommand(Base):
             self.assertEqual((img.format, img.width), ("PNG", evidence.CARD_WIDTH))
         self.assertEqual(list(self.png.parent.iterdir()), [self.png])  # no temp file left
 
-    def test_it_reads_the_whole_console_of_the_open_browser(self):
+    def test_it_reads_the_console_of_the_page_since_it_last_loaded(self):
+        """#73 A11, decision 11: `console error --all` was every error since the session began: on page B the card
+        listed page A's errors. A card shows the current page's alone."""
         _, _, _, calls = self.card()
-        self.assertEqual(calls[0], ["playwright-cli", "-s=qa", "console", "error", "--all"])
+        self.assertEqual(calls[0], ["playwright-cli", "-s=qa", "console", "error"])
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_the_card_is_an_annotated_image(self):
+        """#73 change 8: the card is qa-sdet's own drawing, stamped as an Annotated image: no reader has to know it by
+        its `-console.png` name."""
+        code, out, _, _ = self.card()
+        self.assertEqual((code, out["made"]), (0, True))
+        self.assertIs(evidence.png_annotated(self.png), True)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_a_long_message_wraps_within_the_card_and_is_not_cut(self):
@@ -233,7 +258,8 @@ class ConsoleCardCommand(Base):
         self.assertEqual("".join(msg_lines).replace(" ", ""), f"1x{words}{url}".replace(" ", ""))
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
+    @mock.patch.object(evidence, "_system_font", return_value=None)  # no system font: Pillow's bundled one
+    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self, _):
         # an app in German or Spanish logs "\u00fcberschneidet", "est\u00e1": the bundled font drew a box for each
         code, _, texts = self.drawn(console="[ERROR] Zone \u00fcberschneidet sich: no est\u00e1 \u4fdd\u5b58 @ :1\n")
         self.assertEqual(code, 0)

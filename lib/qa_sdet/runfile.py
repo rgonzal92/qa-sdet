@@ -304,10 +304,10 @@ def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
     for b in frag.get("bugs") or []:
         if not isinstance(b, dict):
             continue
-        rels = [  # its screenshots as the report shows them (bug_draft.evidence): never a console card
+        rels = [  # its screenshots as the report shows them (bug_draft.evidence); a console card is stamped too
             rel
             for rel, kind in bug_draft.evidence(run, {**b, "id": run_folder.bug_id(b)})
-            if kind in ("image", "more", "named") and re.search(r"(?<!-console)\.png$", rel, re.I)
+            if kind in ("image", "more", "named") and rel.lower().endswith(".png")
         ]
         existing = b.get("evidence_annotated")
         ev_ann = (

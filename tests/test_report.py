@@ -1772,13 +1772,14 @@ class Details(Rendering):
                     {
                         "bugs/BUG-1.md": "# Saves twice\n",
                         f"evidence/{name}": b"png",
-                        "evidence/BUG-1-console.png": b"p",
+                        "evidence/BUG-1-console.png": png(),
                     },
                 )
                 evidence_line = next(x for x in section((d / "REPORT.md").read_text(), "Defects").splitlines()
                                      if x.startswith("Evidence:"))  # fmt: skip
                 self.assertIn(f"(evidence/{name}) (not highlighted)", evidence_line)
-                self.assertNotIn("BUG-1-console.png) (not highlighted)", evidence_line)  # a console card is no shot
+                # the console card is stamped an Annotated image (#73 change 8): the file says so, not its name
+                self.assertNotIn("BUG-1-console.png) (not highlighted)", evidence_line)
                 self.assertLess(evidence_line.index("BUG-1-console.png"), evidence_line.index(name))  # named last
                 attach = next(x for x in self.handoff(d).splitlines() if x.startswith("# attach"))
                 self.assertLess(attach.index(name), attach.index("BUG-1-console.png"))  # attached with the shots

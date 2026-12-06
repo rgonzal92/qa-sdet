@@ -281,7 +281,7 @@ _Avoid_: reproduction
 The screenshots, videos and logs that show a case result or a bug.
 
 **Annotated image**:
-An evidence screenshot with a red box around what it proves and a label saying what it shows, checked before it is kept. Any other screenshot is a plain image.
+An evidence screenshot with a red box around what it proves and a label saying what it shows, checked before it is kept. A bug's console card, drawn by qa-sdet, is one too. Any other screenshot is a plain image.
 _Avoid_: highlighted, marked
 
 **Bug ticket**:
