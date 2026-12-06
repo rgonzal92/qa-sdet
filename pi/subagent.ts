@@ -431,6 +431,8 @@ function formatOutcome(o: SubagentOutcome): string {
 }
 
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+// Pi 1.8's StringEnum is a pi-schema Schema, which typebox's Type.Object types as unknown; Pi has already validated it
+const asText = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
 // the agents are the plugin's agents/*.md: a new one needs no code change here
 function qaAgentParams(agents: string[]) {
@@ -496,7 +498,7 @@ export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void 
           role,
           task: params.task,
           explicitModel: params.model,
-          explicitThinking: params.thinking,
+          explicitThinking: asText(params.thinking),
           ctx,
           signal,
           onProgress: (partial) =>
@@ -525,7 +527,7 @@ export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void 
           role: item.agent as SubagentRole,
           task: item.task,
           explicitModel: item.model,
-          explicitThinking: item.thinking,
+          explicitThinking: asText(item.thinking),
           ctx,
           signal,
           onProgress: (partial) => {

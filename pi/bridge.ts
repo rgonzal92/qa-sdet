@@ -225,7 +225,7 @@ const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/
  * of each part that exists). Outside it Pi starts no Python for the guard (pretooluse.py would decide nothing). */
 export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.ProcessEnv = process.env): boolean {
   try {
-    const env = { ...baseEnv, CLAUDE_PROJECT_DIR: baseEnv.CLAUDE_PROJECT_DIR || payload.cwd }; // as buildHookEnv gives it
+    const env: NodeJS.ProcessEnv = { ...baseEnv, CLAUDE_PROJECT_DIR: baseEnv.CLAUDE_PROJECT_DIR || payload.cwd }; // as buildHookEnv gives it
     const role = String(payload.agent_type ?? "").toLowerCase();
     if (["qa-explorer", "qa-mapper"].some((r) => role.includes(r))) return true; // Python's strip() removes more
     for (const base of [payload.cwd, env.CLAUDE_PROJECT_DIR]) {
