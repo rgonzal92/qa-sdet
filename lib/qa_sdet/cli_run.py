@@ -123,18 +123,13 @@ def cmd_evidence(args: list[str]) -> int | None:
     from . import evidence
 
     o = usage.parse("evidence", args)
-    selectors = tuple(o.get("--selector") or ())
-    locators = tuple(o.get("--locator") or ())
-    refs = tuple(o.get("--ref") or ())
-    no_box = bool(o.get("--no-box"))
-    has_targets = bool(selectors or locators or refs)
-    if len(o["_"]) != 1 or "--label" not in o or (no_box == has_targets):
+    if len(o["_"]) != 1 or "--label" not in o:
         raise core.BadInput(f"usage: qa-mem evidence {usage.COMMANDS['evidence']}")
-    req = evidence.CaptureRequest(
-        selectors=selectors,
-        locators=locators,
-        refs=refs,
-        no_box=no_box,
+    req = evidence.CaptureRequest(  # its targets or --no-box, one or the other: evidence._parse_targets
+        selectors=tuple(o.get("--selector") or ()),
+        locators=tuple(o.get("--locator") or ()),
+        refs=tuple(o.get("--ref") or ()),
+        no_box=bool(o.get("--no-box")),
         keep_raw=bool(o.get("--keep-raw")),
     )
     return evidence.evidence(o["_"][0], o["--label"], req)
