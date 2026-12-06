@@ -1828,7 +1828,7 @@ class Escaping(Rendering):
             "status": "done\n# X",
             "build": "1\n## b",
             "cases": [{"id": "TC-1", "status": "FAIL", "bug": "BUG-9 | <img src=x>\nnew"}],
-            "bugs": [{"hash": "ab|cd\nef", "title": "t", "route": "/f"}],
+            "bugs": [{"hash": "abcd|ef\n# x", "title": "t", "route": "/f"}],  # its hash read as prefix abcd
         }
         d = self.rundir(plan=plan, runs=[("f", run)])
         (d / "bugs/BUG-9.md").write_text("x")
@@ -1849,10 +1849,10 @@ class Escaping(Rendering):
         h = report.render_handoff(d)
         self.assertEqual(
             [ln for ln in h.splitlines() if ln.startswith("#")],
-            ["# QA handoff — PROJ-1: s # H1 \\| x", "## What to do", "## Bugs", "### known bug ab\\|cd ef t (unrated)"],
+            ["# QA handoff — PROJ-1: s # H1 \\| x", "## What to do", "## Bugs", "### known bug abcd t (unrated)"],
         )
         self.assertIn("\n\n❌ FAIL · build 1 ## b · ", h)  # in a line, not a heading
-        self.assertIn("1. Check the bug: known bug ab\\|cd ef t (unrated)\n", h)
+        self.assertIn("1. Check the bug: known bug abcd t (unrated)\n", h)
         self.assertNotIn("<img", h)
         explore = self.rundir("2026-11-24-x", plan={"kind": "explore", "title": "T\n## injected"}, runs=[("f", run)])
         self.assertTrue(report.render_report(explore).startswith("# T ## injected\n\n**"))

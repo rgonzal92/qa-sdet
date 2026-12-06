@@ -135,13 +135,11 @@ UNDRAFTED = (
 
 def undrafted(b):
     """A CONFIRMED or SUSPECTED bug that names no draft and is no re-sighting (no hash, no Jira key: run-json.md)."""
-    raw = core.as_text(b.get("hash")).strip()
     return (
         results.first_word(b.get("classification")) in ("confirmed", "suspected")
         and not run_folder.bug_id(b)
-        and not core.given_hash(raw)
         # a Jira key is tracked in Jira; BUG-n is a draft's id, which ingest creates as a new bug
-        and not (re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw) and not re.fullmatch(r"(?i)BUG-\d+", raw))
+        and core.bug_ref(b.get("hash")).kind in ("draft", "none")
     )
 
 

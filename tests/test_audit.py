@@ -468,14 +468,15 @@ class AuditBugs(Rendering):
     def test_a_new_bug_that_names_its_draft_id_as_hash_still_needs_its_draft(self):
         """`"hash": "BUG-3"` is no Jira key: ingest creates that bug as new (a draft's id), so the stop check and
         audit-bugs must ask for its draft as for a bug with no hash. A Jira key in `hash` still needs none."""
-        for h in ("BUG-3", "bug-3"):
+        for h in ("BUG-3", "bug-3", "proj-12", "A-1"):  # a draft's id, or no Jira key (upper case, 2+ letters)
             d = self.folder(None, None, png=False, name=f"2026-11-25-draft-id-{h}", draft_path=None, hash=h)
             for k in ("requests", "console"):
                 run_folder.browser_file(d, "form", k).write_text("")
             self.assertTrue(any("draft_path" in t for t in audit.owed(d, "form").todo), h)
             self.assertNotEqual(audit.audit_bugs(d), {}, h)
-        jira = self.folder(None, None, png=False, name="2026-11-25-jira", draft_path=None, hash="PROJ-12")
-        self.assertEqual(audit.audit_bugs(jira), {})
+        for key in ("PROJ-12", "CAFE-12"):
+            jira = self.folder(None, None, png=False, name=f"2026-11-25-jira-{key}", draft_path=None, hash=key)
+            self.assertEqual(audit.audit_bugs(jira), {}, key)
 
     NOTHING = "mode: ticket\n\nMAY CHANGE: nothing (the user approved no change)\n\n## Card\n"
 

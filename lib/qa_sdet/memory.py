@@ -200,7 +200,7 @@ def ticket_context(con, text, n=CANDIDATES):
         )
         if x["id"] not in seen
     ]
-    keys = {k.upper() for k in re.findall(r"\b[A-Z][A-Z0-9]+-\d+\b", str(text))}
+    keys = set(re.findall(rf"\b{workspace.KEY_RE.pattern}\b", str(text), re.ASCII))
     on = {p for r in ranked for p in codemap.page_group(con, r)}  # a decision or question on a candidate page
     stem_hits = lambda *texts: len({w.rstrip("s") for t in texts for w in core.norm(t or "").split()} & stems)
     decisions = [

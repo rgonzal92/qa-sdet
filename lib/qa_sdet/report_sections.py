@@ -692,7 +692,7 @@ def _case_evidence(rep: Report, c):
         shown = [md.cell(f"evidence capture failed: {err}")]
     found = _case_bug_names(rep, c)
     said = core.as_text(c.get("bug")).strip()
-    keys = [k for k in dict.fromkeys(workspace.KEY_RE.findall(said.upper())) if not re.fullmatch(r"BUG-\d+", k)]
+    keys = [r.value for r in core.bug_refs_in(said) if r.kind == "jira"]
     other = keys if found else [md.cell(said)] if said and results.names_bug(said) else []  # a Jira key it names
     return md.Raw(", ".join(shown + found + other) or "—")
 
@@ -807,8 +807,8 @@ def _where(rep: Report, b, owners):
     return [
         f"On {b['route']}" if b.get("route") else "",
         "found by " + "; ".join(disp_id(c["id"]) + acs(c) for c in found) if found else "",
-        f"known bug {str(b['hash'])[:12]}, seen again" if not b.get("id") and b.get("hash") else "",
-        f"in Jira as {known} ({status})" if known else "",
+        f"known bug {h}, seen again" if not b.get("id") and (h := core.given_hash(b.get("hash"))) else "",
+        (f"in Jira as {known} ({status})" if status else f"in Jira as {known}") if known else "",
         f"ticket {', '.join(owners)}" if owners and set(owners) - set(rep.folder.keys) else "",
         "no ticket's verdict counts it" if rep.tickets and not owners else "",
     ]

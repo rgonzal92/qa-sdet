@@ -251,11 +251,13 @@ def unapproved_todo(target, c):
 
 
 def jira_of(b, states):
-    """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, None)."""
+    """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, the Jira key its
+    `hash` names: a bug already in Jira, which ingest stores none of), else (None, None)."""
     h = results.stored_hash(b)
+    ref = core.bug_ref(b.get("hash"))
     return next(
         ((st, k) for full, (st, k, *_) in states.items() if k and full.startswith(h) and workspace.KEY_RE.fullmatch(k)),
-        (None, None),
+        (None, ref.value) if ref.kind == "jira" else (None, None),
     )
 
 
@@ -276,7 +278,8 @@ def filed_here(b, states):
 
 
 def bug_label(b):
-    return b.get("id") or (f"known bug {str(b.get('hash'))[:12]}" if b.get("hash") else "")
+    """A bug's draft id, else what its `hash` names (results.known_label): `known bug <hash>`, `PROJ-12 (Jira)` or ''."""
+    return b.get("id") or results.known_label(b)
 
 
 def bug_name(b, run_dir, plain=False):
@@ -352,7 +355,7 @@ def bug_todo(b, folder: Folder, doubt=""):
     if known and filed_here(b, states):
         return ""
     if known:
-        return f"Comment on {known} (already in Jira, {md.one_line(status)}): {what}"
+        return f"Comment on {known} (already in Jira{f', {md.one_line(status)}' if status else ''}): {what}"
     bid = str(b.get("id") or "")
     draft = bug_draft.file(run_dir, bid)
     if cls == "confirmed" and bid and draft.is_file():
@@ -412,7 +415,8 @@ def _filing(b, owners, folder: Folder, doubt):
     if known and filed_here(b, folder.states):  # this draft is the issue: nothing to add to it
         return [f"- filed in Jira as {known} ({md.one_line(status)})"], []
     if known:  # filed before: the news goes on that issue, not on a duplicate
-        say = f"already in Jira as {known} ({md.one_line(status)}): add this draft there as a comment with the block below."
+        said = f"{known} ({md.one_line(status)})" if status else known  # no status: the key its hash names
+        say = f"already in Jira as {said}: add this draft there as a comment with the block below."
         cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
     else:
         assess = _assessment(folder, bid)

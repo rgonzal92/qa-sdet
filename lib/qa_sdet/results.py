@@ -372,21 +372,27 @@ SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
 def case_bugs(c):
-    """Bugs a case names in `bug`: BUG-n ids and known bugs' 12-char hashes ("BUG-2", "BUG-2, 3f9a…", "see BUG-2")."""
-    t = str(c.get("bug") or "")
-    return set(re.findall(r"BUG-\d+", t)) | {h.lower() for h in re.findall(r"\b[0-9a-fA-F]{12}\b", t)}
+    """Bugs a case names in `bug` (core.bug_refs_in): BUG-n ids and known bugs' 12-char hashes ("BUG-2", "BUG-2,
+    3f9a…", "see BUG-2")."""
+    return {r.value for r in core.bug_refs_in(c.get("bug")) if r.kind in ("draft", "hash")}
 
 
 def names_bug(text):
-    """Whether a case's `bug` names one: BUG-n, a known bug's hash or a Jira key; `n/a`, `none` and `TBD` name none."""
-    return bool(case_bugs({"bug": text}) or re.search(r"\b[A-Za-z][A-Za-z0-9]*-\d+\b", str(text or "")))
+    """Whether a case's `bug` names one (core.bug_refs_in): BUG-n, a known bug's hash or a Jira key; `n/a`, `none` and
+    `TBD` name none."""
+    return bool(core.bug_refs_in(text))
 
 
 def bug_refs(b):
-    """What a case may call this bug by: its BUG-n id and, for a known bug, its hash."""
-    m = re.match(r"#?\s*([0-9a-fA-F]{4,})\b", str(b.get("hash") or "").strip())
-    h = m.group(1)[:12].lower() if m else ""
-    return {x for x in (str(b.get("id") or ""), h) if x}
+    """What a case may call this bug by: its BUG-n id and, for a known bug, its hash (core.given_hash)."""
+    return {x for x in (str(b.get("id") or ""), core.given_hash(b.get("hash"))) if x}
+
+
+def known_label(b):
+    """How a bug with no draft here is named by its `hash` (core.bug_ref): `known bug <hash>`, `PROJ-12 (Jira)`, or ''
+    when it names neither (`n/a`, `TBD`, blank)."""
+    ref = core.bug_ref(b.get("hash"))
+    return {"hash": f"known bug {ref.value}", "jira": f"{ref.value} (Jira)"}.get(ref.kind, "")
 
 
 def bug_cases(b, cases):
@@ -461,8 +467,14 @@ def is_serious(b):
 def _bug_word(b):
     sev = " ".join(str(b.get("severity") or "").split()).upper() or "unrated"
     extra = "" if first_word(b.get("classification")) in ("confirmed", "") else f" {str(b['classification']).lower()}"
-    name = b.get("id") or ("known bug " if b.get("hash") else "") + " ".join(core.as_text(b.get("title")).split())
+    name = b.get("id") or " ".join(x for x in (_known_word(b), *core.as_text(b.get("title")).split()) if x)
     return f"{name} {sev}{extra}"
+
+
+def _known_word(b):
+    """The word before a known bug's title in a line: `known bug`, its Jira key, or none."""
+    ref = core.bug_ref(b.get("hash"))
+    return {"hash": "known bug", "jira": ref.value}.get(ref.kind, "")
 
 
 def _some(parts, n=3):
@@ -941,10 +953,11 @@ def evidence_gaps(cases: Iterable[JsonObj], run_dir: str | Path | None) -> list[
 
 
 def bug_ref(b: JsonObj) -> str:
-    """A bug as a line names it: its draft's number (`BUG-1`), else `known bug <hash>` or its title."""
+    """A bug as a line names it: its draft's number (`BUG-1`), else `known bug <hash>` or `PROJ-12 (Jira)`
+    (known_label), else its title."""
     if b.get("id"):
         return str(b["id"])
-    return f"known bug {str(b['hash'])[:12]}" if b.get("hash") else str(b.get("title") or "") or "an untitled bug"
+    return known_label(b) or str(b.get("title") or "") or "an untitled bug"
 
 
 def _run_reasons(runs: Sequence[tuple[str, JsonObj]]) -> list[Reason]:

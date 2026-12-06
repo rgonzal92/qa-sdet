@@ -22,7 +22,7 @@ if TYPE_CHECKING:  # NOSONAR
     from dataclasses import replace
     from typing import Any
 
-    from .contracts import JsonObj
+    from .contracts import BugRefKind, JsonObj
 else:
 
     def record(cls):
@@ -738,14 +738,55 @@ def bug_hash(route: object, symptom: object) -> str:
     return hashlib.sha1(f"{norm(route)}|{norm(symptom)}".encode(), usedforsecurity=False).hexdigest()[:12]
 
 
-def given_hash(raw: object) -> str:
-    """The hash (or 4-12 char prefix) a run's bug names, as ingest looks it up: '<hash>', '#<hash>', '<hash> (known)';
-    '' for none, 'n/a' or a Jira key ('CAFE-12' is no prefix 'cafe')."""
+# a Jira key, the one rule (workspace.KEY_RE is this): upper case, two characters or more before its dash; ASCII: Jira
+# keys never hold other digits
+KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+", re.ASCII)
+
+
+@record
+class BugRef:
+    """A bug reference (GLOSSARY.md): what a bug's `hash` or a case's `bug` names; bug_ref and bug_refs_in read one."""
+
+    kind: BugRefKind  # a draft's BUG-n, a known bug's hash, a Jira key, or none
+    value: str  # `BUG-n`; the hash, lower case, at most 12 characters; the Jira key as written; '' for none
+
+
+_DRAFT_REF_RE = re.compile(r"BUG-(\d+)", re.I | re.ASCII)
+_HASH_REF_RE = re.compile(r"#?\s*([0-9a-fA-F]{4,})\b")
+# bug_refs_in's one pass: BUG-n in any case, a Jira key as written, a hash of 12 characters exactly; each a word
+_REFS_RE = re.compile(rf"\b(?:(?i:{_DRAFT_REF_RE.pattern})|({KEY_RE.pattern})|([0-9a-fA-F]{{12}}))\b", re.ASCII)
+
+
+def bug_ref(raw: object) -> BugRef:
+    """What one bug's `hash` names: BUG-n in any case (a draft's id), a Jira key as written (KEY_RE, never upper-cased:
+    'CAFE-12' is no prefix 'cafe', 'proj-12' no key), else a known bug's hash: a 4-12 character prefix, written
+    '<hash>', '#<hash>' or '<hash> (known)' (a longer one is cut to 12); else none ('n/a', 'TBD', 'new', blank)."""
     raw = as_text(raw).strip()
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw):
-        return ""
-    m = re.match(r"#?\s*([0-9a-fA-F]{4,12})\b", raw)
-    return m.group(1).lower() if m else ""
+    if m := _DRAFT_REF_RE.fullmatch(raw):
+        return BugRef("draft", f"BUG-{m.group(1)}")
+    if KEY_RE.fullmatch(raw):
+        return BugRef("jira", raw)
+    if m := _HASH_REF_RE.match(raw):
+        return BugRef("hash", m.group(1)[:12].lower())
+    return BugRef("none", "")
+
+
+def bug_refs_in(text: object) -> tuple[BugRef, ...]:
+    """The bug references a case's free-text `bug` names, in its order, each once ("BUG-2, 61e2ff0fb387, see BUG-2"):
+    as bug_ref reads them, but a hash counts only at 12 characters exactly, so words like `face` and `beef` name none.
+    `TC-12` is a Jira key: a Jira project called TC is possible. () for none."""
+    seen: dict[tuple[str, str], BugRef] = {}
+    for m in _REFS_RE.finditer(as_text(text)):
+        n, key, h = m.groups()
+        ref = BugRef("draft", f"BUG-{n}") if n else BugRef("jira", key) if key else BugRef("hash", h.lower())
+        seen.setdefault((ref.kind, ref.value), ref)
+    return tuple(seen.values())
+
+
+def given_hash(raw: object) -> str:
+    """The hash (or 4-12 char prefix) a run's bug names, as ingest looks it up (bug_ref); '' for any other reference."""
+    ref = bug_ref(raw)
+    return ref.value if ref.kind == "hash" else ""
 
 
 def meta(con: sqlite3.Connection, key: str) -> str | None:

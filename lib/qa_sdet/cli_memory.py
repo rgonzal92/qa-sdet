@@ -317,7 +317,7 @@ def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     jira_key = None
     if jira_raw is not None:
         jira_key = jira_raw.strip().upper() if jira_raw.strip().isascii() else jira_raw.strip()
-        if not re.fullmatch(r"[A-Z][A-Z0-9]+-\d+", jira_key, re.ASCII):
+        if not workspace.KEY_RE.fullmatch(jira_key):
             raise core.BadInput(f"bug-status: not a Jira key: {jira_raw!r} (use e.g. PROJ-123)")
     if not re.fullmatch(r"[0-9a-f]{4,12}", prefix) or status not in core.STATUSES:
         print(f"need a hex hash prefix (4-12 chars) and a status in {sorted(core.STATUSES)}")

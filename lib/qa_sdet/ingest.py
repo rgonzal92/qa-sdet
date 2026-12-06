@@ -214,12 +214,12 @@ def _store_bugs(con, bug_list, stamp: Stamp):
     store. A bug memory dropped on its own gets a notice."""
     rows = []
     for b in bug_list:
-        raw = str(b.get("hash") or "").strip()
-        if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw) and not re.fullmatch(r"(?i)BUG-\d+", raw):
-            continue  # a Jira key: a bug tracked in Jira, not a local one to create (BUG-n is a draft's id: created)
+        ref = core.bug_ref(b.get("hash"))
+        if ref.kind == "jira":
+            continue  # a bug tracked in Jira, not a local one to create (BUG-n is a draft's id: created)
         rows.append(
             {
-                "given": core.given_hash(raw),  # 'n/a', 'TBD', 'new': no hash, so the bug is created
+                "given": ref.value if ref.kind == "hash" else "",  # BUG-n, 'n/a', 'TBD', 'new': the bug is created
                 "route": b["route"],
                 "title": core.cap(b["title"]),
                 "symptom": core.cap(b.get("symptom")) or core.cap(b["title"]),

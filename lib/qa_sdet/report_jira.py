@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from . import bug_draft, core, md, plan_file, report_blocks, results, workspace
+from . import bug_draft, core, md, plan_file, report_blocks, results
 from .report_blocks import sentence
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -177,11 +177,11 @@ def _defects(folder: Folder, t, i: TicketResult):
         title = plan_file.text(bug_draft.name(b, folder.run_dir)) or "untitled"  # its one name, as REPORT.md's
         rating = report_blocks.rating(b)
         head = f"{plan_file.text(b['id'])} ({rating}) {title}" if b.get("id") else f"{title} ({rating})"
-        ref = "" if known or b.get("id") or not b.get("hash") else report_blocks.bug_label(b)
+        ref = "" if known or b.get("id") else report_blocks.bug_label(b)
         found.append(f"{head} — " + ", ".join(x for x in (ref, known or "not filed yet") if x))
-    named = {k for c in i.mine for k in workspace.KEY_RE.findall(str(c.get("bug") or "").upper())}
     # a case's BUG-n is this folder's draft, listed above: only a Jira key is one more
-    found += [k for k in sorted(named - filed - {t["key"].upper()}) if not re.fullmatch(r"BUG-\d+", k)]
+    named = {r.value for c in i.mine for r in core.bug_refs_in(c.get("bug")) if r.kind == "jira"}
+    found += sorted(named - filed - {t["key"].upper()})
     return _part("Defects", found)
 
 

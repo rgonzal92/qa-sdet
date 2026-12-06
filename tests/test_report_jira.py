@@ -1464,8 +1464,13 @@ class FilingBundle(Rendering):
         for n in (1, 2):
             (d / f"bugs/BUG-{n}.md").write_text(f"# Draft {n}\n")
         report.write_report(d)
-        follow = re.findall(r"qa-mem bug-status (\S+) FILED", self.handoff(d))
-        self.assertEqual(follow, [h, core.bug_hash("/form", "x")])  # a Jira key is no hash: not 'cafe'
+        handoff = self.handoff(d)
+        follow = re.findall(r"qa-mem bug-status (\S+) FILED", handoff)
+        # a Jira key in `hash` is a bug already in Jira, which ingest stores none of: no FILED line, not hash 'cafe'
+        self.assertEqual(follow, [h])
+        self.assertIn("- already in Jira as CAFE-12: add this draft there as a comment with the block below.", handoff)
+        self.assertIn("acli jira workitem comment create --key CAFE-12 --body-file ", handoff)
+        self.assertIn("Comment on CAFE-12 (already in Jira): [BUG-2](bugs/BUG-2.md) Draft 2 (HIGH)", handoff)
         self.assertEqual(
             cli("ingest", str(run_folder.run_file(d, "form")))[:2], (0, "ingested\n")
         )  # what the hook stores

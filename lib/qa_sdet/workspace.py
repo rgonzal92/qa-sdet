@@ -23,7 +23,7 @@ if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj
 
 
-KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+", re.ASCII)  # ASCII: Jira keys never hold other digits
+KEY_RE = core.KEY_RE  # a Jira key: core spells the one rule, so a bug reference (core.bug_ref) reads it too
 
 
 def expand_keys(args, prefix=None):
@@ -88,7 +88,7 @@ def project_dir(project):
 TICKET_SLUG_MAX = 50  # characters of the title part of a ticket's folder name
 
 
-_TICKET_DIR_RE = re.compile(r"([A-Z][A-Z0-9]+-\d+)(?:-.+)?", re.ASCII | re.S)  # upper case: never plan-1, run-2
+_TICKET_DIR_RE = re.compile(rf"({KEY_RE.pattern})(?:-.+)?", re.ASCII | re.S)  # upper case: never plan-1, run-2
 
 
 _APOSTROPHES_RE = re.compile("['`‘’]")

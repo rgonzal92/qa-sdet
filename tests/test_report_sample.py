@@ -269,6 +269,48 @@ class Sample(Rendering):
         self.assertIn(
             "| **FAIL** | [screenshot](evidence/TC-2.png), BUG-1, PROJ-55 |", r
         )  # its bug and the Jira key it names
+        # a Jira key as written: `proj-55` is none (the reports upper-cased it into one)
+        lower = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, proj-55"}]}
+        d, r = self.folder("PROJ-1", [("form", lower)])
+        self.assertTrue(
+            (d / "jira-comment.txt")
+            .read_text()
+            .endswith("**Defects**\n\n- BUG-1 (HIGH) Speed accepts 131 — not filed yet\n")
+        )
+        self.assertIn("| **FAIL** | [screenshot](evidence/TC-2.png), BUG-1 |", r)
+
+    def test_a_case_names_its_draft_in_any_case(self):
+        """`bug-1` in a case's `bug` names BUG-1 for every reader: the audit read it, results.case_bugs did not, so the
+        bug had no case that found it."""
+        run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "bug-1"}]}
+        d, r = self.folder("PROJ-1", [("form", run)])
+        self.assertIn("On /form, found by TC-2 (AC-2).", r)
+        self.assertIn("| **FAIL** | BUG-1 |", r)  # was the text `bug-1`
+        self.assertIn("- Page /form · found by TC-2 (AC-2)", self.handoff(d))
+
+    def test_a_bugs_hash_reads_alike_in_every_output(self):
+        """A re-sighted bug's `hash` names a known bug's hash, a Jira key or nothing, and REPORT.md, the Jira comment
+        and the handoff say the same: `n/a` is no "known bug n/a", and `CAFE-12` is that Jira key, never hash `cafe`."""
+        known = {k: v for k, v in RUN_FORM["bugs"][0].items() if k not in ("draft_path", "evidence", "annotated")}
+        for raw, label in (("61e2ff0fb387", "known bug 61e2ff0fb387"), ("CAFE-12", "CAFE-12 (Jira)"), ("n/a", "")):
+            with self.subTest(raw=raw):
+                d, r = self.folder("PROJ-1", [("form", {**RUN_FORM, "bugs": [{**known, "hash": raw}]})])
+                comment, h = (d / "jira-comment.txt").read_text(), self.handoff(d)
+                self.assertIn("### " + " ".join(x for x in (label, "Speed accepts 131 (HIGH, CONFIRMED)") if x), h)
+                self.assertNotRegex(r + comment + h, r"known bug (n/a|CAFE|cafe)|\bcafe\b")
+                if raw == "CAFE-12":  # in Jira already: nothing to file, and the news goes on that key
+                    self.assertIn("\n- Speed accepts 131 (HIGH) — CAFE-12\n", comment)
+                    self.assertIn("Comment on CAFE-12 (already in Jira): CAFE-12 (Jira) Speed accepts 131 (HIGH)", h)
+                    self.assertIn("On /form, in Jira as CAFE-12.", r)
+                else:
+                    ref = f"{label}, " if label else ""
+                    self.assertIn(f"\n- Speed accepts 131 (HIGH) — {ref}not filed yet\n", comment)
+                    self.assertIn(
+                        f"On /form, {ref}seen again."
+                        if label
+                        else "### Speed accepts 131 · HIGH · confirmed\n\nOn /form.",
+                        r,
+                    )
 
     def test_the_comment_names_a_known_bug_by_its_hash(self):
         """Found live: a case said "Known bug 61e2ff0fb387" and the Bug line gave a title only: nothing tied the two,

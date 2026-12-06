@@ -221,21 +221,11 @@ class Bugs(MemBase):
         ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "x", "hash": h[:8]}]))
         self.assertEqual(self.con.execute("SELECT count(*), max(seen_count) FROM bugs").fetchone()[:], (1, 2))
 
-    def test_a_draft_id_in_hash_is_still_stored(self):
-        ingest.ingest(
-            self.con,
-            run(bugs=[{"route": "/form", "title": "Save accepts 131", "symptom": "saved at 131", "hash": "BUG-2"}]),
-        )
-        self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 1)
-
-    def test_jira_key_in_hash_creates_no_local_bug(self):
-        ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "Known jira PROJ-9 bug", "hash": "PROJ-9"}]))
-        self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 0)
-
     def test_hash_field_variants(self):
-        for i, junk in enumerate(["n/a", "none", "new", "TBD", ""]):
+        # a draft's id, or no hash and no Jira key (upper case, two characters or more before its dash): a new bug
+        for i, junk in enumerate(["n/a", "none", "new", "TBD", "", "proj-9", "A-1", "BUG-2"]):
             ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": f"t{i}", "symptom": f"s{i}", "hash": junk}]))
-        self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 5)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 8)
         h = core.bug_hash("/form", "s0")
         self.con.execute("UPDATE bugs SET status='FIXED' WHERE hash=?", (h,))
         self.con.commit()
@@ -244,8 +234,9 @@ class Bugs(MemBase):
         self.assertEqual(
             self.con.execute("SELECT status, seen_count FROM bugs WHERE hash=?", (h,)).fetchone()[:], ("REGRESSED", 4)
         )
-        ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "jira dup", "hash": "PROJ-9"}]))
-        self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 5)
+        for key in ("PROJ-9", "CAFE-12"):  # a bug Jira tracks, never the prefix 'cafe'
+            ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "jira dup", "symptom": key, "hash": key}]))
+        self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 8)
 
     def test_invalid_bugs_listed_as_not_bugs(self):
         ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "t", "symptom": "plural wording"}]))
@@ -905,3 +896,77 @@ class BugMemory(MemBase):
         h = core.bug_hash("/a", "Boom")
         self.assertEqual(bug_memory.set_status(self.con, h[:8], "FIXED"), (True, f"updated {h} -> FIXED"))
         self.assertFalse(bug_memory.set_status(self.con, "", "FIXED")[0])  # every bug matches '': none changes
+
+
+class BugReference(unittest.TestCase):
+    """A bug reference, read once (core.bug_ref for a bug's `hash`, core.bug_refs_in for a case's `bug`): a draft's
+    BUG-n, a known bug's hash, a Jira key as written (core.KEY_RE, never upper-cased) or nothing."""
+
+    def test_a_bugs_hash_names_one_reference(self):
+        h = "61e2ff0fb387"
+        for raw, want in (
+            (h, ("hash", h)),
+            (f" {h} ", ("hash", h)),
+            (f"#{h}", ("hash", h)),
+            (f"# {h}", ("hash", h)),
+            (f"{h} (known)", ("hash", h)),
+            (h.upper(), ("hash", h)),
+            ("#61E2FF0F", ("hash", "61e2ff0f")),  # a 4-12 character prefix
+            ("face", ("hash", "face")),
+            (f"{h}aaaa", ("hash", h)),  # longer: its first 12 characters
+            ("abc", ("none", "")),  # too short for a prefix
+            ("CAFE-12", ("jira", "CAFE-12")),  # a Jira key, never the prefix 'cafe'
+            ("PROJ-12", ("jira", "PROJ-12")),
+            ("TC-12", ("jira", "TC-12")),
+            ("BUG-3", ("draft", "BUG-3")),
+            ("bug-3", ("draft", "BUG-3")),
+            ("Bug-3", ("draft", "BUG-3")),
+            ("proj-12", ("none", "")),  # a Jira key is upper case
+            ("A-1", ("none", "")),  # and has two characters or more before its dash
+            ("cafe-12", ("hash", "cafe")),  # lower case is no key: its hex start is a prefix, as `<hash> (known)`
+            ("n/a", ("none", "")),
+            ("TBD", ("none", "")),
+            ("new", ("none", "")),
+            ("none", ("none", "")),
+            ("", ("none", "")),
+            (None, ("none", "")),
+            (12, ("none", "")),
+        ):
+            ref = core.bug_ref(raw)
+            self.assertEqual((ref.kind, ref.value), want, raw)
+            self.assertEqual(core.given_hash(raw), want[1] if want[0] == "hash" else "", raw)
+
+    def test_a_cases_bug_names_its_references_in_order(self):
+        h = "61e2ff0fb387"
+        for text, want in (
+            ("BUG-2", [("draft", "BUG-2")]),
+            (f"see BUG-2, {h}, see BUG-2", [("draft", "BUG-2"), ("hash", h)]),
+            (h.upper(), [("hash", h)]),
+            ("bug-3", [("draft", "BUG-3")]),
+            ("PROJ-12 and BUG-1", [("jira", "PROJ-12"), ("draft", "BUG-1")]),
+            ("TC-12", [("jira", "TC-12")]),  # a Jira project called TC is possible
+            ("CAFE-12", [("jira", "CAFE-12")]),
+            ("BUG-9 | <img src=x>", [("draft", "BUG-9")]),
+            ("proj-12", []),
+            ("A-1", []),
+            ("face, beef, cafe1234", []),  # a hash in free text is 12 characters exactly
+            (h + "1", []),
+            ("debug-3", []),
+            ("n/a", []),
+            ("TBD", []),
+            ("", []),
+            (None, []),
+        ):
+            self.assertEqual([(r.kind, r.value) for r in core.bug_refs_in(text)], want, text)
+
+    def test_no_other_module_spells_a_jira_key(self):
+        """One Jira-key rule for what the plugin reads: core.KEY_RE (workspace.KEY_RE is it)."""
+        import re
+
+        key = re.compile(r"\[A-Z(?:a-z)?\]\[A-Z(?:a-z)?0-9[^\]]*\](?:[*+]|\{[\d,]*\})\)?-\(?\\d\+")
+        lib = Path(core.__file__).parent
+        for f in sorted(lib.glob("*.py")):
+            # digest: the anonymizer's own mask; bug_ticket: Jira's own key grammar (an underscore) for the one Jira write
+            if f.name in ("core.py", "digest.py", "bug_ticket.py"):
+                continue
+            self.assertIsNone(key.search(f.read_text()), f"{f.name} spells a Jira key: use core.KEY_RE")
