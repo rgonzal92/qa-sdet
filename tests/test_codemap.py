@@ -307,6 +307,38 @@ class Apply(CodeMapCase):
         ingest.PARKED.clear()
         self.assertEqual(self.con.execute("SELECT count(*) FROM codemap").fetchone()[0], 2)  # nothing lost
 
+    def test_the_path_forms_qa_sdet_prints_name_the_scanned_file(self):
+        """#66 item 9: a row's file as `consumers` prints it with several repos (the repo folder's name first) or as an
+        absolute path through a symlink of the repo names the scanned file, for the map's check and for the consumer
+        finder alike; a nested folder of the repo's own name is read as written, and `#L3` is no line."""
+        import os
+
+        from qa_sdet import consumers
+
+        repo = git_repo(self.dir / "ui", {"src/Form.jsx": "<input/>", "ui/src/Own.jsx": "<b/>"})
+        other = git_repo(self.dir / "backend", {"r.js": "router.get('/api/x', h)"})
+        os.symlink(repo, self.dir / "link")
+        self.scan(repo, other)
+        real = os.path.realpath(repo)
+        forms = ["ui/src/Form.jsx:1", f"{self.dir / 'link'}/src/Form.jsx:2", "./src/Form.jsx:3", "ui/src/Own.jsx:4"]
+        rows = [
+            {"repo": real, "page": "/form", "kind": "locator", "label": f"L{i}", "value": f"#l{i}", "file": f}
+            for i, f in enumerate(forms)
+        ]
+        f = self.write_map("frontend", rows)
+        cm = json.loads(f.read_text())
+        _, kept, _ = codemap.validate_codemap(cm, codemap.load_scan(cm, f))
+        self.assertEqual([k[4] for k in kept], ["src/Form.jsx"] * 3 + ["ui/src/Own.jsx"])
+        bad = {**cm, "rows": [{**rows[0], "file": "src/Form.jsx#L3"}]}
+        with self.assertRaisesRegex(ValueError, "isn't in the scan"):
+            codemap.validate_codemap(bad, codemap.load_scan(bad, f))
+        self.ingest_all()
+        stored = self.con.execute("SELECT repo, file FROM codemap ORDER BY label").fetchall()
+        self.assertEqual(
+            [consumers._row_file(r, file, [real]) for r, file in stored],
+            [(os.path.join(real, "src/Form.jsx"), n) for n in (1, 2, 3)] + [(os.path.join(real, "ui/src/Own.jsx"), 4)],
+        )
+
     def test_any_misplaced_row_parks_the_map(self):
         repo = git_repo(self.dir / "ui", {"src/A.jsx": "<b data-testid='a'/>"})
         self.scan(repo)

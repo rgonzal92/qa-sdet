@@ -32,7 +32,7 @@ A backend map (its own scan, `area` `backend`) holds only page `*` rows (a front
 
 - `scan_id`, `area`: copied from the scan file. A mismatch (an older scan, or the wrong area) rejects the map.
 - `repo`: the scan file's `repos[].path` the row came from. It may be omitted when only one repo in the scan has files.
-- `file`: `<path relative to repo>:<line>` (`./src/x.tsx` and an absolute path inside the repo are accepted too). It must be one of that repo's `files` in the scan (a later re-scan could never replace rows from other files). If any row has a repo or file that isn't in the scan, the whole file is rejected and the hook says why: fix or remove those rows and rewrite it (rows are never silently lost).
+- `file`: `<path relative to repo>:<line>` (`./src/x.tsx`, `<repo folder name>/src/x.tsx` and an absolute path inside the repo, through a symlink too, are accepted; `src/x.tsx#L3` is not). It must be one of that repo's `files` in the scan (a later re-scan could never replace rows from other files). If any row has a repo or file that isn't in the scan, the whole file is rejected and the hook says why: fix or remove those rows and rewrite it (rows are never silently lost).
 - `page`: the app route the row belongs to, as the browser shows it (`/zones/new`, `/incidents/:id`, `/#/map`; any parameter syntax becomes `:id`), or `*` for backend rows only. Shared components' locators go on each page that renders them (`*` rows never reach a card). Use the same route string for every row of one page.
 - `kind`:
   - `route`: one per page. `label` = the page's human name (title, menu text or component name), `value` = component or file.

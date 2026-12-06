@@ -214,12 +214,27 @@ def drop_dev_routes(con, cfg):
     return routes
 
 
-def _row_src(repo, file):
-    """'src/x.tsx' from 'src/x.tsx:12', './src/x.tsx' or '<repo>/src/x.tsx:12'."""
+def _row_src(repo, file, files=()):
+    """'src/x.tsx' from 'src/x.tsx:12', './src/x.tsx', '/abs/<repo>/src/x.tsx:12' (through a symlink of the repo too)
+    or '<repo name>/src/x.tsx:12', as consumers.show prints a file with several repos: that one only when the repo's
+    scanned `files` hold the stripped path and not the path as written."""
     rel = re.sub(r":\d[\d:-]*$", "", str(file or "").strip()[:500])  # capped, no backtracking
-    if os.path.isabs(rel) and rel.startswith(repo.rstrip("/") + "/"):
-        rel = rel[len(repo.rstrip("/")) + 1 :]
-    return rel[2:] if rel.startswith("./") else rel
+    root = repo.rstrip("/") + "/"
+    if os.path.isabs(rel) and not rel.startswith(root):  # the scan keeps real paths: a symlinked folder resolved
+        real = os.path.join(os.path.realpath(os.path.dirname(rel)), os.path.basename(rel))
+        rel = real if real.startswith(root) else rel
+    if os.path.isabs(rel) and rel.startswith(root):
+        rel = rel[len(root) :]
+    rel = rel[2:] if rel.startswith("./") else rel
+    named = os.path.basename(repo.rstrip("/")) + "/"
+    return rel[len(named) :] if rel.startswith(named) and rel not in files and rel[len(named) :] in files else rel
+
+
+def _stored_file(file, src):
+    """A row's file as stored: its source file relative to its repo (_row_src) with the line the mapper gave, so every
+    reader of the `file` column (the consumer finder's _row_file among them) reads the file the scan listed."""
+    line = re.search(r":\d[\d:-]*$", str(file or "").strip()[:500])
+    return core.cap(src + (line.group() if line else ""))
 
 
 def load_scan(cm, f):
@@ -260,7 +275,7 @@ def _placeable_rows(rows, with_files, repos, read, area, cfg):
             else (with_files[0] if len(with_files) == 1 else "")
         )
         kind, label = str(x.get("kind") or "").lower(), core.cap(x.get("label"))[:120]
-        src = _row_src(repo, x.get("file")) if repo else ""
+        src = _row_src(repo, x.get("file"), read.get(repo, ())) if repo else ""
         page_raw = str(x.get("page") or "*").strip()
         why = (
             "unknown repo"
@@ -355,7 +370,7 @@ def apply_codemap(con, cm, scan, ts=None):
             placed.add((page, kind, label, repo, src))
             con.execute(
                 "INSERT OR REPLACE INTO codemap(page,kind,label,value,file,repo,area,src,ts) VALUES(?,?,?,?,?,?,?,?,?)",
-                (page, kind, label, value, core.cap(x.get("file")), repo, area, src, ts),
+                (page, kind, label, value, _stored_file(x.get("file"), src), repo, area, src, ts),
             )
             if page != "*":  # cards and page-name lookups resolve it, whichever kind of row named the page
                 pages.add(page)
