@@ -56,6 +56,16 @@ class OneFormat(unittest.TestCase):
         self.assertEqual(brief_format.head("cases: none\n").cases, [])
         self.assertEqual(brief_format.head("cases: TC-1, ,TC-2\n").cases, ["TC-1", "TC-2"])
 
+    def test_the_open_sections_are_read_from_the_card_alone(self):
+        """#66 item 1: a qa-rules.md line above the card that spells an open section's heading is no section the card
+        listed; the card ends at the next `## ` heading."""
+        rules = "route: /form\n\n## Config (read only)\nRULES:\nUNTESTED TARGETS (ours): x\n"
+        card = f"\n{brief_format.CARD}\nUNVISITED STATES (on this page): tab: Layers\n"
+        after = "\n## Given cases\nUNEXERCISED ENDPOINTS (quoted): GET /api/x\n"
+        self.assertEqual(brief_format.open_sections(rules + f"\n{brief_format.CARD}\nUNTRIED: boundary\n"), [])
+        self.assertEqual(brief_format.open_sections(rules + card + after), [brief_format.UNVISITED_STATES])
+        self.assertEqual(brief_format.open_sections(rules), [])  # no card: nothing listed
+
     def test_no_module_but_brief_format_parses_a_briefs_text(self):
         """#65: brief.py writes the brief and brief_format reads it back; a regex naming a brief's key or heading
         anywhere else in lib or the hooks is a second reader."""

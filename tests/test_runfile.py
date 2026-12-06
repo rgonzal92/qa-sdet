@@ -727,7 +727,8 @@ class Finish(Closing):
         records itself (the console-errors and network-failures coverage) is not the explorer's.
         Found here: a second `finish --close` counted the first one's console-errors coverage and closed the run."""
         unvisited = "UNVISITED STATES (on this page, not opened on build 1): tab: Layers"
-        brief(self.d, mode="explore", rid="explore-form-1", extra=self.NOTHING + unvisited)
+        f = brief(self.d, mode="explore", rid="explore-form-1", extra=self.NOTHING)
+        f.write_text(f.read_text() + unvisited)  # the card is the brief's last section
         self.ready()
         for _ in range(2):
             code, out = self.qa("finish", "--close", browser=Browser())
@@ -764,7 +765,8 @@ class Finish(Closing):
         card's open items with no coverage and no not_tested line) never fired: finish printed COMPLETED, and the stop
         hook then sent the explorer back."""
         unvisited = "UNVISITED STATES (on this page, not opened on build 1): tab: Layers"
-        brief(self.d, mode="explore", rid="explore-form-1", extra=unvisited)
+        f = brief(self.d, mode="explore", rid="explore-form-1")
+        f.write_text(f.read_text() + unvisited)  # the card is the brief's last section
         self.ready()
         b = Browser()
         code, out = self.qa("finish", browser=b)

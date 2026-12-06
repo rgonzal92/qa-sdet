@@ -268,7 +268,7 @@ def _brief_card(job: Job):
         skip=None if _approved(job).may_change else {"duplicate": "nothing may change: a duplicate save is a change"},
         opts=opts,
     )
-    out += ["", "## Card", _ticket_card(card) if ticket else card]
+    out += ["", brief_format.CARD, _ticket_card(card) if ticket else card]
     if job.held and job.earlier:  # what an explorer doesn't run it must not rewrite: carry_prior puts it back
         out += [
             "",

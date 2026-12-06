@@ -311,6 +311,13 @@ class StopCheck(Closing):
         self.assertEqual(self.stop(["rules"], not_tested=[{"category": "heuristic", "text": "read-only"}]), [])
         self.assertEqual(self.stop(["rules"], not_tested=["no time"]), [])
 
+    def test_a_rules_line_above_the_card_is_no_open_item(self):
+        """#66 item 1: a qa-rules.md line spelling an open section's heading sent an explore run back for a section its
+        card never listed."""
+        rules = "RULES:\nUNTESTED TARGETS (ours): every save button"
+        self.assertEqual(self.stop(head=rules), [])
+        self.assertNotIn("UNTESTED TARGETS", self.stop(["states"], head=rules)[0])
+
     def test_only_a_completed_explore_run_with_open_items_is_checked(self):
         self.assertEqual(self.stop(["states"], mode="ticket"), [])
         self.assertEqual(self.stop([]), [])

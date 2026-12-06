@@ -1,7 +1,8 @@
 """The explorer's brief as a format both sides share: the head keys and block headings brief.py writes (its head lines,
-the MAY CHANGE block), locators.py (the card's FRAME: line) and cards.py (the card's open sections), and the one reader
-of each: the head (`head`, a BriefHead), the MAY CHANGE lines (`may_change`), the frame prefixes (`frames`) and the open
-card sections (`open_sections`). brief.py stays the writer; no other module parses a brief's text. Imports only core."""
+the MAY CHANGE block, the card's heading), locators.py (the card's FRAME: line) and cards.py (the card's open sections),
+and the one reader of each: the head (`head`, a BriefHead), the MAY CHANGE lines (`may_change`), the frame prefixes
+(`frames`) and the card's open sections (`open_sections`, read from the card alone). brief.py stays the writer; no
+other module parses a brief's text. Imports only core."""
 
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ HEAD_END = "## "  # the head ends at the first section heading: the card and pag
 MAY_CHANGE = "MAY CHANGE"  # the heading of the approved lines: `MAY CHANGE (...):`, one `- ` line each
 NOTHING = MAY_CHANGE + ": nothing"  # the heading when the user approved no change
 ITEM = "- "  # a MAY CHANGE line
+
+CARD = "## Card"  # the card's heading: it runs to the next `## ` heading or the brief's end
 
 FRAME = "FRAME:"  # the card's line naming the frame prefixes, each in backticks
 
@@ -97,6 +100,16 @@ def frames(text: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"`([^`]+\.contentFrame\(\)\.)`", line.group() if line else "")))
 
 
+def _card(text: str) -> str:
+    """The brief's card: from its CARD heading line to the next `## ` heading, '' for a brief with none. The rules above
+    it are the project's text and may spell a card's heading."""
+    lines = text.splitlines()
+    start = next((i + 1 for i, x in enumerate(lines) if x.rstrip() == CARD), len(lines))
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
 def open_sections(text: str) -> list[str]:
-    """The names of the card's open sections (OPEN_SECTIONS) the brief lists, in that order: a ticket brief has none."""
-    return [k for k in OPEN_SECTIONS if re.search(rf"^{re.escape(k)} \(", text, re.M)]
+    """The names of the card's open sections (OPEN_SECTIONS) its card lists, in that order: a ticket brief has none."""
+    said = _card(text)
+    return [k for k in OPEN_SECTIONS if re.search(rf"^{re.escape(k)} \(", said, re.M)]
