@@ -79,6 +79,7 @@ SIGN_IN_LAST = {
     "saml",
     "authenticate",
 }
+SIGN_IN_OPERATIONS = SIGN_IN_LAST | {"createsession", "startsession"}  # an operation's words: a POST to /sessions
 PROFILE_SEGMENTS = {
     "me",
     "profile",
@@ -125,10 +126,12 @@ def _op_terms(name):
 def credential_call(path, operation=""):
     """Whether a call's body carries credentials, so nobody reads it: an auth or profile word in its path
     (`/api/auth/users`, `/api/sessions/7`, `/api/users/me`), or a sign-in or profile GraphQL operation (`RefreshToken`,
-    `GetCurrentUser`, `WhoAmI`; '' for none). Every sign-in call is one; a profile write is one and still changes data."""
+    `GetCurrentUser`, `WhoAmI`; '' for none). Every sign-in call is one; a profile write is one and still changes data.
+    The path's own segments, never urlsplit's: it reads `//session/abc` as a host `session`."""
+    parts = segments(path)
     return (
-        bool(auth_segment(path))
-        or not PROFILE_SEGMENTS.isdisjoint(segments(path))
+        not API_AUTH_SEGMENTS.isdisjoint(parts)
+        or not PROFILE_SEGMENTS.isdisjoint(parts)
         or not _op_terms(operation).isdisjoint(API_AUTH_SEGMENTS | PROFILE_SEGMENTS)
     )
 
@@ -136,16 +139,17 @@ def credential_call(path, operation=""):
 def sign_in_call(method, path, operation=""):
     """Whether a call is a sign-in, which changes no data: its path's last segment is a sign-in word
     (`/api/auth/logout`, `/oauth/token`, an OAuth `callback` under an auth segment), it is a POST to `/session` or
-    `/sessions` with no id after it, or its GraphQL operation holds an auth word (`SignIn`, `RefreshToken`). A write
-    elsewhere under an auth-named path (`POST /api/auth/users`, `DELETE /api/sessions/7`, `PUT /api/passwords/3`) is a
-    data change, and so is a profile write."""
+    `/sessions` with no id after it, or its GraphQL operation holds a sign-in word (`SignIn`, `RefreshToken`) or creates
+    a session (`CreateSession`). A write elsewhere under an auth-named path (`POST /api/auth/users`, `DELETE
+    /api/sessions/7`, `PUT /api/passwords/3`) is a data change, and so are its mutations (`ChangePassword`,
+    `DeleteSession`, `CreateApiKey`) and a profile write."""
     parts = segments(path)
     last = parts[-1] if parts else ""
     return (
         last in SIGN_IN_LAST
         or (method == "POST" and last in ("session", "sessions"))
         or (last == "callback" and any(w in API_AUTH_SEGMENTS for w in parts[:-1]))
-        or not _op_terms(operation).isdisjoint(API_AUTH_SEGMENTS)
+        or not _op_terms(operation).isdisjoint(SIGN_IN_OPERATIONS)
     )
 
 

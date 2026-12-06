@@ -54,6 +54,12 @@ class CredentialRules(unittest.TestCase):
         ("GET", "/api/me;v=1", "", True, False),
         ("PUT", "/api/users/me", "", True, False),
         ("PATCH", "/api/me/preferences", "", True, False),
+        # a double slash: the first segment is still a segment, never a host (`https://h//session/abc`'s path)
+        ("GET", "//session/abc", "", True, False),
+        ("GET", "//token", "", True, True),
+        ("POST", "//oauth/callback", "", True, True),
+        ("GET", "//me", "", True, False),
+        ("GET", "//zones/7", "", False, False),
         # neither: a word that only starts like one, or a callback under no auth word
         ("GET", "/api/meta.json", "", False, False),
         ("GET", "/api/members.json", "", False, False),
@@ -74,10 +80,16 @@ class CredentialRules(unittest.TestCase):
         ("POST", "/graphql", "SignInWithGoogle", True, True),
         ("POST", "/graphql", "RefreshToken", True, True),
         ("POST", "/graphql", "Authenticate", True, True),
-        # an operation is read against every auth word, a path's last segment against the sign-in words only
-        ("POST", "/graphql", "CreateApiKey", True, True),
-        ("POST", "/graphql", "ApiKeys", True, True),
-        ("POST", "/graphql", "api_keys", True, True),
+        ("POST", "/graphql", "CreateSession", True, True),  # a POST to /sessions signs in
+        ("POST", "/graphql", "StartSession", True, True),
+        # an operation is a sign-in by the sign-in words, as a path's last segment is: any other auth word is
+        # credentials, and its mutation a data change (`PUT /api/passwords/3`, `DELETE /api/sessions/7`)
+        ("POST", "/graphql", "ChangePassword", True, False),
+        ("POST", "/graphql", "ResetPassword", True, False),
+        ("POST", "/graphql", "DeleteSession", True, False),
+        ("POST", "/graphql", "CreateApiKey", True, False),
+        ("POST", "/graphql", "ApiKeys", True, False),
+        ("POST", "/graphql", "api_keys", True, False),
         # a profile operation: credentials, and a profile write still changes data
         ("POST", "/graphql", "GetCurrentUser", True, False),
         ("POST", "/graphql", "Me", True, False),
