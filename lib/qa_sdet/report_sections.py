@@ -191,7 +191,7 @@ def _bug_files(b, run_dir, names):
 
 def build_evidence(run_dir, cases, bugs, names=None):
     """The evidence registry: each non-empty file an executed case (PASS/FAIL/QUESTION/BLOCKED; a pass kept from an
-    earlier build too) or a bug has, once, in the order Test cases and Defects cite them, a case's file with the first
+    earlier build too) of an id like TC-1 (results.CASE_ID_RE) or a bug has, once, in the order Test cases and Defects cite them, a case's file with the first
     case that cites it (two cases failing on one bug may both name its image). Never registers `.data/raw/*`. `names`:
     the evidence folder's listing (run_folder.evidence_names), else listed here once."""
     run_dir, out, seen = Path(run_dir), [], set()
@@ -203,8 +203,8 @@ def build_evidence(run_dir, cases, bugs, names=None):
             out.append(EvidenceItem(label=label, desc=desc, rel=rel, case=case))
 
     for c in sorted(cases, key=case_sort_key):
-        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED"):
-            for rel in results.case_evidence_paths(run_dir, c, names):  # a case of the evidence-id rule only
+        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and results.CASE_ID_RE.fullmatch(str(c["id"])):
+            for rel in results.case_evidence_paths(run_dir, c, names):
                 label, desc = _case_desc(c["id"], c.get("status"), rel)
                 add(rel, label, desc, case=str(c["id"]))
     for b in bugs:

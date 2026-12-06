@@ -2766,6 +2766,18 @@ class EvidenceReaders(Rendering):
         for x in ("TC-1.png", "TC-2-open.png", "BUG-1-after.png", "BUG-1.webm"):
             self.assertIn(f"evidence/{x}", text + handoff)
 
+    def test_a_case_id_of_another_shape_gets_the_caveat_unless_it_has_its_image(self):
+        """I2 kept what main counted: every executed PASS and FAIL lacking an image is a caveat, whatever its id."""
+        plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "id": "home-search"}]}
+        case = {"id": "home-search", "status": "PASS", "actual": "Saved"}
+        d = self.rundir("2026-11-25-PROJ-1", plan=plan, runs=[("form", {**RUN1, "cases": [case]})])
+        self.assertIn("home-search has no screenshot", report.render_report(d))
+        (d / "evidence/shot.png").write_bytes(png())
+        run_folder.run_file(d, "form").write_text(
+            json.dumps({**RUN1, "cases": [{**case, "evidence": ["evidence/shot.png"]}]})
+        )
+        self.assertNotIn("has no screenshot", report.render_report(d))
+
     def test_a_video_over_10_mb_is_said_in_the_handoff(self):
         """I3: the handoff lists a bug's video to attach by hand whatever its size."""
         d = self.bug_folder([{"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"}])

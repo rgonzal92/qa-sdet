@@ -147,19 +147,20 @@ def case_image_re(cid: str) -> re.Pattern[str]:
     return re.compile(rf"^{re.escape(cid)}(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.png$")
 
 
-# a case id as a plan gives it (TC-1): the one evidence-id rule. Only such a case has images found by its name, is asked
-# for one by the stop check and counts in the report's evidence caveat (evidence_gaps); REPORT.md orders cases by it.
+# a case id as a plan gives it (TC-1), parsed: REPORT.md orders cases by it and its evidence registry links the images
+# of such a case. Whether a case has evidence or is asked for it (evidence_gaps) never depends on its id's shape.
 CASE_ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
+NAMED_ID_RE = re.compile(r"[\w.-]{1,40}")  # an id safe to find images by: <cid>.png names no path out of evidence/
 
 
 def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] | None = None) -> list[str]:
-    """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`, of an id
-    CASE_ID_RE matches (else none): explicit `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then
+    """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`, whatever its id:
+    explicit `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then, for an id NAMED_ID_RE matches,
     the folder's `<cid>.png` and `<cid>-<slug>.png` (`<cid>.png` before `<cid>-*.png`). `names`: the folder's listing
     (run_folder.evidence_names) when the caller has it."""
     cid = str(c.get("id") or "").strip()
     ev_dir = Path(run_dir) / "evidence"
-    if not CASE_ID_RE.fullmatch(cid) or not ev_dir.is_dir() or ev_dir.is_symlink():
+    if not ev_dir.is_dir() or ev_dir.is_symlink():
         return []
     out: list[str] = []
     seen: set[str] = set()
@@ -180,6 +181,8 @@ def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] 
         for item in explicit:
             if isinstance(item, str) and item.strip():
                 add_name(Path(item).name)
+    if not NAMED_ID_RE.fullmatch(cid):
+        return out
     pat = case_image_re(cid)
     disk = [x for x in (run_folder.evidence_names(run_dir) if names is None else names) if pat.fullmatch(x)]
     nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s)]
@@ -949,20 +952,16 @@ def asked_by(c: JsonObj, entries: Sequence[Question]) -> str:
 def evidence_gaps(
     cases: Iterable[JsonObj], run_dir: str | Path | None, names: tuple[str, ...] | None = None
 ) -> list[str]:
-    """Ids of executed PASS/FAIL cases, of an id CASE_ID_RE matches, lacking both a non-empty screenshot and an
-    evidence_error note: the report's evidence caveat and the stop check's ask, in any mode. `names`: the evidence
-    folder's listing (run_folder.evidence_names), else listed here once."""
+    """Ids of executed PASS/FAIL cases, whatever their id's shape, lacking both a non-empty screenshot and an
+    evidence_error note: the report's evidence caveat and the stop check's ask, in any mode (the one rule, I2).
+    `names`: the evidence folder's listing (run_folder.evidence_names), else listed here once."""
     if run_dir is None:
         return []
     ran = [
-        c
-        for c in cases
-        if c.get("status") in ("PASS", "FAIL")
-        and CASE_ID_RE.fullmatch(str(c.get("id") or ""))
-        and not core.as_text(c.get("evidence_error")).strip()
+        c for c in cases if c.get("status") in ("PASS", "FAIL") and not core.as_text(c.get("evidence_error")).strip()
     ]
     names = run_folder.evidence_names(run_dir) if ran and names is None else names
-    return [str(c["id"]) for c in ran if not case_evidence_paths(run_dir, c, names)]
+    return [str(c.get("id")) for c in ran if not case_evidence_paths(run_dir, c, names)]
 
 
 def bug_in_line(b: JsonObj) -> str:

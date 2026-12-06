@@ -153,14 +153,14 @@ class StaleCaseImage(Closing):
 
 class ExploreCaseImage(Closing):
     """#72 E5: an explore run's given cases (qa-explore step 3): the stop check never asked them for a screenshot (mode
-    ticket only), yet the report's 'no evidence' caveat lowered its Confidence for the same case. One evidence-id rule
-    (I2) for both: a case id the report finds no image by is asked for none."""
+    ticket only), yet the report's 'no evidence' caveat lowered its Confidence for the same case. One rule (I2) for
+    both, whatever the case's id: an executed PASS or FAIL needs an image or an evidence error."""
 
-    def check(self, cid):
+    def check(self, cid, **case):
         self.dispatch(mode="explore")
         self.given(cid)
         self.logs()
-        case = {"id": cid, "status": "PASS", "actual": "Saved"}
+        case = {"id": cid, "status": "PASS", "actual": "Saved", **case}
         self.run_file(summary="s", stop_reason="saturated", cases=[case])
         asked = any("capture a meaningful screenshot" in t for t in self.owed().todo)
         return asked, bool(results.evidence_gaps([case], self.d))
@@ -168,8 +168,25 @@ class ExploreCaseImage(Closing):
     def test_the_stop_check_and_the_report_agree_on_an_explore_case(self):
         self.assertEqual(self.check("TC-1"), (True, True))
 
-    def test_they_agree_on_a_case_id_of_another_shape(self):
-        self.assertEqual(*self.check("smoke"))
+    def test_a_case_id_of_another_shape_is_asked_too(self):
+        """I2 must not narrow what main asked: the stop check asked every PASS and FAIL, whatever its id."""
+        for cid in ("smoke", "home-search"):
+            with self.subTest(cid=cid):
+                self.assertEqual(self.check(cid), (True, True))
+
+    def test_a_case_id_of_another_shape_is_evidenced_by_its_image(self):
+        (self.d / "evidence/smoke.png").write_bytes(b"png")
+        self.assertEqual(self.check("smoke", evidence=["evidence/smoke.png"]), (False, False))  # named by --evidence
+        self.assertEqual(self.check("smoke"), (False, False))  # found by its name, as main did
+
+    def test_case_records_the_image_of_a_case_id_of_another_shape(self):
+        self.given("smoke")
+        png = self.d / "evidence/smoke.png"
+        png.write_bytes(b"png")
+        code, out = self.qa("case", "smoke", "PASS", "--note", "Saved", "--evidence", str(png))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(results.case_evidence_paths(self.d, self.doc()["cases"][0]), ["evidence/smoke.png"])
+        self.assertEqual(results.evidence_gaps(self.doc()["cases"], self.d), [])
 
 
 class StopCheck(Closing):
