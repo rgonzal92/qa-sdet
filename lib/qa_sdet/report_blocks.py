@@ -646,7 +646,7 @@ def location_said(x: Location, bugs):
     (no case on its page)."""
     if x.status == "failed":
         failed = [c for c in x.cases if c.get("status") == "FAIL"]
-        named = [results.bug_ref(b) for b in bugs if results.bug_cases(b, failed)]
+        named = [results.bug_in_line(b) for b in bugs if results.bug_cases(b, failed)]
         return "Failed", ", ".join(named) or ", ".join(f"{disp_id(c['id'])} failed" for c in failed)
     word = LOCATION_WORD[x.status]
     if x.status in ("blocked", "not verified") and x.cases:
@@ -666,7 +666,7 @@ def ac_note(r: results.AcResult):
     ids = lambda xs: ", ".join(disp_id(x) for x in xs)
     stuck = ", ".join(f"{disp_id(c)} {RESULT_SAID.get(st, 'not run')}" for c, st in r.stuck)
     if r.status == "Not Met":
-        named = ", ".join(results.bug_ref(b) for b in r.bugs)
+        named = ", ".join(results.bug_in_line(b) for b in r.bugs)
         return (f"{ids(r.failed)} failed" if r.failed else "") + (f" ({named})" if r.failed and named else named)
     if r.status == "Requires Clarification":
         if not r.asked:
@@ -680,7 +680,7 @@ def ac_note(r: results.AcResult):
         f"{ids(r.prior)} passed on an earlier build only" if r.prior else "",
         stuck,
         "requirements changed" if r.drift else "",
-        ", ".join(f"{results.bug_ref(b)} ({severity(b)})" for b in r.bugs),
+        ", ".join(f"{results.bug_in_line(b)} ({severity(b)})" for b in r.bugs),
     ]
     return "; ".join(x for x in gaps if x)
 

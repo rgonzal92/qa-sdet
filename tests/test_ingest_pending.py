@@ -505,6 +505,27 @@ class IngestPending(MemBase):
         self.assertEqual(tuple(con.execute("SELECT seen_count, last_run FROM bugs").fetchone()), (2, "r-3"))
         con.close()
 
+    def test_a_bug_whose_hash_names_none_is_not_the_carried_bug_seen_again(self):
+        """`n/a` is no bug reference (core.bug_ref): a bug of the carried one's title with it is not that bug seen
+        again, so the carried draft keeps no `n/a` hash."""
+        from qa_sdet import results
+
+        f = runfile(Path(self.tmp.name) / "qa-out" / "r")
+        bug = {"route": "/form", "title": "Save crashes", "symptom": "save 500", "draft_path": "bugs/BUG-1.md"}
+        first = {
+            **run(bugs=[bug]),
+            "run_id": "r-1",
+            "status": "INCOMPLETE",
+            "cases": [{"id": "TC-1", "status": "FAIL", "bug": "BUG-1"}, {"id": "TC-2", "status": "NOT_RUN"}],
+        }
+        (f.parent / "prior-x.json").write_text(json.dumps({"given": ["TC-2"], "run": first}))
+        f.write_text(
+            json.dumps({**first, "run_id": "r-2", "bugs": [{"route": "/form", "title": "Save crashes", "hash": "n/a"}]})
+        )
+        results.carry_prior(f.parent.parent, "x")
+        carried = [b for b in json.loads(f.read_text())["bugs"] if b.get("draft_path")]
+        self.assertEqual([b.get("hash") for b in carried], [None])
+
     def test_deep_json_does_not_stop_other_ingests(self):  # a RecursionError in scrub used to abort the whole hook
         bad = run_folder.run_file(self.rundir("a"), "deep")
         bad.write_text("[" * 50000 + "]" * 50000)

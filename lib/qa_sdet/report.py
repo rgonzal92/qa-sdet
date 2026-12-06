@@ -326,7 +326,9 @@ def _history_blocks(rep: Report):
     # shortcut: a known bug (named by its memory hash) is matched to its earlier draft by title, as the card gives
     # it; read the draft path from memory if explorers start rewording titles
     seen_again = {
-        " ".join(core.as_text(b.get("title")).split()) for b in rep.folder.bugs if b.get("hash") and not b.get("id")
+        " ".join(core.as_text(b.get("title")).split())
+        for b in rep.folder.bugs
+        if core.given_hash(b.get("hash")) and not b.get("id")
     }
     orphans = sorted(
         (

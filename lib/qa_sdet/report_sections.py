@@ -448,7 +448,7 @@ def _in_words(rep: Report, t):
     for b in rep.folder.bugs:
         if results.first_word(b.get("classification")) != "suspected":
             ref, title = (
-                results.bug_ref(b),
+                results.bug_in_line(b),
                 " ".join(bug_draft.name(b, rep.folder.run_dir).split()).rstrip("."),
             )  # escaped once, as a paragraph
             said.append(f"{title} ({ref}, {severity(b)})" if title and title != ref else f"{ref} ({severity(b)})")
@@ -491,9 +491,9 @@ def _needed(rep: Report):
     for b in rep.folder.bugs:
         found = ", ".join(disp_id(c["id"]) for c in _found_by(rep, b))
         if results.first_word(b.get("classification")) == "suspected":
-            out.append(f"Confirm or rule out {results.bug_ref(b)} (suspected).")
+            out.append(f"Confirm or rule out {results.bug_in_line(b)} (suspected).")
         else:
-            ref, said = results.bug_ref(b), bug_draft.name(b, rep.folder.run_dir)
+            ref, said = results.bug_in_line(b), bug_draft.name(b, rep.folder.run_dir)
             out.append(
                 f"Fix {ref}"
                 + (f" ({said})" if said and said != ref else "")

@@ -952,7 +952,7 @@ def evidence_gaps(cases: Iterable[JsonObj], run_dir: str | Path | None) -> list[
     ]
 
 
-def bug_ref(b: JsonObj) -> str:
+def bug_in_line(b: JsonObj) -> str:
     """A bug as a line names it: its draft's number (`BUG-1`), else `known bug <hash>` or `PROJ-12 (Jira)`
     (known_label), else its title."""
     if b.get("id"):
@@ -997,9 +997,9 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
     out += [Reason("uncovered ac", s.uncovered)] if s.uncovered else []
     out += [Reason("drift", s.drift)] if s.drift else []
     if suspected := [b for b in s.bugs if first_word(b.get("classification")) == "suspected"]:
-        out.append(Reason("suspected", [bug_ref(suspected[0])]))
+        out.append(Reason("suspected", [bug_in_line(suspected[0])]))
     if doubted := [b for b in s.bugs if checks.doubted.get(str(b.get("id") or ""))]:
-        out.append(Reason("doubted", [bug_ref(doubted[0])], checks.doubted[str(doubted[0]["id"])]))
+        out.append(Reason("doubted", [bug_in_line(doubted[0])], checks.doubted[str(doubted[0]["id"])]))
     if gaps := [str(c["id"]) for c in s.cases if str(c["id"]) in testing.no_evidence]:
         out.append(Reason("no evidence", gaps))
     if stuck := [str(c["id"]) for c in s.cases if c.get("status") in ("BLOCKED", "NOT_RUN")]:
@@ -1436,8 +1436,10 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
             # the explorer names an earlier bug it sees again by its memory hash, under the title the card gave it:
             # that entry and the carried draft are one bug
             title = lambda b: " ".join(core.as_text(b.get("title")).split())
-            again = {title(b): b for b in entries(new, "bugs") if b.get("hash") and not run_folder.bug_id(b)}
-            same = {title(b) for b in carried if not b.get("hash")} & set(again)
+            again = {
+                title(b): b for b in entries(new, "bugs") if core.given_hash(b.get("hash")) and not run_folder.bug_id(b)
+            }
+            same = {title(b) for b in carried if not core.given_hash(b.get("hash"))} & set(again)
             # a bug only carried (not seen again) keeps the run id that saw it: ingest counts no new sighting; one seen
             # again is this attempt's, even when an earlier carry gave it an older attempt's run id
             rid = {"run_id": old["run_id"]} if isinstance(old.get("run_id"), str) and old["run_id"] else {}

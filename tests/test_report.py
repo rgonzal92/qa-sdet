@@ -1476,6 +1476,15 @@ class Layout(Rendering):
         self.assertNotIn("BUG-1", tail)
         self.assertIn("- [BUG-2](bugs/BUG-2.md) Another earlier bug\n", tail)
 
+    def test_a_bug_whose_hash_names_none_is_not_a_known_bug_seen_again(self):
+        # `n/a` is no bug reference (core.bug_ref): the bug is new, so the earlier draft of the same title stays listed
+        new = {"hash": "n/a", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        d, _ = self.render_run([("form", {**RUN1, "bugs": [new]})], plan=PLAN1_ANSWERED)
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        report.write_report(d)
+        h = self.handoff(d)
+        self.assertIn("- [BUG-1](bugs/BUG-1.md) Speed accepts 131\n", h[h.index("did not see") :])
+
     def test_bug_video_is_linked_only_when_the_file_exists(self):
         run = {
             "mode": "explore",
