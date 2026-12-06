@@ -124,6 +124,33 @@ class Owed(Closing):
         self.assertIn("BUG-1, BUG-2", self.finish()[1])
 
 
+class StaleCaseImage(Closing):
+    """#68 B1: a case image an earlier dispatch of the page left (--resume, --retest, a re-run) is no evidence of this
+    attempt's result. The stop check and the report find <cid>.png by name; the dispatch that gives the case again
+    moves it aside (results.set_aside_evidence)."""
+
+    def setUp(self):
+        from qa_sdet import results
+
+        super().setUp()
+        self.given("TC-1")
+        (self.d / "evidence").mkdir(exist_ok=True)
+        (self.d / "evidence/TC-1.png").write_bytes(b"png")  # the earlier attempt's FAIL screenshot
+        results.set_aside_evidence(self.d, ["TC-1"])  # the dispatch that gives TC-1 again
+        self.logs()
+        self.run_file(summary="s", stop_reason="saturated", cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
+
+    def test_the_stop_check_asks_for_this_attempts_screenshot(self):
+        todo = self.owed().todo
+        self.assertTrue(any("capture a meaningful screenshot" in t for t in todo), todo)
+
+    def test_the_report_counts_the_pass_as_without_evidence(self):
+        from qa_sdet import results
+
+        case = {"id": "TC-1", "status": "PASS", "actual": "Saved"}
+        self.assertEqual(results.evidence_gaps([case], self.d), ["TC-1"])
+
+
 class StopCheck(Closing):
     """The stop check (audit.owed's `todo`): what an explorer that is stopping left undone, as instructions."""
 

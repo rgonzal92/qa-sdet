@@ -1,10 +1,11 @@
 """A run folder's layout and this attempt's run file. Every path under <run-folder>/.data is named here: plan.json, each
 page's run, brief and prior files, its browser files (the request and console logs, bodies, probes, auto-locators) and
-call trace, consumers.json, next-action.json, history.jsonl, jira-dups.json and the raw images; with the explorer's
-folders beside it. The page slug inside a file name is written and read back here only. Here too: which run file
-belongs to this attempt (the run id decides, the file's mtime only for a file with none), its one read and its write
-under the lock, and the run file's shape (ADR 0005: the fields `qa-mem record` takes, the key each list entry is
-replaced by, the skeleton a tool starts it from, check_run). Imports only core and workspace."""
+call trace, consumers.json, next-action.json, history.jsonl, jira-dups.json, the raw images and the case images an
+earlier attempt left (prior-evidence/); with the explorer's folders beside it. The page slug inside a file name is
+written and read back here only. Here too: which run file belongs to this attempt (the run id decides, the file's mtime
+only for a file with none), its one read and its write under the lock, and the run file's shape (ADR 0005: the fields
+`qa-mem record` takes, the key each list entry is replaced by, the skeleton a tool starts it from, check_run). Imports
+only core and workspace."""
 
 from __future__ import annotations
 
@@ -89,6 +90,19 @@ def raw(run: str | Path) -> Path:
     return data(run) / "raw"
 
 
+def prior_evidence(run: str | Path) -> Path:
+    """Where dispatch moves a case's earlier images when it gives the case again: the report and the stop check find
+    a case's images in evidence/ by name, and an earlier attempt's are no evidence of this one."""
+    return data(run) / "prior-evidence"
+
+
+def staged(png: Path) -> Path:
+    """Where an evidence image is written before evidence.finish has checked and annotated it: a dot-temp name beside
+    it, which no reader of evidence/ lists (it does not end in .png) and the teardown prunes (temp_files). A screenshot
+    written late, after its call was killed, lands here, never under the evidence name."""
+    return png.with_name(f".{png.name}.tmp")
+
+
 def run_file(run: str | Path, slug: str) -> Path:
     return data(run) / f"run-{slug}.json"
 
@@ -159,9 +173,11 @@ def prior_slugs(run: str | Path) -> list[str]:
 
 
 def temp_files(run: str | Path) -> list[Path]:
-    """The page snapshots and map images a run leaves in its data folder (the teardown prunes them)."""
-    d = data(run)
-    return [*d.glob("snapshot*.md"), *d.glob("map-*.png")] if d.is_dir() and not d.is_symlink() else []
+    """The page snapshots and map images a run leaves in its data folder, and the dot-temp files in evidence/ (a staged
+    image a killed call wrote late, or an image write cut short): the teardown prunes them."""
+    d, ev = data(run), Path(run) / "evidence"
+    snaps = [*d.glob("snapshot*.md"), *d.glob("map-*.png")] if d.is_dir() and not d.is_symlink() else []
+    return snaps + ([*ev.glob(".*.tmp")] if ev.is_dir() and not ev.is_symlink() else [])
 
 
 def brief_fields(run: str | Path, slug: str) -> brief_format.BriefHead:

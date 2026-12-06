@@ -572,6 +572,40 @@ class RunCases(ScriptBase):
         self.assertIn("evidence/TC-1-dropdown.png", out)
         self.assertIn("evidence/TC-2.png", out)
 
+    def test_a_case_given_again_after_its_fail_shows_only_the_new_attempts_image(self):
+        """#68 B1: --retest of a FAIL whose image is in evidence/, run again and passing with a capture step: the
+        dispatch moved the earlier image aside (.data/prior-evidence/), so REPORT.md shows the new attempt's alone."""
+        slug = self.dispatch("/evidence.html")
+        self.open("/evidence.html")
+        fail = {"TC-1": [{"check": 'locator("h1")', "read": "text", "expect": "Nothing like it", "timeout": 0.2}]}
+        self.assertIn("NO MATCH", self.run_script(slug, fail))
+        earlier = (self.run_dir / "evidence/TC-1.png").read_bytes()
+        code, _, err = cli("case", str(self.run_dir), "--slug", slug, "TC-1", "FAIL", "--note", "h1 says Evidence",
+                           "--bug", "PROJ-9")  # fmt: skip
+        self.assertEqual(code, 0, err)
+        code, _, err = cli("dispatch", str(self.run_dir), "--route", "/evidence.html", "--cases", "TC-1")  # --retest
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())
+        self.assertEqual((run_folder.prior_evidence(self.run_dir) / "TC-1.png").read_bytes(), earlier)
+        self.open("/evidence.html")
+        script = {
+            "TC-1": [
+                ["click", 'locator("#menu-btn")'],
+                {"capture": "dropdown", "target": 'locator("#menu-pop")', "label": "Dropdown options visible"},
+                {"check": 'locator("#menu-pop")', "read": "visible", "expect": "true"},
+            ]
+        }
+        out = self.run_script(slug, script)
+        self.assertNotIn("FAILED", out)
+        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # a capture step's case takes no end image
+        code, _, err = cli("case", str(self.run_dir), "--slug", slug, "TC-1", "PASS", "--note", "the options show")
+        self.assertEqual(code, 0, err)
+        code, out, err = cli("report", str(self.run_dir))
+        self.assertEqual(code, 0, err)
+        report = (self.run_dir / "REPORT.md").read_text()
+        self.assertIn("evidence/TC-1-dropdown.png", report)
+        self.assertNotIn("evidence/TC-1.png", report)
+
     def test_without_pillow_the_browser_draws_the_case_images_box_in_the_batch(self):
         """No Pillow (a locked-down machine): the batch has the browser outline the mismatched element for its
         screenshot (evidence's _shoot, D.mark), takes the overlay down after, and the image is marked annotated."""

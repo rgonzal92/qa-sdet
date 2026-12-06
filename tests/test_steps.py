@@ -14,7 +14,7 @@ from test_evidence import HAVE_PIL, sample_png, white_png
 
 from support import BASE, CFG, PLAN, Base, FakeBrowser, brief, cli, done
 
-from qa_sdet import core, evidence, locators, run_folder, signals, steps
+from qa_sdet import core, evidence, locators, results, run_folder, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
@@ -1173,7 +1173,8 @@ class Batched(RunCasesBase):
             ],
         )  # fmt: skip
         self.assertEqual((data["settle"], data["flush"]), (500, 50))
-        self.assertEqual(data["end"], {"png": str(self.d / "evidence/TC-1.png"), "fail": None, "pass": None,
+        end = str(run_folder.staged(self.d / "evidence/TC-1.png"))  # its evidence name once evidence.finish checked it
+        self.assertEqual(data["end"], {"png": end, "fail": None, "pass": None,
                                        "captured": False, "plainFail": steps.UNBOXED_FAIL,
                                        "plainPass": steps.UNBOXED_PASS})  # last batch: it takes the case's image  # fmt: skip
         self.assertEqual(page.code.replace(json.dumps(data), "__DATA__"), steps.BATCH_JS)  # the code itself is fixed
@@ -1390,12 +1391,84 @@ class Batched(RunCasesBase):
         self.assertIn("FAILED step 2: not started: time cap", out)
         self.assertLess(page.batches[0]["budget"], steps.BUDGET * 1000 + 1)
 
-    def test_a_batch_the_browser_tool_could_not_run_fails_at_its_first_step(self):
+    def test_a_batch_the_browser_tool_could_not_run_says_the_batch_failed(self):
+        """#68 B6: the tool's failure is the whole batch's; its first step is not blamed."""
         page = BatchPage(self.clock, ["### Error\nboom"])
         code, out, page = self.run_cases({"TC-1": [["press", "Tab"], ["press", "Escape"]]}, page)
         self.assertEqual(code, 0, out)
-        self.assertIn("FAILED step 1 press Tab: boom", out)
+        self.assertIn("FAILED steps 1-2: the batch failed: boom", out)
+        self.assertNotIn("FAILED step 1 ", out)
         self.assertTrue((self.d / "scratch/TC-1-fail.yml").is_file())
+
+
+CAP_OK = {"boxes": [], "vw": 200, "vh": 120, "shot": True}  # a capture step's image, as the batch answers it
+STATUS = "getByRole('status')"
+
+
+class StaleImages(RunCasesBase):
+    """#68 B1: the report finds a case's images by name (results.case_evidence_paths), so an earlier attempt's are no
+    evidence of this one: the dispatch that gives the case again moves them aside (results.set_aside_evidence)."""
+
+    BATCH = True
+
+    def given_again(self, *names):
+        """The earlier attempt's images of TC-1, then the dispatch that gives TC-1 again."""
+        (self.d / "evidence").mkdir(exist_ok=True)
+        for n in names:
+            (self.d / "evidence" / n).write_bytes(sample_png(200, 120))
+        results.set_aside_evidence(self.d, ["TC-1"])
+
+    def test_a_passing_rerun_with_a_capture_shows_only_this_attempts_image(self):
+        self.given_again("TC-1.png", "TC-1-old.png")  # the earlier attempt's FAIL image and a capture it named
+        answer = {"out": [{"k": 1, "v": "Saved"}, {"k": 2, "capture": CAP_OK}], "href": BASE + "/form"}
+        script = {"TC-1": [{"check": STATUS, "read": "text", "expect": "Saved"},
+                           {"capture": "new", "label": "Saved banner after the save"}]}  # fmt: skip
+        code, out, _ = self.run_cases(script, BatchPage(self.clock, [answer]))
+        self.assertEqual(code, 0, out)
+        case = {"id": "TC-1", "evidence": ["evidence/TC-1-new.png"]}  # what the explorer records
+        self.assertEqual(results.case_evidence_paths(self.d, case), ["evidence/TC-1-new.png"])
+
+    def test_an_end_image_that_failed_leaves_no_earlier_image_for_the_report(self):
+        self.given_again("TC-1.png")
+        end = {"error": "Target page, context or browser has been closed"}
+        answer = {"out": [{"k": 1, "v": "Saving"}], "href": BASE + "/form", "end": end}
+        script = {"TC-1": [{"check": STATUS, "read": "text", "expect": "Saved", "timeout": 1}]}
+        code, out, _ = self.run_cases(script, BatchPage(self.clock, [answer]))
+        self.assertIn("image_error:", out)
+        case = {"id": "TC-1", "evidence_error": "screenshot failed"}
+        self.assertEqual(results.case_evidence_paths(self.d, case), [])  # this run took no image of TC-1
+
+
+class TornBatch(RunCasesBase):
+    """#68 B6: a batch whose run-code call failed after a capture step's screenshot was written (a timeout, the
+    browser tool killed mid-call). The image was never checked or annotated: none is left in evidence/, under its
+    name or its temp name, and the failure is the batch's, not step 1's."""
+
+    BATCH = True
+
+    def test_an_image_the_torn_batch_wrote_is_removed(self):
+        class Torn(BatchPage):
+            def answer(self, args):
+                if args[:2] == ["--raw", "run-code"] and "const D = " in args[2] and IMAGE_RC not in args[2]:
+                    data = json.loads(args[2].split("const D = ", 1)[1].split(";\n", 1)[0])
+                    for s in data["steps"]:
+                        if s.get("png"):  # _shoot's page.screenshot ran, then the call was cut
+                            Path(s["png"]).write_bytes(sample_png(200, 120))
+                    self.calls.append(["--raw", "run-code", "<batch>"])
+                    return False, "### Error\nTimeout 105000ms exceeded"
+                return super().answer(args)
+
+        script = {"TC-1": [["click", "#open"], {"capture": "menu", "label": "Dropdown options visible"},
+                           ["click", "#slow"]]}  # fmt: skip
+        (self.d / "evidence").mkdir(exist_ok=True)
+        png = self.d / "evidence/TC-1-menu.png"
+        png.write_bytes(b"an image taken earlier in this attempt")
+        code, out, _ = self.run_cases(script, Torn(self.clock))
+        self.assertEqual(code, 0, out)
+        self.assertFalse(png.exists(), out)
+        self.assertFalse(run_folder.staged(png).exists(), out)
+        self.assertIn("FAILED steps 1-3: the batch failed: ", out)
+        self.assertNotIn(str(png), out)
 
 
 # A page as BATCH_JS drives it, in Node. Each locator is a CSS key into `state` ({n, visible, text, tag}); `acts[key]` is
