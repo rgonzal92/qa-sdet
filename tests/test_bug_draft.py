@@ -259,6 +259,25 @@ class Evidence(Base):
         (self.run / "evidence/BUG-1-x.png").symlink_to(self.run / "evidence/BUG-1.png")
         self.assertEqual(bug_draft.evidence(self.run, {"id": "BUG-1"}), [("evidence/BUG-1.png", "image")])
 
+    def test_a_bug_file_linked_out_of_the_folder_is_no_evidence(self):
+        """#72 E6: _more_images and case_evidence_paths refuse links, the bug's own files did not, and scrub_run skips a
+        link: an unscrubbed file outside the run folder became an attachment."""
+        outside = self.proj / "outside"
+        outside.mkdir()
+        for name in ("BUG-1.png", "BUG-1-network.txt", "BUG-1.webm", "k.png"):
+            (outside / name).write_bytes(b"x")
+            (self.run / "evidence" / name).symlink_to(outside / name)
+        (self.run / "repro/BUG-1.spec.ts").symlink_to(outside / "BUG-1.png")
+        self.assertEqual(bug_draft.evidence(self.run, {"id": "BUG-1", "evidence": "evidence/k.png"}), [])
+
+    def test_files_in_a_linked_evidence_folder_are_no_evidence(self):
+        outside = self.proj / "outside"
+        outside.mkdir()
+        (outside / "BUG-1.png").write_bytes(b"x")
+        (self.run / "evidence").rmdir()
+        (self.run / "evidence").symlink_to(outside)
+        self.assertEqual(bug_draft.evidence(self.run, {"id": "BUG-1"}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

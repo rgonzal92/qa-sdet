@@ -143,22 +143,23 @@ def undrafted(b):
     )
 
 
-def audit_bugs(run_dir, loaded=None, triaged=None):
+def audit_bugs(run_dir, loaded=None, triaged=None, names=None):
     """{BUG-n: [(critical, problem)]} for the run's CONFIRMED and SUSPECTED bugs: draft and repro spec present and per
     references/bug-draft.md, the draft's hash the one memory stores, an evidence image, and a run that changed nothing
-    it was not approved to. Bugs with no problem are left out. `loaded` (results.load_run) and `triaged` ({run file:
-    signals.triage_signals}): what the report read already."""
+    it was not approved to. Bugs with no problem are left out. `loaded` (results.load_run), `triaged` ({run file:
+    signals.triage_signals}) and `names` (run_folder.evidence_names): what the report read already."""
     run_dir = Path(run_dir)
     loaded = results.load_run(run_dir) if loaded is None else loaded
     unapproved = _unapproved_pages(run_dir, loaded.runs, triaged)
-    return _audited(run_dir, loaded.runs, loaded.plan, unapproved)
+    return _audited(run_dir, loaded.runs, loaded.plan, unapproved, names)
 
 
-def _audited(run_dir, runs, plan, unapproved):
+def _audited(run_dir, runs, plan, unapproved, names=None):
     """audit_bugs' problems of the bugs of `runs` ([(run file, run)]), against `plan`; `unapproved`: its
-    _unapproved_pages."""
-    out = {}
-    for b in results.run_bugs(runs):
+    _unapproved_pages; `names`: the evidence folder's listing, else listed here once."""
+    out, bugs = {}, results.run_bugs(runs)
+    names = run_folder.evidence_names(run_dir) if bugs and names is None else names
+    for b in bugs:
         bid = b.get("id")
         if undrafted(b):
             out[f"bug '{core.short(b.get('title'), 50)}'"] = [(True, UNDRAFTED)]
@@ -180,8 +181,9 @@ def _audited(run_dir, runs, plan, unapproved):
             issues.append((True, f"no repro spec repro/{bid}.spec.ts"))
         else:
             issues += spec_issues(results.read_text(spec))
-        png = run_dir / "evidence" / f"{bid}.png"
-        if not (png.is_file() and png.stat().st_size > 0):  # an interrupted screenshot leaves an empty one
+        # its image or a BUG-<n>-<slug>.png one (qa-explorer.md), as the report shows them; an interrupted screenshot
+        # leaves an empty one, which is none
+        if not any(kind in ("image", "more") for _, kind in bug_draft.evidence(run_dir, b, names)):
             issues.append((False, f"no evidence image evidence/{bid}.png"))
         if b.get("target") in unapproved:
             issues.append((False, unapproved[b["target"]]))
@@ -365,19 +367,12 @@ def _stop_check(run_dir, slug, run, mode, status, unlisted):
         todo.append(
             f"a FAIL names its bug in `bug` (BUG-<n>, a known bug's hash or a Jira key): {', '.join(no_bug)} failed without a `bug`"
         )
-    if mode == "ticket" and status != "blocked":
-        no_ev = [
-            cid
-            for cid, st, c in done
-            if st in ("PASS", "FAIL")
-            and not str(c.get("evidence_error") or "").strip()
-            and not results.case_evidence_paths(run_dir, c)
-        ]
-        if no_ev:
-            todo.append(
-                f"capture a meaningful screenshot with `qa-mem evidence` for {', '.join(no_ev)} (or record "
-                "`--evidence-error '<why>'` if capture is not possible) and re-record with `qa-mem case`"
-            )
+    # in either mode (#67 decision 5), by the rule the report's evidence caveat counts by
+    if status != "blocked" and (no_ev := results.evidence_gaps([{**c, "status": st} for _, st, c in done], run_dir)):
+        todo.append(
+            f"capture a meaningful screenshot with `qa-mem evidence` for {', '.join(no_ev)} (or record "
+            "`--evidence-error '<why>'` if capture is not possible) and re-record with `qa-mem case`"
+        )
     open_items = brief_format.open_sections(results.read_text(run_folder.brief(run_dir, slug)))
     if (
         open_items

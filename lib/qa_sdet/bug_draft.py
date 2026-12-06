@@ -168,38 +168,45 @@ def has_image(p: Path) -> bool:
     return p.is_file() and p.stat().st_size > 0
 
 
-def _more_images(run_dir: Path, bid: str) -> list[Path]:
-    """Additional non-empty BUG-<n>-*.png screenshots in evidence/ (not its console image, never a link), sorted
-    naturally so BUG-1-2.png precedes BUG-1-10.png."""
-    ev_dir = run_dir / "evidence"
-    if not re.fullmatch(r"BUG-\d+", bid) or ev_dir.is_symlink() or not ev_dir.is_dir():
+def _own_file(run_dir: Path, rel: str) -> bool:
+    """A non-empty file of the run folder itself: neither it nor its folder (evidence/, repro/) a link, which could
+    lead out of the folder to a file the scrub never read (audit.scrub_run skips a link)."""
+    p = run_dir / rel
+    return not p.is_symlink() and not p.parent.is_symlink() and has_image(p)
+
+
+def _more_images(run_dir: Path, bid: str, names: tuple[str, ...] | None) -> list[str]:
+    """The names of the additional BUG-<n>-*.png screenshots in evidence/ (not its console image; non-empty and never a
+    link: _evidence checks), sorted naturally so BUG-1-2.png precedes BUG-1-10.png."""
+    if not re.fullmatch(r"BUG-\d+", bid):
         return []
     pat = re.compile(rf"^{re.escape(bid)}-[A-Za-z0-9][A-Za-z0-9._-]*\.png$", re.I)
     console = f"{bid}-console.png".lower()
-    found = [
-        p
-        for p in ev_dir.iterdir()
-        if pat.fullmatch(p.name) and p.name.lower() != console and not p.is_symlink() and has_image(p)
-    ]
-    return sorted(found, key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name.lower())])
+    listed = run_folder.evidence_names(run_dir) if names is None else names
+    found = [x for x in listed if pat.fullmatch(x) and x.lower() != console]
+    return sorted(found, key=lambda x: [int(n) if n.isdigit() else n for n in re.split(r"(\d+)", x.lower())])
 
 
-def evidence(run_dir: str | Path, b: JsonObj) -> list[tuple[str, str]]:
+def evidence(run_dir: str | Path, b: JsonObj, names: tuple[str, ...] | None = None) -> list[tuple[str, str]]:
     """[(path in the run folder, kind)] of each non-empty evidence file bug `b` has, each once, in this order: its
     image (`image`), its additional screenshots (`more`), the image its `evidence` names (`named`; its name only,
     never a path out of evidence/, and one of the bug's own files keeps its own kind), its console image (`console`),
     video (`video`), network capture (`network`) and repro spec (`spec`): the order its files are attached in. Never
-    `.data/raw/*`, and never a text file the scrub can't read (`unscrubbable`): it would be attached unscrubbed."""
-    return _evidence(Path(run_dir), b)[0]
+    `.data/raw/*`, a link (or a file in a linked folder), or a text file the scrub can't read (`unscrubbable`): it
+    would be attached unscrubbed. `names`: the evidence folder's listing (run_folder.evidence_names), when the caller
+    has it."""
+    return _evidence(Path(run_dir), b, names)[0]
 
 
-def unscrubbable(run_dir: str | Path, b: JsonObj) -> list[str]:
+def unscrubbable(run_dir: str | Path, b: JsonObj, names: tuple[str, ...] | None = None) -> list[str]:
     """The paths in the run folder of bug `b`'s evidence files that `evidence` leaves out: text the scrub can't read as
     its kind (scrub.scrubbable), so their secrets may be in them still."""
-    return [rel for rel, _ in _evidence(Path(run_dir), b)[1]]
+    return [rel for rel, _ in _evidence(Path(run_dir), b, names)[1]]
 
 
-def _evidence(run_dir: Path, b: JsonObj) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def _evidence(
+    run_dir: Path, b: JsonObj, names: tuple[str, ...] | None = None
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """(bug `b`'s evidence files the scrub can read, the ones it can't): `evidence`'s files and order."""
     bid = core.as_text(b.get("id"))
     named = Path(core.as_text(b.get("evidence"))).name
@@ -214,12 +221,12 @@ def _evidence(run_dir: Path, b: JsonObj) -> tuple[list[tuple[str, str]], list[tu
         else []
     )
     files = [(f"evidence/{bid}.png", "image")] if bid else []
-    files += [(f"evidence/{p.name}", "more") for p in _more_images(run_dir, bid)]
+    files += [(f"evidence/{x}", "more") for x in _more_images(run_dir, bid, names)]
     if named not in ("", ".", "..") and f"evidence/{named}" not in (rel for rel, _ in rest):  # its console image...
         files.append((f"evidence/{named}", "named"))  # ...keeps its own kind
     out: list[tuple[str, str]] = []
     for rel, kind in files + rest:
-        if rel not in {x for x, _ in out} and has_image(run_dir / rel):
+        if rel not in {x for x, _ in out} and _own_file(run_dir, rel):
             out.append((rel, kind))
     if not out:
         return [], []

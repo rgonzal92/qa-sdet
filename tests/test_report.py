@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import report_invariants
@@ -24,6 +25,7 @@ from support import (
     Rendering,
     cli,
     good_draft,
+    png,
     section,
     sections,
     spacing_problems,
@@ -65,7 +67,7 @@ class Report(Base):
         d = self.rundir(plan=PLAN, runs=[("form", RUN_FORM), ("list", RUN_LIST)])
         (d / "bugs/BUG-1.md").write_text("x")
         (d / "bugs/BUG-2.md").write_text("x")
-        (d / "evidence/BUG-1.png").write_bytes(b"png")
+        (d / "evidence/BUG-1.png").write_bytes(png())
         code, out, _ = cli("report", str(d))
         self.assertEqual((code, out.strip()), (0, str(d / "REPORT.md")))
         r = (d / "REPORT.md").read_text()
@@ -939,7 +941,7 @@ class Layout(Rendering):
         }
         run = {**RUN1, "cases": [{"id": f"TC-{n}", "status": s, "actual": a} for n, (s, a) in said.items()]}
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", run)])
-        (d / "evidence/TC-2.png").write_bytes(b"png")
+        (d / "evidence/TC-2.png").write_bytes(png())
         r = report.render_report(d)
         cases = section(r, "Test cases")
         self.assertEqual(re.findall(r"(?m)^\| (TC-\d+) \|", cases), ["TC-1", "TC-2", "TC-3", "TC-4", "TC-10"])
@@ -967,12 +969,12 @@ class Layout(Rendering):
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
 
         # Multi-screenshot PASS case + single-screenshot FAIL case + secondary BUG screenshot + private .data/raw/
-        (d / "evidence" / "TC-1-open.png").write_bytes(b"png")
-        (d / "evidence" / "TC-1-saved.png").write_bytes(b"png")
-        (d / "evidence" / "TC-2.png").write_bytes(b"png")
-        (d / "evidence" / "BUG-1.png").write_bytes(b"png")
-        (d / "evidence" / "BUG-1-after.png").write_bytes(b"png")
-        (d / "evidence" / "BUG-1-console.png").write_bytes(b"png")
+        (d / "evidence" / "TC-1-open.png").write_bytes(png())
+        (d / "evidence" / "TC-1-saved.png").write_bytes(png())
+        (d / "evidence" / "TC-2.png").write_bytes(png())
+        (d / "evidence" / "BUG-1.png").write_bytes(png())
+        (d / "evidence" / "BUG-1-after.png").write_bytes(png())
+        (d / "evidence" / "BUG-1-console.png").write_bytes(png())
         run_folder.raw(d).mkdir(parents=True, exist_ok=True)
         (run_folder.raw(d) / "BUG-1.png").write_bytes(b"raw")
         (run_folder.raw(d) / "TC-1-open.png").write_bytes(b"raw")
@@ -1494,7 +1496,7 @@ class Layout(Rendering):
             ],
         }
         d = self.rundir("2026-11-24-v", runs=[("f", run)])
-        (d / "evidence/BUG-1.png").write_bytes(b"png")
+        (d / "evidence/BUG-1.png").write_bytes(png())
         (d / "evidence/BUG-1.webm").write_bytes(b"webm")
         (d / "evidence/BUG-2.webm").write_bytes(b"webm")
         (d / "evidence/BUG-3.webm").mkdir()
@@ -1612,7 +1614,8 @@ class Details(Rendering):
             [("form", RUN1)],
             {run_folder.jira_dups: json.dumps({"BUG-1": [{"key": "PROJ-77", "summary": "Similar"}]})},
         )
-        folder = report._folder(d, {}, [], [], results.load_run(d), {}, {})
+        got = report.judged_read(d, {})
+        folder = report._folder(d, {}, [], [], got.d, got)
         self.assertEqual(list(folder.dups), ["BUG-1"])
         self.assertIsInstance(folder.dups["BUG-1"], jira_dups.DupSearchResult)
         self.assertEqual(folder.dups["BUG-1"].to_dict(), jira_dups.load_dups(d)["BUG-1"].to_dict())
@@ -1839,7 +1842,7 @@ class Escaping(Rendering):
         }
         d = self.rundir(plan=plan, runs=[("f", run)])
         (d / "bugs/BUG-9.md").write_text("x")
-        (d / "evidence/TC-1.png").write_bytes(b"png")  # the case has its image
+        (d / "evidence/TC-1.png").write_bytes(png())  # the case has its image
         r = report.render_report(d)
         headings = [ln for ln in r.splitlines() if ln.startswith("#")]
         self.assertEqual(headings[0], "# PROJ-1 — s # H1 \\| x")
@@ -1898,8 +1901,8 @@ class Escaping(Rendering):
         }
         d = self.rundir("2026-11-23-odd name", plan=plan, runs=[("f", run)])
         (d / "bugs/BUG-1.md").write_text("x")
-        (d / "evidence/BUG-1.png").write_bytes(b"x")
-        (d / "evidence/shot (1).png").write_bytes(b"x")
+        (d / "evidence/BUG-1.png").write_bytes(png())
+        (d / "evidence/shot (1).png").write_bytes(png())
         report.write_report(d)
         r, h = (d / "REPORT.md").read_text(), report.render_handoff(d)
         for text in (r, h):
@@ -2665,6 +2668,114 @@ class JudgedRead(Rendering):
         self.assertEqual([target for target, _ in got.triaged], ["/form"])
         self.assertEqual([target for target, _ in got.changed], ["/form"])
         self.assertEqual(got.audited, {})  # no bug, no audit
+
+
+class EvidenceReaders(Rendering):
+    """#72: what REPORT.md and the handoff read of the evidence images."""
+
+    H = core.bug_hash("/form", "131 saved")
+    BUG = {
+        "route": "/form",
+        "title": "Speed accepts 131",
+        "symptom": "131 saved",
+        "severity": "HIGH",
+        "classification": "CONFIRMED",
+        "draft_path": "bugs/BUG-1.md",
+    }
+
+    def bug_folder(self, cases):
+        d = self.rundir(
+            "2026-11-25-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, "cases": cases, "bugs": [self.BUG]})]
+        )
+        (d / "bugs/BUG-1.md").write_text(good_draft(self.H))
+        (d / "repro/BUG-1.spec.ts").write_text(GOOD_SPEC)
+        (d / "evidence/BUG-1.png").write_bytes(b"png")
+        return d
+
+    def test_an_image_that_is_not_a_readable_png_is_not_reported_as_annotated(self):
+        """A4: png_annotated's None (no PNG, or one cut short) was taken as annotated."""
+        from test_evidence import sample_png
+
+        d = self.rundir("r")
+        (d / "evidence/TC-1.png").write_bytes(b"\xff\xd8\xff\xe0" + b"\0" * 64)  # JPEG bytes under .png
+        whole = sample_png(64, 48)
+        (d / "evidence/TC-2.png").write_bytes(whole[: len(whole) // 2])
+        self.assertTrue(report_blocks.is_plain_screenshot(d, {}, "evidence/TC-1.png"))
+        self.assertTrue(report_blocks.is_plain_screenshot(d, {}, "evidence/TC-2.png"))
+
+    def test_two_cases_failing_on_one_bug_link_its_image_once(self):
+        """E7: `--evidence BUG-<m>.png` is allowed on each FAIL naming BUG-<m> (qa-explorer.md step 5); both rows linked
+        it, which breaks report_invariants' 'each evidence file linked once'. The first case's row links it."""
+        cases = [
+            {"id": "TC-1", "status": "FAIL", "actual": "x", "bug": "BUG-1", "evidence": ["evidence/BUG-1.png"]},
+            {"id": "TC-2", "status": "FAIL", "actual": "y", "bug": "BUG-1", "evidence": ["evidence/BUG-1.png"]},
+        ]
+        d = self.bug_folder(cases)
+        report.write_report(d)
+        self.assertEqual(report_invariants.written(d), [])
+        text = (d / "REPORT.md").read_text()
+        self.assertIn("evidence/BUG-1.png", row(text, "TC-1")[-1])
+        self.assertNotIn("evidence/BUG-1.png", row(text, "TC-2")[-1])
+
+    def test_a_kept_pass_links_its_screenshot(self):
+        """E8: a pass kept from an earlier build is listed in Test cases, but build_evidence was given only this
+        build's cases: its screenshot on disk was never registered, so its row showed `—`."""
+        old = {**RUN1, "target": "/a", "build": "1.41", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
+        new = {**RUN1, "build": "1.42", "cases": [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]}
+        d = self.rundir("2026-11-25-PROJ-1", plan=PLAN1_ANSWERED, runs=[("a", old), ("form", new)])
+        for cid in ("TC-1", "TC-2"):
+            (d / f"evidence/{cid}.png").write_bytes(b"png")
+        report.write_report(d)
+        cells = row((d / "REPORT.md").read_text(), "TC-1")
+        self.assertIn("PASS (build 1.41)", cells)
+        self.assertIn("evidence/TC-1.png", cells[-1])
+        self.assertEqual(report_invariants.written(d), [])
+
+    def test_the_evidence_folder_is_listed_once_per_report(self):
+        """I1: each reader listed evidence/ again: 4 or more times a case (the registry, its row, each defect, the
+        caveat), and each bug's every reader."""
+        cases = [
+            {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+            {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
+        ]
+        d = self.bug_folder(cases)
+        for name in ("TC-1.png", "TC-2-open.png", "BUG-1-after.png", "BUG-1.webm"):
+            (d / "evidence" / name).write_bytes(b"png")
+        ev, listed = str(d / "evidence"), []
+        real_iterdir, real_listdir, real_scandir = Path.iterdir, os.listdir, os.scandir
+
+        def iterdir(p):
+            listed.append(str(p))
+            return real_iterdir(p)
+
+        def listdir(p="."):
+            listed.append(str(p))
+            return real_listdir(p)
+
+        def scandir(p="."):
+            listed.append(str(p))
+            return real_scandir(p)
+
+        with (
+            mock.patch.object(Path, "iterdir", iterdir),
+            mock.patch("os.listdir", listdir),
+            mock.patch("os.scandir", scandir),
+        ):
+            text, _, handoff = report.render_report_bundle(d)
+        self.assertEqual(listed.count(ev), 1, listed)
+        for x in ("TC-1.png", "TC-2-open.png", "BUG-1-after.png", "BUG-1.webm"):
+            self.assertIn(f"evidence/{x}", text + handoff)
+
+    def test_a_video_over_10_mb_is_said_in_the_handoff(self):
+        """I3: the handoff lists a bug's video to attach by hand whatever its size."""
+        d = self.bug_folder([{"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"}])
+        video = d / "evidence/BUG-1.webm"
+        video.write_bytes(b"x")
+        self.assertNotIn("over 10 MB", report.render_handoff(d))
+        with video.open("r+b") as f:
+            f.truncate(11 * 1024 * 1024)
+        h = report.render_handoff(d)
+        self.assertIn("# evidence/BUG-1.webm is 11 MB, over 10 MB:", h)
 
 
 if __name__ == "__main__":

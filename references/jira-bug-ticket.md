@@ -28,7 +28,7 @@ Plain Markdown only: headings, paragraphs, `**bold**`, `*italic*`, `` `code` ``,
 
 ## Attachments
 
-Nothing is uploaded. A local path or a relative link never goes in the ticket: Jira can't open it, and `bug-stage` takes it out, leaving the file's name. List the files to attach by hand under **Manual attachments**, apart from the ticket: each path, what it shows, and a reminder to look at every image and video for secrets or customer data before attaching it. Never say a file is attached.
+Nothing is uploaded. A local path or a relative link never goes in the ticket: Jira can't open it, and `bug-stage` takes it out, leaving the file's name. List the files to attach by hand (`bug-stage`'s `manual_attachments`: a run's bug's evidence with `--run` and `--bug`) under **Manual attachments**, apart from the ticket: each path, what it shows, and a reminder to look at every image and video for secrets or customer data before attaching it. Never say a file is attached.
 
 ## Review and approval
 

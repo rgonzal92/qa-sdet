@@ -700,6 +700,21 @@ test('speed above 130 is rejected', async ({ page }) => {
 """
 
 
+def png(annotated=True):
+    """A minimal whole PNG (1x1), an Annotated image (qa-sdet's marker chunk) or a plain one: REPORT.md asks the file
+    whether it is highlighted, and stub bytes are no PNG (plain)."""
+    import struct
+    import zlib
+
+    from qa_sdet import evidence
+
+    chunk = lambda kind, data: (
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    )
+    body = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    return evidence.PNG_SIG + body + (chunk(b"tEXt", evidence.PNG_MARKER) if annotated else b"") + chunk(b"IEND", b"")
+
+
 def good_draft(h, **change):
     d = {
         "title": "# Speed accepts 131",

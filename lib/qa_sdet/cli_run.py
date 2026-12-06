@@ -463,7 +463,7 @@ def cmd_bug_stage(args: list[str]) -> int | None:
         bug_ticket.discard_staged(pos[0], o["--discard"])
         print(f"discarded {o['--discard']}: nothing was sent to Jira")
         return 0
-    if len(pos) != 2:
+    if len(pos) != 2 or ("--run" in o) != ("--bug" in o):
         raise core.BadInput(bad)
     req = bug_ticket.StageRequest(
         ticket=Path(pos[1]),
@@ -473,6 +473,8 @@ def cmd_bug_stage(args: list[str]) -> int | None:
         labels=tuple(x.strip() for v in o.get("--label", []) for x in v.split(",") if x.strip()),
         priority=o.get("--priority", ""),
         bug_hash=o.get("--bug-hash", ""),
+        run=o.get("--run"),
+        bug=o.get("--bug"),
     )
     print(json.dumps(bug_ticket.stage_ticket(pos[0], req), indent=1, ensure_ascii=False))
     return 0

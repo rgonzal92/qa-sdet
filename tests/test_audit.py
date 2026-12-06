@@ -20,7 +20,7 @@ from support import (
     section,
 )
 
-from qa_sdet import audit, core, report, run_folder
+from qa_sdet import audit, core, report, results, run_folder
 
 
 class Owed(Closing):
@@ -151,6 +151,27 @@ class StaleCaseImage(Closing):
         self.assertEqual(results.evidence_gaps([case], self.d), ["TC-1"])
 
 
+class ExploreCaseImage(Closing):
+    """#72 E5: an explore run's given cases (qa-explore step 3): the stop check never asked them for a screenshot (mode
+    ticket only), yet the report's 'no evidence' caveat lowered its Confidence for the same case. One evidence-id rule
+    (I2) for both: a case id the report finds no image by is asked for none."""
+
+    def check(self, cid):
+        self.dispatch(mode="explore")
+        self.given(cid)
+        self.logs()
+        case = {"id": cid, "status": "PASS", "actual": "Saved"}
+        self.run_file(summary="s", stop_reason="saturated", cases=[case])
+        asked = any("capture a meaningful screenshot" in t for t in self.owed().todo)
+        return asked, bool(results.evidence_gaps([case], self.d))
+
+    def test_the_stop_check_and_the_report_agree_on_an_explore_case(self):
+        self.assertEqual(self.check("TC-1"), (True, True))
+
+    def test_they_agree_on_a_case_id_of_another_shape(self):
+        self.assertEqual(*self.check("smoke"))
+
+
 class StopCheck(Closing):
     """The stop check (audit.owed's `todo`): what an explorer that is stopping left undone, as instructions."""
 
@@ -255,10 +276,12 @@ class StopCheck(Closing):
         (self.d / "evidence/TC-1-dropdown.png").write_bytes(b"png")
         cases[1]["evidence_error"] = "banner occluded target"
         self.assertEqual(self.stop(mode="ticket", cases=cases), [])
-        # Explore mode does not enforce ticket-case screenshot check
+        # Explore mode asks too (#67 decision 5): its cases count in the report's evidence caveat alike
         (self.d / "evidence/TC-1-dropdown.png").unlink()
         cases[1].pop("evidence_error")
-        self.assertEqual(self.stop(mode="explore", cases=cases), [])
+        todo = self.stop(mode="explore", cases=cases)
+        self.assertEqual(len(todo), 1, todo)
+        self.assertIn("TC-1, TC-2", todo[0])
 
     NOTHING = Owed.NOTHING
     APPROVED = "\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n"
@@ -388,6 +411,16 @@ class AuditBugs(Rendering):
         r = (d / "REPORT.md").read_text()
         self.assertNotIn("In doubt", r)
         self.assertNotIn("repro ✓", r)  # the audit's badge is the handoff's
+
+    def test_a_bug_shown_by_its_slugged_image_has_an_evidence_image(self):
+        """#72 E4: qa-explorer.md names `BUG-<n>.png (or BUG-<n>-<slug>.png)`; the registry and handoff show the slugged
+        one, but audit-bugs looked for BUG-<n>.png only and flagged the bug as having none."""
+        d = self.folder(good_draft(self.H), GOOD_SPEC, png=False)
+        (d / "evidence/BUG-1-dialog.png").write_bytes(b"png")
+        self.assertEqual(self.issues(d), [])
+        (d / "evidence/BUG-1-dialog.png").unlink()
+        (d / "evidence/BUG-1-console.png").write_bytes(b"png")  # a console card is no image of the bug
+        self.assertEqual(self.issues(d), [(False, "no evidence image evidence/BUG-1.png")])
 
     def test_an_empty_bug_image_is_no_image(self):
         """An interrupted `qa-mem evidence` leaves an empty BUG-n.png, as it does a case's (bug_draft.has_image):
