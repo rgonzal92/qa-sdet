@@ -888,6 +888,29 @@ class Dispatch(Base):
         out = self.dispatch("/form", "--all")[1]
         self.assertEqual((self.given(out), out["case_count"]), ((["TC-1", "TC-2", "TC-3"], None), 3))
 
+    def test_a_case_given_again_has_its_earlier_images_moved_aside(self):
+        """#68 B1: the report and the stop check find a case's images by name (<cid>.png, <cid>-<slug>.png), so the
+        dispatch that gives a case again (--retest, --resume, a re-run) moves the earlier attempt's out of evidence/
+        into the data folder's prior-evidence/. A case held back keeps its own; a refused dispatch moves nothing."""
+        self.form_run("COMPLETED", TC_1="PASS", TC_2="FAIL", TC_3="PASS")
+        ev = self.run_dir / "evidence"
+        names = ("TC-1.png", "TC-2.png", "TC-2-menu.png", "TC-20.png", "BUG-1.png", "TC-2-notes.txt")
+        for n in names:
+            (ev / n).write_bytes(b"earlier " + n.encode())
+        self.assertEqual(self.dispatch("/form", "--cases", "TC-9")[0], 2)  # refused: nothing moves
+        self.assertEqual(sorted(p.name for p in ev.iterdir()), sorted(names))
+        out = self.dispatch("/form", "--cases", "TC-2")[1]
+        self.assertEqual(self.given(out)[0], ["TC-2"])
+        aside = run_folder.prior_evidence(self.run_dir)
+        self.assertEqual(aside, run_folder.data(self.run_dir) / "prior-evidence")
+        self.assertEqual(sorted(p.name for p in aside.iterdir()), ["TC-2-menu.png", "TC-2.png"])
+        self.assertEqual((aside / "TC-2.png").read_bytes(), b"earlier TC-2.png")
+        self.assertEqual(sorted(p.name for p in ev.iterdir()), ["BUG-1.png", "TC-1.png", "TC-2-notes.txt", "TC-20.png"])
+        (ev / "TC-2.png").write_bytes(b"the second attempt's")  # given a third time: the newest earlier one is kept
+        self.dispatch("/form", "--cases", "TC-2")
+        self.assertEqual((aside / "TC-2.png").read_bytes(), b"the second attempt's")
+        self.assertFalse((ev / "TC-2.png").exists())
+
     def test_each_dispatch_gives_the_brief_a_new_run_id(self):  # a reused id un-lists the earlier attempt's bugs
         self.form_run()
         ids = [

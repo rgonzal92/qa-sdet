@@ -157,6 +157,9 @@ def evidence_png(path, must_exist=True):
     return p
 
 
+# _shoot's page.screenshot ends within this, shorter than the shortest call that runs it (run-cases' own image, 15 s):
+# one still going when its call is killed would be written after it
+SHOT_MS = 10_000
 # transparent: the overlay's own tint would dim the very text the image is taken for
 HIGHLIGHT_STYLE = "outline: 3px solid red; background: transparent"
 # 'instant': on a page with CSS `scroll-behavior: smooth` the element is still on its way when its box is read (found
@@ -306,7 +309,7 @@ LOCATOR_BUILD_JS = r"""const _by = (r, s) => s[0] === 'testid' ? r.getByTestId(s
 # elementFromPoint occlusion verification (with 1 sticky-header/footer nudge retry), and _shoot, the evidence image
 # itself: EVIDENCE_RC's whole call, and run-cases' images inside its batch (steps.BATCH_JS), one script text. Every
 # callback passed to .evaluate() is self-contained so it works across main frames, same-origin iframes, and
-# cross-origin iframes.
+# cross-origin iframes. Its screenshot goes to the temp name `png` (staged), within SHOT_MS.
 TARGET_HELPERS_JS = r"""const _visInfo = el => {
     const vis = el.checkVisibility ? el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : true;
     const r = el.getBoundingClientRect();
@@ -582,11 +585,11 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
       if (!png) return {boxes, vw, vh, href, ...more};
       await _hideOverlays();
       const marked = Boolean(mark && boxes.length) && await _mark(boxes, mark);
-      try { await page.screenshot({path: png, type: 'png', scale: 'css', animations: 'disabled'}); }
+      try { await page.screenshot({path: png, type: 'png', scale: 'css', animations: 'disabled', timeout: __SHOT_MS__}); }
       catch (e) { return {boxes, vw, vh, href, ...more, error: String((e && e.message) || e).slice(0, 300)}; }
       finally { if (mark && boxes.length) await _unmark(); }
       return {boxes, vw, vh, href, ...more, ...(marked ? {marked} : {}), shot: true};
-    } finally { for (const r of resolved) await r.dispose(); } };"""
+    } finally { for (const r of resolved) await r.dispose(); } };""".replace("__SHOT_MS__", str(SHOT_MS))
 
 # evidence's one call (_shoot): resolves every target (--selector across top doc + child frames, --locator via
 # Playwright, on a framed app in its frames first (D.frames), --ref via aria-ref), skips scrolling when >= 90% visible
@@ -642,16 +645,17 @@ def _should_keep_raw(png: Path, keep_raw: bool) -> bool:
     return bool(keep_raw) or png.name.upper().startswith("BUG-")
 
 
-def _save_raw(png: Path) -> Path:
-    """Atomically copy unmodified capture `png` to the run folder's raw images (run_folder.raw), refusing symlinks."""
+def _save_raw(src: Path, png: Path) -> Path:
+    """Atomically copy unmodified capture `src` (png's staged file) to the run folder's raw images (run_folder.raw)
+    under png's name, refusing symlinks."""
     raw_dir = run_folder.raw(png.parent.parent)
     data_dir = raw_dir.parent
     raw_path = raw_dir / png.name
     if data_dir.is_symlink() or raw_dir.is_symlink() or raw_path.is_symlink():
         raise core.BadInput(f"evidence: refusing symlink at {raw_path}")
     raw_dir.mkdir(parents=True, exist_ok=True)
-    raw_bytes = png.read_bytes()
-    mode = stat.S_IMODE(png.stat().st_mode)
+    raw_bytes = src.read_bytes()
+    mode = stat.S_IMODE(src.stat().st_mode)
     fd, tmp = tempfile.mkstemp(dir=raw_dir, prefix=f".{png.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -777,6 +781,13 @@ def _said(what: str, r) -> str:
     return what + (f": {detail}" if detail else "")
 
 
+def staged(png: Path) -> Path:
+    """Where an evidence image is written before finish has checked and annotated it: a dot-temp name beside it, which
+    no reader of evidence/ lists (it does not end in .png). A screenshot written late, after its call was killed,
+    lands here, never under the evidence name."""
+    return png.with_name(f".{png.name}.tmp")
+
+
 def _written(png: Path) -> bool:
     return png.is_file() and png.stat().st_size > 0
 
@@ -791,11 +802,23 @@ def _gone(png: Path, e: core.BadInput, raw_path: Path | None = None) -> Taken:
 
 def finish(shot: Shot, res: dict[str, Any]) -> Taken:
     """A screenshot the page took (_shoot's answer `res`: EVIDENCE_RC's, run-cases' batch's, or the plain one
-    screenshot's), checked and annotated: a lookup that failed says why (and leaves the file as it was); the image
-    checked (verify_capture), its unmodified copy kept for a BUG-* image or keep_raw, then its boxes and label drawn
-    with Pillow. Without Pillow, an image the browser marked its boxes on (`marked`) is stamped annotated.
-    fallback_plain: a box the checks or annotate refuse is dropped and the image tried again without it."""
-    png, raw_path = shot.png, None
+    screenshot's) at its staged name, checked and annotated, then renamed to its evidence name: a lookup that failed
+    says why; the image checked (verify_capture), its unmodified copy kept for a BUG-* image or keep_raw, then its
+    boxes and label drawn with Pillow. Without Pillow, an image the browser marked its boxes on (`marked`) is stamped
+    annotated. fallback_plain: a box the checks or annotate refuse is dropped and the image tried again without it.
+    Whatever becomes of it, the staged file is gone after, and a failure leaves the evidence name as it was."""
+    try:
+        taken = _finished(shot, res)
+        if not taken.error:
+            os.replace(staged(shot.png), shot.png)
+    finally:
+        staged(shot.png).unlink(missing_ok=True)
+    return taken
+
+
+def _finished(shot: Shot, res: dict[str, Any]) -> Taken:
+    """finish's checks and drawing, on the staged image."""
+    png, raw_path = staged(shot.png), None
     href = res.get("href") if isinstance(res.get("href"), str) else None
     found_in = tuple(str(f or "") for f in res["frames"]) if isinstance(res.get("frames"), list) else ()
     found = res.get("found") is True and not res.get("error")
@@ -812,8 +835,8 @@ def finish(shot: Shot, res: dict[str, Any]) -> Taken:
                 raise
             boxes = []
             verify_capture(png, boxes, vw, vh)
-        if _should_keep_raw(png, shot.keep_raw):
-            raw_path = _save_raw(png)
+        if _should_keep_raw(shot.png, shot.keep_raw):
+            raw_path = _save_raw(png, shot.png)
         try:
             drawn = annotate(png, boxes, shot.label)
         except core.BadInput:
@@ -839,8 +862,9 @@ def screenshot(shot: Shot, timeout: float, env=None, res: dict[str, Any] | None 
     """The page as it is (playwright-cli screenshot, no lookup of evidence's own), checked and annotated as finish
     does; `res`: the boxes (and URL) a read through the tool's own locator gave it (_tool_boxed)."""
     shot.png.parent.mkdir(parents=True, exist_ok=True)
-    r = session.pw_raw(["screenshot", f"--filename={shot.png}"], timeout, env)
+    r = session.pw_raw(["screenshot", f"--filename={staged(shot.png)}"], timeout, env)
     if r.returncode:
+        staged(shot.png).unlink(missing_ok=True)
         return Taken(error=_said("screenshot failed", r))
     return finish(shot, (res or {"boxes": []}) | {"shot": True})
 
@@ -952,7 +976,7 @@ def capture(
     if any(t["kind"] == "locator" and t["value"] is None for t in targets):
         return _tool_boxed(shot, targets, timeout, env, plain)
     marked = mark and not pillow
-    data: dict[str, Any] = {"targets": targets, "png": str(shot.png) if pillow or marked else None}
+    data: dict[str, Any] = {"targets": targets, "png": str(staged(shot.png)) if pillow or marked else None}
     if marked:
         data["mark"] = HIGHLIGHT_STYLE
     if frames:
@@ -961,7 +985,8 @@ def capture(
         data["plain"] = plain
     a = session.page_script(EVIDENCE_RC, data, timeout=timeout, env=env)
     res, pw = a.obj, lambda *x: session.pw_raw(x, timeout, env)
-    if res is None:
+    if res is None:  # a call cut after its screenshot was written leaves it unchecked: it goes
+        staged(shot.png).unlink(missing_ok=True)
         if a.failure == session.CLOSED:
             return Taken(error="no browser open")
         if a.failure == session.TOOL_FAILED and len(targets) == 1 and targets[0]["kind"] == "ref":
@@ -984,19 +1009,21 @@ def evidence(path, label, req: CaptureRequest | None = None):
     """`qa-mem evidence`: the evidence image in one call (capture): resolve targets (--selector, --locator, --ref,
     repeatable, or --no-box), verify visibility/clip/occlusion, capture in CSS pixels, verify capture quality, preserve
     unmodified originals in .data/raw/ for BUG-* or --keep-raw, and annotate with Pillow (or highlight fallback without
-    Pillow). Prints JSON summary; exit 1 on failure (saving nothing)."""
+    Pillow). Prints JSON summary; exit 1 on failure (saving nothing, and removing an earlier image under the name)."""
     req = req or CaptureRequest()
     label = validate_label(label)
     targets = _parse_targets(req)
     png = evidence_png(path, must_exist=False)
     if not has_pillow() and len(targets) > 1:
+        png.unlink(missing_ok=True)
         print("evidence: multiple targets require Pillow (python3 -m pip install --user pillow), or capture one target",
               file=sys.stderr)  # fmt: skip
         return 1
     taken = capture(Shot(png=png, label=label, keep_raw=req.keep_raw), targets, 60, session.pw_env())
     if taken.found:
         _learned(png, taken.href, [t["raw"] for t in targets if t["kind"] == "locator"])
-    if taken.error:
+    if taken.error:  # nothing saved, and no earlier image left under the name for the explorer to cite
+        png.unlink(missing_ok=True)
         print(f"evidence: {taken.error}", file=sys.stderr)
         return 1
     out = {"path": str(png), "annotated": taken.method != "screenshot", "method": taken.method, "boxes": taken.boxes}

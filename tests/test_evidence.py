@@ -9,6 +9,7 @@ import struct
 import subprocess
 import unittest
 import zlib
+from pathlib import Path
 from unittest import mock
 
 from support import Base, FakeBrowser, cli, done
@@ -423,6 +424,18 @@ def rc_data(code):
     return json.loads(code.split("const D = ", 1)[1].split(";\n", 1)[0])
 
 
+def shot_file(cmd):
+    """Where a faked browser command writes its screenshot: a screenshot command's --filename, a run-code's data
+    `png` (the staged name, evidence.staged), else None."""
+    for word in cmd:
+        if str(word).startswith("--filename="):
+            return Path(word.split("=", 1)[1])
+    if "run-code" in cmd:
+        png = rc_data(cmd[-1]).get("png")
+        return Path(png) if png else None
+    return None
+
+
 class Evidence(Base):
     """`qa-mem evidence <png> ([--selector <css>]... [--locator <loc>]... [--ref <ref>]... | --no-box) [--keep-raw] --label <text>`."""
 
@@ -451,7 +464,7 @@ class Evidence(Base):
             res = outs.pop(0) if outs else done(0)
             if writes and ("screenshot" in cmd or ("run-code" in cmd and '"shot": true' in (res.stdout or ""))):
                 target_png.parent.mkdir(parents=True, exist_ok=True)
-                target_png.write_bytes(raw_bytes)
+                (shot_file(cmd) or target_png).write_bytes(raw_bytes)
             return res
 
         refused = core.BadInput(f"evidence: can't read {target_png}")
@@ -575,7 +588,7 @@ class Evidence(Base):
         self.assertEqual([c[2:4] for c in calls], [["--raw", "run-code"]])  # no screenshot command of its own
         data = rc_data(calls[0][-1])
         self.assertEqual(data["targets"], [{"kind": "selector", "value": sel, "raw": sel}])
-        self.assertEqual(data["png"], str(self.png))
+        self.assertEqual(data["png"], str(evidence.staged(self.png)))  # its evidence name once checked
         self.assertEqual(calls[0][-1].replace(json.dumps(data), "__DATA__"), evidence.EVIDENCE_RC)
         self.assertEqual(ann.call_args[0][1:], ([(10, 20, 30, 40)], LABEL))
         code, out, calls, _, err = self.run_evidence(
@@ -671,13 +684,26 @@ class Evidence(Base):
                 self.assertIn(want, err)
                 self.assertFalse(self.png.exists())
 
+    def test_a_failed_evidence_leaves_no_earlier_image_under_its_name(self):
+        """#68 C4: exit 1 saves nothing, and an image an earlier call saved under the name goes too (the explorer
+        would cite it), as run-cases removes its own."""
+        self.png.write_bytes(sample_png(1280, 720))
+        missing = {"status": "missing", "target": "#msg"}
+        with (
+            FakeBrowser(lambda cmd: done(0, out=json.dumps(missing) + "\n")),
+            mock.patch.object(evidence, "has_pillow", return_value=True),
+        ):
+            code, _, _ = cli("evidence", str(self.png), "--selector", "#msg", "--label", LABEL)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.png.exists(), "the earlier image is still there after exit 1")
+
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_blank_single_color_and_viewport_mismatch_are_rejected_and_unlinked(self):
         def capture(raw_png, vw=1280, vh=720, boxes=None):
             boxes = [[10, 20, 30, 40]] if boxes is None else boxes
 
             def fake(cmd, **kw):
-                self.png.write_bytes(raw_png)
+                shot_file(cmd).write_bytes(raw_png)
                 return rc_res(boxes=boxes, shot=True, vw=vw, vh=vh)
 
             with FakeBrowser(fake):
@@ -704,7 +730,7 @@ class Evidence(Base):
         def run_real(png_path, *extra):
             def fake(cmd, **kw):
                 png_path.parent.mkdir(parents=True, exist_ok=True)
-                png_path.write_bytes(raw_bytes)
+                shot_file(cmd).write_bytes(raw_bytes)
                 return rc_res(boxes=[[40, 40, 50, 30]], shot=True, vw=200, vh=120)
 
             with FakeBrowser(fake):
@@ -766,7 +792,7 @@ class Evidence(Base):
         def fake(cmd, **kw):
             calls.append(cmd)
             if "screenshot" in cmd:
-                self.png.write_bytes(b"png")
+                shot_file(cmd).write_bytes(b"png")
             return outs.pop(0) if outs else done(0)
 
         with (
@@ -788,7 +814,7 @@ class Evidence(Base):
             def fake(cmd, outs=outs, calls=calls, **kw):
                 calls.append(cmd)
                 if "screenshot" in cmd:
-                    self.png.write_bytes(b"png")
+                    shot_file(cmd).write_bytes(b"png")
                 return outs.pop(0) if outs else done(0)
 
             with (
@@ -913,7 +939,7 @@ class Evidence(Base):
         # Without Pillow: highlight fallback stamps real PNG; --no-box stays unstamped
         def fake_pw(cmd, outs, **kw):
             if "screenshot" in cmd:
-                self.png.write_bytes(plain_bytes)
+                shot_file(cmd).write_bytes(plain_bytes)
             return outs.pop(0) if outs else done(0)
 
         outs = [rc_res(boxes=[[1, 2, 3, 4]])]
@@ -947,7 +973,7 @@ class Pipeline(Base):
     def finish(self, res, pillow=True, **shot):
         """finish's Taken for the page's answer `res` (its screenshot written when it says shot), and annotate's mock."""
         if res.get("shot"):
-            self.png.write_bytes(sample_png(1280, 720))
+            evidence.staged(self.png).write_bytes(sample_png(1280, 720))
         with (
             mock.patch.object(evidence, "has_pillow", return_value=pillow),
             mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
@@ -982,13 +1008,13 @@ class Pipeline(Base):
             if cmd[3:4] == ["run-code"]:
                 data.append(rc_data(cmd[4]))
                 if isinstance(answer, dict) and answer.get("shot"):
-                    self.png.write_bytes(sample_png(1280, 720))
+                    shot_file(cmd[2:]).write_bytes(sample_png(1280, 720))
                 return done(0, out=json.dumps(answer) + "\n") if isinstance(answer, dict) else answer
             if cmd[3:4] == ["eval"]:  # the tool's own locator: its box, in that document
                 box = "100,40,50,20,1280,720" if "clientLeft" not in cmd[4] else "10,5,600,400,1280,720"
                 return done(0, out=json.dumps(json.dumps({"box": box, "href": "http://h/x"})) + "\n")
             if cmd[2] == "screenshot":
-                self.png.write_bytes(sample_png(1280, 720))
+                shot_file(cmd).write_bytes(sample_png(1280, 720))
             return done(0)
 
         shot = evidence.Shot(png=self.png, label=LABEL)
@@ -1025,7 +1051,7 @@ class Pipeline(Base):
         answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True, "marked": True}
         taken, calls, (data,), _, _ = self.lookup(answer, "#msg", pillow=False, mark=True)
         self.assertEqual(len(calls), 1)
-        self.assertEqual((data["png"], data["mark"]), (str(self.png), evidence.HIGHLIGHT_STYLE))
+        self.assertEqual((data["png"], data["mark"]), (str(evidence.staged(self.png)), evidence.HIGHLIGHT_STYLE))
         self.assertEqual(taken.method, "highlight")
 
     def test_a_locator_the_lookup_cannot_build_is_boxed_through_the_tools_own_locator(self):
@@ -1034,7 +1060,8 @@ class Pipeline(Base):
         loc = "getByRole('checkbox', { checked: true })"
         taken, calls, data, timeouts, drawn = self.lookup({}, loc, plain=["missing"])
         self.assertEqual(data, [])  # no lookup of its own: the tool reads the locator
-        self.assertEqual([c[:2] for c in calls], [["--raw", "eval"], ["screenshot", f"--filename={self.png}"]])
+        shot = ["screenshot", f"--filename={evidence.staged(self.png)}"]
+        self.assertEqual([c[:2] for c in calls], [["--raw", "eval"], shot])
         self.assertEqual(calls[0][3], loc)
         self.assertEqual((taken.error, taken.boxes, taken.href), ("", 1, "http://h/x"))
         self.assertEqual(drawn.call_args.args[1], [(100, 40, 50, 20)])
@@ -1050,6 +1077,47 @@ class Pipeline(Base):
         self.assertEqual(evidence.locator_target("#msg")["value"], [["css", "#msg"]])
         self.assertIsNone(evidence.locator_target("frameLocator('#f').getByRole('button')")["value"])  # its lookup
         # says it is invalid
+
+    def test_an_image_gets_its_evidence_name_only_once_checked_and_annotated(self):
+        """#68 C14: the page writes its screenshot under a dot-temp name beside the evidence name (staged), which no
+        reader of evidence/ lists; finish renames it once checked and annotated. A refused one goes, and the evidence
+        name keeps what it had: a late write of a killed call never lands under it."""
+        staged = evidence.staged(self.png)
+        self.assertEqual(staged.parent, self.png.parent)
+        self.assertTrue(staged.name.startswith(".") and not staged.name.endswith(".png"), staged.name)
+        seen = []
+
+        def drawn(path, boxes, label):
+            seen.append((Path(path), self.png.exists()))
+            return True
+
+        res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "shot": True, "found": True}
+        staged.write_bytes(sample_png(1280, 720))
+        with mock.patch.object(evidence, "annotate", side_effect=drawn):
+            taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res)
+        self.assertEqual((taken.error, seen), ("", [(staged, False)]))  # annotated before it had the name
+        self.assertTrue(self.png.is_file())
+        self.assertFalse(staged.exists())
+        self.png.write_bytes(b"earlier")
+        staged.write_bytes(sample_png(1280, 720))
+        with mock.patch.object(evidence, "annotate", side_effect=core.BadInput("evidence: can't read it")):
+            taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res)
+        self.assertEqual(taken.error, "can't read it")
+        self.assertFalse(staged.exists())
+        self.assertEqual(self.png.read_bytes(), b"earlier")
+
+    def test_the_page_writes_its_screenshot_to_the_temp_name_within_a_shorter_time_than_the_call(self):
+        """#68 C14: the lookup's data names the temp file, never the evidence name; page.screenshot has its own
+        timeout, shorter than the shortest call that runs it (run-cases' own image), so it ends inside the call."""
+        from qa_sdet import steps
+
+        answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True}
+        taken, _, (data,), _, _ = self.lookup(answer, "#msg")
+        self.assertEqual((taken.error, data["png"]), ("", str(evidence.staged(self.png))))
+        self.assertTrue(self.png.is_file())
+        self.assertLess(evidence.SHOT_MS, steps.CLOSE_SECONDS * 1000)
+        for script in (evidence.EVIDENCE_RC, steps.BATCH_JS):
+            self.assertIn(f"timeout: {evidence.SHOT_MS}", script)
 
     def test_a_lookup_that_failed_saves_nothing_and_says_why(self):
         self.png.write_bytes(b"stale")
@@ -1084,11 +1152,12 @@ class Pipeline(Base):
         off = {"boxes": [[5000, 5000, 10, 10]], "vw": 1280, "vh": 720, "shot": True}
         with mock.patch.object(evidence, "annotate", return_value=True) as drawn:
             shot = evidence.Shot(png=self.png, label=LABEL)
-            self.png.write_bytes(sample_png(1280, 720))
+            evidence.staged(self.png).write_bytes(sample_png(1280, 720))
             self.assertIn("outside the 1280x720 image", evidence.finish(shot, off).error)
             self.assertFalse(self.png.exists())
+            self.assertFalse(evidence.staged(self.png).exists())
             shot.fallback_plain = True
-            self.png.write_bytes(sample_png(1280, 720))
+            evidence.staged(self.png).write_bytes(sample_png(1280, 720))
             taken = evidence.finish(shot, off)
         self.assertEqual((taken.error, taken.boxes), ("", 0))
         self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
@@ -1098,12 +1167,12 @@ class Pipeline(Base):
 
         def fake(cmd):
             calls.append(cmd[2:])
-            self.png.write_bytes(sample_png(1280, 720))
+            shot_file(cmd).write_bytes(sample_png(1280, 720))
             return done(0)
 
         with FakeBrowser(fake), mock.patch.object(evidence, "annotate", return_value=True) as drawn:
             taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL), 15)
-        self.assertEqual(calls, [["screenshot", f"--filename={self.png}"]])
+        self.assertEqual(calls, [["screenshot", f"--filename={evidence.staged(self.png)}"]])
         self.assertEqual((taken.error, taken.method), ("", "pillow"))
         self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
 
@@ -1120,7 +1189,7 @@ class Pipeline(Base):
                 data.append(rc_data(cmd[4]))
                 return done(0, out=json.dumps(answers.pop(0)) + "\n")
             if cmd[2] == "screenshot":
-                self.png.write_bytes(sample_png(1280, 720))
+                shot_file(cmd).write_bytes(sample_png(1280, 720))
             return done(0)
 
         shot, msg = lambda: evidence.Shot(png=self.png, label=LABEL), [evidence.locator_target("#msg")]

@@ -352,10 +352,11 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
     newest run (a new build's re-run stopped before this page). An earlier run file is saved with the ids
-    given as its prior copy (run_folder.prior): results.carry_prior merges it into what the explorer writes. The
-    earlier explorer's browser files (run_folder.browser_files) go: a new browser numbers its requests from 1 again. open_record: the
-    explorer starts on the list page `route` and tests the detail page it leads to, so its brief, cases, card and slug
-    are that detail page's (the list page's own brief and run file stay); without a known detail page the slug is
+    given as its prior copy (run_folder.prior): results.carry_prior merges it into what the explorer writes; the given
+    cases' earlier images are moved aside (set_aside_evidence). The earlier explorer's browser files
+    (run_folder.browser_files) go: a new browser numbers its requests from 1 again. open_record: the explorer starts
+    on the list page `route` and tests the detail page it leads to, so its brief, cases, card and slug are that detail
+    page's (the list page's own brief and run file stay); without a known detail page the slug is
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page)."""
     from . import brief as briefs  # its card, code map and gaps reads cost a call that dispatches nothing
@@ -407,6 +408,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out = briefs.lines(job)
     for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
         (run / sub).mkdir(exist_ok=True)
+    set_aside_evidence(run, [_flat(c.get("id")) for c in given])
     if earlier:  # outside the run files, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
         if run_folder.is_attempt(run, slug, earlier):  # what the brief its run file was written under approved: asked
@@ -429,6 +431,24 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
         "prompt": f"brief={brief}\nmode={mode}\nrefs={briefs.REFS}\ntarget={target}",
     }
+
+
+def set_aside_evidence(run: str | Path, case_ids: list[str]) -> None:
+    """Each given case's images an earlier attempt left in evidence/ (<cid>.png, <cid>-<slug>.png:
+    results.case_image_re) moved into the data folder's prior-evidence/ (run_folder.prior_evidence), over an older
+    attempt's there: the report and the stop check find a case's images by name, and the earlier attempt's are no
+    evidence of this one. A case held back is not given, so its images stay."""
+    from . import results
+
+    ev = Path(run) / "evidence"
+    pats = [results.case_image_re(c) for c in case_ids if c]
+    if not pats or not ev.is_dir() or ev.is_symlink():
+        return
+    if found := [p for p in ev.iterdir() if any(r.fullmatch(p.name) for r in pats)]:
+        aside = run_folder.prior_evidence(run)
+        aside.mkdir(exist_ok=True)
+        for p in found:
+            os.replace(p, aside / p.name)
 
 
 def _run_id(mode, slug, used):

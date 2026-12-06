@@ -1,10 +1,11 @@
 """A run folder's layout and this attempt's run file. Every path under <run-folder>/.data is named here: plan.json, each
 page's run, brief and prior files, its browser files (the request and console logs, bodies, probes, auto-locators) and
-call trace, consumers.json, next-action.json, history.jsonl, jira-dups.json and the raw images; with the explorer's
-folders beside it. The page slug inside a file name is written and read back here only. Here too: which run file
-belongs to this attempt (the run id decides, the file's mtime only for a file with none), its one read and its write
-under the lock, and the run file's shape (ADR 0005: the fields `qa-mem record` takes, the key each list entry is
-replaced by, the skeleton a tool starts it from, check_run). Imports only core and workspace."""
+call trace, consumers.json, next-action.json, history.jsonl, jira-dups.json, the raw images and the case images an
+earlier attempt left (prior-evidence/); with the explorer's folders beside it. The page slug inside a file name is
+written and read back here only. Here too: which run file belongs to this attempt (the run id decides, the file's mtime
+only for a file with none), its one read and its write under the lock, and the run file's shape (ADR 0005: the fields
+`qa-mem record` takes, the key each list entry is replaced by, the skeleton a tool starts it from, check_run). Imports
+only core and workspace."""
 
 from __future__ import annotations
 
@@ -87,6 +88,12 @@ def jira_dups(run: str | Path) -> Path:
 def raw(run: str | Path) -> Path:
     """Where `qa-mem evidence` keeps an image as the browser took it (every BUG-* one, or --keep-raw)."""
     return data(run) / "raw"
+
+
+def prior_evidence(run: str | Path) -> Path:
+    """Where dispatch moves a case's earlier images when it gives the case again: the report and the stop check find
+    a case's images in evidence/ by name, and an earlier attempt's are no evidence of this one."""
+    return data(run) / "prior-evidence"
 
 
 def run_file(run: str | Path, slug: str) -> Path:

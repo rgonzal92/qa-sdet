@@ -42,7 +42,7 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - `MAY CHANGE:`: one case a call, by locator, never ref.
 
 ## Case, record, finish
-Given-case ids only. PASS/FAIL: an `--evidence '<out>/evidence/TC-<n>*.png'` per image (FAIL `--bug BUG-<m>`: its `BUG-<m>.png`), or `--evidence-error '<why>'`. BLOCKED/QUESTION: `--note` says why.
+Given-case ids only. PASS/FAIL: its `evidence/TC-<n>*.png` count by name (FAIL `--bug BUG-<m>`: `--evidence` its `BUG-<m>.png`), or `--evidence-error '<why>'`. BLOCKED/QUESTION: `--note` says why.
 
 ## In playwright-cli-tips.md, when you need it
 Grep it for `^## `; Read one section by offset and limit: "Bug video", "Network evidence", "Server-boundary probes", "Look for broken output", "Human-like interaction and exceptions", "Type key by key", "Keyboard-only accessibility", "Browser conditions".

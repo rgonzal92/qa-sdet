@@ -680,9 +680,9 @@ def _capture(cr: CaseRun, st: CaseState, step: dict, png: Path | None, res: dict
         frames = [list(f) for f in cr.frames] or None
         taken = evidence.capture(shot, targets, CLOSE_SECONDS, frames=frames, mark=True)
     else:
-        if evidence.status_error(res):  # as before the pipeline: no earlier image left under its name
-            png.unlink(missing_ok=True)
         taken = evidence.finish(shot, res)
+    if taken.error:  # as before the pipeline: no earlier image left under its name
+        png.unlink(missing_ok=True)
     _image(st, png, taken)
     if taken.found:
         _learned_capture(cr, url or taken.href or "", step, taken)
@@ -873,7 +873,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
                 p = None
             cap_pngs[k] = p
             if p is not None:
-                entry["png"] = str(p)
+                entry["png"] = str(evidence.staged(p))  # evidence.finish names it once checked
         items.append(entry)
     data: dict = {"steps": items, "budget": budget, "settle": SETTLE_MS, "flush": FLUSH_MS}
     if cr.frames:  # a framed app: a locator that names no frame is looked for in its frame first
@@ -884,8 +884,9 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         data["end"] = end
     a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
     res = a.obj
-    if res is None:  # the browser tool failed, or gave no answer: the batch's first step is where it stopped
-        _stop(st, seg[0][0], seg[0][1], _error(a.why()))
+    if res is None:  # the browser tool failed, or gave no answer: the batch, not one of its steps
+        caps = [f for p in cap_pngs.values() if p is not None for f in (p, evidence.staged(p))]
+        _torn(st, seg, _error(a.why()), [*caps, *([Path(data["end"]["png"])] if "end" in data else [])])
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
     st.end = res["end"] if isinstance(res.get("end"), dict) else None
@@ -929,6 +930,17 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         _learned(cr, url, _worked(item, r))
 
 
+def _torn(st: CaseState, seg: list, why: str, planned: list[Path]) -> None:
+    """A batch whose call failed (the browser tool failed, was cut by its time limit or gave no answer): it stopped the
+    case, and no one step of it is named. The images it planned go (`planned`: each capture step's file and its staged
+    one, the case image's staged one): one it wrote before it was cut was never checked or annotated."""
+    for f in planned:
+        f.unlink(missing_ok=True)
+    first, last = seg[0][0], seg[-1][0]
+    st.where = f"steps {first}-{last}" if last != first else f"step {first}"
+    st.failed = f"{st.where}: the batch failed: {why}"
+
+
 def _worked(item: dict, r: dict) -> list[tuple[str, bool]]:
     """(locator, top) for each locator a passing batch step showed work: an act's target(s), a check that found its
     one element (a capture's: _captured). As it ran: in the frame it was found in; top when a framed app's frames were
@@ -954,7 +966,7 @@ def _end_image(cr: CaseRun, st: CaseState) -> dict | None:
     """The case's image as its last batch takes it (BATCH_JS's D.end): its file, the earlier batches' mismatched
     (fail) or last found (pass) element, whether a capture step ran, and the statuses that take it unboxed."""
     try:
-        png = str(_capture_png(cr.run, cr.case_id, ""))
+        png = str(evidence.staged(_capture_png(cr.run, cr.case_id, "")))  # evidence.finish names it once checked
     except core.BadInput:
         return None
     fail = evidence.locator_target(st.loc) if st.loc else None
