@@ -462,6 +462,7 @@ class ScriptBase(BrowserBase):
             "kind": "ticket",
             "tickets": [{"key": "P-1", "summary": "Preferences", "acs": [{"id": "AC-1", "text": "A time zone"}]}],
             "cases": [{**case, "id": "TC-1", "title": "Pick a zone"}, {**case, "id": "TC-2", "title": "The zones"}],
+            "approvals": {"reviewed": True, "items": []},  # the run's approval review happened: it needs none
             **({"may_change": may_change} if may_change else {}),
         }
         run_folder.plan(self.run_dir).write_text(json.dumps(plan))
