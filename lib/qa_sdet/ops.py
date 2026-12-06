@@ -16,6 +16,7 @@ from . import bug_memory, codemap, core, plan_file, run_folder, session, subagen
 from .run_folder import EXPLORER_SUBDIRS
 from .workspace import (
     MARKER_HOURS,
+    brief_head,
     brief_may_change,
     capture_dirs,
     live_marker,
@@ -384,7 +385,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
     plan_lint.gate(plan, run, mode, given_ids=[_flat(c.get("id")) for c in given])
     brief = run_folder.brief(run, slug)
-    used = re.findall(r"^run_id: (\S+)$", _read_text(brief), re.M) + ([_flat(earlier.get("run_id"))] if earlier else [])
+    # the earlier dispatch's brief names the run id it used in its head, its card's text none
+    used = [x for x in (brief_head(_read_text(brief)).get("run_id"), _flat((earlier or {}).get("run_id"))) if x]
     job = briefs.Job(
         con=con,
         cfg=cfg,

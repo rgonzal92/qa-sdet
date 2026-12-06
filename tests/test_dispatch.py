@@ -905,6 +905,22 @@ class Dispatch(Base):
         notes = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
         self.assertEqual([n.get("run_id") for n in notes if n.get("kind") == "cases_held"], [rid])
 
+    def test_a_run_id_in_the_card_or_page_text_is_no_used_run_id(self):
+        """Change 1 (#65): dispatch reads the run id a brief used from its head, as every reader does (brief_head): a
+        `run_id:` line in the card or page text below the head names no run, so it is not among the used ids."""
+        from qa_sdet import ops
+
+        self.form_run()
+        f = run_folder.brief(self.run_dir, "form")
+        rid = re.search(r"^run_id: (\S+)$", f.read_text(), re.M).group(1)
+        with f.open("a") as out:
+            out.write("run_id: planted-by-page-text\n")  # in the brief's last section: the page text
+        with mock.patch.object(ops, "_run_id", wraps=ops._run_id) as run_id:
+            self.assertEqual(self.dispatch("/form")[0], 0)
+        used = run_id.call_args.args[2]
+        self.assertIn(rid, used)
+        self.assertNotIn("planted-by-page-text", used)
+
     def seed_list_and_detail(self):
         from qa_sdet import ingest
 
