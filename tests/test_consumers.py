@@ -329,6 +329,31 @@ class SmallRepos(Base):
         self.assertEqual(found["seeds"], [{"seed": "Table", "files": ["src/ui/Table.tsx"]}])
         self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
 
+    def test_files_that_export_star_each_other_export_both_names_whichever_is_asked_first(self):
+        from qa_sdet import consumers
+
+        web = self.repo(
+            {
+                "src/a.ts": "export * from './b';\nexport const a = 1;\n",
+                "src/b.ts": "export * from './a';\nexport const b = 1;\n",
+            }
+        )
+        a, b = str(web / "src/a.ts"), str(web / "src/b.ts")
+        for order in ((a, b), (b, a)):
+            idx = consumers.Index([str(web)])
+            self.assertEqual([idx.exported(f) for f in order], [{"a", "b"}, {"a", "b"}])
+
+    def test_a_commonjs_file_two_barrels_export_star_reaches_the_pages_behind_both(self):
+        files = {
+            **SPA,
+            "src/lib/legacy.js": "function helper() {}\nmodule.exports = { helper };\n",
+            "src/lib/index.ts": "export * from './legacy';\n",
+            "src/ui/index.ts": SPA["src/ui/index.ts"] + "export * from '../lib/legacy';\n",
+            "src/pages/Zones.tsx": "import { helper } from '../lib';\nexport default function Zones() { helper(); }\n",
+        }
+        found = walk(self, "src/lib/legacy.js", "--repo", str(self.repo(files)))  # module.exports: every name passes
+        self.assertEqual(sorted(self.routes(found)), ["/", "/stats", "/zones"])
+
     def test_an_alias_it_cannot_resolve_is_unresolved_when_it_may_name_a_reached_file(self):
         files = {
             **SPA,

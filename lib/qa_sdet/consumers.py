@@ -308,7 +308,8 @@ class Index:
         self.packages: dict[str, str] = {}  # folder -> its package.json
         self.graphql: list[str] = []  # the .graphql and .gql files, read by the crossing alone (its document adapter)
         self._config_cache: dict[str, tuple | None] = {}
-        self._names: dict[str, set[str] | None] = {}
+        self._names: dict[str, set[str] | None] = {}  # file -> what it exports (exported), once known
+        self._open: set[str] = set()  # the files whose exports are being worked out: a cycle's files
         self._deps_at: dict[tuple[str, str], set[str]] = {}  # (folder, its repo) -> the packages declared from there up
         for repo in self.repos:
             self._read(repo)
@@ -442,19 +443,29 @@ class Index:
 
     def exported(self, path: str) -> set[str] | None:
         """Every name a file exports, through its re-exports; None when it exports through module.exports."""
+        return self._exported(path)[0]
+
+    def _exported(self, path: str) -> tuple[set[str] | None, set[str]]:
+        """(exported's answer, the files still being worked out it read): a file of a cycle read again before its
+        answer is known adds no names, and an answer that read one is not kept: it is worked out again when asked."""
+        if path in self._open:
+            return set(), {path}
         if path in self._names:
-            return self._names[path] or set()  # a cycle: what is known so far
-        self._names[path] = set()
+            return self._names[path], set()
+        self._open.add(path)
         mod = self.mods[path]
-        names, unknown = set(mod.exports), False
+        names, unknown, waits = set(mod.exports), False, set()
         for e in mod.edges:
             for src, dst in e.pairs:
-                more = self.exported(e.target) if (src, dst) == (ALL, ALL) and e.target else {dst}
-                unknown = unknown or more is None
+                more, read = self._exported(e.target) if (src, dst) == (ALL, ALL) and e.target else ({dst}, set())
+                unknown, waits = unknown or more is None, waits | read
                 names |= (more or set()) - ({"default"} if src == ALL else set())
+        self._open.discard(path)
+        waits.discard(path)
         found = None if unknown or (not names and mod.commonjs) else names
-        self._names[path] = found
-        return found
+        if not waits:
+            self._names[path] = found
+        return found, waits
 
     def origin(self, path: str, name: str, seen: set[str] | None = None) -> list[str]:
         """The files that define what `path` exports as `name`, through its re-exports."""
