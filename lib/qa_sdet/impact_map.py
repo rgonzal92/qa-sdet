@@ -69,13 +69,6 @@ class ImpactMap:
     refusals: list[str]  # the dispatch gate's impact part: each uncovered location, unaccounted route, unreadable walk
 
 
-def _texts(v: object) -> list[str]:
-    """A plan field written as one text or a list of them, as a list of non-empty texts; an item written as an object
-    (a structured memory correction, ADR 0018) is its `text`."""
-    items = v if isinstance(v, list) else [v]
-    return plan_file.texts([x.get("text") if isinstance(x, dict) else x for x in items])
-
-
 def _sentence(text: str) -> str:
     return f"{text}." if text and text[-1] not in ".!?…:" else text
 
@@ -323,7 +316,7 @@ def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: 
         node: Any = path(plan) if callable(path) else plan
         for key in () if callable(path) else path:
             node = node.get(key) if isinstance(node, dict) else None
-        for x in _texts(node):
+        for x in plan_file.texts(node):
             if md.code_names(x):
                 coded += 1
             else:

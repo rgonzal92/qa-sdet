@@ -73,6 +73,11 @@ class Text(unittest.TestCase):
             (130, "130", ["130"]),  # a number is text
             (True, "", []),  # a wrong type
             (["a", True, ["b"], {"c": 1}, 2.5], "a; 2.5", ["a", "2.5"]),  # only texts and numbers count in a list
+            (
+                [{"text": " not in\nthis release "}, "b"],
+                "not in this release; b",
+                ["not in this release", "b"],
+            ),  # its text
             ({"role": "admin", "flag": ["x", "y"], "none": ""}, "role: admin; flag: x; y", []),  # one object
         ):
             self.assertEqual((plan_file.text(v), plan_file.texts(v)), (line, texts), v)
@@ -204,6 +209,19 @@ class ListedText(Base):
             self.assertIn(gap, warnings)
             self.assertIn(gap, err)
         self.assertNotIn("['", warnings + err)
+
+    def test_a_reason_written_as_objects_with_a_text_still_counts(self):
+        """An item written as an object (a structured correction's shape, ADR 0018) is its `text`, in a location's
+        exclusion_reason and a ruled_out line's reason too."""
+        from qa_sdet import plan_lint
+
+        plan = self.plan()
+        excluded = {**plan["impact_map"][0], "id": "IMP-2", "covering_cases": []}
+        plan["impact_map"].append({**excluded, "exclusion_reason": [{"text": "not in this release"}]})
+        plan["source_analysis"] = {"ruled_out": [{"route": "/admin", "reason": [{"text": "another team's page"}]}]}
+        warnings = " ".join(plan_lint.write_warnings(plan, self.rundir("2026-11-23-PROJ-1", plan=plan)))
+        self.assertNotIn("IMP-2", warnings)
+        self.assertNotIn("needs a route and a reason", warnings)
 
     def test_the_jira_comment_joins_a_list(self):
         from support import RUN1

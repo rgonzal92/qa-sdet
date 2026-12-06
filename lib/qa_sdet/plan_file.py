@@ -95,8 +95,9 @@ def key(ticket: JsonObj) -> str:
 
 def texts(v: object) -> list[str]:
     """A field written as one text or a list of them, as its non-empty texts, each on one line. A number counts as
-    text; true, false, null, an object or a list inside the list do not."""
-    items = v if isinstance(v, list) else [v]
+    text, and an object in the list as its `text` (a structured memory correction's shape, ADR 0018); true, false,
+    null, any other object or a list inside the list do not."""
+    items = [x.get("text") if isinstance(x, dict) else x for x in (v if isinstance(v, list) else [v])]
     return [
         said
         for x in items
