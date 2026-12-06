@@ -322,3 +322,23 @@ class SizeEvent(Base):
         home = core.ensure_qa_out(self.proj)
         self.assertEqual(cli("trace-context", str(self.proj), "--query", "zones")[0], 0)
         self.assertEqual(plugin_log.read_events(home)[0], [])
+
+
+class LookupWords(Base):
+    """The words a lookup uses are cut from scrubbed text: a secret the scrub masks in a ticket or the query never
+    reaches a `terms` list as a word, and the mask is no word either."""
+
+    def test_a_masked_secret_is_in_no_terms_list(self):
+        self.config(jiraKeyPrefix="PROJ")
+        secret = BEARER.split()[1]
+        desc = f"curl -H 'Authorization: {BEARER}' on /zones fails"
+        for cmd, args in (("prep", ("1",)), ("trace-context", ("--tickets", "1"))):
+            with self.subTest(cmd=cmd), fake_acli(acli({"PROJ-1": view("PROJ-1", summary="Zones", description=desc)})):
+                code, out, err = cli(cmd, str(self.proj), *args, "--query", f"zones {BEARER}")
+                self.assertEqual(code, 0, err)
+                self.assertNotIn(secret, out)
+                terms = [
+                    t for block in json.loads(out).values() if isinstance(block, dict) for t in block.get("terms", [])
+                ]
+                self.assertIn("zones", terms)
+                self.assertNotIn("redacted", terms)

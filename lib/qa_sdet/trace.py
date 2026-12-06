@@ -10,7 +10,7 @@ import re
 import sqlite3
 from datetime import datetime
 
-from . import cards, codemap, core, gaps, memory, ticket_bundle, trace_memory, workspace
+from . import cards, codemap, core, gaps, memory, scrub, ticket_bundle, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -163,8 +163,10 @@ def _memory(
 
 
 def plan_terms(query: str, text: str) -> list[str]:
-    """The words a lookup uses: the user's own first, then the tickets', at most MAX_TERMS (ticket_bundle)."""
-    return list(dict.fromkeys(extract_terms(query) + extract_terms(text)))[: ticket_bundle.MAX_TERMS]
+    """The words a lookup uses: the user's own first, then the tickets', at most MAX_TERMS (ticket_bundle). Cut from
+    scrubbed text: a word is no longer in the context the scrub reads a secret by (`Bearer <token>`)."""
+    words = extract_terms(scrub.redact(query)) + extract_terms(scrub.redact(text))
+    return list(dict.fromkeys(words))[: ticket_bundle.MAX_TERMS]
 
 
 def source_bundle_from_repos(

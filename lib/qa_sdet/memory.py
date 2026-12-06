@@ -114,7 +114,7 @@ STOP_WORDS = set(
     """the and for with without from into onto that this these those are was were been being have has had not
 can could should would must will when then than but its it's their there here what which who how why all any each per via
 also only just more most less such page pages field fields value values show shown shows user users click button new fix
-fixed issue ticket story bug bugs test tests when after before while""".split()
+fixed issue ticket story bug bugs test tests when after before while redacted""".split()  # redacted: scrub's mask
 )
 
 

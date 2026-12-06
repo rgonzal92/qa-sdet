@@ -258,7 +258,8 @@ def gather(
         repos, repo_warnings = discover_repos(proj, cfg, mapped, extra)
         later = own(proj, keys)
         rules = workspace.read_rules(proj)
-    lookup = "\n".join(x for x in (ask.query, jira.ticket_text(tickets, ac_field)) if x.strip())
+    # scrubbed before any word is cut from it: a word alone is out of the context the scrub reads a secret by
+    lookup = scrub.redact("\n".join(x for x in (ask.query, jira.ticket_text(tickets, ac_field)) if x.strip()))
     context: JsonObj = {}
     if con is not None and lookup:
         db = con
