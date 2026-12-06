@@ -376,7 +376,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or plan_lint.mode_of(plan)
     plan_lint.gate(plan, run, mode)  # ADR 0013: before anything is written
-    keys = {core.route_key(page), core.route_key(asked)}
+    # the plan is read scrubbed (`?session_id=[REDACTED]`): the route asked is matched as the scrub spells it
+    keys = {core.route_key(scrub.redact(r)) for r in (page, asked)}
     cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)

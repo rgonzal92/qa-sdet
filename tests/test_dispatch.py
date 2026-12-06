@@ -330,6 +330,18 @@ class Dispatch(Base):
         run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         self.assertNotIn("## Known Jira bugs", Path(self.dispatch("/list?a=1")[1]["brief"]).read_text())
 
+    def test_a_route_whose_query_the_scrub_masks_finds_its_cases_by_either_spelling(self):
+        """Every reader gets the scrubbed plan, so a case's route reads `?session_id=[REDACTED]`: the route asked is
+        scrubbed alike, so the route as the app shows it and as plan-find prints it both find the case."""
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
+        plan["cases"][1]["route"] = "/detail?session_id=5"
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
+        for route in ("/detail?session_id=5", "/detail?session_id=[REDACTED]"):
+            with self.subTest(route=route):
+                code, out, err = self.dispatch(route)
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(out["case_count"], 1)
+
     def test_brief_holds_this_routes_cases_its_tickets_acs_rules_and_card(self):
         code, out, _ = self.dispatch("/list?a=1", "--known-bugs", "PROJ-77 Sort breaks on ties")
         self.assertEqual(code, 0)
