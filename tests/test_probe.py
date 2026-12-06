@@ -90,6 +90,22 @@ class CredentialRules(unittest.TestCase):
         ("POST", "/graphql", "CreateApiKey", True, False),
         ("POST", "/graphql", "ApiKeys", True, False),
         ("POST", "/graphql", "api_keys", True, False),
+        # a mutation that starts with a write verb changes data, whatever sign-in word follows (`PUT /api/sso/config`)
+        ("POST", "/graphql", "UpdateSsoConfig", True, False),
+        ("POST", "/graphql", "UpdateAuthSettings", True, False),
+        ("POST", "/graphql", "CreateOauthClient", True, False),
+        ("POST", "/graphql", "CreateApiToken", True, False),
+        ("POST", "/graphql", "DeleteAccessToken", True, False),
+        ("POST", "/graphql", "RevokeToken", True, False),
+        ("POST", "/graphql", "SetLoginPolicy", True, False),
+        ("POST", "/graphql", "EnableSso", True, False),
+        ("POST", "/graphql", "update_saml_provider", True, False),
+        # a verb that only reads or proves a sign-in, or none: a sign-in
+        ("POST", "/graphql", "VerifyToken", True, True),
+        ("POST", "/graphql", "ExchangeToken", True, True),
+        ("POST", "/graphql", "LoginWithSso", True, True),
+        ("POST", "/graphql", "AuthenticateUser", True, True),
+        ("POST", "/graphql", "TokenCreate", True, True),
         # a profile operation: credentials, and a profile write still changes data
         ("POST", "/graphql", "GetCurrentUser", True, False),
         ("POST", "/graphql", "Me", True, False),

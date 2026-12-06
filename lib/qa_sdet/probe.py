@@ -79,7 +79,37 @@ SIGN_IN_LAST = {
     "saml",
     "authenticate",
 }
-SIGN_IN_OPERATIONS = SIGN_IN_LAST | {"createsession", "startsession"}  # an operation's words: a POST to /sessions
+SESSION_STARTS = {"createsession", "startsession"}  # an operation that signs in as a POST to /sessions does
+SIGN_IN_OPERATIONS = SIGN_IN_LAST | SESSION_STARTS  # an operation's words
+# The first word of a mutation that changes data whatever sign-in word follows (UpdateSsoConfig, RevokeToken): a
+# false "unlisted change" for an API that signs in as CreateAccessToken is the safer mistake
+WRITE_VERBS = {
+    "add",
+    "archive",
+    "assign",
+    "change",
+    "configure",
+    "create",
+    "delete",
+    "disable",
+    "edit",
+    "enable",
+    "generate",
+    "grant",
+    "insert",
+    "invite",
+    "regenerate",
+    "register",
+    "remove",
+    "rename",
+    "reset",
+    "revoke",
+    "rotate",
+    "save",
+    "set",
+    "update",
+    "upsert",
+}
 PROFILE_SEGMENTS = {
     "me",
     "profile",
@@ -119,8 +149,13 @@ def profile_segment(url):
 def _op_terms(name):
     """The words of a GraphQL operation name, camel case split and in lower case, and every run of them joined, as the
     path rules read a segment (`sign-in` is signin): SignIn -> sign, in, signin; WhoAmI -> who, am, i, whoami, ..."""
-    words = [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
+    words = _op_words(name)
     return {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
+
+
+def _op_words(name):
+    """A GraphQL operation name's words, camel case split and in lower case (update_sso -> update, sso)."""
+    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
 
 
 def credential_call(path, operation=""):
@@ -140,17 +175,27 @@ def sign_in_call(method, path, operation=""):
     """Whether a call is a sign-in, which changes no data: its path's last segment is a sign-in word
     (`/api/auth/logout`, `/oauth/token`, an OAuth `callback` under an auth segment), it is a POST to `/session` or
     `/sessions` with no id after it, or its GraphQL operation holds a sign-in word (`SignIn`, `RefreshToken`) or creates
-    a session (`CreateSession`). A write elsewhere under an auth-named path (`POST /api/auth/users`, `DELETE
-    /api/sessions/7`, `PUT /api/passwords/3`) is a data change, and so are its mutations (`ChangePassword`,
-    `DeleteSession`, `CreateApiKey`) and a profile write."""
+    a session (`CreateSession`) and starts with no write verb. A write elsewhere under an auth-named path (`POST
+    /api/auth/users`, `DELETE /api/sessions/7`, `PUT /api/passwords/3`) is a data change, and so are its mutations
+    (`ChangePassword`, `DeleteSession`, `CreateApiKey`), a mutation that starts with a write verb (`UpdateSsoConfig`,
+    `RevokeToken`) and a profile write."""
     parts = segments(path)
     last = parts[-1] if parts else ""
     return (
         last in SIGN_IN_LAST
         or (method == "POST" and last in ("session", "sessions"))
         or (last == "callback" and any(w in API_AUTH_SEGMENTS for w in parts[:-1]))
-        or not _op_terms(operation).isdisjoint(SIGN_IN_OPERATIONS)
+        or _sign_in_operation(operation)
     )
+
+
+def _sign_in_operation(name):
+    """Whether a GraphQL operation signs in: a sign-in word (SIGN_IN_OPERATIONS), its first word no write verb
+    (WRITE_VERBS) unless it creates a session."""
+    terms, words = _op_terms(name), _op_words(name)
+    if terms.isdisjoint(SIGN_IN_OPERATIONS):
+        return False
+    return not (words and words[0] in WRITE_VERBS) or not terms.isdisjoint(SESSION_STARTS)
 
 
 def _safe_headers(headers):
