@@ -670,9 +670,9 @@ def console_errors(text):
 
 
 def _redacted(text):
-    """A signal log's text as triage reads it: secrets masked as the file scrub masks a log (scrub.redact, then the
-    values JSON keys name), so a triage made before the scrub shows none."""
-    return scrub.redact_json_text(scrub.redact(text))
+    """A signal log's text as triage reads it: secrets masked as the file scrub masks a log (scrub.redact_evidence,
+    then the values JSON keys name), so a triage made before the scrub shows none."""
+    return scrub.redact_json_text(scrub.redact_evidence(text))
 
 
 def _console_errors(run_dir, slug, probe_failed, found):

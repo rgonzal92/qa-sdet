@@ -1395,6 +1395,10 @@ class ConsoleErrors(unittest.TestCase):
     """signals.console_errors: the error messages of a saved console log with where each came from, the one parser
     triage and `qa-mem console-card` share."""
 
+    def test_triage_reads_a_log_as_its_file_scrub_writes_it(self):  # #69: a secret name's value outside a URL too
+        log = "[ERROR] login failed password=hunter2 @ :1\n"
+        self.assertEqual(signals._redacted(log), "[ERROR] login failed password=[REDACTED] @ :1\n")
+
     def test_errors_with_their_source_and_nothing_else(self):
         """A [ERROR] line's source is its ` @ <source>:<line>` end; a page error (an uncaught exception, no [LEVEL]) has
         its first stack line. Headers, warnings, stack lines and "Failed to load resource" (the request log has those)

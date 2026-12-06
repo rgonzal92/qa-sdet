@@ -1132,7 +1132,7 @@ def annotate(path, boxes, label):
     cv = Canvas(draw=ImageDraw.Draw(img), width=W, height=H, scale=scale, lw=max(2, round(3 * scale)))
     _draw_outlines(boxes, cv)
     # redacted as the console card is: an image is never scrubbed afterwards (scrub_tree reads text)
-    text = " ".join(scrub.redact_json_text(scrub.redact(str(label))).split())
+    text = " ".join(scrub.redact_json_text(scrub.redact_evidence(str(label))).split())
     if text:
         img = _draw_label(ImageDraw, ImageFont, text, img, cv)
     # a fresh temp file (O_EXCL): a planted .tmp symlink must not redirect the write outside evidence/
@@ -1179,7 +1179,7 @@ def console_card_lines(text, match=""):
     from . import signals
 
     # as scrub_file redacts the saved console log: an image is never scrubbed afterwards
-    groups = console_groups(signals.console_errors(scrub.redact_json_text(scrub.redact(text))), match)
+    groups = console_groups(signals.console_errors(scrub.redact_json_text(scrub.redact_evidence(text))), match)
     if not groups:
         return []
     total = sum(n for _, _, n in groups)

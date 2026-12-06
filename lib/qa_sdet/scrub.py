@@ -1,6 +1,6 @@
 """Redaction of secrets from text, JSON and files: tokens with a recognisable format, credentials in URLs, auth
-headers, the values of secret-named JSON keys, and a secret name's value in text (`password=…`, `token: …`). Nothing
-here guesses from prose: a sentence that only names a secret ("the password field") stays."""
+headers, the values of secret-named JSON keys, and in evidence and logs a secret name's value (`password=…`, `token: …`:
+redact_evidence). Nothing here guesses from prose: a sentence that only names a secret ("the password field") stays."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ SECRET_KEYS = (
     "password[ _-]?(?:confirm(?:ation)?|repeat))"  # a form posts the password twice: password_confirmation
 )  # also 'API key', 'Session ID'
 SECRET_NAMES = rf"{SECRET_HEADERS}|{SECRET_KEYS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|bearer"
-SECRET_NAME_RE = re.compile(rf"(?i)^({SECRET_NAMES})$")  # a JSON key or header name (in text: NAMED_VALUE_RE)
+SECRET_NAME_RE = re.compile(rf"(?i)^({SECRET_NAMES})$")  # a JSON key or header name (evidence text: NAMED_VALUE_RE)
 # Literal tokens: safe to replace anywhere, including inside code and JSON strings.
 LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
@@ -103,10 +103,15 @@ def redact_literals(text: str) -> str:
 
 
 def redact(text: str) -> str:
-    """Prose and log text: literal tokens, the value of an Authorization / Cookie / X-Api-Key style header, then a
-    secret name's value (`password=…`, NAMED_VALUE_RE)."""
-    text = HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", redact_literals(text))
-    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", text)
+    """Prose and log text: literal tokens, then the value of an Authorization / Cookie / X-Api-Key style header."""
+    return HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", redact_literals(text))
+
+
+def redact_evidence(text: str) -> str:
+    """Evidence and log text (a console card, an evidence label, a network capture, a signal log, the plugin log):
+    redact, then a secret name's value (`password=…`, NAMED_VALUE_RE). Plans, briefs, memory and a bug's symptom keep
+    redact alone: a rule there ("Password: 8-64 characters") is the app's, and a bug's hash must not change."""
+    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", redact(text))
 
 
 # `"key": "value"` (or a number) anywhere in text: a JSON body embedded in a request log, even a truncated one
@@ -230,7 +235,9 @@ def _scrub_file(f: Path) -> None:
     elif suf in CODE_SUFFIXES:
         clean = redact_literals(text)  # repro specs must stay runnable
     else:
-        clean = redact(text)
+        # a signal log, or a network capture in evidence/ (not a Jira comment, a draft or a report): redact_evidence
+        evidence_text = suf == ".log" or (suf == ".txt" and f.parent.name == "evidence")
+        clean = redact_evidence(text) if evidence_text else redact(text)
         if suf in {".txt", ".log", ".md"}:  # a bug draft (the Jira description) may quote a request body too
             clean = redact_json_text(clean)
     if clean != text:

@@ -20,6 +20,17 @@ class PluginLogCore(Base):
 
         return plugin_log
 
+    def test_a_secret_names_value_is_masked(self):  # #69: a log, as evidence is; its own masks miss these names
+        pl = self._mod()
+        for text, want in (
+            (
+                "tool_fail: Set-Cookie refused JSESSIONID=1A2B3C4D5E",
+                "tool_fail: Set-Cookie refused JSESSIONID=[REDACTED]",
+            ),
+            ("Session ID: 4711 expired", "Session ID: [REDACTED] expired"),
+        ):
+            self.assertEqual(pl.scrub_text(text, 0), want)
+
     def test_append_scrubs_secrets_stamps_version_and_caps(self):
         pl = self._mod()
         home = core.ensure_qa_out(self.proj)  # the plugin log's folder

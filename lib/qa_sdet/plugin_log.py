@@ -107,7 +107,7 @@ def scrub_text(text: object, cap_len: int = 400) -> str:
     """Single-line secret-scrubbed text safe for local JSONL storage."""
     s = str(text or "").encode("utf-8", "replace").decode("utf-8")
     s = re.sub(r"[\x00-\x1f\x7f]+", " ", s).strip()
-    s = scrub.redact_json_text(scrub.redact(s))
+    s = scrub.redact_json_text(scrub.redact_evidence(s))
     for rx, rep in _CLI_MASKS:
         s = rx.sub(rep, s)
     return s[:cap_len] if cap_len and len(s) > cap_len else s

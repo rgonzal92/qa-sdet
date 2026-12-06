@@ -98,6 +98,11 @@ class CardText(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(lines))
         self.assertIn("a@b.example", json.dumps(lines))  # only the secret-named key's value goes
 
+    def test_a_secret_names_value_in_a_message_is_redacted(self):  # #69: `password=…` reached the card as it was
+        lines = evidence.console_card_lines(f"[ERROR] login failed password={SECRET} @ http://localhost:8765/a.js:9\n")
+        self.assertNotIn(SECRET, json.dumps(lines))
+        self.assertIn(("msg", "1x  login failed password=[REDACTED]"), lines)
+
     def test_a_message_is_cut_only_past_the_cap_and_messages_past_the_shown_ones_are_counted(self):
         cap = evidence.CONSOLE_CHARS
         whole = "x" * cap

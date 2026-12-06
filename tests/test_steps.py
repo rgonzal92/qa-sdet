@@ -1943,6 +1943,10 @@ class ImageLabels(unittest.TestCase):
                 self.assertNotIn("eyJ", st.label)
                 self.assertNotIn("ghp_", st.label)
 
+    def test_a_secret_names_value_is_redacted(self):  # #69: an evidence label, as the console card's
+        self.assertEqual(steps._clean("Saved; token: 42"), "Saved; token: [REDACTED]")
+        self.assertEqual(steps._clean("Password: 8-64 characters"), "Password: [REDACTED] characters")
+
     def test_a_stopped_steps_url_is_redacted_before_its_cut(self):
         url = "https://qa.example.com/" + "p" * 50 + "?token=" + "Z9" * 30
         st = self.case_state()

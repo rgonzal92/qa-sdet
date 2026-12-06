@@ -63,6 +63,7 @@ class Redact(unittest.TestCase):
         for keep in (
             "class sk-folding-cube-container-large",
             "Bearer acknowledgements are shown",
+            "token=1.42.0 released",
             "password: required",
             "Token expired message shown",
             "session: morning shift",
@@ -243,7 +244,8 @@ class Redact(unittest.TestCase):
         ):
             self.assertEqual(scrub.redact(keep), keep)
 
-    def test_a_secret_name_outside_a_url_hides_its_value(self):  # #69: a console message reached the card unmasked
+    def test_evidence_and_log_text_hides_a_secret_names_value_outside_a_url(self):  # #69: it reached a console card
+        """scrub.redact_evidence: console cards, evidence labels, network captures, signal logs and the plugin log."""
         for text, want in (
             ("login failed password=hunter2", "login failed password=[REDACTED]"),
             ("token: 9f8c7d6e5b4a", "token: [REDACTED]"),
@@ -263,8 +265,8 @@ class Redact(unittest.TestCase):
             ("token: Bearer abc123def", "token: [REDACTED]"),
         ):
             with self.subTest(text=text):
-                self.assertEqual(scrub.redact(text), want)
-                self.assertEqual(scrub.redact(want), want)  # masked once
+                self.assertEqual(scrub.redact_evidence(text), want)
+                self.assertEqual(scrub.redact_evidence(want), want)  # masked once
         for keep in (  # prose that names a secret, and code, stay readable
             "the password field",
             "reset your password",
@@ -287,7 +289,7 @@ class Redact(unittest.TestCase):
             "POST /oauth/token: 401",
         ):
             with self.subTest(keep=keep):
-                self.assertEqual(scrub.redact(keep), keep)
+                self.assertEqual(scrub.redact_evidence(keep), keep)
         for once in (  # what the other rules mask is masked once, as it was
             ("Authorization: Bearer 9f8c7d6e5b4a3f2e1d0c9f8c", "Authorization: [REDACTED]"),
             ("X-Api-Key: zonesservicekey", "X-Api-Key: [REDACTED]"),
@@ -299,7 +301,10 @@ class Redact(unittest.TestCase):
             ("token: Bearer 9f8c7d6e5b4a3f2e1d0c9f8c", "token: Bearer [REDACTED]"),
         ):
             with self.subTest(once=once[0]):
-                self.assertEqual(scrub.redact(once[0]), once[1])
+                self.assertEqual(scrub.redact_evidence(once[0]), once[1])
+                self.assertEqual(scrub.redact(once[0]), once[1])  # as redact masks it
+        for text in ("login failed password=hunter2", "token: 9f8c7d6e5b4a", "Password: 8-64 characters"):
+            self.assertEqual(scrub.redact(text), text)  # plans, briefs, memory and bug hashes: redact as it was
 
 
 class ScrubFiles(MemBase):
@@ -352,6 +357,40 @@ class ScrubFiles(MemBase):
                 scrub.scrub_file(f)
                 self.assertEqual(f.read_bytes(), b"POST /api/zones => 500\n" + HIDDEN.encode() + b"caf\xe9 \xff body\n")
                 self.assertTrue(scrub.scrubbable(f))
+
+    def test_evidence_text_and_logs_lose_a_secret_names_value_and_other_files_keep_it(self):  # #69, its scope
+        run = Path(self.tmp.name) / "run"
+        line = "login failed password=hunter2; Password: 8-64 characters\n"
+        masked = "login failed password=[REDACTED]; Password: [REDACTED] characters\n"
+        files = {
+            "evidence/BUG-1-network.txt": masked,
+            ".data/requests-form.log": masked,
+            ".data/console-form.log": masked,
+            "bugs/BUG-1.md": line,  # a draft: redact as it was
+            "jira-comment.txt": line,  # rendered from the plan and the run files: not evidence
+            "notes.txt": line,
+        }
+        for rel in files:
+            (run / rel).parent.mkdir(parents=True, exist_ok=True)
+            (run / rel).write_text(line)
+            scrub.scrub_file(run / rel)
+        self.assertEqual({rel: (run / rel).read_text() for rel in files}, files)
+
+    def test_plans_briefs_memory_and_bug_hashes_keep_a_secret_names_value_as_before(self):  # #69, its scope
+        """The bare-name mask is evidence's and logs' only: a plan's rule, a remembered fact and a bug's symptom read
+        as they did, so `Password: 8-64 characters` stays and a bug's hash doesn't change."""
+        from support import cli
+
+        from qa_sdet import memory, plan_file
+
+        rule = "Password: 8-64 characters; password=Welcome1 signs in"
+        self.assertEqual(plan_file.parse(json.dumps({"cases": [{"steps": [rule]}]})), {"cases": [{"steps": [rule]}]})
+        fid = memory.remember(self.con, "/login", "rule", rule)
+        self.assertEqual(self.con.execute("SELECT text FROM facts WHERE id=?", (fid,)).fetchone()[0], rule)
+        self.assertEqual(scrub.redact(rule), rule)  # what dispatch writes a brief's lines through
+        symptom = "login failed password=x"
+        code, out, _ = cli("hash", "/login", *symptom.split())
+        self.assertEqual((code, out.strip()), (0, core.bug_hash("/login", symptom)))
 
     def test_a_text_file_the_scrub_cant_read_as_its_kind_is_not_scrubbable(self):
         t = Path(self.tmp.name)

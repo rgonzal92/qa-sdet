@@ -138,11 +138,14 @@ class Annotate(Base):
     def test_the_label_is_redacted_as_the_console_card_is_before_it_is_drawn(self):
         # the image is never scrubbed afterwards (scrub_tree reads text): a label that quotes a request, a URL or a
         # JSON body reaches the file as it is drawn
-        label = 'POST /x?token=abc123secret answered {"password": "abc123secret", "name": "Ann"} 500'
+        label = (
+            'POST /x?token=abc123secret answered {"password": "abc123secret", "name": "Ann"} 500 password=abc123secret'
+        )
         _, _, drawn = self.annotated(1200, 300, [], label)
         shown = " ".join(t for _, t, _ in drawn)
         self.assertNotIn("abc123secret", shown)
         self.assertIn("token=[REDACTED]", shown)
+        self.assertIn("password=[REDACTED]", shown)  # a secret name's value outside a URL (#69)
         self.assertIn("Ann", shown)  # only the secret-named key's value goes
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
