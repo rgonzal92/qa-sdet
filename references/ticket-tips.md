@@ -34,11 +34,11 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - a 5xx on bad input (it needs a 4xx with a message).
 
 ## Cases from one script
-- Step: `playwright-cli` args (no file option); check (`read` text/value/visible/count, `expect`, `timeout` ≤ 8 s); capture `{"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}` saves `TC-<n>-<slug>.png` before a dialog closes. ≤ 10 cases × 25 steps.
+- Step: `playwright-cli` args (no file option); check (`read` text/value/visible/count, `expect`, `timeout` ≤ 8 s); capture `{"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}` saves `TC-<n>-<slug>.png` (its own slug, ≤ 60 chars) before a dialog closes. ≤ 10 cases × 25 steps.
 - `["type", "<locator>", "<text>"]` clicks, clears, types keys (`--append`, `--submit`); `fill` refused. Also `drag`, `mousewheel`, `keydown`, `keyup`, `go-forward`.
 - Quoting: locator `'`→`\"`, text `'`→`'\''`, `$` stays.
 - Judge by printed values; record joined by `;`. A failed step saves `scratch/TC-<n>-fail.yml`; a failed case, or one without `capture`, saves `TC-<n>.png` (`image_error:` fails nothing).
-- Each case reloads `target` (not the first after `page-start`): its steps open any dialog.
+- Each case reloads `target`: its steps open any dialog.
 - `MAY CHANGE:`: one case a call, by locator, never ref.
 
 ## Case, record, finish

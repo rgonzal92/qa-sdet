@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Late changes</title>
+<style>#dlg{width:360px;height:220px;padding:20px;border:0;background:#ff00ff}
+#dlg::backdrop{background:transparent}
+#list{list-style:none;margin:16px 0 0 40px;padding:0;width:260px}
+#list li{height:28px;margin:4px 0;color:#fff}
+#list li.cam{background:#0000ff} #list li.other{background:#00cc00}
+#tip{position:absolute;left:420px;top:120px;width:160px;height:40px;background:#ff8000;color:#ff8000}
+#info,#edit{margin:16px 0 0 40px;width:120px;height:36px}</style></head>
+<body style="margin:0"><h1>Devices</h1>
+<button id="edit" type="button">Edit limit</button>
+<dialog id="dlg" aria-label="Edit limit">
+  <label>Speed <input id="speed" value="131"></label>
+  <button id="close" type="button">Close</button>
+</dialog>
+<label style="margin-left:40px">Search <input id="q" type="text"></label>
+<ul id="list"></ul>
+<button id="info" type="button">Info</button>
+<div id="tip" role="tooltip" hidden>More about devices</div>
+<span id="build">1.0.0</span>
+<script>
+// what a person sees a moment after an act: a dialog's state, a list redrawn 300 ms after the last key, a tooltip
+// 100 ms after the pointer arrives (flat colours: dialog magenta, camera rows blue, other rows green, tooltip orange)
+const $ = id => document.getElementById(id), dlg = $('dlg');
+$('edit').addEventListener('click', () => dlg.showModal());
+$('close').addEventListener('click', () => dlg.close());
+const ALL = ['Camera 1', 'Sensor A', 'Camera 2', 'Sensor B', 'Light pole'];
+const draw = q => { $('list').innerHTML = '';
+  for (const n of ALL.filter(n => n.toLowerCase().includes(q.toLowerCase()))) {
+    const li = document.createElement('li'); li.textContent = n; li.className = n.startsWith('Camera') ? 'cam' : 'other';
+    $('list').appendChild(li); } };
+draw('');
+let t = null, h = null;
+$('q').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => draw(e.target.value), 300); });
+$('info').addEventListener('mouseenter', () => { h = setTimeout(() => { $('tip').hidden = false; }, 100); });
+$('info').addEventListener('mouseleave', () => { clearTimeout(h); $('tip').hidden = true; });
+</script>
+</body></html>
