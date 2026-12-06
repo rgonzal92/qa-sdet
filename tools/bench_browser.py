@@ -249,6 +249,7 @@ def dispatch(b: Bench, route: str, may_change=None) -> str:
         "kind": "ticket",
         "tickets": [{"key": "P-1", "summary": "Bench", "acs": [{"id": "AC-1", "text": "Bench"}]}],
         "cases": [{**case, "id": "TC-1", "title": "One"}],
+        "approvals": {"reviewed": True, "items": []},  # the run's approval review happened: it needs none
         **({"may_change": may_change} if may_change else {}),
     }
     (b.run_dir / ".data" / "plan.json").write_text(json.dumps(plan))
@@ -276,6 +277,17 @@ SEARCH = lambda _rep: {
         {"check": 'locator("#count")', "read": "text", "expect": "3 devices"},
     ]
 }
+BUTTON = 'getByRole("button", {{ name: "{}" }})'.format
+# late.html: a NO MATCH in a dialog a later step closes (its image), and captures right after a type and a hover
+LATE_NO_MATCH = lambda _rep: {
+    "TC-1": [["click", BUTTON("Edit limit")], {"check": 'locator("#speed")', "read": "value", "expect": "130",
+             "timeout": 0.5}, ["click", BUTTON("Close")]],
+}  # fmt: skip
+LATE_CAPTURES = lambda _rep: {
+    "TC-1": [["type", 'getByLabel("Search")', "Camera"],
+             {"capture": "filtered", "target": 'locator("#list")', "label": "List filtered to cameras"},
+             ["hover", BUTTON("Info")], {"capture": "tip", "target": 'locator("#tip")', "label": "Tooltip on hover"}],
+}  # fmt: skip
 
 
 def notes(rep: int) -> dict:
@@ -331,6 +343,8 @@ def browser_scenarios() -> list:
             run_cases("/notes.html", notes, "'high' NO MATCH ('normal')", ["create and edit notes named qa-sdet-b<n>"]),
             None,
         ),
+        ("run-cases /late.html NO MATCH image", run_cases("/late.html", LATE_NO_MATCH, "evidence/TC-1.png"), None),
+        ("run-cases /late.html captures", run_cases("/late.html", LATE_CAPTURES, "evidence/TC-1-tip.png"), None),
     ]
 
 

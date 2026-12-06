@@ -825,6 +825,50 @@ class RunCases(ScriptBase):
         self.assertIn("check text locator(\"#err\"): 'Enter a time as HH:MM' match", out)
 
 
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow reads the images: make setup puts it in .venv")
+class LateImages(ScriptBase):
+    """#71 on late.html (flat colours): a NO MATCH's image shows what the check read, and a capture right after a type
+    or a hover shows what the act brought."""
+
+    MAGENTA, ORANGE, BLUE, GREEN = (255, 0, 255), (255, 128, 0), (0, 0, 255), (0, 204, 0)
+
+    def colours(self, name):
+        from PIL import Image
+
+        with Image.open(self.run_dir / "evidence" / name) as im:
+            rgb = im.convert("RGB")
+            return {rgb.getpixel((x, y)) for x in range(0, rgb.width, 2) for y in range(0, rgb.height, 2)}
+
+    def run_late(self, steps):
+        slug = self.dispatch("/late.html")
+        self.open("/late.html")
+        return self.run_script(slug, {"TC-1": steps})
+
+    def test_a_no_match_image_shows_the_dialog_a_later_step_closed(self):
+        """B2: the image was taken at the case's end, after Close: the page without the dialog, labelled 131."""
+        out = self.run_late([["click", 'getByRole("button", { name: "Edit limit" })'],
+                             {"check": 'locator("#speed")', "read": "value", "expect": "130", "timeout": 0.5},
+                             ["click", 'getByRole("button", { name: "Close" })']])  # fmt: skip
+        self.assertIn("'131' NO MATCH ('130')", out)
+        self.assertTrue(self.MAGENTA in self.colours("TC-1.png"), out)
+
+    def test_a_capture_after_typing_into_a_debounced_filter_shows_the_filtered_list(self):
+        """B3: the capture was taken at once, before the list was drawn again 300 ms after the last key."""
+        out = self.run_late([["type", 'getByLabel("Search")', "Camera"],
+                             {"capture": "filtered", "target": 'locator("#list")', "label": "List filtered to cameras"}])  # fmt: skip
+        self.assertNotIn("image_error", out)
+        got = self.colours("TC-1-filtered.png")
+        self.assertTrue(self.BLUE in got, out)
+        self.assertFalse(self.GREEN in got, out)  # the list before the filter
+
+    def test_a_capture_after_a_hover_shows_the_tooltip_it_brings(self):
+        """B3: the capture was taken at once, before the tooltip came 100 ms after the pointer."""
+        out = self.run_late([["hover", 'getByRole("button", { name: "Info" })'],
+                             {"capture": "tip", "target": 'locator("#tip")', "label": "Tooltip shown on hover"}])  # fmt: skip
+        self.assertNotIn("image_error", out)
+        self.assertTrue(self.ORANGE in self.colours("TC-1-tip.png"), out)
+
+
 class HumanInteraction(ScriptBase):
     """A run acts on interact.html and timefield.html as a person does, through run-cases and plain playwright-cli: each
     key fires its events, a field is cleared with the keyboard only when it holds text, the pointer and the keys reach

@@ -25,7 +25,9 @@ Planted bugs (answer key, keep out of prompts):
 
 No bug planted: `agency/*.html`, the served twin of `tests/fixture-impact/app` (a plan's affected locations are scored
 there, not bugs; `?agency=` picks the agency, `?role=viewer` the read-only role); `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
-shares a class with a shown one, an element is empty); `search.html` fetches its list 300 ms after the last key or filter
+shares a class with a shown one, an element is empty); `late.html` is where run-cases' images are checked for timing, in
+flat colours (a magenta dialog, a list drawn again 300 ms after the last key with blue camera rows and green others, an
+orange tooltip 100 ms after the pointer); `search.html` fetches its list 300 ms after the last key or filter
 click (debounced), which the explorer's session must read after a click (playwright-cli's settle wait).
 
 Correct on purpose (not bugs): `interact.html`'s Device name and Location log each event a key fires; its hover tip,

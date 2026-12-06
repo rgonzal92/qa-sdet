@@ -86,7 +86,9 @@ OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as a
 READS = ("text", "value", "visible", "count")
 CHECK_KEYS = {"check", "read", "expect", "timeout"}
 CAPTURE_KEYS = {"capture", "target", "label"}
-CAPTURE_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# a capture's slug: TC-<n>-<slug>.png, its own file in the case (TC-<n>.png is the case image's), well under a file
+# name's 255 bytes
+CAPTURE_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}")
 MAX_CASES, MAX_STEPS = 10, 25
 POLL, WAIT, MAX_WAIT = 0.3, 5, 8  # seconds between a check's reads; how long it waits by default, and at most
 BUDGET = 90  # seconds of steps a call: the explorer's Bash call stops at 120, and closing each case takes a few
@@ -160,18 +162,20 @@ parse_locator_chain = evidence.parse_locator_chain
 # target): a target already shown (a row a debounced filter is about to replace), a check with
 # no expect, a check whose expected value the page already shows (a negative check), or the case's last batch ending
 # (its end URL and image are taken next). Else the next step's own wait covers a late change: Playwright's for its target,
-# the check's polling. Either way the action's requests are answered, and those their answers start (a delete, then
-# the list's refetch), up to 3 rounds of D.flush each; with none, D.flush catches one started a moment later; a
-# navigation waits for the load. A check polls every 100 ms until its value matches or its time is up. No step
-# command: no page snapshot is written, and no settle is waited after a check. Its images are evidence's own in-page
-# capture (evidence.TARGET_HELPERS_JS's _shoot, the one EVIDENCE_RC runs), taken in the same call: a capture step's
-# where it stands, and the case's last batch's (D.end) after its end URL; D.mark: the style the browser draws their
-# boxes in (no Pillow). Every step, locator and value is JSON data (__DATA__), never code; the batch stops at the first
-# step that fails. Its answer: {out: [{k} | {k, v} | {k, capture: _shoot's answer} | {k, error, kind:
+# the check's polling. Any other act (a hover, a select, a box ticked, a typed text, a key) waits the settle only when
+# an image comes next (a capture step, the case's end). Either way the action's requests are answered, and those their
+# answers start (a delete, then the list's refetch), up to 3 rounds of D.flush each; with none, D.flush catches one
+# started a moment later; a navigation waits for the load. A check polls every 100 ms until its value matches or its
+# time is up. No step command: no page snapshot is written, and no settle is waited after a check. Its images are
+# evidence's own in-page capture (evidence.TARGET_HELPERS_JS's _shoot, the one EVIDENCE_RC runs), taken in the same
+# call: a capture step's where it stands, the case's at its first NO MATCH (D.miss) right after that check, and on a
+# pass the case's last batch's (D.end) after its end URL; D.mark: the style the browser draws their boxes in (no
+# Pillow). Every step, locator and value is JSON data (__DATA__), never code; the batch stops at the first step that
+# fails. Its answer: {out: [{k} | {k, v} | {k, capture: _shoot's answer} | {k, error, kind:
 # missing|strict|invalid|ambiguous|other}, each with frame/frame2: the D.frames prefix a locator that named no frame was
-# found in], href, urls ({k: the URL its step began on, when it changed}), end? (the case's image, _shoot's answer),
-# stopped? (the step the time cap kept from starting)}. A read that found the element but could not finish (it left
-# the page mid-read) keeps the value read before it.
+# found in], href, urls ({k: the URL its step began on, when it changed}), miss? and end? (the case's image, _shoot's
+# answer), stopped? (the step the time cap kept from starting)}. A read that found the element but could not finish
+# (it left the page mid-read) keeps the value read before it.
 BATCH_JS = r"""async page => { const D = __DATA__;
   const END = Date.now() + D.budget, sleep = ms => new Promise(r => setTimeout(r, ms));
   const said = e => String((e && e.message) || e).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 400);
@@ -244,19 +248,21 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (s.text) await page.keyboard.type(s.text); };
   const act = async (s, L, next) => { const o = {timeout: Math.max(1, Math.min(5000, END - Date.now()))};
     const enter = () => settled(() => (L ? L.press('Enter', o) : page.keyboard.press('Enter')), next);
+    // an image next (a capture, the case's end): what any act starts is drawn first (a tooltip, a debounced filter)
+    const late = fn => (next ? next.capture !== undefined : Boolean(D.end)) ? settled(fn, next) : fn();
     try {
       if (s.act === 'click') await settled(() => L.click(o), next);
       else if (s.act === 'dblclick') await settled(() => L.dblclick(o), next);
       else if (s.act === 'drag') await settled(() => L.dragTo(build(s.loc2), o), next);
-      else if (s.act === 'type') { await typeIn(s, L, o); if (s.submit) await enter(); }
-      else if (s.act === 'press') await (s.text === 'Enter' ? enter() : page.keyboard.press(s.text));
-      else if (s.act === 'keydown') await page.keyboard.down(s.text);
-      else if (s.act === 'keyup') await page.keyboard.up(s.text);
+      else if (s.act === 'type') { if (s.submit) { await typeIn(s, L, o); await enter(); } else await late(() => typeIn(s, L, o)); }
+      else if (s.act === 'press') await (s.text === 'Enter' ? enter() : late(() => page.keyboard.press(s.text)));
+      else if (s.act === 'keydown') await late(() => page.keyboard.down(s.text));
+      else if (s.act === 'keyup') await late(() => page.keyboard.up(s.text));
       else if (s.act === 'mousewheel') await settled(() => page.mouse.wheel(s.dx, s.dy), next);
-      else if (s.act === 'select') await L.selectOption([s.text], o);
-      else if (s.act === 'check') await L.check(o);
-      else if (s.act === 'uncheck') await L.uncheck(o);
-      else if (s.act === 'hover') await L.hover(o);
+      else if (s.act === 'select') await late(() => L.selectOption([s.text], o));
+      else if (s.act === 'check') await late(() => L.check(o));
+      else if (s.act === 'uncheck') await late(() => L.uncheck(o));
+      else if (s.act === 'hover') await late(() => L.hover(o));
       else throw new Error('no such step');
       return {k: s.k};
     } catch (e) {
@@ -265,9 +271,10 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       return {k: s.k, error: said(e), kind: strict(e) ? 'strict' : 'other'}; } };
   // an image, evidence's (_shoot), its failure an answer that fails no step
   const shoot = (targets, png, plain) => _shoot(targets, png, plain, D.mark || null).catch(e => ({error: said(e)}));
-  const out = [], urls = {}; let at = null;
+  const res = {out: [], urls: {}}, out = res.out, urls = res.urls, done = () => Object.assign(res, {href: page.url()});
+  let at = null, missed = false;
   for (let i = 0; i < D.steps.length; i++) { const s = D.steps[i];
-    if (Date.now() >= END) return {out, stopped: s.k, href: page.url(), urls};
+    if (Date.now() >= END) return Object.assign(done(), {stopped: s.k});
     const u = page.url();
     if (u !== at) { urls[s.k] = u; at = u; }
     if (s.capture !== undefined) { out.push({k: s.k, capture: await shoot(s.targets, s.png || null, [])}); continue; }
@@ -275,24 +282,24 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (D.frames) Object.assign(r, {...(s.frame ? {frame: s.frame} : {}), ...(s.frame2 ? {frame2: s.frame2} : {}),
       ...(s.frame === '' ? {top: true} : {}), ...(s.frame2 === '' ? {top2: true} : {})});  // top: found in no frame
     out.push(r);
-    if (r.error) return {out, href: page.url(), urls};
+    if (r.error) return done();
+    // the case's first NO MATCH (D.miss: none yet in an earlier batch): its image now, while what it read is there
+    if (s.read && s.want !== null && !missed && !matches(s.read, r.v, s.want)) { missed = true;
+      if (D.miss) res.miss = await shoot([{kind: 'locator', value: s.loc, raw: s.target}], D.miss.png, D.miss.plain); }
   }
-  const res = {out, href: page.url(), urls}, E = D.end;
-  if (!E) return res;
-  // the case's image, in its last batch (D.end): boxing the first check that did not match (E.fail: an earlier
-  // batch's), else on a pass the last check that found its one element (E.pass: an earlier batch's); none on a pass
-  // with capture steps of its own (E.captured)
-  const first = D.steps.find((s, i) => s.read && s.want !== null && !matches(s.read, out[i].v, s.want));
-  const fail = E.fail || (first ? {kind: 'locator', value: first.loc, raw: first.target} : null);
-  if (!fail && (E.captured || D.steps.some(s => s.capture !== undefined))) return res;
+  done();
+  // the case's image on a pass, in its last batch (D.end; png null: a NO MATCH took it): boxing the last check that
+  // found its one element (E.pass: an earlier batch's; one that found none boxes nothing); none when a capture step of
+  // the case saved its image (E.captured: an earlier batch's)
+  const E = D.end;
+  if (!E || !E.png || missed || E.captured || out.some(r => r.capture && r.capture.shot)) return res;
   let pass = E.pass;
-  for (let i = D.steps.length - 1; i >= 0 && !fail; i--) { const s = D.steps[i], v = out[i].v;
+  for (let i = D.steps.length - 1; i >= 0; i--) { const s = D.steps[i], v = out[i].v;
     if (!s.read) continue;
-    if (!((s.read === 'visible' && v === 'false') || (s.read === 'count' && v !== '1'))) pass = {kind: 'locator', value: s.loc, raw: s.target};
+    pass = (s.read === 'visible' && v === 'false') || (s.read === 'count' && v !== '1') ? null : {kind: 'locator', value: s.loc, raw: s.target};
     break; }
-  const t = fail || pass;
-  if (t && t.kind === 'locator' && !t.value) return res;  // one only the tool reads: run-cases takes it on its own
-  res.end = await shoot(t ? [t] : [], E.png, fail ? E.plainFail : E.plainPass);
+  if (pass && !pass.value) return res;  // one only the tool reads: run-cases takes it on its own
+  res.end = await shoot(pass ? [pass] : [], E.png, E.plain);
   return res; }"""
 BATCH_JS = (
     BATCH_JS.replace("__BUILD__", evidence.LOCATOR_BUILD_JS)
@@ -339,7 +346,7 @@ def batch_item(k: int, step: list | dict) -> dict | None:
             raw_t = step.get("target")
             raw_list = [] if raw_t is None else ([raw_t] if isinstance(raw_t, str) else list(raw_t))
             targets = [evidence.locator_target(t) for t in raw_list]
-            return {"k": k, "capture": step["capture"], "targets": targets, "label": step["label"]}
+            return {"k": k, "capture": step["capture"], "targets": targets}  # its label is drawn here, not in the page
         loc = parse_locator_chain(step["check"])
         ms = round(float(step.get("timeout", WAIT)) * 1000)
         want = step.get("expect")
@@ -484,8 +491,11 @@ def _capture_step(step: dict, where: str) -> None:
     if extra := set(step) - CAPTURE_KEYS:
         raise core.BadInput(f"{where}: a capture takes capture, target and label only, not {', '.join(sorted(extra))}")
     slug = step.get("capture")
-    if not isinstance(slug, str) or _unsendable(slug) or (slug and not CAPTURE_SLUG_RE.fullmatch(slug)):
-        raise core.BadInput(f"{where}: `capture` is '' or a filename slug like 'dropdown' (letters, digits, ., _, -)")
+    if not isinstance(slug, str) or not CAPTURE_SLUG_RE.fullmatch(slug):
+        raise core.BadInput(
+            f"{where}: `capture` is a filename slug like 'dropdown' (1-60 letters, digits, ., _, -; it saves "
+            "TC-<n>-<slug>.png)"
+        )
     _capture_targets(step.get("target"), where)
     label = step.get("label")
     if not isinstance(label, str) or _unsendable(label):
@@ -499,7 +509,8 @@ def _capture_step(step: dict, where: str) -> None:
 def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list]:
     """The step script, {"TC-1": [step, ...], ...}, or BadInput naming the first thing wrong with it. A step is a
     playwright-cli argument list (a verb of STEP_VERBS, options of STEP_OPTS only, a goto on allowedHosts), a check
-    object, or a capture object {"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}."""
+    object, or a capture object {"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}, a slug once a
+    case (CAPTURE_SLUG_RE)."""
     try:
         script = json.loads(text)
     except (ValueError, RecursionError) as e:
@@ -515,10 +526,16 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
             raise core.BadInput(f"run-cases: {cid} takes a list of steps")
         if len(case) > MAX_STEPS:
             raise core.BadInput(f"run-cases: {cid}: at most {MAX_STEPS} steps a case")
+        slugs: set[str] = set()  # in any case: a Mac's disk doesn't tell Menu from menu
         for k, step in enumerate(case, 1):
             where = f"run-cases: {cid} step {k}"
-            if isinstance(step, dict):
-                _capture_step(step, where) if "capture" in step else _check_step(step, where)
+            if isinstance(step, dict) and "capture" in step:
+                _capture_step(step, where)
+                if (slug := step["capture"].lower()) in slugs:
+                    raise core.BadInput(f"{where}: the capture {step['capture']!r} is this case's already: one a slug")
+                slugs.add(slug)
+            elif isinstance(step, dict):
+                _check_step(step, where)
             elif isinstance(step, list):
                 _list_step(step, where, hosts)
             else:
@@ -666,23 +683,18 @@ def _shot_locs(step: dict) -> list[str]:
     return [] if raw is None else [raw] if isinstance(raw, str) else list(raw)
 
 
-def _capture(cr: CaseRun, st: CaseState, step: dict, png: Path | None, res: dict | None = None, url: str = "") -> None:
-    """An inline {"capture": ...} step's image: as its batch took it (`res`, _shoot's answer), else in evidence's own
-    call (evidence.capture), checked and annotated by evidence.finish; a failed one prints image_error: and fails
-    nothing. The targets its lookup found are saved as they ran (in a framed app's frame, or found outside them)."""
-    st.has_capture = True
+def _capture(cr: CaseRun, st: CaseState, step: dict, png: Path | None, res: dict, url: str) -> None:
+    """An inline {"capture": ...} step's image as its batch took it (`res`, _shoot's answer), checked and annotated by
+    evidence.finish; a failed one prints image_error:, fails nothing and leaves the case its own image. The targets its
+    lookup found are saved as they ran (in a framed app's frame, or found outside them)."""
     if png is None:
         st.lines.append("  image_error: invalid capture path")
         return
-    shot = evidence.Shot(png=png, label=_clean(step["label"]))
-    targets = [evidence.locator_target(t) for t in _shot_locs(step)]
-    if res is None:
-        frames = [list(f) for f in cr.frames] or None
-        taken = evidence.capture(shot, targets, CLOSE_SECONDS, frames=frames, mark=True)
-    else:
-        taken = evidence.finish(shot, res)
+    taken = evidence.finish(evidence.Shot(png=png, label=_clean(step["label"])), res)
     if taken.error:  # as before the pipeline: no earlier image left under its name
         png.unlink(missing_ok=True)
+    else:
+        st.has_capture = True
     _image(st, png, taken)
     if taken.found:
         _learned_capture(cr, url or taken.href or "", step, taken)
@@ -734,15 +746,16 @@ class CaseState:
     last_loc: str = ""  # the last boxable passing check's locator (auto passing-case end capture)
     pass_label: str = ""  # descriptive label from the last passing check (TC-<n> PASS: ...)
     last_action: str = ""  # fallback action summary when a passing case has no checks
-    has_capture: bool = False  # True once an explicit {"capture": ...} step ran in this case
+    has_capture: bool = False  # True once an explicit {"capture": ...} step of this case saved its image
     href: str | None = None  # the page's URL as the last batch left it (None: a command of its own ran after it)
     end: dict | None = None  # the case's image as the last batch took it (_shoot's answer); None: none taken there
+    miss: dict | None = None  # the case's image as a batch took it at its first NO MATCH (_shoot's answer)
 
 
 def run_case(cr: CaseRun) -> list[str] | None:
     """One case: the target, its steps until one fails (the ones a batch carries in one call, _run_batch; any other on
-    its own, _run_step), then its end URL, and its image when a step failed or a check got NO MATCH (a passing case
-    takes none). The lines to print; None when there is no browser."""
+    its own, _run_step), then its end URL and its image (_case_end). The lines to print; None when there is no
+    browser."""
     bodies = _read_bodies(cr, "the case's start") if cr.goto else []
     ok, said = session.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
     if not ok and session.DISCONNECTED_RE.search(said):
@@ -752,9 +765,9 @@ def run_case(cr: CaseRun) -> list[str] | None:
     todo = list(enumerate(cr.steps, 1)) if ok else []
     while todo and not st.failed:
         seg = []
-        for k, step in todo if BATCH else ():
+        for k, step in todo:
             item = batch_item(k, step)
-            if item is None:
+            if item is None or not (BATCH or "capture" in item):  # a capture runs in a batch only (_shoot)
                 break
             seg.append((k, step, item))
         if seg:
@@ -803,21 +816,14 @@ def _stop(st: CaseState, k: int, step: list | dict, error: str) -> None:
 
 
 def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
-    """Step k as its own playwright-cli command (a check: polled, check; a capture: its image, _capture)."""
+    """Step k as its own playwright-cli command (a check: polled, check). A capture never runs here (run_case)."""
     # shortcut: an act or a check here saves no locator (_learned): it runs alone for a ref or a locator the batch
-    # can't read, neither worth saving (a capture saves the targets its lookup found)
+    # can't read, neither worth saving
     st.href, st.end = None, None
     if time.monotonic() >= cr.deadline:
         st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
         return
     if isinstance(step, dict):
-        if "capture" in step:
-            try:
-                png: Path | None = _capture_png(cr.run, cr.case_id, step["capture"])
-            except core.BadInput:
-                png = None
-            _capture(cr, st, step, png)
-            return
         value, err = check(step, cr.deadline)
         if value is None:
             _stop(st, k, step, err)
@@ -860,7 +866,8 @@ def _type_into(step: list, deadline: float) -> tuple[bool, str]:
 
 def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     """The steps of seg ((k, step, batch_item)) in one run-code (BATCH_JS), read back as _run_step reads its own. Its
-    capture steps' images are taken in it; the case's last batch (`last`) takes the case's image too (_end_image)."""
+    capture steps' images are taken in it; the case's image too, at its first NO MATCH (D.miss, until one has) and on
+    a pass in the case's last batch (`last`, _end_image)."""
     st.href, st.end = None, None
     budget = max(0, round((cr.deadline - time.monotonic()) * 1000))
     items, cap_pngs = [], {}
@@ -880,16 +887,24 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         data["frames"] = [list(f) for f in cr.frames]
     if mark := _mark():
         data["mark"] = mark
-    if last and (end := _end_image(cr, st)):
-        data["end"] = end
+    try:  # the case's image, at its staged name (evidence.finish names it once checked); none once a NO MATCH took it
+        case_png = None if st.loc else str(run_folder.staged(_capture_png(cr.run, cr.case_id, "")))
+    except core.BadInput:
+        case_png = None
+    if case_png:
+        data["miss"] = {"png": case_png, "plain": UNBOXED_FAIL}
+    if last:
+        data["end"] = _end_image(st, case_png)
     a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
     res = a.obj
     if res is None:  # the browser tool failed, or gave no answer: the batch, not one of its steps
         caps = [f for p in cap_pngs.values() if p is not None for f in (p, run_folder.staged(p))]
-        _torn(st, seg, _error(a.why()), [*caps, *([Path(data["end"]["png"])] if "end" in data else [])])
+        _torn(st, seg, _error(a.why()), [*caps, *([Path(case_png)] if case_png else [])])
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
     st.end = res["end"] if isinstance(res.get("end"), dict) else None
+    if isinstance(res.get("miss"), dict):
+        st.miss = res["miss"]
     got = {r.get("k"): r for r in res.get("out") or [] if isinstance(r, dict)}
     urls, url = res.get("urls"), ""
     urls = urls if isinstance(urls, dict) else {}
@@ -933,7 +948,8 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
 def _torn(st: CaseState, seg: list, why: str, planned: list[Path]) -> None:
     """A batch whose call failed (the browser tool failed, was cut by its time limit or gave no answer): it stopped the
     case, and no one step of it is named. The images it planned go (`planned`: each capture step's file and its staged
-    one, the case image's staged one): one it wrote before it was cut was never checked or annotated."""
+    one, the case image's staged one when it could take it): one it wrote before it was cut was never checked or
+    annotated."""
     for f in planned:
         f.unlink(missing_ok=True)
     first, last = seg[0][0], seg[-1][0]
@@ -962,24 +978,20 @@ def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
             locators.append_auto_locator(cr.run, cr.slug, rec | {"top": True} if top else rec)
 
 
-def _end_image(cr: CaseRun, st: CaseState) -> dict | None:
-    """The case's image as its last batch takes it (BATCH_JS's D.end): its file, the earlier batches' mismatched
-    (fail) or last found (pass) element, whether a capture step ran, and the statuses that take it unboxed."""
-    try:
-        png = str(run_folder.staged(_capture_png(cr.run, cr.case_id, "")))  # evidence.finish names it once checked
-    except core.BadInput:
-        return None
-    fail = evidence.locator_target(st.loc) if st.loc else None
+def _end_image(st: CaseState, png: str | None) -> dict:
+    """BATCH_JS's D.end, in the case's last batch: the file its image on a pass goes to (None: a NO MATCH took it), the
+    earlier batches' last found element, whether a capture step saved its image, and the statuses that take it
+    unboxed. Its acts wait the settle before the case ends."""
     last = evidence.locator_target(st.last_loc) if st.last_loc and not st.has_capture else None
-    end = {"png": png, "fail": fail, "pass": last, "captured": st.has_capture}
-    return end | {"plainFail": UNBOXED_FAIL, "plainPass": UNBOXED_PASS}
+    return {"png": png, "pass": last, "captured": st.has_capture, "plain": UNBOXED_PASS}
 
 
 def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     """The case's last lines: a failed step with the snapshot saved there, its end URL, and the case's image (auto-
-    captured on passing cases too unless explicit capture step(s) ran): boxing the first mismatched element, or the
-    last checked one on a pass; the page as it stands after a failed step. The last batch took it (st.end), else it is
-    taken now; either way evidence checks and annotates it (evidence.finish)."""
+    captured on passing cases too unless a capture step saved one): boxing the first mismatched element, as a batch
+    took it at the mismatch (st.miss), or the last checked one on a pass; the page as it stands after a failed step
+    (which replaces a NO MATCH's). The last batch took it (st.end), else it is taken now; either way evidence checks
+    and annotates it (evidence.finish)."""
     lines = st.lines
     if st.failed:
         if cr.goto and st.where.startswith("step 1 ") and st.hint == HINTS["missing"]:  # a dialog opened by hand went
@@ -998,7 +1010,11 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
         lines += [f"  end: {st.href or _href() or '?'}", f"  image_error: {str(e).removeprefix('evidence: ')}"]
         return lines
     shot = evidence.Shot(png=png, label=label, fallback_plain=not passing)
-    if st.end is not None:  # the last batch took it
+    if st.miss is not None and st.failed:  # a step failed after the NO MATCH: the page as it stopped instead
+        run_folder.staged(png).unlink(missing_ok=True)
+    if st.miss is not None and not st.failed:  # a batch took it at the NO MATCH
+        taken = evidence.finish(shot, st.miss)
+    elif st.end is not None:  # the last batch took it
         taken = evidence.finish(shot, st.end)
     elif not target:
         taken = evidence.screenshot(shot, CLOSE_SECONDS)
