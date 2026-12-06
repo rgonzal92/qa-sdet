@@ -1150,9 +1150,9 @@ RESET_RC = """async page => { const D = __DATA__;
 def warm_start(cfg, url, env):
     """Open url in tab 0 of the warm `qa` browser (warm_open): the browser, its sign-in, its session cookies and tab 0's
     session storage stay, while the page left by the run before goes: a recording or video stopped, routes and offline
-    mode undone, the other tabs closed, media emulation reset, the console and request lists cleared, and the page left
-    through about:blank when it is the same one. True when the page is open in the only tab; False on anything
-    unexpected: the caller starts cold."""
+    mode undone, the other tabs closed, a dialog left open dismissed, media emulation reset, the console and request
+    lists cleared, and the page left through about:blank when it is the same one. True when the page is open in the
+    only tab; False on anything unexpected: the caller starts cold."""
     if not warm_open(cfg):
         return False
     ok = lambda r: r.returncode == 0 and not (r.stdout or "").lstrip().startswith("### Error")
@@ -1172,6 +1172,8 @@ def warm_start(cfg, url, env):
             step, r = "tab-close", run("tab-close", str(max(others)))
         if not (ok(r) and [i for i, _ in _tabs(r.stdout)] in ([0], [])):
             return _cold(step)
+        if "### Modal state" in r.stdout:  # an alert or confirm the explorer left open: it blocks every command below
+            run("dialog-dismiss")
         if not ok(run("--raw", "run-code", RESET_RC.replace("__DATA__", json.dumps({"url": url})))):
             return _cold("reset")
         if not all(ok(run(c, "--clear")) for c in ("console", "requests")):

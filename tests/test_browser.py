@@ -272,6 +272,20 @@ class PlaywrightCli(BrowserBase):
         self.assertIn("No active routes", self.pw("route-list"))
         self.assertEqual(self.js("fetch('/api/notes').then(r => r.status)"), "200")  # online, and no route
 
+    def test_a_dialog_the_explorer_left_open_is_dismissed_and_the_browser_reused(self):  # issue #66 item 2
+        """playwright-cli refuses run-code, console and requests while an alert is open: the warm start dismisses it
+        after tab-select instead of falling back to a cold start."""
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        self.open("/index.html")
+        self.js("document.body.insertAdjacentHTML('beforeend', '<button id=ask onclick=\"alert(1)\">Ask</button>')")
+        self.assertIn("### Modal state", self.pw("click", "#ask"))  # left open, as an explorer may
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
+            self.assertEqual(self.open("/form.html")["status"], "ok")
+        log = self.home / "plugin-log.jsonl"
+        self.assertNotIn('"warm_start_fallback"', log.read_text() if log.exists() else "")
+        cold.assert_not_called()
+        self.assertEqual(self.js("location.pathname"), "/form.html")
+
     def test_session_check_keep_open_hands_its_browser_to_the_first_page_start(self):
         self.assertEqual(cli("session-check", "--keep-open")[0], 0)
         with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
