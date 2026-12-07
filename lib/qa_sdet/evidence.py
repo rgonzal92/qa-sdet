@@ -769,6 +769,12 @@ class Shot:
         reads it (finish removes it whatever becomes of the image)."""
         return run_folder.staged(self.png)
 
+    def to_write(self) -> Path:
+        """`staged` with nothing at it, as every call hands it to the page: what is there goes, a link itself, never
+        what it names (found by the code audit: a link planted there had the screenshot written outside evidence/)."""
+        self.staged.unlink(missing_ok=True)
+        return self.staged
+
 
 def new_shot(png: Path, label: str, keep_raw: bool = False, fallback_plain: bool = False) -> Shot:
     """An evidence image's Shot, whether Pillow draws on it decided here, once: the one has_pillow() of the capture
@@ -808,7 +814,7 @@ def _said(what: str, r) -> str:
 
 
 def _written(png: Path) -> bool:
-    return png.is_file() and png.stat().st_size > 0
+    return png.is_file() and not png.is_symlink() and png.stat().st_size > 0
 
 
 def _gone(e: core.BadInput, raw_path: Path | None = None) -> Taken:
@@ -836,7 +842,11 @@ def finish(shot: Shot, res: dict[str, Any] | None, why: str = "") -> Taken:
                 _checked(shot, answer), href=answer.href, found_in=answer.frames, targets_found=answer.targets_found
             )
         if taken.error:
-            shot.png.unlink(missing_ok=True)
+            # every spelling of its name: an image is found in any letter case (found by the code audit: TC-1.png
+            # stayed after a failed tc-1.png, and the report cited it)
+            for f in shot.png.parent.glob("*.png"):
+                if f.name.lower() == shot.png.name.lower():
+                    f.unlink(missing_ok=True)
         else:
             os.replace(shot.staged, shot.png)
     finally:
@@ -886,7 +896,7 @@ def screenshot(shot: Shot, timeout: float, env=None, res: dict[str, Any] | None 
     """The page as it is (playwright-cli screenshot, no lookup of evidence's own), checked and annotated as finish
     does; `res`: the boxes (and URL) a read through the tool's own locator gave it (_tool_boxed)."""
     shot.png.parent.mkdir(parents=True, exist_ok=True)
-    r = session.pw_raw(["screenshot", f"--filename={shot.staged}"], timeout, env)
+    r = session.pw_raw(["screenshot", f"--filename={shot.to_write()}"], timeout, env)
     if r.returncode:
         return finish(shot, None, _said("screenshot failed", r))
     return finish(shot, (res or {"boxes": []}) | {"shot": True})
@@ -1025,7 +1035,7 @@ def capture(
     if any(t["kind"] == "locator" and t["value"] is None for t in targets):
         return _tool_boxed(shot, targets, timeout, env, plain)
     shot.png.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {"targets": targets, "png": str(shot.staged)}
+    data: dict[str, Any] = {"targets": targets, "png": str(shot.to_write())}
     if mark and not shot.pillow:
         data["mark"] = HIGHLIGHT_STYLE
     if frames:

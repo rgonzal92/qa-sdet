@@ -870,7 +870,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
                 shot = None
             cap_shots[k] = shot
             if shot is not None:
-                entry["png"] = str(shot.staged)  # evidence.finish names it once checked
+                entry["png"] = str(shot.to_write())  # evidence.finish names it once checked
         items.append(entry)
     data: dict = {"steps": items, "budget": budget, "settle": SETTLE_MS, "flush": FLUSH_MS}
     if cr.frames:  # a framed app: a locator that names no frame is looked for in its frame first
@@ -883,7 +883,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     planned = [shot for shot in (*cap_shots.values(), case_shot) if shot is not None]
     if mark := _mark(planned):
         data["mark"] = mark
-    case_png = str(case_shot.staged) if case_shot else None
+    case_png = str(case_shot.to_write()) if case_shot else None
     if case_png:
         data["miss"] = {"png": case_png, "plain": UNBOXED_FAIL}
     if last:

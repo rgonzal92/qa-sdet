@@ -786,7 +786,9 @@ def _read_build(cfg, hosts, env):
         except (OSError, subprocess.TimeoutExpired) as e:
             reads.append((None, str(e)))
             break
-        if br.returncode != 0:
+        # an error playwright-cli prints as its answer, exit 0, is no build (found by the code audit: `### Error
+        # TypeError...` was printed as the build), as pw_raw reads it
+        if br.returncode != 0 or (br.stdout or "").lstrip().startswith("### Error"):
             reads.append((None, br.stderr or br.stdout or f"the eval exited {br.returncode}"))
             break
         raw_b = unwrap_raw(br.stdout)
