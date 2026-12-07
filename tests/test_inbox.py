@@ -12,6 +12,35 @@ from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, fake_acli
 
 from qa_sdet import bug_memory, core, inbox, results, run_folder, runstate, workspace
 
+OPEN = {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}
+DONE = {"name": "Done", "statusCategory": {"key": "done"}}
+
+
+def fake_jira(calls, items=(), *, opened=(), missing=(), status_reply=None, filed_status="In Progress"):
+    """A read-only Jira behind acli for `qa-mem inbox`: the inbox search answers `items`; bug-sync's search (it names
+    the filed bug PROJ-80) answers `filed_status`; the ticket folders' status search answers each key it names as open
+    when in `opened`, left out when in `missing`, else done, or `status_reply` (a finished run, done()'s) when given."""
+    from support import done
+
+    def run(argv, **kw):
+        if argv[0] == "git":  # qa-out made for INBOX.md: no repo here, nothing to exclude
+            return done(128)
+        calls.append(list(argv))
+        if argv[1:4] != ["jira", "workitem", "search"]:
+            raise AssertionError(f"not a search: {argv}")
+        jql = argv[argv.index("--jql") + 1]
+        if not jql.startswith("key in ("):
+            return done(0, out=json.dumps(items))
+        keys = jql.removeprefix("key in (").removesuffix(")").split(", ")
+        if keys == ["PROJ-80"]:
+            return done(0, out=json.dumps([{"key": "PROJ-80", "fields": {"status": {"name": filed_status}}}]))
+        if status_reply is not None:
+            return status_reply
+        answer = [{"key": k, "fields": {"status": OPEN if k in opened else DONE}} for k in keys if k not in missing]
+        return done(0, out=json.dumps(answer))
+
+    return run
+
 
 class Inbox(Base):
     """`qa-mem inbox` reads acli's JSON, writes INBOX.md in the project's home and remembers which tickets it has shown."""
@@ -63,7 +92,9 @@ class Inbox(Base):
             ],
         )
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify 7 5")
-        self.assertEqual((self.home / "INBOX.md").read_text(), out)  # in the project's qa-out
+        # INBOX.md, in the project's qa-out, is the table: what to do next is said, never filed
+        self.assertEqual((self.home / "INBOX.md").read_text(), out.removesuffix("\nNext: /qa-sdet:qa-verify 7 5\n"))
+        self.assertNotIn("Next:", (self.home / "INBOX.md").read_text())
         self.assertTrue(out.startswith("# Jira inbox\n"))
         wrapped = {"issues": self.ACLI + [{"key": "OPS-9", "fields": {"summary": "Other", "updated": "2026-11-01"}}]}
         code, out, _ = cli(
@@ -140,7 +171,8 @@ class Inbox(Base):
         self.assertIn("| PROJ-3 | t3 | In QA |  | ⏳ NOT STARTED |", out)
         self.assertIn("| PROJ-4 | t4 | In QA |  | analysis |", out)
         self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-4"}), {"PROJ-4": "analysis"})
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-2 PROJ-3 PROJ-4")
+        # a plan that never ran is qa-run's to run; an analysis still needs its cases, qa-verify's
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-run PROJ-2 PROJ-3 · /qa-sdet:qa-verify PROJ-4")
 
     def test_next_says_nothing_to_test_when_every_ticket_already_passed_here(self):
         """Found by audit: with every listed ticket PASS, Next fell back to the first 3, as if they needed testing."""
@@ -186,7 +218,7 @@ class Inbox(Base):
         self.assertEqual(cli("inbox")[0], 2)
         self.assertFalse((self.proj / "qa-out").exists() or self.home.exists())
         code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin="[]")
-        self.assertIn("No open tickets", out)
+        self.assertIn("No open tickets in the inbox search.", out)
         self.assertEqual(out.splitlines()[-1], "Next: nothing to test")
         code, out, _ = cli(
             "inbox", str(self.proj), "--stdin", stdin='[{"key": "AB-1", "summary": "bad \\ud800 char"}]'
@@ -220,7 +252,7 @@ class Inbox(Base):
                 self.assertIn(f"{count} open", counts)
                 self.assertEqual(f"may be cut at {n}" in counts, cut, counts)
                 self.assertEqual("narrow `inboxJql`" in counts, cut, counts)
-                self.assertEqual(inbox.inbox_path(self.proj).read_text(), out)
+                self.assertEqual(inbox.inbox_path(self.proj).read_text(), out[: out.rindex("\nNext: ")])
 
     def test_failed_write_keeps_tickets_new(self):  # keys were remembered before INBOX.md was written
         real = core.write
@@ -482,21 +514,8 @@ class InboxSync(Base):
     """`qa-mem inbox <project>`: qa-inbox's steps in one call: the inbox search, INBOX.md, and the filed bugs'
     Jira states (bug-sync), with read-only acli."""
 
-    def fake(self, calls, filed_status="In Progress"):
-        from support import done
-
-        def run(argv, **kw):
-            if argv[0] == "git":  # qa-out made for INBOX.md: no repo here, nothing to exclude
-                return done(128)
-            calls.append(list(argv))
-            if argv[1:4] != ["jira", "workitem", "search"]:
-                raise AssertionError(f"not a search: {argv}")
-            jql = argv[argv.index("--jql") + 1]
-            if jql.startswith("key in ("):
-                return done(0, out=json.dumps([{"key": "PROJ-80", "fields": {"status": {"name": filed_status}}}]))
-            return done(0, out=json.dumps(Inbox.ACLI))
-
-        return run
+    def fake(self, calls, filed_status="In Progress", **kw):
+        return fake_jira(calls, Inbox.ACLI, filed_status=filed_status, **kw)
 
     def test_one_call_lists_the_inbox_and_syncs_the_filed_bugs(self):
 
@@ -569,24 +588,25 @@ class InboxSync(Base):
         self.assertEqual(code, 2)
         self.assertIn("acli jira auth login", err)
 
-    def test_sync_archives_departed_restores_returning_and_skips_on_error_or_limit(self):
-        import subprocess
-
+    def test_sync_archives_done_tickets_restores_reopened_ones_and_keeps_the_rest(self):
+        """Found by the user: a ticket planned but not assigned to them was archived on the next qa-inbox, as was a
+        ticket bounced back to a developer, for being absent from the inbox search. A folder moves by its ticket's
+        Jira status alone: done to archive/, open again back to tickets/; nothing Jira didn't say moves anything."""
         from support import done
 
         self.config(jiraKeyPrefix="PROJ")
-        # Create an active folder that is absent from Inbox.ACLI (PROJ-5, PROJ-7) and an archived folder for PROJ-5
-        departed = self.rundir("tickets/PROJ-1-old", plan=PLAN1, runs=[("form", RUN1)])
-        archived_returning = self.rundir("archive/PROJ-5-returning", plan=PLAN1, runs=[("form", RUN1)])
+        finished = self.rundir("tickets/PROJ-1-old", plan=PLAN1, runs=[("form", RUN1)])
+        teammates = self.rundir("tickets/PROJ-9-theirs", plan=PLAN1)  # open, assigned to someone else: not listed
+        reopened = self.rundir("archive/PROJ-5-returning", plan=PLAN1, runs=[("form", RUN1)])
         calls = []
-        with (
-            fake_acli(self.fake(calls)),
-        ):
+        with fake_acli(self.fake(calls, opened=("PROJ-5", "PROJ-9"))):
             code, out, err = cli("inbox", str(self.proj))
         self.assertEqual((code, err), (0, ""))
-        self.assertFalse(departed.exists())
+        self.assertIn(["--jql", "key in (PROJ-1, PROJ-5, PROJ-9)", "--fields", "key,status"], [c[4:8] for c in calls])
+        self.assertFalse(finished.exists())
         self.assertTrue((self.home / "archive/PROJ-1-old").is_dir())
-        self.assertFalse(archived_returning.exists())
+        self.assertTrue(teammates.is_dir())  # the user's case: open, so it stays
+        self.assertFalse(reopened.exists())
         self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
         # archive: summary appears between Next: and bug-sync:
         lines = out.splitlines()
@@ -597,37 +617,56 @@ class InboxSync(Base):
         self.assertLess(arch_i, sync_i)
         self.assertIn("archived 1 to qa-out/archive/ (PROJ-1-old)", lines[arch_i])
         self.assertIn("restored 1 to qa-out/tickets/ (PROJ-5-returning)", lines[arch_i])
+        self.assertNotIn("Next:", (self.home / "INBOX.md").read_text())
 
         # Steady-state second run prints no archive: line
-        with (
-            fake_acli(self.fake(calls)),
-        ):
+        with fake_acli(self.fake(calls, opened=("PROJ-5", "PROJ-9"))):
             code2, out2, _ = cli("inbox", str(self.proj))
         self.assertEqual(code2, 0)
         self.assertNotIn("archive:", out2)
 
-        # Timeout leaves tickets/ untouched and exits 2
-        with (
-            fake_acli(subprocess.TimeoutExpired(["acli"], 60)),
+        # A failed status search, or one Jira answers with an error, moves nothing and says why
+        for reply, why in (
+            (done(1, err="Error: request failed"), "the Jira status search failed (Error: request failed)"),
+            (done(0, out='{"errorMessages": ["bad key"]}'), "the Jira status search returned an error (bad key)"),
         ):
-            code3, _, err3 = cli("inbox", str(self.proj))
-        self.assertEqual(code3, 2)
-        self.assertIn("timed out", err3)
+            with self.subTest(why=why), fake_acli(self.fake(calls, status_reply=reply)):
+                code3, out3, _ = cli("inbox", str(self.proj))
+            self.assertEqual(code3, 0)
+            self.assertIn(f"archive: skipped archiving ({why}); moved nothing\n", out3)
+            self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
+            self.assertTrue(teammates.is_dir())
+
+        # The inbox search timing out stops the inbox: nothing moves
+        with fake_acli(subprocess.TimeoutExpired(["acli"], 60)):
+            code4, _, err4 = cli("inbox", str(self.proj))
+        self.assertEqual(code4, 2)
+        self.assertIn("timed out", err4)
         self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
 
-        # Search hitting SEARCH_LIMIT (50) skips archiving while keeping departed folders safe
+        # A full inbox page (the list may be cut) no longer holds archiving back: the status search decides
         fifty = [{"key": f"ZZ-{i}", "fields": {"summary": f"t{i}"}} for i in range(inbox.SEARCH_LIMIT)]
-        with (
-            fake_acli(returns=done(0, out=json.dumps(fifty))),
-        ):
-            code4, out4, _ = cli("inbox", str(self.proj))
-        self.assertEqual(code4, 0)
-        self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
-        self.assertIn("archive: skipped archiving (inbox search hit the 50-ticket limit", out4)
+        with fake_acli(fake_jira(calls, fifty, opened=("PROJ-9",))):
+            code5, out5, _ = cli("inbox", str(self.proj))
+        self.assertEqual(code5, 0)
+        self.assertIn("may be cut at 50", out5)
+        self.assertIn("archived 1 to qa-out/archive/ (PROJ-5-returning)", out5)
+        self.assertTrue(teammates.is_dir())
 
 
 class InboxArchive(Base):
-    """Automatic archiving of departed ticket folders (tickets/ -> archive/) and restoration on return."""
+    """Automatic archiving of ticket folders whose ticket is done in Jira (tickets/ -> archive/), and restoration when
+    it is open again, whoever it is assigned to."""
+
+    def sync(self, *opened, items=None, missing=(), proj=None):
+        """`qa-mem inbox` with a fake Jira: the keys `opened` are open (and the inbox lists them, unless `items` says
+        otherwise), those in `missing` Jira does not return, every other ticket folder's ticket is done. (code, the
+        printed output: INBOX.md's table, Next, the archive: and bug-sync lines)."""
+        listed = [{"key": k} for k in opened] if items is None else items
+        with fake_acli(fake_jira([], listed, opened=opened, missing=missing)):
+            code, out, err = cli("inbox", str(proj or self.proj))
+        self.assertEqual(err, "") if code == 0 else None
+        return code, out
 
     def ticket_plan(self, key, summary="Ticket"):
         return {
@@ -680,27 +719,31 @@ class InboxArchive(Base):
             report.write_report(d)
         return d
 
-    def test_departed_tickets_archive_lazily_and_active_ones_stay(self):
+    def test_done_tickets_archive_lazily_and_open_ones_stay(self):
         self.config(jiraKeyPrefix="PROJ")
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1")
         t2 = self.make_ticket("PROJ-2", "PROJ-2")
         t5 = self.make_ticket("PROJ-5-keep", "PROJ-5")
 
-        # All active: archive/ is NOT created lazily
-        all_items = [{"key": k, "fields": {"summary": k}} for k in ("PROJ-1", "PROJ-2", "PROJ-5")]
-        code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(all_items))
+        # All open: archive/ is NOT created lazily
+        code, out = self.sync("PROJ-1", "PROJ-2", "PROJ-5")
         self.assertEqual(code, 0)
         self.assertFalse((self.home / "archive").exists())
-        self.assertEqual(err, f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n")
-        self.assertEqual(out, (self.home / "INBOX.md").read_text())
+        self.assertNotIn("archive:", out)
+        self.assertTrue(out.rstrip("\n").endswith(f"qa-mem inbox: wrote {self.home / 'INBOX.md'}"))
+        self.assertTrue(out.startswith((self.home / "INBOX.md").read_text()))
 
-        # PROJ-1 (resolved) and PROJ-2 (reassigned/excluded by JQL) leave inbox -> archived
-        code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-5"}]))
+        # Open but out of the inbox (another assignee, a bounce back to a developer): it stays
+        code, out = self.sync("PROJ-1", "PROJ-2", "PROJ-5", items=[{"key": "PROJ-5"}])
         self.assertEqual(code, 0)
-        self.assertEqual(out, (self.home / "INBOX.md").read_text())
-        self.assertEqual(
-            out.splitlines()[-1],
-            "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)",
+        self.assertTrue(t1.is_dir() and t2.is_dir())
+        self.assertNotIn("archive:", out)
+
+        # PROJ-1 and PROJ-2 done in Jira -> archived
+        code, out = self.sync("PROJ-5")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "\nNext: nothing to test: every listed ticket already passed QA here (they are still open in Jira)\n", out
         )
         self.assertFalse(t1.exists())
         self.assertFalse(t2.exists())
@@ -710,8 +753,7 @@ class InboxArchive(Base):
         self.assertEqual(stat.S_IMODE(adir.stat().st_mode), 0o700)
         self.assertTrue((adir / "PROJ-1-login").is_dir())
         self.assertTrue((adir / "PROJ-2").is_dir())
-        self.assertIn("archive: archived 2 to qa-out/archive/ (PROJ-1-login, PROJ-2)", err)
-        self.assertTrue(err.endswith(f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n"))
+        self.assertIn("archive: archived 2 to qa-out/archive/ (PROJ-1-login, PROJ-2)", out)
         index = (self.home / "README.md").read_text()
         self.assertNotIn("PROJ-1-login", index)
         self.assertNotIn("PROJ-2", index)
@@ -733,10 +775,10 @@ class InboxArchive(Base):
         tracked += [str(f.relative_to(t1)) for f in data]
         snap = {rel: ((t1 / rel).read_bytes(), (t1 / rel).stat().st_mtime_ns) for rel in tracked}
 
-        # Archive PROJ-1 via empty inbox
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        # Archive PROJ-1: done in Jira
+        code, out = self.sync()
         self.assertEqual(code, 0)
-        self.assertIn("archived 1 to qa-out/archive/ (PROJ-1-login)", err)
+        self.assertIn("archived 1 to qa-out/archive/ (PROJ-1-login)", out)
         arch = self.home / "archive/PROJ-1-login"
         for rel, (raw, ns) in snap.items():
             self.assertEqual((arch / rel).read_bytes(), raw, rel)
@@ -755,13 +797,8 @@ class InboxArchive(Base):
         self.assertEqual(ingest.ingest_pending(self.home), 0)
         run_folder.run_file(arch, "extra").unlink()
 
-        # Restore PROJ-1 when it returns to inbox (with a status change -> CHANGED + immediate Last QA)
-        cli(
-            "inbox",
-            str(self.proj),
-            "--stdin",
-            stdin=json.dumps([{"key": "PROJ-1", "fields": {"status": {"name": "In Progress"}}}]),
-        )
+        # Restore PROJ-1 when it is open again (with a status change -> CHANGED + immediate Last QA)
+        self.sync("PROJ-1", items=[{"key": "PROJ-1", "fields": {"status": {"name": "In Progress"}}}])
         # Already restored now; check artifacts, DB paths, Last QA, and ingest sentinel
         self.assertTrue(t1.is_dir())
         self.assertFalse(arch.exists())
@@ -780,24 +817,20 @@ class InboxArchive(Base):
         self.assertIn("(tickets/PROJ-1-login/REPORT.md)", (self.home / "README.md").read_text())
         self.assertFalse((self.home / "archive/PROJ-1-login").exists())
         # Verify immediate Last QA and CHANGED on a fresh archive -> return with changed status
-        cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.sync()
         self.assertTrue(arch.is_dir())
-        code, out, err = cli(
-            "inbox",
-            str(self.proj),
-            "--stdin",
-            stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "Back", "status": {"name": "Ready for QA"}}}]),
-        )
+        back = [{"key": "PROJ-1", "fields": {"summary": "Back", "status": {"name": "Ready for QA"}}}]
+        code, out = self.sync("PROJ-1", items=back)
         self.assertEqual(code, 0)
-        self.assertIn("restored 1 to qa-out/tickets/ (PROJ-1-login)", err)
+        self.assertIn("restored 1 to qa-out/tickets/ (PROJ-1-login)", out)
         self.assertIn("| CHANGED | PROJ-1 | Back | Ready for QA |  | ❌ FAIL |", out)
         # No README.md created if it never existed
         (self.home / "README.md").unlink()
-        cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.sync()
         self.assertFalse((self.home / "README.md").exists())
         self.assertEqual(os.path.isdir(arch), True)
 
-    def test_empty_inbox_archives_tickets_only_and_leaves_other_folders_alone(self):
+    def test_archiving_moves_ticket_folders_only_and_leaves_other_folders_alone(self):
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
         (self.home / "tickets/misc").mkdir(parents=True)
         run_dir = self.rundir("runs/2026-12-01-explore", plan={"kind": "explore", "tickets": [], "cases": []})
@@ -808,7 +841,7 @@ class InboxArchive(Base):
         for payload in ("[]", json.dumps({"issues": []})):
             if not t1.exists() and (self.home / "archive/PROJ-1-login").exists():
                 (self.home / "archive/PROJ-1-login").rename(t1)
-            code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=payload)
+            code, out = self.sync(items=json.loads(payload))
             self.assertEqual(code, 0)
             self.assertIn("No open tickets", out)
             self.assertFalse(t1.exists())
@@ -843,40 +876,37 @@ class InboxArchive(Base):
                 self.assertEqual(core.meta(con, "inbox_seen"), before_seen)
                 con.close()
 
-    def test_incomplete_retrieval_skips_archiving_but_still_restores_present_tickets(self):
-        t_dep = self.make_ticket("PROJ-1-departed", "PROJ-1")
+    def test_what_jira_did_not_say_moves_nothing(self):
+        """A ticket the status search did not return keeps its folder, said once (an archived one stays silent: an old
+        deleted ticket would repeat it every run); --stdin reads no status, so nothing moves and it says so; an inbox
+        list that may be cut no longer holds archiving back."""
+        t_dep = self.make_ticket("PROJ-1-done", "PROJ-1")
+        t_gone = self.make_ticket("PROJ-3-gone", "PROJ-3")
         t_ret = self.make_ticket("PROJ-2-returning", "PROJ-2")
-        # Move PROJ-2 into archive first
         (self.home / "archive").mkdir(mode=0o700)
         t_ret.rename(self.home / "archive/PROJ-2-returning")
+        (self.home / "archive/PROJ-4-deleted").mkdir()
 
-        partials = [
-            ({"issues": [{"key": "PROJ-2"}], "isLast": False}, "isLast=false"),
-            ({"issues": [{"key": "PROJ-2"}], "nextPageToken": "tok"}, "nextPageToken"),
-            ({"issues": [{"key": "PROJ-2"}], "startAt": 50}, "startAt=50"),
-            ({"issues": [{"key": "PROJ-2"}], "total": 10}, "1 of 10"),
-            ({"issues": [{"key": "PROJ-2"}], "maxResults": 1}, "maxResults=1"),
-            ([{"key": "PROJ-2"}, {"nokey": 1}], "1 item(s) could not be read"),
-            ([{"key": "PROJ-2"}] + [{"key": f"ZZ-{i}"} for i in range(1, inbox.SEARCH_LIMIT)], "50-ticket limit"),
-        ]
-        for payload, reason in partials:
-            with self.subTest(reason=reason):
-                if t_ret.exists():
-                    t_ret.rename(self.home / "archive/PROJ-2-returning")
-                code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(payload))
-                self.assertEqual(code, 0)
-                self.assertTrue(t_dep.is_dir())  # NOT archived!
-                self.assertTrue(t_ret.is_dir())  # STILL restored!
-                self.assertIn("restored 1 to qa-out/tickets/ (PROJ-2-returning)", err)
-                self.assertIn("archive: skipped archiving", err)
-                self.assertIn(reason, err)
-                self.assertIn("| PROJ-2 |", out)
+        partial = {"issues": [{"key": "PROJ-2"}], "isLast": False}
+        code, out = self.sync("PROJ-2", items=partial, missing=("PROJ-3", "PROJ-4"))
+        self.assertEqual(code, 0)
+        self.assertFalse(t_dep.exists())
+        self.assertTrue((self.home / "archive/PROJ-1-done").is_dir())
+        self.assertTrue(t_ret.is_dir())
+        self.assertTrue(t_gone.is_dir())
+        self.assertTrue((self.home / "archive/PROJ-4-deleted").is_dir())
+        self.assertIn("archive: skipped archiving of PROJ-3 (Jira did not return it); kept in tickets/\n", out)
+        self.assertNotIn("PROJ-4", out)
 
-        # When incomplete but NO departed folders exist in tickets/, emit NO archive: skipped noise
-        t_dep.rename(self.home / "archive/PROJ-1-departed")
-        code, _, err = cli(
-            "inbox", str(self.proj), "--stdin", stdin=json.dumps({"issues": [{"key": "PROJ-2"}], "isLast": False})
-        )
+        code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-2"}]))
+        self.assertEqual(code, 0)
+        self.assertIn("archive: skipped archiving (--stdin gives no Jira status); moved nothing\n", err)
+        self.assertTrue(t_ret.is_dir() and t_gone.is_dir())
+
+        # no ticket folder at all: nothing to say
+        other = self.t / "proj2"
+        (other / "qa-out").mkdir(parents=True)
+        code, _, err = cli("inbox", str(other), "--stdin", stdin="[]")
         self.assertEqual(code, 0)
         self.assertNotIn("archive:", err)
 
@@ -897,7 +927,7 @@ class InboxArchive(Base):
         t3 = self.make_ticket("PROJ-3-link", "PROJ-3", with_report=False)
         t4 = self.make_ticket("PROJ-4-new", "PROJ-4", with_report=False)
 
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        code, err = self.sync()
         self.assertEqual(code, 0)
         for t in (t1, t2, t3, t4):
             self.assertFalse(t.exists())
@@ -912,7 +942,7 @@ class InboxArchive(Base):
         self.assertIn("PROJ-1-login -> PROJ-1-login-2 (existing archive kept)", err)
 
         # 2. Restore conflict: multiple archived folders for PROJ-1 and PROJ-4 -> skip, never guess
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-4"}]))
+        code, err = self.sync("PROJ-1", "PROJ-4")
         self.assertEqual(code, 0)
         self.assertIn("archive: skipped restore of PROJ-1 (multiple archived folders", err)
         self.assertIn("PROJ-1-login, PROJ-1-login-2", err)
@@ -924,7 +954,7 @@ class InboxArchive(Base):
         (self.home / "tickets/PROJ-5-active").mkdir()
         (self.home / "archive/PROJ-6-archived").mkdir()
         (self.home / "PROJ-6").mkdir()  # legacy top-level folder
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-5"}, {"key": "PROJ-6"}]))
+        code, err = self.sync("PROJ-5", "PROJ-6")
         self.assertEqual(code, 0)
         self.assertIn(
             "archive: skipped restore of archive/PROJ-5-archived (active entry already exists: tickets/PROJ-5-active)",
@@ -937,13 +967,11 @@ class InboxArchive(Base):
     def test_repeated_transitions_round_trip_and_idempotency(self):
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1")
         arch = self.home / "archive/PROJ-1-login"
-        active = json.dumps([{"key": "PROJ-1"}])
-
-        # Active -> archived -> restored -> archived -> restored
+        # Open -> done -> reopened -> done -> reopened
         for _ in range(2):
-            self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin="[]")[0], 0)
+            self.assertEqual(self.sync()[0], 0)
             self.assertTrue(arch.is_dir() and not t1.exists())
-            self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin=active)[0], 0)
+            self.assertEqual(self.sync("PROJ-1")[0], 0)
             self.assertTrue(t1.is_dir() and not arch.exists())
         self.assertEqual(list((self.home / "archive").iterdir()), [])
         self.assertEqual([p.name for p in (self.home / "tickets").iterdir()], ["PROJ-1-login"])
@@ -951,9 +979,9 @@ class InboxArchive(Base):
         # Consecutive identical runs: zero moves, zero archive: noise, README.md mtime untouched
         readme = self.home / "README.md"
         mtime_before = readme.stat().st_mtime_ns
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=active)
+        code, out = self.sync("PROJ-1")
         self.assertEqual(code, 0)
-        self.assertNotIn("archive:", err)
+        self.assertNotIn("archive:", out)
         self.assertEqual(readme.stat().st_mtime_ns, mtime_before)
 
     def test_live_run_marker_blocks_archiving_until_stopped_or_expired(self):
@@ -963,7 +991,7 @@ class InboxArchive(Base):
 
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
         ops.marker_start(self.proj, run_dir=t1, slug="form")
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        code, err = self.sync()
         self.assertEqual(code, 0)
         self.assertTrue(t1.is_dir())
         self.assertFalse((self.home / "archive").exists())
@@ -971,16 +999,16 @@ class InboxArchive(Base):
 
         # Expired marker no longer blocks archiving
         ops.marker_start(self.proj, t=time.time() - (workspace.MARKER_HOURS + 1) * 3600, run_dir=t1, slug="form")
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        code, _ = self.sync()
         self.assertEqual(code, 0)
         self.assertFalse(t1.exists())
         self.assertTrue((self.home / "archive/PROJ-1-login").is_dir())
 
         # Restore, start marker, stop marker -> archives cleanly
-        cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}]))
+        self.sync("PROJ-1")
         ops.marker_start(self.proj, run_dir=t1, slug="form")
         self.assertEqual(cli("marker", "stop", str(self.proj))[0], 0)
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        code, _ = self.sync()
         self.assertEqual(code, 0)
         self.assertFalse(t1.exists())
         self.assertTrue((self.home / "archive/PROJ-1-login").is_dir())
@@ -1004,7 +1032,7 @@ class InboxArchive(Base):
         (self.home / "tickets/PROJ-8-link").symlink_to(outside)
         (self.home / "archive").mkdir(mode=0o700)
         (self.home / "archive/PROJ-9-link").symlink_to(outside)
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-9"}]))
+        code, _ = self.sync("PROJ-1", "PROJ-9")
         self.assertEqual(code, 0)
         self.assertTrue((self.home / "tickets/PROJ-8-link").is_symlink())
         self.assertTrue((self.home / "archive/PROJ-9-link").is_symlink())
@@ -1038,7 +1066,7 @@ class InboxArchive(Base):
         # Restoring into a qa-out/ without tickets/ yet creates tickets/ (0o700) lazily
         arch = self.rundir("archive/PROJ-1-login", plan=self.ticket_plan("PROJ-1"))
         self.assertFalse((self.home / "tickets").exists())
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}]))
+        code, err = self.sync("PROJ-1")
         self.assertEqual(code, 0)
         self.assertFalse(arch.exists())
         self.assertTrue((self.home / "tickets/PROJ-1-login").is_dir())
@@ -1055,7 +1083,8 @@ class InboxArchive(Base):
             real_rename(src, dst)
 
         with mock.patch("os.rename", side_effect=flaky):
-            code, out, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+            code, out = self.sync()
+        err = out
         self.assertEqual(code, 0)
         self.assertIn("No open tickets", out)
         self.assertTrue((self.home / "tickets/PROJ-1-login").is_dir())

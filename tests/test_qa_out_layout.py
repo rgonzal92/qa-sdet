@@ -389,8 +389,15 @@ class Layout(Base):
         self.qa("codemap-scan", "--out", str(mine), str(empty))
         self.assertTrue(mine.is_dir())
 
-    def test_inbox_archives_departed_ticket_and_restores_it_for_plan_find_and_rundir(self):
-        from support import PLAN1
+    def test_inbox_archives_a_done_ticket_and_restores_it_for_plan_find_and_rundir(self):
+        from test_inbox import fake_jira
+
+        from support import PLAN1, fake_acli
+
+        def inbox(*opened, items=None):  # qa-inbox with Jira saying `opened` are open, every other ticket done
+            listed = [{"key": k} for k in opened] if items is None else items
+            with fake_acli(fake_jira([], listed, opened=opened)):
+                return self.qa("inbox", str(self.proj))
 
         self.config(
             app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"],
@@ -399,22 +406,20 @@ class Layout(Base):
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         run = Path(self.qa("rundir", str(self.proj), "--keys", "1", "--title", "Speed limit form").strip())
         self.run_page(run, PLAN1)
-        # Active in inbox -> stays in tickets/, no archive/ made
-        out1 = self.qa("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}]))
+        # Open -> stays in tickets/, no archive/ made
+        out1 = inbox("PROJ-1")
         self.assertIn("PROJ-1", out1)
         self.assertTrue(run.is_dir())
         self.assertFalse((self.home / "archive").exists())
-        # Leaves inbox -> moves to archive/, dropped from README.md and plan-find
-        self.qa("inbox", str(self.proj), "--stdin", stdin="[]")
+        # Done in Jira -> moves to archive/, dropped from README.md and plan-find
+        inbox()
         archived = self.home / "archive" / run.name
         self.assertFalse(run.exists())
         self.assertTrue(archived.is_dir())
         self.assertNotIn(run.name, (self.home / "README.md").read_text())
         self.assertIsNone(json.loads(self.qa("plan-find", str(self.proj), "--keys", "1"))["latest_run"])
-        # Returns to inbox -> restored to tickets/, Last QA shown immediately, README.md/plan-find/rundir reuse it
-        out3 = self.qa(
-            "inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "Back"}}])
-        )
+        # Reopened -> restored to tickets/, Last QA shown immediately, README.md/plan-find/rundir reuse it
+        out3 = inbox("PROJ-1", items=[{"key": "PROJ-1", "fields": {"summary": "Back"}}])
         self.assertTrue(run.is_dir())
         self.assertFalse(archived.exists())
         self.assertIn("| PROJ-1 | Back |", out3)
