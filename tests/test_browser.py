@@ -1570,14 +1570,14 @@ class Evidence(Images, ScriptBase):
         png = self.run_dir / "evidence" / "TC-6.png"
         target = evidence.locator_target("frameLocator('#cur').getByText(/Saved at/)")
         self.assertIsNone(target["value"])  # the page script can't build it: the tool's own read
-        taken = evidence.capture(evidence.Shot(png=png, label="Saved at 131 in the module"), [target], 30)
+        taken = evidence.capture(evidence.Shot(png=png, label="Saved at 131 in the module", pillow=True), [target], 30)
         self.assertEqual((taken.error, taken.boxes), ("", 1))
         img = self.rgb(png)
         self.assertTrue(self.boxed(img, self.block(img, self.BLUE)))
         self.open("/evidence.html")  # its first .err is hidden
         hidden = evidence.locator_target("getByText(/An earlier error/)")
         taken = evidence.capture(
-            evidence.Shot(png=png.with_name("TC-7.png"), label="An earlier error shown"), [hidden], 30
+            evidence.Shot(png=png.with_name("TC-7.png"), label="An earlier error shown", pillow=True), [hidden], 30
         )
         self.assertIn("has no size on the page", taken.error)
 

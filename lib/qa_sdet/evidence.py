@@ -21,7 +21,10 @@ if TYPE_CHECKING:  # NOSONAR
 
 RED, WHITE, DIVIDER = (224, 0, 0), (255, 255, 255), (48, 12, 12)
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
-PNG_MARKER = b"qa-sdet\x00annotated"
+# the tEXt chunk's keyword and text that make a PNG an Annotated image: the raw stamp writes them as PNG_MARKER
+# (stamp_png_annotated, read by png_annotated), Pillow through annotated_chunk (annotate, the console card)
+ANNOTATED_TEXT = ("qa-sdet", "annotated")
+PNG_MARKER = "\0".join(ANNOTATED_TEXT).encode("latin-1")
 
 
 def png_annotated(path: str | Path) -> bool | None:
@@ -528,8 +531,8 @@ EVIDENCE_RC = r"""async page => { const D = __DATA__;
 
 
 def has_pillow():
-    """Whether Pillow imports: checked before a screenshot only Pillow would draw on (without it, the browser draws the
-    box and its screenshot is the image)."""
+    """Whether Pillow imports: asked once per image, by new_shot, before a screenshot only Pillow would draw on
+    (without it, the browser draws the box and its screenshot is the image)."""
     try:
         from PIL import Image  # noqa: F401
     except ImportError:
@@ -755,6 +758,8 @@ class Shot:
 
     png: Path  # where it goes, inside <run-folder>/evidence/ (run_folder.evidence_png's path)
     label: str  # the words above it (redacted as they are drawn)
+    pillow: bool  # Pillow draws its boxes and label after the screenshot (new_shot asks has_pillow once); False: the
+    # browser outlines its boxes in the screenshot (capture's and run-cases' batch's mark), the page alone with no target
     keep_raw: bool = False  # the unmodified image kept in <run-folder>/.data/raw/ too (a BUG-* image always is)
     fallback_plain: bool = False  # a box the image refuses (verify_capture, annotate): the image again without it
 
@@ -763,6 +768,12 @@ class Shot:
         """Where the screenshot is written until finish has checked it, its dot-temp name: the one place a caller
         reads it (finish removes it whatever becomes of the image)."""
         return run_folder.staged(self.png)
+
+
+def new_shot(png: Path, label: str, keep_raw: bool = False, fallback_plain: bool = False) -> Shot:
+    """An evidence image's Shot, whether Pillow draws on it decided here, once: the one has_pillow() of the capture
+    path (capture and run-cases' batch read the Shot's pillow)."""
+    return Shot(png=png, label=label, pillow=has_pillow(), keep_raw=keep_raw, fallback_plain=fallback_plain)
 
 
 @core.record
@@ -1005,17 +1016,17 @@ def capture(
     and a run-cases image no batch took. Its `targets` ({kind, value, raw}: _shoot's) found and checked, the
     screenshot taken and each box read again after it, in one run-code (EVIDENCE_RC, _shoot; `frames`: a framed app's,
     looked in first; `plain`: the statuses that take it unboxed), then finish; each call waits `timeout` at most.
-    Without Pillow, `mark` has the browser outline each box in that same call (else the image is plain). A lookup that
-    gave no answer is an error, never an unchecked image. With no target and no Pillow it is the page alone
-    (screenshot); a locator the page script can't build is read through the tool's own (_tool_boxed)."""
-    pillow = has_pillow()
-    if not targets and not pillow:
+    On a Shot Pillow won't draw on (its pillow), `mark` has the browser outline each box in that same call (else the
+    image is plain). A lookup that gave no answer is an error, never an unchecked image. With no target and no Pillow
+    it is the page alone (screenshot); a locator the page script can't build is read through the tool's own
+    (_tool_boxed)."""
+    if not targets and not shot.pillow:
         return screenshot(shot, timeout, env)
     if any(t["kind"] == "locator" and t["value"] is None for t in targets):
         return _tool_boxed(shot, targets, timeout, env, plain)
     shot.png.parent.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {"targets": targets, "png": str(shot.staged)}
-    if mark and not pillow:
+    if mark and not shot.pillow:
         data["mark"] = HIGHLIGHT_STYLE
     if frames:
         data["frames"] = frames
@@ -1037,7 +1048,7 @@ def evidence(path, label, req: CaptureRequest | None = None):
     label = validate_label(label)
     targets = _parse_targets(req)
     png = run_folder.evidence_png(path, must_exist=False)
-    taken = capture(Shot(png=png, label=label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), mark=True)
+    taken = capture(new_shot(png, label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), mark=True)
     if taken.targets_found:
         _learned(png, taken.href, [t["raw"] for t in targets if t["kind"] == "locator"])
     if taken.error:  # nothing saved, and no earlier image left under the name for the explorer to cite (finish)
@@ -1219,12 +1230,12 @@ def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
 
 
 def annotated_chunk():
-    """Pillow's PNG text chunk that stamps an image it saves an Annotated image (PNG_MARKER, png_annotated): an
-    annotated screenshot or a console card."""
+    """Pillow's PNG text chunk that stamps an image it saves an Annotated image (ANNOTATED_TEXT, the raw stamp's
+    PNG_MARKER: png_annotated reads both): an annotated screenshot or a console card."""
     from PIL.PngImagePlugin import PngInfo
 
     meta = PngInfo()
-    meta.add_text("qa-sdet", "annotated")
+    meta.add_text(*ANNOTATED_TEXT)
     return meta
 
 

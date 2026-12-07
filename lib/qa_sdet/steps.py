@@ -654,9 +654,10 @@ UNBOXED_PASS = ["missing", "hidden", "offscreen", "strict", "invalid", "ambiguou
 UNBOXED_FAIL = [*UNBOXED_PASS, "occluded"]
 
 
-def _mark() -> str | None:
-    """The style the browser draws an image's boxes in, when no Pillow will draw them (evidence.finish stamps it)."""
-    return None if evidence.has_pillow() else evidence.HIGHLIGHT_STYLE
+def _mark(shots: list[evidence.Shot]) -> str | None:
+    """The style the browser draws a batch's images' boxes in, when Pillow won't draw on them (each Shot's pillow,
+    evidence.new_shot's; evidence.finish stamps the image); None for a batch that takes no image."""
+    return evidence.HIGHLIGHT_STYLE if any(not shot.pillow for shot in shots) else None
 
 
 def _image(st: CaseState, png: Path, taken: evidence.Taken) -> None:
@@ -864,7 +865,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         if "capture" in entry:
             try:
                 png = run_folder.new_image(cr.run, cr.case_id, entry["capture"])
-                shot = evidence.Shot(png=png, label=_clean(step["label"]))
+                shot = evidence.new_shot(png, _clean(step["label"]))
             except core.BadInput:
                 shot = None
             cap_shots[k] = shot
@@ -874,13 +875,14 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     data: dict = {"steps": items, "budget": budget, "settle": SETTLE_MS, "flush": FLUSH_MS}
     if cr.frames:  # a framed app: a locator that names no frame is looked for in its frame first
         data["frames"] = [list(f) for f in cr.frames]
-    if mark := _mark():
-        data["mark"] = mark
     try:  # the case's image, at its staged name (evidence.finish names it once checked); none once a NO MATCH took it.
         # Its label is the case end's (_case_end): here only its staged name is read
-        case_shot = None if st.loc else evidence.Shot(png=run_folder.new_image(cr.run, cr.case_id), label="")
+        case_shot = None if st.loc else evidence.new_shot(run_folder.new_image(cr.run, cr.case_id), "")
     except core.BadInput:
         case_shot = None
+    planned = [shot for shot in (*cap_shots.values(), case_shot) if shot is not None]
+    if mark := _mark(planned):
+        data["mark"] = mark
     case_png = str(case_shot.staged) if case_shot else None
     if case_png:
         data["miss"] = {"png": case_png, "plain": UNBOXED_FAIL}
@@ -889,7 +891,6 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
     res = a.obj
     if res is None:  # the browser tool failed, or gave no answer: the batch, not one of its steps
-        planned = [shot for shot in (*cap_shots.values(), case_shot) if shot is not None]
         _torn(st, seg, _error(a.why()), planned)
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
@@ -1000,7 +1001,7 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     except core.BadInput as e:
         lines += [f"  end: {st.href or _href() or '?'}", f"  image_error: {str(e).removeprefix('evidence: ')}"]
         return lines
-    shot = evidence.Shot(png=png, label=label, fallback_plain=not passing)
+    shot = evidence.new_shot(png, label, fallback_plain=not passing)
     if st.miss is not None and st.failed:  # a step failed after the NO MATCH: the page as it stopped instead
         evidence.finish(shot, None, "a step failed after the NO MATCH: the page as it stopped instead")
     if st.miss is not None and not st.failed:  # a batch took it at the NO MATCH

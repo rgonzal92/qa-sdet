@@ -734,7 +734,7 @@ The full detail behind sections 1 to 10: every flag, file, rule and limit.
 ## Install (per machine)
 
 **Needs:** Linux, Claude Code, Python 3.12+ as `python3` (hooks run it) with sqlite3's FTS5 (distro Pythons have it; the memory DB's search uses it), and `playwright-cli` (`npm i -g @playwright/cli`).
-**Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it the browser outlines the box in the screenshot itself, with no label and no `.data/raw/` copy; `qa-mem doctor` and `/qa-sdet:qa-setup` print an install command: `pip install --user pillow`, or, when the system Python is OS-managed (pip refuses it), the package of the package manager they find: `sudo apt-get install python3-pil`, `sudo pacman -S python-pillow` or `sudo dnf install python3-pillow`).
+**Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it the browser outlines the box in the screenshot itself, with no label and no `.data/raw/` copy, and the blank-page check, which refuses a one-colour image with a box, is off: it needs Pillow; `qa-mem doctor` and `/qa-sdet:qa-setup` print an install command: `pip install --user pillow`, or, when the system Python is OS-managed (pip refuses it), the package of the package manager they find: `sudo apt-get install python3-pil`, `sudo pacman -S python-pillow` or `sudo dnf install python3-pillow`).
 
 From GitHub (nothing to clone):
 ```sh

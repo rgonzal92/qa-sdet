@@ -44,6 +44,17 @@ def sample_png(w=1280, h=720):
     )
 
 
+def text_chunks(data: bytes) -> list[bytes]:
+    """The data of each tEXt chunk of a whole PNG, in order."""
+    pos, found = 8, []
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        if kind == b"tEXt":
+            found.append(data[pos + 8 : pos + 8 + length])
+        pos += 12 + length
+    return found
+
+
 LABEL = "TC-1 PASS: 130 saved"
 
 
@@ -1067,6 +1078,32 @@ class Evidence(Base):
         self.assertEqual((code, json.loads(out)["annotated"]), (0, False))
         self.assertIs(evidence.png_annotated(self.png), False)
 
+    def test_the_raw_stamp_writes_the_one_marker(self):
+        """#78: the Annotated marker is one keyword and text (ANNOTATED_TEXT); the raw stamp writes it as its tEXt
+        chunk, and png_annotated reads it."""
+        key, text = evidence.ANNOTATED_TEXT
+        marker = f"{key}\0{text}".encode("latin-1")
+        self.png.write_bytes(sample_png(20, 10))
+        self.assertTrue(evidence.stamp_png_annotated(self.png))
+        self.assertEqual(text_chunks(self.png.read_bytes()), [marker])
+        self.assertIs(evidence.png_annotated(self.png), True)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_pillows_chunk_and_the_raw_stamp_write_the_same_marker(self):
+        """#78: the marker Pillow writes (annotated_chunk: annotate's and the console card's) is the raw stamp's, byte
+        for byte, and png_annotated reads both as True."""
+        from PIL import Image
+
+        stamped = self.png.with_name("stamped.png")
+        stamped.write_bytes(sample_png(20, 10))
+        self.assertTrue(evidence.stamp_png_annotated(stamped))
+        Image.new("RGB", (20, 10), (10, 20, 30)).save(self.png, format="PNG", pnginfo=evidence.annotated_chunk())
+        key, text = evidence.ANNOTATED_TEXT
+        marker = f"{key}\0{text}".encode("latin-1")
+        self.assertEqual(text_chunks(self.png.read_bytes()), [marker])
+        self.assertEqual(text_chunks(stamped.read_bytes()), [marker])
+        self.assertEqual((evidence.png_annotated(self.png), evidence.png_annotated(stamped)), (True, True))
+
 
 class Pipeline(Base):
     """evidence's public pipeline, the one every run-cases image goes through: finish (a screenshot the page took,
@@ -1081,11 +1118,8 @@ class Pipeline(Base):
         """finish's Taken for the page's answer `res` (its screenshot written when it says shot), and annotate's mock."""
         if res.get("shot"):
             run_folder.staged(self.png).write_bytes(sample_png(1280, 720))
-        with (
-            mock.patch.object(evidence, "has_pillow", return_value=pillow),
-            mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
-        ):
-            return evidence.finish(evidence.Shot(png=self.png, label=LABEL, **shot), res), drawn
+        with mock.patch.object(evidence, "annotate", return_value=pillow) as drawn:
+            return evidence.finish(evidence.Shot(png=self.png, label=LABEL, pillow=pillow, **shot), res), drawn
 
     def test_only_a_lookup_that_finished_found_its_targets(self):
         """Found in review: a lookup that threw ({error}) counted as found, and its locators were saved. One that
@@ -1114,7 +1148,7 @@ class Pipeline(Base):
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_blank_single_color_and_viewport_mismatch_are_rejected_and_unlinked(self):
-        shot = evidence.Shot(png=self.png.with_name("BUG-1.png"), label=LABEL)
+        shot = evidence.Shot(png=self.png.with_name("BUG-1.png"), label=LABEL, pillow=True)
         res = {"boxes": [[10, 20, 30, 40]], "vw": 1280, "vh": 720, "shot": True, "found": True}
         for image, want in ((white_png(1280, 720), "single solid color"),  # blank capture
                             (sample_png(640, 360), "viewport size mismatch")):  # fmt: skip  # a 2x image, 1x viewport
@@ -1128,7 +1162,7 @@ class Pipeline(Base):
     def test_a_call_that_gave_no_answer_says_why_and_leaves_nothing(self):
         """#77, decision 4 of #74: finish(shot, None) is a call that gave no answer (a lookup cut, a screenshot command
         that failed): its dot-temp file goes, the caller's words are the error."""
-        shot = evidence.Shot(png=self.png, label=LABEL)
+        shot = evidence.Shot(png=self.png, label=LABEL, pillow=True)
         shot.staged.write_bytes(sample_png(1280, 720))  # a late write of the cut call
         taken = evidence.finish(shot, None, "the element lookup failed: boom")
         self.assertEqual(
@@ -1141,7 +1175,7 @@ class Pipeline(Base):
         """#77, decision 5 of #74: one failure rule, finish's, for every caller: whatever failed (the lookup, the
         screenshot, the page's answer, the checks, or no answer at all), an earlier image under the name goes with its
         dot-temp file (a case's end image kept it; `qa-mem evidence` and a capture step removed it themselves)."""
-        staged = evidence.Shot(png=self.png, label=LABEL).staged
+        staged = evidence.Shot(png=self.png, label=LABEL, pillow=True).staged
         for res in (
             {"status": "occluded", "target": "#msg", "occluded": "header#top"},  # the lookup refused it
             {"boxes": [], "error": "Target closed", "found": True},  # the screenshot threw
@@ -1154,7 +1188,9 @@ class Pipeline(Base):
                 self.png.write_bytes(b"earlier")
                 staged.write_bytes(sample_png(1280, 720))
                 with mock.patch.object(evidence, "annotate", return_value=True):
-                    taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res, "the call failed")
+                    taken = evidence.finish(
+                        evidence.Shot(png=self.png, label=LABEL, pillow=True), res, "the call failed"
+                    )
                 self.assertTrue(taken.error)
                 self.assertFalse(self.png.exists() or staged.exists())
 
@@ -1180,14 +1216,47 @@ class Pipeline(Base):
                 shot_file(cmd).write_bytes(sample_png(1280, 720))
             return done(0)
 
-        shot = evidence.Shot(png=self.png, label=LABEL)
+        shot = evidence.Shot(png=self.png, label=LABEL, pillow=pillow)  # whether Pillow draws: the Shot says (#78)
         with (
             FakeBrowser(fake) as browser,
-            mock.patch.object(evidence, "has_pillow", return_value=pillow),
+            mock.patch.object(evidence, "has_pillow", side_effect=AssertionError("capture asked has_pillow")),
             mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
         ):
             taken = evidence.capture(shot, [evidence.locator_target(t) for t in targets], 15, **kw)
         return taken, calls, data, browser.timeouts, drawn
+
+    def test_whether_pillow_draws_is_decided_once_and_carried_on_the_shot(self):
+        """#78: new_shot asks has_pillow once for its image and the Shot carries the answer; capture reads it there
+        (lookup: has_pillow raises), the browser outlining the box only on a Shot Pillow won't draw on."""
+        for pillow in (True, False):
+            with self.subTest(pillow=pillow), mock.patch.object(evidence, "has_pillow", return_value=pillow) as asked:
+                shot = evidence.new_shot(self.png, LABEL, keep_raw=True, fallback_plain=True)
+                self.assertEqual(
+                    (shot.pillow, shot.keep_raw, shot.fallback_plain, asked.call_count), (pillow, True, True, 1)
+                )
+        answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True}
+        _, _, data, *_ = self.lookup(answer, "#msg", pillow=False, mark=True)
+        self.assertEqual(data[0].get("mark"), evidence.HIGHLIGHT_STYLE)
+        _, _, data, *_ = self.lookup(answer, "#msg", pillow=True, mark=True)
+        self.assertNotIn("mark", data[0])
+        _, calls, *_ = self.lookup(answer, pillow=False)  # no target, no Pillow: the page alone
+        self.assertEqual([c[0] for c in calls], ["screenshot"])
+
+    def test_has_pillow_is_called_in_one_place(self):
+        """#78: whether Pillow draws is asked in new_shot alone; every other module reads the Shot's pillow."""
+        import ast
+
+        lib = Path(evidence.__file__).parent
+        callers = []
+        for path in sorted(lib.glob("*.py")):
+            tree = ast.parse(path.read_text())
+            for fn in ast.walk(tree):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for node in ast.walk(fn):
+                        f = node.func if isinstance(node, ast.Call) else None
+                        if getattr(f, "id", None) == "has_pillow" or getattr(f, "attr", None) == "has_pillow":
+                            callers.append(f"{path.stem}.{fn.name}")
+        self.assertEqual(callers, ["evidence.new_shot"])
 
     def test_its_time_limit_is_the_callers(self):
         answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True}
@@ -1243,7 +1312,7 @@ class Pipeline(Base):
         """#68 C14: the page writes its screenshot under a dot-temp name beside the evidence name (Shot.staged), which
         no reader of evidence/ lists; finish renames it once checked and annotated. A refused one goes: a late write of
         a killed call never lands under the evidence name."""
-        staged = evidence.Shot(png=self.png, label=LABEL).staged
+        staged = evidence.Shot(png=self.png, label=LABEL, pillow=True).staged
         self.assertEqual(staged.parent, self.png.parent)
         self.assertTrue(staged.name.startswith(".") and not staged.name.endswith(".png"), staged.name)
         seen = []
@@ -1255,14 +1324,14 @@ class Pipeline(Base):
         res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "shot": True, "found": True}
         staged.write_bytes(sample_png(1280, 720))
         with mock.patch.object(evidence, "annotate", side_effect=drawn):
-            taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res)
+            taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL, pillow=True), res)
         self.assertEqual((taken.error, seen), ("", [(staged, False)]))  # annotated before it had the name
         self.assertTrue(self.png.is_file())
         self.assertFalse(staged.exists())
         self.png.write_bytes(b"earlier")
         staged.write_bytes(sample_png(1280, 720))
         with mock.patch.object(evidence, "annotate", side_effect=core.BadInput("evidence: can't read it")):
-            taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res)
+            taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL, pillow=True), res)
         self.assertEqual(taken.error, "can't read it")
         self.assertFalse(staged.exists() or self.png.exists())  # nor an earlier one (#77)
 
@@ -1311,7 +1380,7 @@ class Pipeline(Base):
     def test_fallback_plain_drops_a_box_the_checks_refuse(self):
         off = {"boxes": [[5000, 5000, 10, 10]], "vw": 1280, "vh": 720, "shot": True}
         with mock.patch.object(evidence, "annotate", return_value=True) as drawn:
-            shot = evidence.Shot(png=self.png, label=LABEL)
+            shot = evidence.Shot(png=self.png, label=LABEL, pillow=True)
             run_folder.staged(self.png).write_bytes(sample_png(1280, 720))
             self.assertIn("outside the 1280x720 image", evidence.finish(shot, off).error)
             self.assertFalse(self.png.exists())
@@ -1331,7 +1400,7 @@ class Pipeline(Base):
             return done(0)
 
         with FakeBrowser(fake), mock.patch.object(evidence, "annotate", return_value=True) as drawn:
-            taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL), 15)
+            taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL, pillow=True), 15)
         self.assertEqual(calls, [["screenshot", f"--filename={run_folder.staged(self.png)}"]])
         self.assertEqual((taken.error, taken.method), ("", "pillow"))
         self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
@@ -1350,12 +1419,8 @@ class Pipeline(Base):
             shot_file(cmd).write_bytes(sample_png(1280, 720))
             return done(0, out=json.dumps(answers.pop(0)) + "\n")
 
-        shot, msg = lambda: evidence.Shot(png=self.png, label=LABEL), [evidence.locator_target("#msg")]
-        with (
-            FakeBrowser(fake),
-            mock.patch.object(evidence, "has_pillow", return_value=False),
-            mock.patch.object(evidence, "annotate", return_value=False),
-        ):
+        shot, msg = lambda: evidence.Shot(png=self.png, label=LABEL, pillow=False), [evidence.locator_target("#msg")]
+        with FakeBrowser(fake), mock.patch.object(evidence, "annotate", return_value=False):
             taken = evidence.capture(shot(), msg, 15, frames=frames, mark=True)
             self.assertEqual((taken.method, taken.found_in, taken.targets_found), ("highlight", (frame,), True))
             taken = evidence.capture(shot(), msg, 15, plain=["missing"], mark=True)
@@ -1429,7 +1494,7 @@ class Pipeline(Base):
         run_folder.staged(bug).write_bytes(sample_png(1280, 720))
         res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "shot": True, "found": True}
         with mock.patch.object(evidence, "annotate", return_value=True):
-            taken = evidence.finish(evidence.Shot(png=bug, label=LABEL), res)
+            taken = evidence.finish(evidence.Shot(png=bug, label=LABEL, pillow=True), res)
         self.assertIn("can't keep the unmodified copy", taken.error)
         self.assertFalse(bug.exists() or run_folder.staged(bug).exists())
 
@@ -1453,7 +1518,9 @@ class Pipeline(Base):
         ):
             with self.subTest(want), mock.patch.object(builtins, "__import__", no_pillow):
                 run_folder.staged(self.png).write_bytes(image)
-                taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), marked | {"boxes": [box]})
+                taken = evidence.finish(
+                    evidence.Shot(png=self.png, label=LABEL, pillow=False), marked | {"boxes": [box]}
+                )
                 self.assertIn(want, taken.error)
                 self.assertFalse(self.png.exists())
 
