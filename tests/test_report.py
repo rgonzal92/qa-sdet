@@ -2457,7 +2457,9 @@ class SourceAnalysis(Rendering):
         _, r = self.render_run([("form", RUN1)], plan={**PLAN1_ANSWERED, "source_analysis": sa})
         for said in ("main@abc1234", "Checked twice", "SpeedField", "src/speed.js", "The form posts", "Rounding"):
             self.assertNotIn(said, r)  # the trace stays in plan.json: REPORT.md shows what it concluded
-        self.assertIsNone(section(r, "Affected locations"))
+        self.assertEqual(  # it read the source, and nothing saved the search that cross-checks it (Q8)
+            section(r, "Affected locations"), f"\nCould not confirm:\n\n- {impact_map.NOT_RUN}\n\n"
+        )
 
 
 class QuestionsSection(Rendering):
@@ -3063,8 +3065,12 @@ class DiscoveryGaps(Rendering):
     }
 
     def render(self, source=None, runs=None, **plan):
+        """REPORT.md of the plan, its dependency search saved with nothing left over: the plan's own gaps alone."""
         plan = {**PLAN1_ANSWERED, **plan, **({"source_analysis": source} if source is not None else {})}
-        return self.render_run([("form", self.RUN)] if runs is None else runs, plan=plan)[1]
+        d, _ = self.render_run([("form", self.RUN)] if runs is None else runs, plan=plan)
+        run_folder.consumers(d).write_text(json.dumps({"routes": [], "unresolved": []}))
+        report.write_report(d)
+        return (d / "REPORT.md").read_text()
 
     def test_the_plans_inaccessible_and_uncertain_areas_and_memory_corrections_are_listed(self):
         r = self.render({"summary": "Traced the limit.", **self.GAPS})
@@ -3114,7 +3120,7 @@ class DiscoveryGaps(Rendering):
 
     def test_a_traced_plan_without_saved_finder_output_lists_it_as_a_gap(self):  # issue 9, ADR 0013
         """A plan with an impact map was traced; with no .data/consumers.json (made before the finder existed, or
-        without `--save`) nothing cross-checked the trace. A plan with no impact map (--no-trace) expects none."""
+        without `--save`) nothing cross-checked the trace. A plan that read no source (black box) expects none."""
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "exclusion_reason": "the ticket's own page"}]
         d, r = self.render_run([("form", self.RUN)], plan={**PLAN1_ANSWERED, "impact_map": impact})
         self.assertEqual(
@@ -3137,6 +3143,7 @@ class DiscoveryGaps(Rendering):
             {"route": "/admin"},  # no reason: rules nothing out, the plan lint says so
             {"route": "/help", "reason": "imports the  layout wrapper, not the label."},
         ]
+        run_folder.consumers(d).write_text(json.dumps({"routes": [], "unresolved": []}))  # the search ran
         for source, want in (({"summary": "x"}, None), ({"ruled_out": ruled}, True)):
             with self.subTest(want):
                 run_folder.plan(d).write_text(json.dumps({**PLAN1_ANSWERED, "source_analysis": source}))

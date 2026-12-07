@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 
-from qa_sdet import report, report_sections, results, run_folder, runstate
+from qa_sdet import impact_map, report, report_sections, results, run_folder, runstate
 
 
 def run_state(d):
@@ -628,7 +628,8 @@ class TicketJudgments(Base):
             ("prior", ["TC-1"]),
             ("uncovered ac", ["AC-4", "AC-5", "AC-6"]),
             ("no evidence", ["TC-2"]),
-            ("discovery gap", ["Not traced: The billing service."]),
+            # a plan that read the source (its source_analysis) with no saved dependency search: Q8, edge-case audit
+            ("discovery gap", ["Not traced: The billing service.", impact_map.NOT_RUN]),
             ("unexplained question", ["TC-3"]),
         ]
         self.assertEqual(self.caveats(fr.tickets["S-1"]), want)

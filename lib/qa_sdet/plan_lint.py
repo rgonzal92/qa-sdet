@@ -260,6 +260,11 @@ def _may_change_cut(plan: JsonObj) -> list[str]:
     return out
 
 
+def _ticket_of(case: JsonObj) -> str:
+    """A case's ticket key spelled as plan_file.key spells a ticket's (found by audit: `proj-1 ` covered nothing)."""
+    return str(case.get("ticket") or "").strip().upper()
+
+
 def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
     """Each AC no case of its ticket covers, in the dispatch gate's words; the plan lint says them when plan.json is
     written."""
@@ -267,7 +272,7 @@ def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
     return [
         f"{t['key']} {results.ac_id(a)} ({said(a)}) has no case"
         for t in plan_file.tickets(plan)
-        for a in results.uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
+        for a in results.uncovered_acs(t, [c for c in cases if _ticket_of(c) == plan_file.key(t)])
     ]
 
 
@@ -319,7 +324,7 @@ def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[st
     out, cases = [], list(cases)
     for t in tickets:
         have = {results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)}
-        for c in (c for c in cases if have and c.get("ticket") == t["key"]):
+        for c in (c for c in cases if have and _ticket_of(c) == plan_file.key(t)):
             out += [
                 f"{c['id']} names {a}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
                 for a in sorted(results.case_acs(c) - have)
@@ -450,10 +455,18 @@ def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
 def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
     """Structured risks only (`tickets[].plan.risks` entries with an id): plain-text risks are never read."""
     out = []
-    claims = {(core.as_text(c.get("id")), r) for c in cases for r in _ids(c.get("risk_ids"))}
+    claims = {(workspace.flat(c.get("id")), r) for c in cases for r in _ids(c.get("risk_ids"))}
     known: set[str] = set()
     for t in tickets:
         own = o if isinstance(o := t.get("plan"), dict) else {}
+        # a risk id is its ticket's: R1 of PROJ-1 is not R1 of PROJ-2 (found by audit), so its cases' claims alone
+        mine = {
+            (workspace.flat(c.get("id")), r)
+            for c in cases
+            if _ticket_of(c) == plan_file.key(t)
+            for r in _ids(c.get("risk_ids"))
+        }
+        mine = mine if len(tickets) > 1 else claims
         for r in results.entries(own, "risks"):
             rid = core.as_text(r.get("id")).strip()
             if not rid:
@@ -468,11 +481,11 @@ def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
             out += [
                 f"risk {rid} names {tc}, whose risk_ids don't list {rid}: the two must agree"
                 for tc in named
-                if (tc, rid) not in claims
+                if (tc, rid) not in mine
             ]
             out += [
                 f"{tc} names risk {rid}, whose covering_cases don't list {tc}: the two must agree"
-                for tc, x in sorted(claims)
+                for tc, x in sorted(mine)
                 if x == rid and tc not in named
             ]
     out += [

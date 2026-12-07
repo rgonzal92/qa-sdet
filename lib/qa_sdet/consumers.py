@@ -434,11 +434,14 @@ class Index:
                 if not (fits if star else spec == pattern):
                     continue
                 middle = spec[len(head) : len(spec) - len(tail)] if star else ""
+                status = "alias"
                 for target in paths[pattern]:
-                    hit, _ = self._file(os.path.join(folder, target.replace("*", middle, 1)))
+                    hit, status = self._file(os.path.join(folder, target.replace("*", middle, 1)))
                     if hit:
                         return hit, "file"
-                return None, "alias"
+                if pattern != "*":  # the catch-all fits every package import too: a miss is no alias of its own
+                    return None, "asset" if status == "asset" else "alias"
+                break
             if base_url:
                 hit, _ = self._file(os.path.join(base_url, spec))
                 if hit:
@@ -487,6 +490,8 @@ class Index:
             for src, dst in e.pairs:
                 if e.target and dst == name and src != ALL:
                     out += self.origin(e.target, src, seen)
+                elif e.target and src == ALL and dst == name:  # export * as name: the namespace is the whole file
+                    out.append(e.target)
                 elif e.target and (src, dst) == (ALL, ALL) and name != "default":
                     out += self.origin(e.target, name, seen)
         return sorted(set(out))
@@ -522,9 +527,13 @@ class Index:
 
     def show(self, path: str) -> str:
         """A file as the output names it: relative to its --repo folder, after that folder's name with several."""
-        repo = self._repo_of(path)
-        rel = os.path.relpath(path, repo).replace(os.sep, "/")
-        return f"{os.path.basename(repo)}/{rel}" if len(self.repos) > 1 else rel
+        rel = self.rel(path)
+        return f"{os.path.basename(self._repo_of(path))}/{rel}" if len(self.repos) > 1 else rel
+
+    def rel(self, path: str) -> str:
+        """A file relative to its --repo folder, as the file classes read it (a folder named `api-tests` is no test
+        folder of its files: found by audit)."""
+        return os.path.relpath(path, self._repo_of(path)).replace(os.sep, "/")
 
 
 # ---------- routes ----------
@@ -808,7 +817,10 @@ def _components(idx: Index, comp: str, router: str) -> list[str]:
         if target and name == LAZY:
             return [target]
         if target:
-            return idx.origin(target, member if name == ALL and member else name)
+            hits = idx.origin(target, member if name == ALL and member else name)
+            if member and name != ALL:  # `Pages.Zones` of an `export * as Pages`: the member's file in the namespace's
+                hits = [g for f in hits for g in idx.origin(f, member)] or hits
+            return hits
     name = comp.rsplit(".", 1)[-1]
     return sorted(p for p, m in idx.mods.items() if name in m.defines)
 
@@ -975,7 +987,7 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
             tries = [os.path.normpath(t) for t in tries if os.path.lexists(t)]
             inside = [t for t in tries if idx.inside(t)]
             files = {t: {ALL} for t in inside[:1] if t in idx.mods}
-            if inside and inside[0] not in idx.mods and _backend_source(idx.show(inside[0])):
+            if inside and inside[0] not in idx.mods and _backend_source(idx.rel(inside[0])):
                 backend = inside[0]
             why = (
                 f"{arg} is not a JS, TS, Vue or Svelte source file the walk reads"
@@ -1103,7 +1115,9 @@ def _readers(mod: Mod, names: set[str]) -> set[str]:
             break
         read |= {name for name, _ in more}
         names = names | {name for name, exported in more if exported}  # it changes with the one it reads
-    return names
+    # `export { clamp as validate }`: a declaration that reads the change, exported by a list (found by audit)
+    listed = {alias for m in _EXPORT_LIST.finditer(mod.text) for name, alias in _items(m.group(1)) if name in read}
+    return names | listed
 
 
 def _narrowed(idx: Index, c: ticket_change.KeyCommit, files: dict[str, str]) -> dict[str, set[str]]:
@@ -1162,10 +1176,10 @@ def _origin(
             if f in idx.mods:
                 by_file.setdefault(f, []).append((c, in_repo[f]))
         for f in files:
-            if _backend_change(in_repo[f]) or (f not in idx.mods and _outside_source(idx.show(f))):
+            if _backend_change(in_repo[f]) or (f not in idx.mods and _outside_source(idx.rel(f))):
                 # backend source, or frontend source the walk has no file for (deleted, too large to read)
                 unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
-                frontend = frontend or not _backend_source(idx.show(f))
+                frontend = frontend or not _backend_source(idx.rel(f))
         for name in c.outside:  # one inside another --repo folder is that folder's own commit file
             p = os.path.normpath(os.path.join(c.top, name))
             if p not in unread and not idx.inside(p) and _outside_source(name):
@@ -1333,7 +1347,7 @@ def cross(idx: Index, files: Iterable[str], after: Crossing | None = None) -> Cr
         return kept[0]
 
     endpoints, uncalled = _endpoint_adapter(idx, [f for f in todo if f in idx.mods])
-    backend = [f for f in todo if f not in idx.mods and f not in documents and _backend_source(idx.show(f))]
+    backend = [f for f in todo if f not in idx.mods and f not in documents and _backend_source(idx.rel(f))]
     served = _operation_adapter(idx, backend, ops)
     changed = [f for f in todo if f in documents]
     whole = {d: callers for d in changed if (callers := _document_adapter(d, ops()))}
@@ -1346,13 +1360,17 @@ def cross(idx: Index, files: Iterable[str], after: Crossing | None = None) -> Cr
     )
 
 
+def _mapped_handlers(idx: Index) -> set[str]:
+    """The files of the --repo folders the code map's backend rows (page `*`) name as an endpoint's handler."""
+    rows = _read_codemap("SELECT coalesce(file, ''), repo FROM codemap WHERE kind='api' AND page='*'")
+    return {place[0] for file, repo in rows if (place := _row_file(repo, file, idx.repos)) and place[0]}
+
+
 def _server(idx: Index, path: str) -> bool:
     """A backend file, never a frontend caller: on a server path (source_files.classes, the --repo folder's own name a
     segment of it, as the scanner reads it), or one that defines routes."""
-    repo = idx._repo_of(path)
-    rel = os.path.relpath(path, repo).replace(os.sep, "/")
     return bool(
-        source_files.classes(rel, os.path.basename(repo), among={"server-path"})
+        source_files.classes(idx.rel(path), os.path.basename(idx._repo_of(path)), among={"server-path"})
         or _ROUTE_DEF.search(idx.mods[path].text)
     )
 
@@ -1786,6 +1804,7 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
     stops = set(route_files) | shells
     via: dict[str, str] = {}
     up: dict = {}  # how a service seed reached each handler it crossed through: the chain starts at the service
+    mapped = _mapped_handlers(idx)  # a NestJS-style handler no express route shows: the code map's backend rows
     while True:
         for e in endpoints:
             via |= {c: e.file for c in e.callers if c not in via}
@@ -1793,7 +1812,7 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
         for f in handlers & set(up):  # walk() starts a crossed handler fresh: put back the climb that reached it
             taint[f] = up[f]
         # a handler the climb reached (a service's `require`): it crosses its endpoints too, never climbs on
-        more = sorted((f for f in taint if f not in handlers and _server(idx, f)), key=idx.show)
+        more = sorted((f for f in taint if f not in handlers and (_server(idx, f) or f in mapped)), key=idx.show)
         found = cross(idx, more)
         if not found.endpoints:
             break
@@ -1979,16 +1998,23 @@ def _hub_size(idx: Index, graph: RouteGraph, rfs: Iterable[str]) -> int:
     return len(named) if len(named) > max(HUB_FLOOR, int(HUB_SHARE * total)) else 0
 
 
+def _param(segment: str) -> bool:
+    """A route segment that stands for any word: `:id`, `[id]` (Next.js), `{id}` (OpenAPI-style), `*`."""
+    return segment.startswith(":") or segment == "*" or segment[:1] + segment[-1:] in ("[]", "{}")
+
+
 def _route_match(declared: str, wanted: str) -> int:
     """How closely a declared route names the wanted page: 2 segment for segment, a word by the same word and a
     `:param` by a `:param` (a masked id); 1 when a `:param` of either stands for the other's word; 0 for another
     page."""
     sa, sb = declared.strip("/").split("/"), wanted.strip("/").split("/")
+    if sa[-1] == "*" and len(sb) >= len(sa):  # a trailing star stands for the rest of the path
+        sb = [*sb[: len(sa) - 1], "/".join(sb[len(sa) - 1 :])]
     if len(sa) != len(sb):
         return 0
     score = 2
     for x, y in zip(sa, sb, strict=True):
-        px, py = x.startswith(":"), y.startswith(":")
+        px, py = _param(x), _param(y)
         if x != y and not (px and py):
             if not (px or py):
                 return 0
@@ -2029,6 +2055,12 @@ def _route_entry(
     return files, spots
 
 
+def _members(mod: Mod, spec: str) -> set[str]:
+    """The names a file reads off its namespace imports of `spec` (`import * as Gql`, then `Gql.useZonesQuery()`)."""
+    aliases = [local for local, (s, name) in mod.bindings.items() if s == spec and name == ALL]
+    return {m.group(1) for a in aliases for m in re.finditer(rf"(?<![\w$.]){re.escape(a)}\s*\.\s*([\w$]+)", mod.text)}
+
+
 def _op_users(idx: Index, ops: Operations) -> dict[str, set[str]]:
     """{GraphQL operation: the frontend files that run it}: _operations' callers, with a file that exports its codegen
     hook or document (`use<Op>Query`, `<Op>Document`: a codegen file exports every operation, no page's use of one)
@@ -2043,7 +2075,7 @@ def _op_users(idx: Index, ops: Operations) -> dict[str, set[str]]:
     users = {op: set(callers) - exporters.get(op, set()) for op, (_, callers) in ops.items()}
     for mod in idx.mods.values():
         for e in mod.edges:
-            for n in e.names or ():
+            for n in e.names if e.names is not None else _members(mod, e.spec):
                 if (op := codegen.get(n)) and e.target and {f for f, _, _ in idx.origins(e.target, n)} & exporters[op]:
                     users.setdefault(op, set()).add(e.importer)
     return {op: files or set(ops[op][1]) for op, files in users.items() if op in ops}
@@ -2155,7 +2187,12 @@ def find_route(route: str, repos: Sequence[str]) -> JsonObj:
     hosts, sections = core.section_hosts(), _section_routes()
     out_routes = _route_entries(idx, route_files, reached, (taint, into), hosts, sections)
     for rf in sorted(set(sharing.by_route) - reached):  # a caller the climb could not take up past a hub
-        out_routes += [{"route": r, "component": c, "file": idx.show(rf), "chain": []} for r, c in route_files[rf]]
+        # the ways to the hubs it stopped at that lead on to it: a section dispatcher there names its section
+        ways = [[*_chain(taint, h), rf] for h in sorted(taint) if h in graph.hubs and rf in graph.reach.get(h, ())]
+        for r, c in route_files[rf]:
+            entry: JsonObj = {"route": r, "component": c, "file": idx.show(rf), "chain": []}
+            picked = _sections(idx, r, ways[:CHAINS], sections) if r in hosts else []
+            out_routes += [entry | {"route": route, "section_key": key} for route, key in picked] or [entry]
     by_file = {idx.show(rf): ops for rf, ops in sharing.by_route.items()}
     for entry in out_routes:
         if ops := by_file.get(entry["file"]):

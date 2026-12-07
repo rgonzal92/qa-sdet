@@ -27,7 +27,7 @@ SIBLING_TIMEOUT = 3  # seconds one sibling's `git log` may take
 _PR_COUNT = re.compile(
     r"\bpullrequest=\{[^{}]*?\bstateCount=(\d+)|\"pullrequest\"\s*:\s*\{\s*\"overall\"\s*:\s*\{[^{}]*?\"count\"\s*:\s*(\d+)"
 )
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")  # (old count, new first, new count)
 
 
 @core.record
@@ -262,11 +262,19 @@ def _spans(diff: str, prefix: str) -> dict[str, list[tuple[int, int]]]:
     """{file relative to the folder: its changed new-side lines (first, count; count 0 a deletion after `first`)} of a
     `--unified=0` diff whose files are named from the top-level folder."""
     out: dict[str, list[tuple[int, int]]] = {}
-    for part in diff.split("\n+++ ")[1:]:
-        head, _, body = part.partition("\n")
-        name = head[2:] if head.startswith("b/") else ""
-        if name.startswith(prefix):
-            out[name[len(prefix) :]] = [(int(a), int(b or 1)) for a, b in _HUNK.findall(body)]
+    spans: list[tuple[int, int]] | None = None  # the current file's; None for one outside the folder
+    old = new = 0  # the hunk's lines still to read: an added `++ x` line reads `+++ x`, and is no file's header
+    for line in diff.split("\n"):
+        if old > 0 or new > 0:
+            old -= line.startswith(("-", " "))
+            new -= line.startswith(("+", " "))
+        elif line.startswith("+++ "):
+            name = line[6:] if line.startswith("+++ b/") else ""
+            spans = out.setdefault(name[len(prefix) :], []) if name.startswith(prefix) else None
+        elif m := _HUNK.match(line):
+            old, new = int(m.group(1) or 1), int(m.group(3) or 1)  # no count is one line
+            if spans is not None:
+                spans.append((int(m.group(2)), new))
     return out
 
 

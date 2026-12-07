@@ -37,6 +37,8 @@ GAP_SOURCES: dict[tuple[str, ...] | Callable[[object], list[object]], str] = {
 }
 # after a run, the first of these results a covering case has decides the location's status
 _AFTER_RUN: tuple[tuple[str, LocationStatus], ...] = (("FAIL", "failed"), ("BLOCKED", "blocked"))
+TRACED = {"impact_map": list, "source_analysis": dict}  # what a plan that traced its change writes
+NOT_RUN = "The automatic dependency search was not run: nothing cross-checked the trace."
 
 
 @core.record
@@ -92,8 +94,8 @@ def _named(entry: JsonObj) -> list[str]:
 
 
 def _impact_ids(case: JsonObj) -> list[str]:
-    said = case.get("impact_ids")
-    return [str(i) for i in said] if isinstance(said, list) else []  # as the brief's Impact focus reads them
+    said = case.get("impact_ids")  # as the brief's Impact focus reads them, each stripped
+    return [s for i in said if (s := str(i).strip())] if isinstance(said, list) else []
 
 
 def _on_route(route: object, case: JsonObj) -> bool:
@@ -323,7 +325,7 @@ def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: 
     if walk == "unreadable":
         out.append("The automatic dependency search's result could not be read: nothing cross-checked the trace.")
     if unchecked:
-        out.append("The automatic dependency search was not run: nothing cross-checked the trace.")
+        out.append(NOT_RUN)
     return out
 
 
@@ -342,7 +344,9 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     saved = saved_walk.read(run_dir, plan_file.targets(plan))
     walk, routes, unresolved = saved.state, saved.routes, saved.unresolved
     unaccounted = _unaccounted(plan, locations, ruled, routes)
-    traced = isinstance(plan.get("impact_map"), list) and plan_file.kind(plan) != "explore"
+    # a traced plan (an impact map or a source analysis: a black-box or --no-trace plan writes neither) with no saved
+    # walk; its impact map left out is no excuse (found by audit: leaving it out hid the missing walk)
+    traced = plan_file.kind(plan) != "explore" and any(isinstance(plan.get(k), t) for k, t in TRACED.items())
     tickets = plan_file.tickets(plan)
     unchecked = traced and bool(tickets) and run_dir is not None and walk == "missing"
     gated = has_cases(plan)  # an analysis has no cases yet: nothing of it is a gap
