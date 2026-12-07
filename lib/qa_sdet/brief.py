@@ -122,7 +122,9 @@ RULES_NOTE = (
 
 def _test_data(job: Job) -> list[str]:
     """A ticket brief's TEST DATA block: the plan's `test_data` of each ticket whose cases it gives, one line a ticket.
-    Found live: the plan named a ticket's records, the brief didn't, and an explorer opened another shared record."""
+    Found live: the plan named a ticket's records, the brief didn't, and an explorer opened another shared record. Found
+    live too: read as a closed list, it blocked read-only clicks on a kind it never named (a compare view's second
+    variant), so it guards against substituting a record of a kind it names, and RULES limits the rest."""
     keys = {_flat(c.get("ticket")).upper() for c in job.given}
     lines = []
     for t in plan_file.tickets(job.plan):
@@ -132,9 +134,10 @@ def _test_data(job: Job) -> list[str]:
             lines.append(f"- {_flat(t.get('key'))}: {said}")
     if not lines:
         return []
-    head = (
-        "TEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here, or a target a "
-        "MAY CHANGE or APPROVED SCOPE line names):"
+    head = (  # a substitution guard for the kinds it names, not a closed list (ADR 0007, amended 2026-12-07)
+        "TEST DATA (the plan's: use the records, targets, roles and tenants named here for their kind: do not "
+        "substitute another; read-only inspection of other unrestricted kinds or sub-records is allowed unless RULES "
+        "restricts them, which requires APPROVED SCOPE or MAY CHANGE):"
     )
     return ["", head, core.short("\n".join(lines), TEST_DATA_CAP)]
 

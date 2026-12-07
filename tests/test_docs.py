@@ -322,8 +322,9 @@ class Docs(unittest.TestCase):
             *(f"references/{n}.md" for n in ("playwright-cli-tips", "heuristics", "run-json")),
         )
         sizes = {rel: len((ROOT / rel).read_bytes()) for rel in payload}
-        # 0.37 cut it from 48,120 bytes to 36,810 keeping every rule (the roadmap's 33,500 would have cost rules)
-        self.assertLessEqual(sum(sizes.values()), 37_000, sizes)
+        # 0.37 cut it from 48,120 bytes to 36,810 keeping every rule (the roadmap's 33,500 would have cost rules);
+        # raised to 60,000 on 2026-12-07 (the user's call): a rule squeezed to fit the old cap read ambiguously
+        self.assertLessEqual(sum(sizes.values()), 60_000, sizes)
         self.assertLessEqual(len((ROOT / "skills/qa-memory/SKILL.md").read_bytes()), 2_500)
 
     def test_filing_command_quotes_page_text(self):
@@ -1107,7 +1108,7 @@ class Docs(unittest.TestCase):
         labels = ("`MAY CHANGE:`", "`APPROVED SCOPE:`", "`DECLINED APPROVALS:`", "`TEST DATA:`", "`RULES:`")
         for label in labels:  # the brief's labels the explorer must read
             self.assertIn(label, brief_input, label)
-        src = text("lib/qa_sdet/brief.py")  # the brief writes them
+        src = text("lib/qa_sdet/brief.py") + text("lib/qa_sdet/brief_format.py")  # the brief writes them
         for head in (
             '"MAY CHANGE',
             '"APPROVED SCOPE (',

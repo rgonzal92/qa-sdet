@@ -16,7 +16,7 @@
 - One class or test: `cd tests && ../.venv/bin/python -m unittest test_steps.BatchFrames`.
 - A browser test: `cd tests && QA_SDET_BROWSER=1 ../.venv/bin/python -m unittest test_browser.RunCases` (opt-in, needs playwright-cli and Chrome or Edge).
 - `.venv` has Pillow, so `make check` runs the image tests; `make test-runtime` (standard library only) skips them (`skipUnless(HAVE_PIL)` in `test_evidence.py`, `test_console_card.py`), and the no-Pillow path is tested by mocking `evidence.has_pillow`.
-- Doc budgets (`tests/test_docs.py`): the explorer's first read (`agents/qa-explorer.md` + `references/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`) stays at most 37,000 bytes; `references/ticket-tips.md` stays under a third of `playwright-cli-tips.md`, and a section the two share is byte-identical; no `docs/GUIDE.md` line is over 1,500 characters. A new rule replaces words rather than adding them.
+- Doc budgets (`tests/test_docs.py`): the explorer's first read (`agents/qa-explorer.md` + `references/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`) stays at most 60,000 bytes; `references/ticket-tips.md` stays under a third of `playwright-cli-tips.md`, and a section the two share is byte-identical; no `docs/GUIDE.md` line is over 1,500 characters. A new rule replaces words rather than adding them.
 
 ## Guard changes
 

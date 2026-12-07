@@ -611,8 +611,9 @@ class Dispatch(Base):
         ]
         plan.write_text(json.dumps({**data, "tickets": tickets}))
         head = (
-            "\nTEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here, or a "
-            "target a MAY CHANGE or APPROVED SCOPE line names):\n"
+            "\nTEST DATA (the plan's: use the records, targets, roles and tenants named here for their kind: do not "
+            "substitute another; read-only inspection of other unrestricted kinds or sub-records is allowed unless "
+            "RULES restricts them, which requires APPROVED SCOPE or MAY CHANGE):\n"
         )
         one = brief("/list?a=1")  # TC-1, a PROJ-1 case
         self.assertIn(head + "- PROJ-1: role editor; qa-sdet-zone-10 Authorization: [REDACTED]\n\n", one)
@@ -625,8 +626,8 @@ class Dispatch(Base):
         self.assertNotIn("TEST DATA", brief("/list?a=1", "--mode", "explore"))
         tickets[0]["plan"]["test_data"] = "x" * 9000
         plan.write_text(json.dumps({**data, "tickets": tickets}))
-        block = brief("/list?a=1").split("TEST DATA")[1].split("\n\n")[0]
-        self.assertLessEqual(len(block), briefs.TEST_DATA_CAP + 200)
+        block = brief("/list?a=1").split("TEST DATA")[1].split("\n\n")[0].split("\n", 1)[1]  # the lines below its head
+        self.assertLessEqual(len(block), briefs.TEST_DATA_CAP)
         self.assertIn("x" * 100, block)
 
     def test_duplicate_is_not_applicable_when_nothing_may_change(self):
