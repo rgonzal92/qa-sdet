@@ -284,6 +284,10 @@ The screenshots, videos and logs that show a case result or a bug.
 An evidence screenshot with a red box around what it proves and a label saying what it shows, checked before it is kept. A bug's console card, drawn by qa-sdet, is one too. Any other screenshot is a plain image.
 _Avoid_: highlighted, marked
 
+**Console card**:
+An image qa-sdet draws of a bug's console errors on the current page, secrets masked. It is an annotated image.
+_Avoid_: console screenshot
+
 **Bug ticket**:
 A Jira issue made from a bug draft, a report or a description, created only after the user approves it word for word.
 
