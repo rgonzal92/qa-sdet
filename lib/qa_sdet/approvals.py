@@ -23,7 +23,23 @@ KINDS = ("data_change", "target_scope", "operational")  # a run approval's `kind
 STATUSES = ("pending", "approved", "declined")  # planning writes pending; the run, the user's decision
 DECIDED = ("approved", "declined")  # the statuses the user's decision leaves: a declined item never refuses
 WRITE_KINDS = ("data_change", "operational")  # the approved kinds the brief's MAY CHANGE block passes on
-PLACEHOLDER_RE = re.compile(r"\s*(?:tbd|\?+|<[^>]*>)?\s*", re.I)  # a parameter value nobody filled in
+PLACEHOLDER_RE = re.compile(  # a target or parameter value nobody filled in (fullmatch)
+    r"\s*(?:tbd|tbc|\?+|<[^>]*>|none|n/?a|unknown|unspecified|to\s+be\s+(?:confirmed|decided|determined)|fill\s+in)?\s*",
+    re.I,
+)
+# a target that names something concrete: a qa-sdet- record, a quoted name, a route, or any digit (an id, a number)
+CONCRETE_RE = re.compile(r"qa-sdet-|'[^']{2,}'|\"[^\"]{2,}\"|(?<![A-Za-z])/\S|\d")
+SELECTOR_RE = re.compile(  # an indefinite pick of a kind: `one approved QA receiver`, `an existing device`
+    r"(?:one|any|some|an?|first|either|another|other|whichever)\s+(?:(?:approved|existing|enabled|disabled|valid|"
+    r"eligible|available|standalone|ungrouped|active|inactive|sample|random|default|test|qa|matching|selected|"
+    r"suitable|other|second)\s+)*[a-z][a-z0-9/_ -]*",
+    re.I,
+)
+VAGUE_RE = re.compile(  # what makes such a pick the explorer's guess, not the user's choice
+    r"^(?:one|any|some|first|either|whichever)\b|\b(?:first\s+available|any\s+available|any\s+eligible|"
+    r"an?\s+(?:existing|approved|enabled|disabled|ungrouped|standalone|valid|sample|test|qa))\b",
+    re.I,
+)
 MAY_CHANGE_LINES = 20  # the most MAY CHANGE lines a brief passes on to its explorer
 DOC = "references/run-setup.md, Run approvals"  # where the gate's refusals send the coordinator
 
@@ -154,9 +170,24 @@ def _item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
         parameters=values,
         rule=flat(x.get("rule")),
         status=status,
-        missing_params=[k for k, p in values.items() if PLACEHOLDER_RE.fullmatch(p)],
+        missing_params=[k for k, p in values.items() if is_placeholder(p)],
     )
     return item, said
+
+
+def is_placeholder(value: str) -> bool:
+    """Whether a target or parameter value is blank or a placeholder nobody filled in (PLACEHOLDER_RE)."""
+    return bool(PLACEHOLDER_RE.fullmatch(value))
+
+
+def is_vague_target(target: str) -> bool:
+    """Whether an item's target picks a record by kind alone (`One approved QA receiver`, `Any enabled alarm
+    definition`): the explorer would choose it, not the user. A target naming anything concrete (CONCRETE_RE), and a
+    blank or placeholder one, is not vague. Found live: such targets passed the gate and the runs ended BLOCKED."""
+    t = workspace.flat(target)
+    if not t or is_placeholder(t) or CONCRETE_RE.search(t):
+        return False
+    return bool(SELECTOR_RE.fullmatch(t) and VAGUE_RE.search(t))
 
 
 def line(item: ApprovalItem) -> str:
@@ -209,8 +240,8 @@ def _changes(plan: JsonObj, mine: list[ApprovalItem]) -> list[str]:
 
 def _refusals(a: PlanApprovals, mine: list[ApprovalItem]) -> list[str]:
     """ADR 0013's fourth refusal: no `approvals`, `approvals.reviewed` not true, or an item of the dispatch (`mine`)
-    still undecided, or approved with no target or a parameter left blank. A declined item never refuses: the brief
-    passes it on and its cases block."""
+    still undecided, or approved with no target, a placeholder target or a parameter left blank. A declined item never
+    refuses: the brief passes it on and its cases block."""
     if not a.present:
         return [f"`approvals` is missing: the run asks the user about each needed approval and records it ({DOC})"]
     out = []
@@ -222,6 +253,10 @@ def _refusals(a: PlanApprovals, mine: list[ApprovalItem]) -> list[str]:
             out.append(f"{name} is {i.status or 'undecided'}: ask the user to approve or decline it")
         elif i.status == "approved" and not i.target:
             out.append(f"{name} is approved with no `target`: name what it acts on")
+        elif i.status == "approved" and is_placeholder(i.target):
+            out.append(
+                f"{name} is approved with placeholder `target` ({core.short(i.target, 40)}): name what it acts on"
+            )
         elif i.status == "approved" and i.missing_params:
             out.append(f"{name} is approved with no value for {', '.join(i.missing_params)}: ask the user for it")
     return out
