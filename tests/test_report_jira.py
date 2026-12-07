@@ -446,7 +446,7 @@ class JiraDraft(Rendering):
             draft.startswith("**QA Status:** Blocked — 2 of 2 cases passed (2 on build 1.42) · build 1.42, 1.43"),
             draft,
         )
-        self.assertIn("\n\nKept 2 passes from an earlier build, covering 2 of 2 acceptance criteria", draft)
+        self.assertIn("\n\nKept 2 results from an earlier build, covering 2 of 2 acceptance criteria", draft)
         self.assertIn("\n- TC-1 [PASS] Save 130 — Saved. (verified on build 1.42, not re-run on 1.43)\n", draft)
         self.assertNotIn("not re-run on 1.42", draft)
 
@@ -493,12 +493,23 @@ class JiraDraft(Rendering):
         self.assertTrue(
             draft.startswith("**QA Status:** Partially Passed — 3 of 3 cases passed (2 on builds 1.40, 1.41) · "), draft
         )
-        self.assertIn("\n\nRan 1 case on /form and kept 2 passes from an earlier build, covering 2 of 2 ", draft)
+        self.assertIn("\n\nRan 1 case on /form and kept 2 results from an earlier build, covering 2 of 2 ", draft)
         self.assertIn(  # each listed, with the build it passed on, so the list adds up to the count
             "\n- TC-7 [PASS] — (verified on build 1.40, not re-run on 1.42)\n"
             "- TC-8 [PASS] — (verified on build 1.41, not re-run on 1.42)\n",
             draft,
         )
+
+    def test_a_result_kept_from_an_earlier_build_is_not_said_to_have_run_on_this_one(self):
+        """Found by the audit of the new comment: a FAIL carried from build 1.42 (its page's 1.43 run ended BLOCKED
+        before reaching it) was counted in `Ran 2 cases on /form and /list`, as if it had run on 1.43."""
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        run_form = {**RUN1, "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
+        kept = {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "build": "1.42"}
+        run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "BLOCKED", "cases": [kept]}
+        d, _ = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertIn("\n\nRan 1 case on /form and kept 1 result from an earlier build, covering 2 of 2 ", draft)
 
     def test_a_comment_says_what_was_not_tested(self):
         """Not tested: the ticket's out of scope, the runs' checks left out (for safety, or not reached) and each AC no

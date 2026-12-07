@@ -62,17 +62,18 @@ def _and(words):
 
 
 def _scope(i: TicketResult):
-    """`Ran 2 cases on /form and kept 1 pass from an earlier build, covering 2 of 3 acceptance criteria and 4 of 5
+    """`Ran 2 cases on /form and kept 1 result from an earlier build, covering 2 of 3 acceptance criteria and 4 of 5
     affected locations`: what the testing did, its pages each once in id order, and what its cases reached."""
-    ran = sorted((c for c in i.mine if _ran(c)), key=report_blocks.case_sort_key)
-    if not ran and not i.prior:
+    ran = sorted((c for c in i.mine if _ran(c) and not c.get("kept")), key=report_blocks.case_sort_key)
+    earlier = [*i.prior, *(c for c in i.mine if c.get("kept"))]  # a result this build's runs did not reach
+    if not ran and not earlier:
         return "No case ran."
     routes = list(dict.fromkeys(r for c in ran if (r := scrub.redact(plan_file.text(c.get("route"))))))
-    kept = f"kept {len(i.prior)} pass{'es' * (len(i.prior) != 1)} from an earlier build" if i.prior else ""
+    kept = f"kept {report_blocks.plural(len(earlier), 'result')} from an earlier build" if earlier else ""
     said = f"Ran {report_blocks.plural(len(ran), 'case')}" + (f" on {_and(routes)}" if routes else "") if ran else ""
     said = " and ".join(x for x in (said, kept) if x)
     said = said[:1].upper() + said[1:]
-    ids = {plan_file.text(c["id"]) for c in [*ran, *i.prior]}
+    ids = {plan_file.text(c["id"]) for c in [*ran, *earlier]}
     acs = [r for r in i.verdict.acs if r.id]
     places = i.verdict.locations  # as Affected locations counts them, the ones left out too
     reached = [
