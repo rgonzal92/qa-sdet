@@ -104,6 +104,10 @@ _Avoid_: answer, ruling
 A ticket's requirements changing after its plan was made. The user then chooses to regenerate the plan, or keep it; a ticket that keeps a drifted plan cannot get a plain PASS.
 _Avoid_: change, staleness
 
+**Test data**:
+The records, roles, tenants and flags a ticket's plan names for its cases to use. A run uses those and never another record of a kind they name; reading a kind they don't name is a matter for the safety rules and run approvals, not the test data.
+_Avoid_: fixtures, allowed targets
+
 **Needed approval**:
 An approval-gated action a plan's cases require—a data change, a target-scope expansion or an action a safety rule gates—recorded during planning and awaiting the user's decision before a run.
 _Avoid_: preflight check, proposed approval
