@@ -559,8 +559,8 @@ class InboxSync(Base):
         self.assertIn("bug-sync:", out)
 
     def test_searches_never_ask_for_fields_only_a_view_gives(self):
-        """`acli jira workitem search --fields` refuses resolution, fixVersions, issuelinks, components and parent, and
-        issuetype is a view's: the inbox search and bug-sync ask only what a search gives."""
+        """`acli jira workitem search --fields` refuses updated, resolution, fixVersions, issuelinks, components and
+        parent, and issuetype is a view's: the inbox search and bug-sync ask only what a search gives."""
         from support import run
 
         from qa_sdet import ingest
@@ -575,7 +575,7 @@ class InboxSync(Base):
             self.assertEqual(cli("inbox", str(self.proj))[0], 0)
         asked = [set(c[c.index("--fields") + 1].split(",")) for c in calls if "--fields" in c]
         self.assertEqual(len(asked), 2)  # the inbox search, bug-sync
-        view_only = {"issuetype", "issuelinks", "resolution", "fixVersions", "components", "parent"}
+        view_only = {"issuetype", "issuelinks", "resolution", "fixVersions", "components", "parent", "updated"}
         self.assertEqual([f & view_only for f in asked], [set(), set()])
 
     def test_no_acli_or_a_signed_out_one_stops_with_what_to_do(self):
@@ -1514,6 +1514,7 @@ class Prep(Base):
         ):
             data = json.loads(cli("prep", str(self.proj), "1")[1])
         skel = data["plan_skeleton"]
+        self.assertEqual(skel["kind"], "plan")
         self.assertRegex(skel["created"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(skel["env"], {"url": "https://qa.example", "browser": "chrome"})
         self.assertEqual(skel["tickets"][0]["key"], "PROJ-1")

@@ -88,7 +88,7 @@ class ChunkedKeySearch(Base):
 
 
 class Fields(Base):
-    def test_the_inbox_search_asks_for_updated_and_a_cut_list_says_so(self):
+    def test_the_inbox_search_omits_updated_and_a_cut_list_says_so(self):
         self.config(jiraKeyPrefix="PROJ")
         calls = []
         page = {"issues": [{"key": "PROJ-1", "fields": {"status": OPEN, "updated": "2026-12-01"}}], "isLast": False}
@@ -102,7 +102,8 @@ class Fields(Base):
         with fake_acli(run):
             code, out, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 0, err)
-        self.assertIn("updated", calls[0][calls[0].index("--fields") + 1].split(","))
+        # acli 1.3.40+ rejects `updated` in `workitem search --fields` ("field 'updated' is not allowed")
+        self.assertNotIn("updated", calls[0][calls[0].index("--fields") + 1].split(","))
         self.assertIn("| Updated |", out)
         self.assertIn("the list may be", out.splitlines()[1])
 

@@ -593,7 +593,7 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
         "tickets": tickets,
         "plan_state": state,
         "plan_skeleton": {  # plan.json's head for a new plan (references/planning.md): no `date -u` turn
-            "kind": "ticket",
+            "kind": "plan",
             "created": core.now(),
             **approvals.skeleton(),  # planning records needed approvals; the run decides
             "env": {"url": cfg.get("qaBaseUrl"), "browser": cfg.get("browser")},
@@ -669,7 +669,7 @@ def inbox_sync(con, project):
                 "--jql",
                 jql,
                 "--fields",
-                "key,summary,status,priority,updated",
+                "key,summary,status,priority",
                 "--limit",
                 "50",
                 "--json",
