@@ -271,7 +271,7 @@ class Report(Base):
         self.assertIn(" · Recommended: further investigation\n", r)
         self.assertEqual(sections(r), ["Summary", "What was explored", "Defects", "Questions", "Not covered"])
         self.assertIn("Explored /form on build 1.42: 1 defect found.", section(r, "Summary"))
-        self.assertEqual(section(r, "What was explored"), "\n- /form (completed): s.\n\n")
+        self.assertEqual(section(r, "What was explored"), "\n- /form (explored, completed): s.\n\n")
         self.assertIn("### BUG-1 Speed accepts 131 · HIGH · confirmed\n", section(r, "Defects"))
         h = report.render_handoff(d)
         self.assertEqual(h.split("\n\n")[1], "explore · 2026-11-23 · build 1.42 · /form COMPLETED · 1 bug")
@@ -280,6 +280,51 @@ class Report(Base):
             "## Bugs\n\n### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form\n- ⚠ no draft bugs/BUG-1.md", h
         )
         self.assertNotIn("History", r + h)
+
+    def test_an_explorations_outcome_charter_modes_and_leads(self):
+        """Found by audit: a minor bug made an exploration Partially Passed before an unfinished run could make it
+        Inconclusive, a [LOW] question made it Inconclusive at Confidence High, routes already explored or
+        spot-checked were listed as Not followed up, the charter was lost and the Summary asked for a sign-off."""
+        bug = {"route": "/form", "title": "Label typo", "severity": "LOW", "classification": "CONFIRMED"}
+        explore = {"run_id": "e1", "mode": "explore", "target": "/form", "build": "1", "status": "COMPLETED",
+                   "summary": "looked", "questions": ["[LOW] Is the label meant to be lower case?"], "bugs": [bug],
+                   "leads": [{"route": "/zones", "target": "Zone picker", "priority": "HIGH"},
+                             {"route": "/other", "target": "Other picker"}]}  # fmt: skip
+        spot = {"run_id": "s1", "mode": "spot-check", "target": "/zones", "build": "1", "status": "INCOMPLETE",
+                "summary": "picker only"}  # fmt: skip
+        plan = {"kind": "explore", "title": "/form", "objective": "date fields"}
+        d = self.rundir("2026-12-06-explore-form", plan=plan, runs=[("form", explore), ("zones", spot)])
+        r = report.render_report(d)
+        self.assertTrue(r.startswith("# /form\n\n**Inconclusive** · "), r)
+        explored = section(r, "What was explored")
+        self.assertIn("date fields", explored)
+        self.assertIn("- /form (explored, completed): looked.", explored)
+        self.assertIn("- /zones (spot-check, incomplete): picker only.", explored)
+        self.assertIn("Not followed up: /other", section(r, "Not covered"))
+        self.assertNotIn("Not followed up: /zones", section(r, "Not covered"))
+        self.assertNotIn("sign-off", r)
+        run_folder.run_file(d, "zones").write_text(json.dumps({**spot, "status": "COMPLETED"}))
+        r = report.render_report(d)
+        self.assertTrue(r.startswith("# /form\n\n**Partially Passed** · "), r)  # a [LOW] question: no Inconclusive
+
+    def test_a_traced_exploration_lists_its_affected_locations(self):
+        impact = [
+            {"id": "IMP-1", "area": "Zones", "route": "/zones", "component": "Zone picker",
+             "expected": "lists active zones only", "covering_cases": ["TC-1"]},
+            {"id": "IMP-2", "area": "Reports", "route": "/reports", "component": "Zone filter",
+             "exclusion_reason": "needs a record id"},
+        ]  # fmt: skip
+        cases = [{"id": "TC-1", "route": "/zones", "title": "Picker", "steps": ["Open"], "expected": "x",
+                  "priority": "P1", "impact_ids": ["IMP-1"]}]  # fmt: skip
+        plan = {"kind": "explore", "title": "/form", "impact_map": impact, "cases": cases}
+        spot = {"run_id": "s1", "mode": "spot-check", "target": "/zones", "build": "1", "status": "COMPLETED",
+                "summary": "picker ok", "cases": [{"id": "TC-1", "status": "PASS", "actual": "active only"}]}  # fmt: skip
+        d = self.rundir("2026-12-06-explore-form-2", plan=plan, runs=[("zones", spot)])
+        r = report.render_report(d)
+        affected = section(r, "Affected locations")
+        self.assertIn("| Zones | Zone picker | lists active zones only | TC-1 | Verified |", affected)
+        self.assertIn("| Reports | Zone filter | — | left out | Excluded |", affected)
+        self.assertIn("left out: needs a record id", section(r, "Not covered"))
 
     def test_plan_kind(self):
         d = self.rundir("2026-11-23-plan-PROJ-1", plan={**PLAN, "kind": "plan"})

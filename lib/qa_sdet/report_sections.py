@@ -253,22 +253,21 @@ def unrun(rep: Report):
 
 def explore_outcome(rep: Report):
     """The Outcome of a folder with no ticket (an exploration): a failure or a serious confirmed bug fails it, a blocked
-    or unreadable run blocks it, a lesser bug leaves it partly passed, and an unfinished run or an open question leaves
-    it inconclusive."""
+    or unreadable run blocks it, an unfinished run, an unanswered case or an open BLOCKING question leaves it
+    inconclusive (as a ticket's verdict reads them: before a lesser bug, found by audit), a lesser bug leaves it partly
+    passed. A [HIGH] or [LOW] question lowers no outcome, as it lowers no Confidence (results' folder scope)."""
     word = lambda r: results.first_word(r.get("status"))
     cases, bugs = rep.folder.cases, rep.folder.bugs
     if any(c["status"] == "FAIL" for c in cases) or any(results.is_serious(b) for b in bugs):
         return "Failed"
     if rep.unread or any(word(r) == "blocked" for _, r in rep.runs) or any(c["status"] == "BLOCKED" for c in cases):
         return "Blocked"
-    if bugs:
-        return "Partially Passed"
     unsure = any(c["status"] in ("QUESTION", "NOT_RUN") for c in cases) or any(
-        x.question is not None and not x.question["resolved"] for x in rep.questions
+        x.question is not None and not x.question["resolved"] and x.rank == 0 for x in rep.questions
     )
     if not rep.runs or unsure or any(word(r) != "completed" for _, r in rep.runs):
         return "Inconclusive"
-    return "Passed"
+    return "Partially Passed" if bugs else "Passed"
 
 
 def folder_outcome(rep: Report):
@@ -525,8 +524,15 @@ def summary_section(rep: Report, t=None):
     blocks = [md.paragraph(_lead(rep))]
     blocks += [bullets(_ticket_lines(rep))] if rep.multi and not unrun(rep) else []
     blocks += [md.paragraph(x) for x in _unapproved(rep)]
-    if needed := _needed(rep):
-        blocks += [f"Needed before {'testing' if unrun(rep) else 'sign-off'}:", _items(needed)]
+    if needed := _needed(rep):  # an exploration has no sign-off: what it found asks for a follow-up
+        head = (
+            "Needed before testing:"
+            if unrun(rep)
+            else "Needed before sign-off:"
+            if rep.tickets
+            else "Follow-up needed:"
+        )
+        blocks += [head, _items(needed)]
     return blocks
 
 
@@ -595,6 +601,9 @@ def ticket_section(rep: Report, t):
     return blocks
 
 
+RUN_KINDS = {"explore": "explored", "spot-check": "spot-check", "ticket": "ticket run"}  # a run's mode, in words
+
+
 def explored_section(rep: Report, t):
     """An exploration's charter, then each page explored, how its run ended and its explorer's summary of it, in place
     of The ticket."""
@@ -602,7 +611,8 @@ def explored_section(rep: Report, t):
         return []
     blocks = [md.paragraph(x)] if (x := plan_file.text(rep.folder.plan.get("objective"))) else []
     pages = [
-        f"{r.get('target') or name} ({' '.join(core.as_text(r.get('status') or 'no status').split()).lower()})"
+        f"{r.get('target') or name} ({RUN_KINDS.get(core.as_text(r.get('mode')).strip(), 'explored')}, "
+        f"{' '.join(core.as_text(r.get('status') or 'no status').split()).lower()})"
         + (f": {sentence(said)}" if (said := " ".join(core.as_text(r.get("summary")).split())) else "")
         for name, r in rep.runs
     ]
@@ -950,7 +960,8 @@ def not_covered(rep: Report):
             out.append(f"{place(x.entry)}: left out: {sentence(x.excluded)}")
         elif x.status == "uncovered" and rep.kind != "analysis":
             out.append(f"{place(x.entry)}: no case on its page and no reason it is left out.")
-    for lead in results.leads(rep.runs)[:10]:
+    tested = {core.norm_route(r.get("target")) for _, r in rep.runs if r.get("target")}  # explored or spot-checked
+    for lead in results.leads(rep.runs, skip=tested)[:10]:
         what = " ".join(y for y in (lead["route"], plan_file.text(lead.get("target"))) if y)
         out.append(
             sentence(f"Not followed up: {what}" + (f": {why}" if (why := plan_file.text(lead.get("reason"))) else ""))
