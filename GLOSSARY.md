@@ -25,15 +25,15 @@ Something a case checks that the ticket does not state: read from the code, rest
 _Avoid_: inferred requirement, derived criterion
 
 **Impact map**:
-The affected locations a ticket's change credibly reaches beyond what it names, each one either covered by cases or excluded with a reason.
+The affected locations a ticket's change or an exploration's dependency trace credibly reaches beyond its starting page, each one either covered (by cases or spot-checks) or excluded with a reason.
 _Avoid_: impact analysis, blast radius
 
 **Affected location**:
-One place where a user can see a change's effect: one component or page state on one page, or one surface outside the browser such as an export. A shared component on five pages is five affected locations; two components on one page that both show the change are two.
+One place where a user can see a change's or a traced component's effect: one component or page state on one page, or one surface outside the browser such as an export. A shared component on five pages is five affected locations; two components on one page that both show the effect are two.
 _Avoid_: area, impact (alone)
 
 **Dependency trace**:
-Following a ticket's change through the source to everything that consumes or copies it, to build the impact map.
+Following a ticket's change, or an exploration's target page, through the source to the components, state, APIs and copies that consume or affect it, to build the impact map.
 _Avoid_: trace (alone)
 
 **Discovery gap**:
@@ -41,7 +41,7 @@ A place a dependency trace could not follow or confirm: an import it could not r
 _Avoid_: unknown, blind spot
 
 **Consumer finder**:
-qa-sdet's own walk through the app's source, from a ticket's changed files up to the routes that use them: the cross-check on a dependency trace.
+qa-sdet's own walk through the app's source, from a ticket's changed files or an exploration's target route to the routes that share or consume them: the cross-check on a dependency trace.
 _Avoid_: consumers, finder (alone)
 
 **Ticket's change**:
@@ -158,7 +158,7 @@ One explorer's pass over one page, from start until it reaches its stop conditio
 _Avoid_: session, page run
 
 **Run mode**:
-What a run is for: ticket mode (it runs a ticket's given cases, then looks for bugs around them) or explore mode (a bug hunt with no ticket). "Explore run" means one run in explore mode, never a whole exploration.
+What a run is for: ticket mode (it runs a ticket's given cases, then looks for bugs around them), explore mode (a bug hunt on a page with no ticket) or spot-check mode (a component-only verification pass on a secondary page). "Explore run" means one run in explore mode, never a whole exploration.
 
 **Run status**:
 How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
@@ -181,8 +181,12 @@ The folder that holds everything for one ticket or one exploration: its plan, it
 _Avoid_: run, run dir
 
 **Exploration**:
-A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict. Its runs are in explore mode.
+A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict. Its primary runs are in explore mode, and it may verify affected components on secondary pages with spot-checks.
 _Avoid_: exploration run
+
+**Spot-check**:
+A narrow, component-only verification pass on a secondary page during an exploration, checking specific affected locations without exploring the rest of that page or marking that page freshly explored in memory.
+_Avoid_: secondary explore, mini-explore, component check
 
 **Heuristic**:
 A named kind of check an explorer can try on a page, such as boundary values or keyboard-only use.
@@ -196,7 +200,7 @@ A follow-up an explorer suggests: another page or element worth testing, ranked 
 _Avoid_: hint, suggestion
 
 **Discovery review**:
-The look, after a ticket's runs, at what the explorers found beyond their cases: a lead becomes a short follow-up run, or a gap with a question.
+The look, after a ticket's or an exploration's primary runs, at what the explorers found beyond their cases: an in-scope lead or bug in a shared component becomes a short follow-up run or a 1-hop spot-check, or a gap with a question.
 
 **Not tested**:
 What a run left unchecked, with why: safety, out of scope, not reached, needs setup, a heuristic skipped, or other.
