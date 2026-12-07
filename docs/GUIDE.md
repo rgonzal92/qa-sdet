@@ -333,7 +333,7 @@ With several tickets, 2 to 4 repeat per ticket. Your to-do list (bugs to file, t
 **How to run it:**
 - In Claude Code, type `! qa-mem <command>` (or use `/qa-sdet:qa-memory <command>`).
 - Outside Claude Code: `python3 <plugin folder>/bin/qa-mem <command>`. The plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (for a local clone, the clone itself).
-- `qa-mem` with no arguments lists every command. `qa-mem <command> --help` shows one.
+- `qa-mem` with no arguments lists every command. `qa-mem <command> --help` shows one. `qa-mem --version` prints the plugin's version.
 
 The words in `<angle brackets>` are what you fill in. `[square brackets]` are optional. A *route* is a page path like `/settings`. A *run folder* is a folder like `qa-out/tickets/PROJ-1234-speed-limit-form`. A command that takes a run folder refuses any other folder (`<command>: not a run folder (…): <folder>`, exit 2).
 
@@ -582,7 +582,7 @@ qa-mem prep . 1234
 qa-mem prep . 1234 --repo ~/work/traffic-api
 qa-mem prep . --query 'zone end date must be after start'
 ```
-`prep` and `trace-context` gather one ticket bundle: memory looks up your `--query` words first, then the tickets' text. Each `prep` logs how big each block it printed is to the plugin log (`bundle_size`, once `qa-out/` exists: block names and byte counts, never their text); `qa-mem plugin-log export` shows the largest.
+`prep` and `trace-context` gather one ticket bundle: memory looks up your `--query` words first, then the tickets' text. Each `prep` logs how big each block it printed is, and each part of its `source` and `context` blocks, to the plugin log (`bundle_size`, once `qa-out/` exists: names and byte counts, never their text); `qa-mem plugin-log export` shows the largest.
 
 **`qa-mem trace-context <project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...`** — `/qa-sdet:qa-plan --trace`'s starting point, in one read-only call (it needs `--tickets` or `--query`): the source folders to trace (each `--repo`, `sourcePaths`, the folders the code map knows, the project; each once, with its git branch, commit and whether it has changes; a configured or mapped folder that is gone is a warning, a `--repo` that is no folder a usage error), the tickets read from Jira with read-only `acli` (`acli: false` with the reason when it is missing or signed out), memory's context for the words (routes, facts, bugs, decisions, freshness-checked `prior_traces`), the code-map rows of every area that match them (frontend, backend endpoints no page calls, tests), the top pages' cards, blind spots and code rows, `qa-rules.md` and any warnings, secrets scrubbed. It never creates or changes the memory DB (none, or an unreadable one, is said in the output), makes no `qa-out/` and runs `git status` without refreshing any index.
 ```

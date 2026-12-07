@@ -19,6 +19,12 @@ from qa_sdet import run_folder, usage
 class Cli(Base):
     """Usage, help and the error messages of the commands."""
 
+    def test_version_prints_the_plugins_version(self):
+        """A work agent once had to read the plugin manifest: qa-mem had no way to say its own version."""
+        want = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
+        self.assertEqual(cli("--version"), (0, want + "\n", ""))
+        self.assertIn("qa-mem --version", cli()[1])
+
     def test_every_command_answers_help_and_bad_options_with_usage(self):
         code, out, _ = cli()
         self.assertEqual(code, 2)

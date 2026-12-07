@@ -155,7 +155,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear] [--project DIR] | "
     "show [--limit N] [--type TYPE] [--run RUN] [--project DIR] | clear [--project DIR]",
 }
-USAGE = "usage: qa-mem <command> [args]; commands:\n" + "\n".join(
+USAGE = "usage: qa-mem <command> [args] | qa-mem --version; commands:\n" + "\n".join(
     f"  qa-mem {c} {a}".rstrip() for c, a in COMMANDS.items()
 )
 

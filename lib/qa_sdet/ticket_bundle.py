@@ -94,6 +94,18 @@ _CONTEXT = (
     f"patterns, {memory.TERMS} terms"
 )
 _SOURCE = f"{MAX_TERMS} terms, {MAX_CODEMAP_HITS} code-map hits, {trace_memory.PRIOR_LIMIT} prior traces"
+# the parts of prep's two largest blocks on real tickets (source and context, about 81% of a bundle: brain #88) whose
+# bytes bundle_size records too, so a cut is chosen by measurement; the digest's keep-list (ADR 0008)
+PARTS = {
+    "source": (
+        "repos", "warnings", "terms", "codemap_hits", "sharing_pages", "shared_endpoints_omitted", "prior_traces",
+        "suggested_locations", "suggested_locations_omitted", "sibling_commits",
+    ),
+    "context": (
+        "terms", "patterns", "decisions", "candidate_routes", "relevant_facts", "relevant_bugs", "open_questions",
+        "code", "codemap_behind", "deployed_build", "last_tenant", "route_risk",
+    ),
+}  # fmt: skip
 # Every block prep or trace-context prints, and its cap: tests/test_ticket_bundle.py fails a block with no row here.
 # No block is cut by its size yet: prep's bundle_size events measure them first.
 BLOCKS: dict[str, Block] = {
@@ -295,6 +307,13 @@ def _bytes(value: object) -> int:
 
 def measure(project: Path, sealed: Mapping[str, Any]) -> None:
     """prep's one `bundle_size` event in the project's plugin log (once qa-out exists): each block's bytes and the
-    whole bundle's, names and numbers only, never a word of the bundle. Best effort: never raises."""
+    whole bundle's, and the bytes of each part of the blocks PARTS names, names and numbers only, never a word of the
+    bundle. Best effort: never raises."""
     blocks = {name: _bytes(value) for name, value in sealed.items()}
-    plugin_log.append_event(project, EVENT, {"blocks": blocks, "total": _bytes(dict(sealed))}, create=False)
+    parts = {
+        block: {k: _bytes(v) for k, v in value.items() if k in names}
+        for block, names in PARTS.items()
+        if isinstance(value := sealed.get(block), dict) and value
+    }
+    fields = {"blocks": blocks, "total": _bytes(dict(sealed))} | ({"parts": parts} if parts else {})
+    plugin_log.append_event(project, EVENT, fields, create=False)

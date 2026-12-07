@@ -302,15 +302,31 @@ class SizeEvent(Base):
         events = [e for _, e in plugin_log.read_events(home)[0] if e["type"] == ticket_bundle.EVENT]
         self.assertEqual(len(events), 1)
         e = events[0]
-        self.assertEqual(set(e), {"ts", "v", "type", "blocks", "total"})
+        self.assertEqual(set(e), {"ts", "v", "type", "blocks", "total", "parts"})
         printed = json.loads(out)
         self.assertEqual(list(e["blocks"]), list(printed))
+        size_of = lambda v: len(json.dumps(v, indent=1, ensure_ascii=False).encode())
         for name, size in e["blocks"].items():
-            self.assertEqual(size, len(json.dumps(printed[name], indent=1, ensure_ascii=False).encode()), name)
+            self.assertEqual(size, size_of(printed[name]), name)
+        # the two largest blocks on real tickets (source, context) also say their parts' bytes, so a cut is measured
+        self.assertEqual(set(e["parts"]), set(ticket_bundle.PARTS) & {b for b in printed if printed[b]})
+        for block, parts in e["parts"].items():
+            self.assertEqual(parts, {k: size_of(v) for k, v in printed[block].items()}, block)
         self.assertEqual(e["total"], len(out.rstrip("\n").encode()))
         line = (home / plugin_log.LOG_NAME).read_text()
         for text in ("Zones end date", "zebra", "never click Confirm", "PROJ-1", str(self.proj)):
             self.assertNotIn(text, line)
+
+    def test_every_part_prep_prints_in_source_and_context_is_listed(self):
+        """PARTS is the digest's keep-list (ADR 0008): a part prep adds and PARTS lacks would go unmeasured."""
+        self.config(jiraKeyPrefix="PROJ", sourceRoots=[str(self.proj)])
+        core.ensure_qa_out(self.proj)
+        with fake_acli(acli({"PROJ-1": view("PROJ-1", summary="Zones end date")})):
+            code, out, err = cli("prep", str(self.proj), "1", "--query", "zones")
+        self.assertEqual((code, err), (0, ""))
+        printed = json.loads(out)
+        for block, names in ticket_bundle.PARTS.items():
+            self.assertLessEqual(set(printed.get(block) or {}), set(names), block)
 
     def test_no_qa_out_no_event_and_none_made(self):
         self.config(jiraKeyPrefix="PROJ")

@@ -1163,8 +1163,12 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertIn(ticket_bundle.EVENT, pl.EVENT_TYPES)
         for tickets, total in ((30000, 41000), (1000, 9000), (2000, 12000)):
             blocks = {"tickets": tickets, "rules": 40, "zebrablock": 7, "context": "yak words"}
-            pl.append_event(home, ticket_bundle.EVENT, {"blocks": blocks, "total": total})
+            parts = {"source": {"codemap_hits": tickets // 2, "zebrapart": 9}, "yakblock": {"terms": 5}}
+            pl.append_event(home, ticket_bundle.EVENT, {"blocks": blocks, "total": total, "parts": parts})
         md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("- `source.codemap_hits`: largest 15,000 bytes, median 1,000", md)
+        for gone in ("zebrapart", "yakblock"):
+            self.assertNotIn(gone, md)
         self.assertIn("## Ticket Bundle Sizes (3 prep calls)", md)
         self.assertIn("- **total:** largest 41,000 bytes, median 12,000", md)
         self.assertIn("- `tickets`: largest 30,000 bytes, median 2,000", md)

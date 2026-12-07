@@ -342,6 +342,11 @@ def _main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(usage.USAGE)
         return 2
+    if argv == ["--version"]:  # the plugin's version (.claude-plugin/plugin.json), for a report from another machine
+        from . import plugin_log
+
+        print(plugin_log.plugin_version())
+        return 0
     cmd, args = argv[0], argv[1:]
     if cmd not in usage.COMMANDS:
         print(f"qa-mem: unknown command {cmd!r}\n{usage.USAGE}", file=sys.stderr)

@@ -787,7 +787,8 @@ def _model_usage(events):
 
 def _bundle_sizes(events):
     """## Ticket Bundle Sizes: of prep's bundle_size events, the total's and each block's largest and median bytes,
-    the largest block first. A keep-list (ADR 0008): only the blocks ticket_bundle.BLOCKS names, and only numbers."""
+    the largest block first, then the parts of the blocks ticket_bundle.PARTS names, the largest first. A keep-list (ADR
+    0008): only the blocks ticket_bundle.BLOCKS names and the parts PARTS names, and only numbers."""
     if not events:
         return []
     from . import ticket_bundle  # it sits below this module
@@ -804,6 +805,16 @@ def _bundle_sizes(events):
     lines = ["", f"## Ticket Bundle Sizes ({len(events)} prep call{'s' if len(events) != 1 else ''})"]
     lines += [f"- **total:** {said(totals)}"] if totals else []
     for name, v in sorted(sizes.items(), key=lambda kv: (-max(kv[1]), kv[0])):
+        lines.append(f"- `{name}`: {said(v)}")
+    parts: dict[str, list[int]] = defaultdict(list)  # a part of a block PARTS names, as block.part
+    for e in events:
+        given = e.get("parts") if isinstance(e.get("parts"), dict) else {}
+        for block, names in ticket_bundle.PARTS.items():
+            got = given.get(block)
+            for name, v in got.items() if isinstance(got, dict) else ():
+                if name in names and (n := num(v)) is not None:
+                    parts[f"{block}.{name}"].append(n)
+    for name, v in sorted(parts.items(), key=lambda kv: (-max(kv[1]), kv[0])):
         lines.append(f"- `{name}`: {said(v)}")
     return lines
 
