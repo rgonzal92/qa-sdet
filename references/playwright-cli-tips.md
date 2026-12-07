@@ -126,7 +126,7 @@ Bug: after `recording-stop`. Case: while the checked state shows (before closing
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- Targets: repeatable `--selector`/`--locator` (`.contentFrame()` too)/`--ref`, or `--no-box`. Never `--hires`/`--full-page`.
+- Targets: repeatable `--selector`/`--locator` (adds brief `FRAME:`)/`--ref`, or `--no-box`. Never `--hires`/`--full-page`.
 - Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png` and `--keep-raw` keep a raw copy.
-- Denied or exit 1: fix the target, retry standalone; only then `playwright-cli -s=qa screenshot --filename='<png>'` (plain: `--unannotated`). No image: `--evidence-error '<why>'`. `highlight` draws no label: say so in `actual`.
+- Denied or exit 1: fix the target, retry; only then `playwright-cli -s=qa screenshot --filename='<png>'` (pass `--unannotated` to `qa-mem case`). No image: `--evidence-error '<why>'`. `highlight` draws no label: say so in `actual`.
 - Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false or exit 1: say so on Console).

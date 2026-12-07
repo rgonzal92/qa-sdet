@@ -734,6 +734,40 @@ class Evidence(Base):
         lines = run_folder.browser_file(run, "sec", "auto-locators").read_text().splitlines()
         self.assertEqual([json.loads(x)["route"] for x in lines], [route, "/other"])
 
+    def test_standalone_evidence_auto_frames_from_live_brief_and_records_framed_locator(self):
+        """Standalone `qa-mem evidence --locator` passes the live brief's FRAME: prefixes to EVIDENCE_RC so unprefixed
+        locators inside an iframe resolve automatically and save with their frame prefix in auto-locators."""
+        import time
+
+        self.config(qaBaseUrl="https://qa.example.com/app")
+        run = self.rundir("2026-12-07-PROJ-1")
+        frame = "locator('#tasks').contentFrame()."
+        run_folder.brief(run, "tasks").write_text(
+            f"# Explorer brief\nroute: /tasks\nslug: tasks\nmode: ticket\n\n"
+            f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it\n"
+        )
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        (self.home / ".active").write_text(
+            json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "tasks"})
+        )
+        res = rc_res(boxes=[[10, 20, 30, 40]], shot=True, href="https://qa.example.com/app/tasks", frames=[frame])
+        code, _, calls, _, err = self.run_evidence(
+            "--locator",
+            "getByRole('button', { name: 'Save' })",
+            "--label",
+            LABEL,
+            png=run / "evidence/TC-1.png",
+            outputs=[res],
+        )
+        self.assertEqual(code, 0, err)
+        data = json.loads(calls[-1][-1].split("const D = ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual(data["frames"], [[frame, [["css", "#tasks"], ["frame"]]]])
+        lines = run_folder.browser_file(run, "tasks", "auto-locators").read_text().splitlines()
+        self.assertEqual(
+            [json.loads(x)["locator"] for x in lines],
+            [f"{frame}getByRole('button', {{ name: 'Save' }})"],
+        )
+
     def test_selector_box_and_screenshot_are_one_call_drawn_with_pillow(self):
         """Scroll, box and screenshot in one fixed run-code: one settle wait, and nothing moves between the box and the
         image. The selector and the image's path enter as JSON data only."""

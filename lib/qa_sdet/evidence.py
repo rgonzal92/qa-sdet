@@ -1048,19 +1048,43 @@ def capture(
     return finish(shot, a.obj)
 
 
+def _live_frames(png: Path) -> list[tuple[str, list]] | None:
+    """The live run's brief `FRAME:` prefixes as `[(prefix, chain), ...]` when `png` is inside that run's evidence/,
+    else None, so standalone `qa-mem evidence --locator` looks in the brief's frames just as `qa-mem run-cases` does."""
+    from . import brief_format, workspace
+
+    live = run_folder.live_run()
+    if not live or live.run.resolve() != png.parent.parent.resolve():
+        return None
+    text = workspace.read_text(run_folder.brief(live.run, live.slug))
+    frames = [
+        (p, c) for p in brief_format.frames(text) if (c := locators.parse_locator_chain(p[:-1])) and c[-1] == ["frame"]
+    ]
+    return frames or None
+
+
 def evidence(path, label, req: CaptureRequest | None = None):
     """`qa-mem evidence`: the evidence image in one call (capture): resolve targets (--selector, --locator, --ref,
-    repeatable, or --no-box), verify visibility/clip/occlusion, capture in CSS pixels, read each box again after it,
-    verify capture quality, preserve unmodified originals in .data/raw/ for BUG-* or --keep-raw, and annotate with
+    repeatable, or --no-box; on a framed live run, unprefixed --locator targets are looked for in the brief's FRAME:
+    prefixes before the top document), verify visibility/clip/occlusion, capture in CSS pixels, read each box again after
+    it, verify capture quality, preserve unmodified originals in .data/raw/ for BUG-* or --keep-raw, and annotate with
     Pillow (without it the browser outlines each box in the same call, and there is no unmodified original to keep).
     Prints JSON summary; exit 1 on failure (saving nothing, and removing an earlier image under the name)."""
     req = req or CaptureRequest()
     label = validate_label(label)
     targets = _parse_targets(req)
     png = run_folder.evidence_png(path, must_exist=False)
-    taken = capture(new_shot(png, label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), mark=True)
+    frames = _live_frames(png) if targets else None
+    taken = capture(
+        new_shot(png, label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), frames=frames, mark=True
+    )
     if taken.targets_found:
-        _learned(png, taken.href, [t["raw"] for t in targets if t["kind"] == "locator"])
+        found = taken.found_in if len(taken.found_in) == len(targets) else ("",) * len(targets)
+        _learned(
+            png,
+            taken.href,
+            [locators.with_frame(t["raw"], f) for t, f in zip(targets, found, strict=True) if t["kind"] == "locator"],
+        )
     if taken.error:  # nothing saved, and no earlier image left under the name for the explorer to cite (finish)
         print(f"evidence: {taken.error}", file=sys.stderr)
         return 1

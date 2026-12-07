@@ -468,6 +468,57 @@ class PageProbe(Base):
         for part in ("elementFromPoint", "zero count", "raw timestamp", "over 100%", "no accessible name"):
             self.assertIn(part, data["looks"][0]["expr"])
 
+    def test_broken_js_caps_and_deduplicates_each_category_with_overflow_count(self):
+        """20+ repeated unnamed MUI/grid buttons collapse to distinct samples + `+N more` without crowding out real hits."""
+        import shutil
+
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        harness = r"""
+const el = (tag, html, opts = {}) => ({
+  tagName: tag, isConnected: true, outerHTML: html, id: opts.id || '', name: opts.name || '',
+  textContent: opts.text || '', type: opts.type || '', value: opts.value || '',
+  title: '', placeholder: '', labels: [],
+  getAttribute: () => null,
+  getBoundingClientRect: () => ({left: 10, top: 10, width: 20, height: 20}),
+  closest: () => null, contains: () => false, matches: () => false,
+});
+const btns = [
+  el('BUTTON', '<button class="MuiIconButton toolbar"><svg></svg></button>'),
+  ...Array.from({length: 19}, () => el('BUTTON', '<button class="MuiIconButton row-menu"><svg></svg></button>')),
+];
+const texts = [
+  {textContent: 'Total: NaN', parentElement: el('SPAN', '<span>Total: NaN</span>')},
+  ...Array.from({length: 5}, (_, i) => ({textContent: `2026-12-0${i + 1}T10:00Z`, parentElement: el('SPAN', '<span></span>')})),
+];
+let idx = 0;
+global.innerWidth = 1280; global.innerHeight = 800;
+global.NodeFilter = {SHOW_TEXT: 4};
+global.getComputedStyle = () => ({visibility: 'visible', display: 'block', opacity: '1'});
+global.document = {
+  body: {}, images: [], documentElement: {scrollWidth: 1280},
+  createTreeWalker: () => ({nextNode: () => texts[idx++] || null}),
+  querySelectorAll: sel => sel.startsWith('button') ? btns : [],
+  elementFromPoint: () => null,
+};
+console.log(JSON.stringify(BROKEN));
+""".replace("BROKEN", probe.BROKEN_JS)
+        r = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+        hits = json.loads(r.stdout)
+        self.assertIn("text: Total: NaN", hits)
+        unnamed = [h for h in hits if h.startswith("no accessible name:")]
+        self.assertEqual(
+            unnamed,
+            [
+                'no accessible name: <button class="MuiIconButton toolbar"><svg></svg></button>',
+                'no accessible name: <button class="MuiIconButton row-menu"><svg></svg></button>',
+                "no accessible name: +18 more",
+            ],
+        )
+        ts = [h for h in hits if h.startswith("raw timestamp:")]
+        self.assertEqual(len(ts), 4)  # 3 distinct samples + '+2 more'
+        self.assertEqual(ts[-1], "raw timestamp: +2 more")
+
     def test_a_frame_that_went_away_ends_the_frames_and_a_failed_one_is_named(self):
         gone = everywhere({"v": [], "frames": 3}, {"gone": True}, {"v": ["x"], "ident": ["a", ""]})
         _, out, _, calls = self.probe("broken", seq=[rc(gone)])

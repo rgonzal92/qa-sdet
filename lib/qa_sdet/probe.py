@@ -352,27 +352,31 @@ PAGE_PROBES = ("broken", "map", "narrow", "dark", "keyboard", "canary", "rows")
 NARROW = ("390", "844")  # a phone's window
 # Visible breakage the page doesn't report (agents/qa-explorer.md step 5). Visibility comes from the element's box and
 # style, not `offsetParent` (null for every position: fixed toast or modal); code blocks and text areas are skipped.
-BROKEN_JS = r"""(() => { const out = [], vis = el => { if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+BROKEN_JS = r"""(() => { const kinds = {}, order = [], CAP = 3, vis = el => { if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     return (r.width > 0 || r.height > 0) && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
+  const add = (kind, v) => { let g = kinds[kind]; if (!g) { g = kinds[kind] = {items: [], seen: new Set(), n: 0}; order.push(kind); }
+    g.n++; if (g.items.length < CAP && !g.seen.has(v)) { g.seen.add(v); g.items.push(v); } };
   const bad = /\b(NaN|undefined|Invalid Date)\b|\[object Object\]/, tpl = /\{\{[^}]{1,60}\}\}|\x24\{[^}]{1,60}\}|\{\d\}/,
     key = /\b(?:errors?|labels?|common|messages?|validation|buttons?|tooltips?|placeholders?)(?:\.[a-z][a-z0-9_-]*)+\b/, zero = /\b0 \w+ (?:shown|found|loaded)\b/i,
-    iso = /\b\d{4}-\d\d-\d\dT\d\d:\d\d/, name = /\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/, pct = /(\d{3,})(?:[.,]\d+)?\s?%/, seen = {};
-  const raw = (kind, t) => { seen[kind] = (seen[kind] || 0) + 1; if (seen[kind] < 3) out.push(kind + ': ' + t.slice(0, 60)); };
+    iso = /\b\d{4}-\d\d-\d\dT\d\d:\d\d/, name = /\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/, pct = /(\d{3,})(?:[.,]\d+)?\s?%/;
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n; (n = w.nextNode());) { const t = n.textContent.trim(), p = n.parentElement; if (!t || !p || /^(SCRIPT|STYLE|TEXTAREA|PRE|CODE|NOSCRIPT)$/.test(p.tagName) || !vis(p)) continue;
-    if (bad.test(t)) out.push('text: ' + t.slice(0, 80)); if (tpl.test(t) || key.test(t)) out.push('leaked template or key: ' + t.slice(0, 80)); if (zero.test(t)) out.push('zero count (see the request behind it): ' + t.slice(0, 60));
-    if (iso.test(t)) raw('raw timestamp', t); if (name.test(t)) raw('internal name', t); const m = t.match(pct); if (m && +m[1] > 100) raw('over 100%', t); }
-  for (const i of document.images) if (i.complete && !i.naturalWidth && vis(i)) out.push('broken image: ' + (i.alt || i.src).slice(0, 80));
-  if (document.documentElement.scrollWidth > innerWidth + 2) out.push('wider than the window');
-  for (const b of document.querySelectorAll('[aria-busy=true]')) if (vis(b)) out.push('still busy: ' + (b.id || b.tagName));
+    if (bad.test(t)) add('text', t.slice(0, 80)); if (tpl.test(t) || key.test(t)) add('leaked template or key', t.slice(0, 80)); if (zero.test(t)) add('zero count (see the request behind it)', t.slice(0, 60));
+    if (iso.test(t)) add('raw timestamp', t.slice(0, 60)); if (name.test(t)) add('internal name', t.slice(0, 60)); const m = t.match(pct); if (m && +m[1] > 100) add('over 100%', t.slice(0, 60)); }
+  for (const i of document.images) if (i.complete && !i.naturalWidth && vis(i)) add('broken image', (i.alt || i.src).slice(0, 80));
+  if (document.documentElement.scrollWidth > innerWidth + 2) add('wider than the window', '');
+  for (const b of document.querySelectorAll('[aria-busy=true]')) if (vis(b)) add('still busy', b.id || b.tagName);
   const ids = {}; for (const e of document.querySelectorAll('[id]')) if (!e.closest('svg')) ids[e.id] = (ids[e.id] || 0) + 1;
-  for (const k in ids) if (ids[k] > 1) out.push('duplicate id: ' + k + ' x' + ids[k]);
+  for (const k in ids) if (ids[k] > 1) add('duplicate id', k + ' x' + ids[k]);
   for (const e of document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')) { if (!vis(e)) continue;
-    if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || e.textContent.trim() || (e.labels && e.labels.length) || e.title || e.placeholder || (/^(submit|button|reset)$/.test(e.type) && e.value))) out.push('no accessible name: ' + e.outerHTML.slice(0, 60));
+    if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || e.textContent.trim() || (e.labels && e.labels.length) || e.title || e.placeholder || (/^(submit|button|reset)$/.test(e.type) && e.value))) add('no accessible name', e.outerHTML.slice(0, 60));
     const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
     if (e.matches('button, [type=submit], input:not([type=hidden]), select, textarea') && x > 0 && y > 0 && x < innerWidth && y < innerHeight) { const t = document.elementFromPoint(x, y);
-      if (t && t !== e && !e.contains(t) && !t.contains(e) && !(t.closest('label') && t.closest('label').control === e)) out.push('covered: ' + (e.id || e.name || e.textContent.trim().slice(0, 30) || e.tagName) + ' by ' + (t.id || t.tagName)); } }
-  return out.slice(0, 20); })()"""
+      if (t && t !== e && !e.contains(t) && !t.contains(e) && !(t.closest('label') && t.closest('label').control === e)) add('covered', (e.id || e.name || e.textContent.trim().slice(0, 30) || e.tagName) + ' by ' + (t.id || t.tagName)); } }
+  const out = []; for (const kind of order) { const g = kinds[kind], more = g.n - g.items.length;
+    for (const v of g.items) out.push(v ? kind + ': ' + v : kind);
+    if (more > 0) out.push(kind + ': +' + more + ' more'); }
+  return out.slice(0, 30); })()"""
 # text that can barely be read on its background (contrast ratio under 1.5), and the page's background
 DARK_JS = r"""(() => { const num = c => /^rgba?\(/.test(c) ? c.match(/[\d.]+/g).slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }) : null,
     lum = c => { const x = num(c); return x ? 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2] : NaN; };
