@@ -246,37 +246,14 @@ class Dispatch(Base):
 
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         """Found by the memory audit too: COVERED, UNTRIED, NOT APPLICABLE and UNTESTED TARGETS (about 1.2 KB) steer an
-        explore run's heuristics; a ticket run checks its cases, so its brief leaves them out, and a first visit's
-        `Untried heuristics` with them. An explore brief keeps every one."""
+        explore run's heuristics; a ticket or spot-check run checks its cases, so its brief asks the card for none of
+        them (cards.CardOpts.open_ended; the card's own test says what it leaves out). An explore brief keeps every one."""
         from qa_sdet import cards
 
-        card = (
-            "PAGE /list\nUNVISITED STATES (on this page: …): tab: Active\nUNEXERCISED ENDPOINTS (…): GET /api/x\n"
-            "TRY FIRST (most bugs in this app): boundary 4 bugs\nCOVERED on build 1 (…): boundary(speed)\n"
-            "COVERED EARLIER (builds 0.9; …): happy-path(save)\nUNTRIED: duplicate, boundary\n"
-            "NOT APPLICABLE (skip it; nothing to record): duplicate (x)\nUNTESTED TARGETS (…): speed\nNOTE: kept"
-        )  # TRY FIRST: a ticket run tries its cases' fields, not the app's best heuristics
-        first = "NO CARD for '/list': first visit. Untried heuristics: happy-path, boundary\nNOTE: kept"
-        briefs = {}
-        for name, text in (("card", card), ("first", first)):
-            with mock.patch.object(cards, "card", return_value=text):
-                for m in ("ticket", "explore"):
-                    briefs[name, m] = Path(self.dispatch("/list?a=1", "--mode", m)[1]["brief"]).read_text()
-        for line in (
-            "UNVISITED STATES (",
-            "UNEXERCISED ENDPOINTS (",
-            "TRY FIRST (",
-            "COVERED on",
-            "COVERED EARLIER (",
-            "UNTRIED:",
-            "NOT APPLICABLE (",
-            "UNTESTED TARGETS (",
-        ):
-            self.assertNotIn(line, briefs["card", "ticket"])
-            self.assertIn(line, briefs["card", "explore"])
-        self.assertIn("NOTE: kept", briefs["card", "ticket"])
-        self.assertIn("\nNO CARD for '/list': first visit\nNOTE: kept\n", briefs["first", "ticket"])
-        self.assertIn(f"\n{first}\n", briefs["first", "explore"])
+        with mock.patch.object(cards, "card", return_value="PAGE /list") as card:
+            for m in ("ticket", "explore"):
+                self.dispatch("/list?a=1", "--mode", m)
+        self.assertEqual([c.kwargs["opts"].open_ended for c in card.call_args_list], [False, True])
 
     def test_a_brief_card_is_focused_on_the_given_cases_and_capped_by_mode(self):
         """Found by the perf plan: a ticket brief's card ordered its facts and untested fields by the charter only.

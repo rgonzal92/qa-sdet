@@ -30,6 +30,30 @@ class Card(MemBase):
         self.assertNotIn("boundary", untried)
         self.assertIn("happy-path", untried)
 
+    def test_a_card_for_a_run_that_stops_after_its_cases_leaves_out_the_open_ended_sections(self):
+        """A ticket or spot-check brief's card (CardOpts.open_ended False) is the whole card less the sections that
+        keep an open-ended run going, and a first visit's line less its untried heuristics. Found by the 2026-12-06
+        review: the brief built them, then deleted them by line prefix; this is the same card, built without them."""
+        ingest.ingest(
+            self.con,
+            run(
+                facts=[{"kind": "rule", "text": "Speed 0-130"}],
+                coverage=[{"target": "speed", "heuristic": "boundary", "result": "pass"}],
+            ),
+        )
+        skip = {"duplicate": "nothing may change"}
+        steer = ("COVERED ", "UNTRIED:", "TRY FIRST (", "NOT APPLICABLE (", "UNTESTED TARGETS (", "UNVISITED STATES (",
+                 "UNEXERCISED ENDPOINTS (")  # fmt: skip
+        whole = cards.card(self.con, "form", skip=skip)
+        self.assertTrue(any(x.startswith("COVERED ") for x in whole.splitlines()), whole)
+        scoped = cards.card(self.con, "form", skip=skip, opts=cards.CardOpts(open_ended=False))
+        self.assertEqual(scoped, "\n".join(x for x in whole.splitlines() if not x.startswith(steer)))
+        self.assertIn("Speed 0-130", scoped)
+        first = cards.card(self.con, "/never-seen", skip=skip, opts=cards.CardOpts(open_ended=False))
+        self.assertTrue(first.startswith("NO CARD for '/never-seen': first visit\n"), first)
+        self.assertFalse([x for x in first.splitlines() if x.startswith(steer)], first)
+        self.assertFalse(cards.card(self.con, "/never-seen").endswith("\n"))  # its lines, as a known page's card
+
     def test_a_long_focus_keeps_sixteen_words_past_its_filler(self):
         """Found by the memory audit: the card kept a focus's first 8 words, filler words included, so a ticket's later
         case titles ranked nothing. It keeps 16, leaving out the filler."""

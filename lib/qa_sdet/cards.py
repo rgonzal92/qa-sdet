@@ -16,6 +16,10 @@ class CardOpts:
     tickets: list[object] | None = None  # the run's: other tickets' plan answers are left out; None: every answer
     exclude_decisions: tuple[str, ...] = ()  # core.norm of the answered questions the brief prints: not in DECISIONS
     caps: codemap.Caps | None = None  # FROM CODE's caps; None: a plain card's (15 locators, 6 rules, 4 endpoints)
+    # the sections that keep an open-ended run going (COVERED, UNTRIED, TRY FIRST, NOT APPLICABLE, UNTESTED TARGETS,
+    # UNVISITED STATES, UNEXERCISED ENDPOINTS; a first visit's untried heuristics); False: a brief that stops after its
+    # cases (run_folder.MODES), which they kept going for an hour and swelled by about 1.2 KB (the memory audit)
+    open_ended: bool = True
 
 
 FOCUS_WORDS = 16  # a focus's words a card ranks by (the first FOCUS_FTS_WORDS of them also search facts and traces)
@@ -274,10 +278,10 @@ def _current_build(con, pg):
     return core.meta(con, "build") or pg["build"]
 
 
-def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codemap.Caps, skip=None):
-    """FROM CODE (ranked by `focus_words`, capped by `caps`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
-    checks carried over since `src.since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT
-    APPLICABLE) and UNTESTED TARGETS."""
+def _card_code(con, pg, src: coverage.Sources, listed, focus_words, opts: CardOpts, skip=None):
+    """FROM CODE (ranked by `focus_words`, capped by `opts.caps`), CHANGED SINCE LAST VISIT, then for an open-ended
+    card (`opts.open_ended`) COVERED, COVERED EARLIER (the checks carried over since `src.since`: carried_since),
+    UNTRIED (less the heuristics `skip` rules out: NOT APPLICABLE) and UNTESTED TARGETS."""
     r, b, out, since = pg["route"], _current_build(con, pg), [], src.since
     # a shell route and its module page are one page: the checks on either count (gaps reads them so)
     pcs = coverage.page_coverage(con, b, {r: since} if since else {}, sorted(codemap.page_group(con, r))).values()
@@ -297,7 +301,7 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codema
         listed,
         first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed,
         focus_words=focus_words,
-        caps=caps,
+        caps=opts.caps or codemap.Caps(),
     )
     if changed:
         out.append(
@@ -306,6 +310,8 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codema
             + (f" (+{len(changed) - 5})" if len(changed) > 5 else "")
             + (f"; defined there: {'; '.join(sorted(in_changed)[:6])}" if in_changed else "")
         )
+    if not opts.open_ended:
+        return out
     if cov:  # at most 4 targets per heuristic keeps the card short
         out.append(
             f"COVERED on build {b} (only-blocked ones are retried, listed in UNTRIED): "
@@ -417,14 +423,12 @@ def _card_routes(con, r):
     return out
 
 
-def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardOpts | None = None):
+def card(con, q, focus=None, ids=False, skip=None, opts: CardOpts | None = None):
     """`qa-mem card <route|name>`: what memory knows about one page. `focus` (a charter, a ticket run's cases) puts its
-    facts, untested fields and the code-map rows it names first (its first FOCUS_WORDS words but filler);
-    `full_rules` (an explore brief's card) prints every code rule and endpoint; `skip` ({heuristic: why}, a brief's)
-    takes heuristics that can't apply out of UNTRIED, with nothing to record. `opts`: a brief's CardOpts."""
+    facts, untested fields and the code-map rows it names first (its first FOCUS_WORDS words but filler); `skip`
+    ({heuristic: why}, a brief's) takes heuristics that can't apply out of UNTRIED, with nothing to record. `opts`: a
+    brief's CardOpts."""
     opts = opts or CardOpts()
-    caps = opts.caps or codemap.Caps()
-    caps = codemap.Caps(caps.locators, None, None) if full_rules else caps
     pg = codemap.find_page(con, q)
     if (
         not pg
@@ -446,23 +450,23 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
             if con.execute("SELECT 1 FROM codemap LIMIT 1").fetchone()
             else "tip: /qa-sdet:qa-init maps routes and locators from your source, so pages resolve by name\n"
         )
-        ranked = heuristic_yield(con)
-        untried = untried_order([h for h in core.HEURISTICS if h not in (skip or {})], ranked)
         trace_lines = (
             trace_memory.card_trace_block(con, core.norm_route(q), focus_words=fts_words, ids=ids)
             if (q.strip().startswith(("/", "#/", "#!/")) or "://" in q)
             else []
         )
+        head, steer = f"NO CARD for '{q}': first visit", []
+        if opts.open_ended:
+            ranked = heuristic_yield(con)
+            untried = untried_order([h for h in core.HEURISTICS if h not in (skip or {})], ranked)
+            head += f". Untried heuristics: {', '.join(untried)}"
+            steer = [try_first(untried, ranked), not_applicable(skip)]
         return (
-            f"NO CARD for '{q}': first visit. Untried heuristics: {', '.join(untried)}\n"
-            + "".join(
-                f"{x}\n"
-                for x in [try_first(untried, ranked), not_applicable(skip), *locators.frame_line(con, ""), *trace_lines]
-                if x
-            )
+            f"{head}\n"
+            + "".join(f"{x}\n" for x in [*steer, *locators.frame_line(con, ""), *trace_lines] if x)
             + tip
             + bug_lines(con, None)
-        )
+        ).rstrip("\n")  # its lines, as a known page's card: a brief puts it between its own
     r = pg["route"]
     b = _current_build(con, pg)  # coverage only counts on the build deployed now (or carried over to it)
     src = coverage.Sources(coverage.git_floor(con, coverage.last_visits(con, [pg]), b, [r]), {})
@@ -498,12 +502,12 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
     loc = locators.card_locators(con, r, b, current)
     out += loc.lines
     out += _card_screen(con, loc, ids)
-    out += _card_code(con, pg, src, loc.listed, focus_words, caps, skip)
+    out += _card_code(con, pg, src, loc.listed, focus_words, opts, skip)
     out += trace_memory.card_trace_block(
         con, r, focus_words=fts_words, existing_texts=[*fact_lines, *route_lines], ids=ids
     )
     out += _card_bugs(con, r, b, src)
-    out += _card_unvisited(con, r, b)
+    out += _card_unvisited(con, r, b) if opts.open_ended else []
     out += route_lines
     recurring = bug_patterns(con)[:3]
     if recurring:

@@ -234,19 +234,6 @@ def _brief_head(job: Job):
     return out
 
 
-# the card's lines that steer an explore run's heuristics: a ticket run stops after its cases (the open-ended lists kept
-# one going for an hour), and the rest swelled every ticket brief by about 1.2 KB (the memory audit)
-EXPLORE_ONLY = (
-    f"{brief_format.UNVISITED_STATES} (",
-    f"{brief_format.UNEXERCISED_ENDPOINTS} (",
-    "TRY FIRST (",
-    "COVERED ",
-    "UNTRIED:",
-    "NOT APPLICABLE (",
-    f"{brief_format.UNTESTED_TARGETS} (",
-)
-
-
 TICKET_CAPS = (
     25,
     10,
@@ -269,19 +256,9 @@ def _ticket_focus(job: Job):
     return " ".join(x for x in parts if x) or None
 
 
-def _ticket_card(card):
-    """A card without its EXPLORE_ONLY lines, and a first visit's NO CARD line without its untried heuristics."""
-    out = []
-    for x in card.splitlines():
-        head, cut, _ = x.rpartition(". Untried heuristics: ")
-        if not x.startswith(EXPLORE_ONLY):
-            out.append(head if cut and x.startswith("NO CARD for ") else x)
-    return "\n".join(out)
-
-
 def _brief_card(job: Job):
-    """The page card (a ticket or spot-check run's without its explore-only lines; every card focused on the given
-    cases), and what a resumed run keeps."""
+    """The page card (a ticket or spot-check run's without its open-ended sections: cards.CardOpts; every card focused
+    on the given cases), and what a resumed run keeps."""
     from . import cards
 
     out = []
@@ -293,6 +270,7 @@ def _brief_card(job: Job):
         tickets=[t.get("key") for t in keys if isinstance(t, dict)],
         exclude_decisions=tuple(core.norm(core.cap(q["text"])) for q in _printed_questions(job) if q["resolved"]),
         caps=codemap.Caps(*(TICKET_CAPS if scoped else EXPLORE_CAPS)),
+        open_ended=not scoped,
     )
     card = cards.card(
         job.con,
@@ -302,7 +280,7 @@ def _brief_card(job: Job):
         skip=None if _approved(job).may_change else {"duplicate": "nothing may change: a duplicate save is a change"},
         opts=opts,
     )
-    out += ["", brief_format.CARD, _ticket_card(card) if scoped else card]
+    out += ["", brief_format.CARD, card]
     if job.held and job.earlier:  # what an explorer doesn't run it must not rewrite: carry_prior puts it back
         out += [
             "",

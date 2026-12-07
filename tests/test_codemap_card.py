@@ -99,7 +99,9 @@ class Card(CodeMapCase):
         self.assertIn("- (+3 more rules and endpoints: qa-mem code '/form.html' --kind rule,api)", c)
         rules_in_code = lambda card: next(x for x in card.splitlines() if x.startswith("- rules in code: "))
         self.assertNotIn("rule 07", rules_in_code(c))
-        full = cards.card(self.con, "speed zone", full_rules=True)
+        full = cards.card(
+            self.con, "speed zone", opts=cards.CardOpts(caps=codemap.Caps(codemap.Caps().locators, None, None))
+        )
         self.assertIn("rule 07", rules_in_code(full))
         for i in range(8):
             self.assertIn(f"rule {i:02}: max 9", full)
