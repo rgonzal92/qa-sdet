@@ -18,7 +18,7 @@ from . import core
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from .contracts import JsonObj
 
@@ -274,6 +274,15 @@ def page_key(r: object) -> str:
     qaBaseUrl and its route alike, found by review: a target written as a URL never matched its route), else the text
     as written, so a URL of another host or path matches itself (found by audit: it matched nothing)."""
     return page_route(r) or core.as_text(r).strip()
+
+
+def covers(wanted: Iterable[object], pages: Iterable[object]) -> bool:
+    """Whether one of `pages` is a page `wanted` names (an exploration's targets, a run approval's routes): the same
+    page_key, and the wanted one's query, when it has one, the same; one with none names every query on its path (found
+    by audit: a query-routed app's /index.php?page=zones and ?page=maps share a path, so each read as the other)."""
+    have = [(page_key(p), core.route_key(p)[1]) for p in pages]
+    want = [(page_key(w), core.route_key(w)[1]) for w in wanted]
+    return any(k == pk and (not q or q == pq) for k, q in want for pk, pq in have)
 
 
 def run_page_route(url: object, brief_route: object) -> str:

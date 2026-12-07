@@ -1311,6 +1311,26 @@ class DispatchGate(Base):
         self.write({k: v for k, v in plan.items() if k != "targets"})  # an older plan: every route explored
         self.assertEqual(mode("/b"), "explore")
 
+    def test_a_spot_check_with_every_case_judged_is_refused(self):
+        """Found by audit: a spot-check dispatched again after its cases all passed started an explorer with no case to
+        run; it is refused, and --cases or --all runs them again."""
+        case = {"id": "TC-1", "route": "/b", "steps": ["Open"], "expected": "x", "priority": "P1"}
+        self.write({"kind": "explore", "tickets": [], "cases": [case], "questions": [], "targets": ["/a"],
+                    "approvals": {"reviewed": True, "items": []}})  # fmt: skip
+        code, out, err = self.dispatch("/b")
+        self.assertEqual(code, 0, err)
+        rid = run_folder.brief_fields(self.run_dir, json.loads(out)["slug"]).run_id
+        done = {"run_id": rid, "target": "/b", "build": "1", "status": "COMPLETED", "stop_reason": "cases run",
+                "cases": [{"id": "TC-1", "status": "PASS", "actual": "seen"}]}  # fmt: skip
+        run_folder.run_file(self.run_dir, json.loads(out)["slug"]).write_text(json.dumps(done))
+        (self.home / ".active").unlink()
+        code, out, err = self.dispatch("/b")
+        self.assertEqual(code, 2, out)
+        self.assertIn("every plan case on /b already has a result (TC-1)", err)
+        self.assertFalse((self.home / ".active").exists())  # refused before anything is written
+        code, out, err = self.dispatch("/b", "--all")
+        self.assertEqual((code, code == 0 and json.loads(out)["case_count"]), (0, 1), err)
+
     def test_a_secondary_detail_page_opened_from_a_target_list_page_is_a_spot_check(self):
         """Found by audit: an --open-record dispatch was matched on the list page it starts on, a target, so the
         secondary detail page it tests was explored whole."""
@@ -1343,6 +1363,18 @@ class DispatchGate(Base):
         self.write(plan)
         code, out, err = self.dispatch("https://qa.example.com/app/a")
         self.assertEqual(code, 0, err)
+        (self.home / ".active").unlink()
+        self.assertEqual(self.dispatch("https://qa.example.com/app/a?page=2")[0], 0)  # one route's item: any query
+        item["routes"] = ["/a?page=1"]  # a query-routed page's item: that page alone (found by audit)
+        item["status"] = "pending"
+        self.write(plan)
+        (self.home / ".active").unlink()
+        self.assertEqual(self.dispatch("/a?page=2")[0], 0)  # not its page: not refused
+        (self.home / ".active").unlink()
+        self.assertEqual(self.dispatch("/a?page=1")[0], 2)
+        item["status"] = "approved"
+        self.write(plan)
+        out = json.dumps(json.loads(self.dispatch("/a?page=1")[1]))
         self.assertEqual(brief_format.may_change(Path(json.loads(out)["brief"]).read_text()), [
             "Rename zone qa-sdet-1 (target: zone qa-sdet-1)"])  # fmt: skip
 

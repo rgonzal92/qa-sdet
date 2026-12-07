@@ -25,8 +25,8 @@ def mode_of(plan: JsonObj, routes: Iterable[str] | None = None) -> str:
     plan that names no targets, or no `routes` (the plan as a whole), is explore."""
     if plan_file.kind(plan) != "explore":
         return "ticket"
-    targets = {workspace.page_key(t) for t in plan_file.targets(plan)}
-    if routes is None or not targets or targets & {workspace.page_key(r) for r in routes}:
+    targets = plan_file.targets(plan)
+    if routes is None or not targets or workspace.covers(targets, routes):
         return "explore"
     return "spot-check"
 

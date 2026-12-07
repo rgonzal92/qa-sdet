@@ -61,7 +61,22 @@ class ModeOf(Base):
         for target in ("https://admin.example.com/zones", "https://qa.example.com/other/zones"):  # found by audit
             with self.subTest(target=target):  # a URL outside qaBaseUrl matches itself
                 self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [target]), "explore")
-        for target, asked in (("/zones", "/maps"), ("https://other.example.com/zones", "/zones")):
+        for (
+            target,
+            asked,
+        ) in (  # found by audit: a query-routed app's pages share a path; a target's query names its page
+            ("/index.php?page=zones", "/index.php?page=zones"),
+            ("/index.php?page=zones", "https://qa.example.com/app/index.php?page=zones"),
+            ("/index.php", "/index.php?page=maps"),  # a target with no query: any page on its path
+        ):
+            with self.subTest(target=target, asked=asked):
+                self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [asked]), "explore")
+        for target, asked in (
+            ("/zones", "/maps"),
+            ("https://other.example.com/zones", "/zones"),
+            ("/index.php?page=zones", "/index.php?page=maps"),
+            ("/index.php?page=zones", "/index.php"),
+        ):
             with self.subTest(target=target, asked=asked):
                 self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [asked]), "spot-check")
 

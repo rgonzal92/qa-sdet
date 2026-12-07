@@ -426,6 +426,11 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
+    if run_mode and not run_mode.open_ended and not run_mode.ticketed and not given:  # found by audit: it ran none
+        raise core.BadInput(
+            f"dispatch: {asked} runs as a spot-check, and every plan case on {asked} already has a result "
+            f"({', '.join(held)}): give the ones to run again with --cases, or every one with --all"
+        )
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
     plan_lint.gate(plan, run, mode, [_flat(c.get("id")) for c in given], (page, asked))
     brief = run_folder.brief(run, slug)
