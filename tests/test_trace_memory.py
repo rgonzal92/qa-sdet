@@ -418,8 +418,8 @@ class PlanIngestAndLifecycle(MemBase):
 
     def test_a_dirty_repo_trace_skip_is_shown_and_kept_once_the_repo_is_clean(self):
         """Roadmap 1.3.4: the skip was swallowed and the sentinel blocked every retry. The hook now says it, and the
-        next ingest after the repo is clean keeps the trace, without asking the plan's questions twice or applying
-        its memory corrections again."""
+        next ingest after the repo is clean at the commit the plan read keeps the trace, without asking the plan's
+        questions twice or applying its memory corrections again (a repo that moved drops it: test_edge_audit_ingest)."""
         repo = self.make_repo("dirtyhook")
         self.config(sourcePaths=[str(repo)])
         (repo / "api/zones.js").write_text("// work in progress\n")
@@ -434,7 +434,7 @@ class PlanIngestAndLifecycle(MemBase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
         self.assertEqual(ingest.ingest_pending(self.home), 1)  # still dirty: tried again, still pending
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
-        git(repo, "commit", "-qam", "done")
+        git(repo, "checkout", "-q", "--", "api/zones.js")  # this test's own scratch repo, clean at the same commit
         with mock.patch.object(ingest, "_apply_corrections", side_effect=AssertionError("applied twice")):
             self.assertEqual(ingest.ingest_pending(self.home), 1)
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 1)
@@ -906,7 +906,7 @@ class FreshnessParityAndOwnership(MemBase):
         locs, _ = trace_memory.suggested_locations(self.con, ["/zones"], [])
         self.assertEqual(locs[0]["files"], ["src/Badge.jsx"])  # kept: its freshness is its own file's
 
-    def test_a_newer_trace_keeps_an_older_traces_hint_and_its_role(self):
+    def test_a_newer_trace_takes_an_older_traces_hint_and_keeps_its_role(self):
         repo = self.make_repo()
         a = trace_memory.save_trace(self.con, self.sample_payload(repo))["id"]
         hint = {"page": "/form.html", "kind": "precondition", "text": "Requires editor role and SPEED_ZONES flag"}
@@ -914,8 +914,8 @@ class FreshnessParityAndOwnership(MemBase):
                                                                   hints=[hint]))["id"]  # fmt: skip
         self.assertNotEqual(a, b)
         row = self.con.execute("SELECT trace_id, role FROM trace_hints WHERE text=?", (hint["text"],)).fetchone()
-        self.assertEqual((row["trace_id"], row["role"]), (a, "editor"))  # not taken, role not blanked
-        trace_memory.forget_trace(self.con, b)  # the newer trace goes: the older one's hint stays
+        self.assertEqual((row["trace_id"], row["role"]), (b, "editor"))  # the newer one's, its role not blanked
+        trace_memory.forget_trace(self.con, a)  # the older trace goes: the newer one's hint stays (edge-case audit)
         self.assertIsNotNone(self.con.execute("SELECT 1 FROM trace_hints WHERE text=?", (hint["text"],)).fetchone())
 
 

@@ -152,9 +152,8 @@ def _anchor_files(
 
     anchored: list[JsonObj] = []
     seen: set[tuple[str, str]] = set()
+    named: list[str] = []  # every repo a file names: a dirty one past the cap holds the trace too (found by audit)
     for item in raw_files:
-        if len(anchored) >= core.MAX_TRACE_FILES:
-            break
         if isinstance(item, dict):
             raw_repo = core.as_text(item.get("repo")).strip()
             raw_src = item.get("src") if item.get("src") is not None else item.get("file")
@@ -166,7 +165,9 @@ def _anchor_files(
         if not rel:
             continue
         real_repo = _resolve_repo_for_src(raw_repo, rel, fallbacks, roots)
-        if not real_repo or (real_repo, rel) in seen:
+        if real_repo and real_repo not in named:
+            named.append(real_repo)
+        if not real_repo or (real_repo, rel) in seen or len(anchored) >= core.MAX_TRACE_FILES:
             continue
         if source_files.SECRET_FILE_RE.search(os.path.basename(rel)):
             continue
@@ -185,7 +186,8 @@ def _anchor_files(
         return [], {}, "no valid source files anchored"
 
     repos_meta: dict[str, JsonObj] = {}
-    for repo in dict.fromkeys(str(f["repo"]) for f in anchored):
+    mine = {str(f["repo"]) for f in anchored}
+    for repo in sorted(named, key=lambda r: r not in mine):  # the anchored files' repos first, as before
         root = (core.git(repo, "rev-parse", "--show-toplevel") or "").strip()
         if root:
             status = core.git(repo, "--no-optional-locks", "status", "--porcelain", "--", ".")
@@ -193,12 +195,32 @@ def _anchor_files(
                 return [], {}, f"git status unreadable: {repo}"
             if status.strip():
                 return [], {}, f"dirty repo: {repo}"
+            if repo not in mine:
+                continue
             branch = (core.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
             head = (core.git(repo, "rev-parse", "--short", "HEAD") or "").strip() or None
             repos_meta[repo] = {"branch": branch, "head": head}
-        else:
+        elif repo in mine:
             repos_meta[repo] = {"branch": None, "head": None}
     return anchored, repos_meta, ""
+
+
+def _named_repos(raw_files: Sequence[object], fallback_repos: Sequence[str] = ()) -> list[str]:
+    """The repos the trace's files resolve to, read from nothing but their names: a held trace's (ingest keeps their
+    HEADs, and drops the trace when one moved before its retry)."""
+    roots = source_files.forbidden_roots()
+    fallbacks = [
+        real
+        for r in fallback_repos
+        if isinstance(r, str) and r.strip() and os.path.isdir(real := os.path.realpath(os.path.expanduser(r.strip())))
+    ]
+    out: list[str] = []
+    for item in raw_files:
+        raw_repo = core.as_text(item.get("repo")).strip() if isinstance(item, dict) else ""
+        src = (item.get("src") if item.get("src") is not None else item.get("file")) if isinstance(item, dict) else item
+        if (rel := _norm_src(src)) and (repo := _resolve_repo_for_src(raw_repo, rel, fallbacks, roots)) not in out:
+            out.append(repo)
+    return [r for r in out if r]
 
 
 # ---------- payload normalization & writes ----------
@@ -372,13 +394,13 @@ def save_trace(
     # its own and matches no file in suggested_locations
     anchored, repos_meta, skip_reason = _anchor_files([*loc_files, *raw_files], fallback_repos)
     if skip_reason:
-        return {"stored": False, "reason": skip_reason}
+        return {"stored": False, "reason": skip_reason, "repos": _named_repos([*loc_files, *raw_files], fallback_repos)}
     for c in consumers:
         c["files"] = _location_files(c["files"], anchored)
 
     stamp = ts or core.now()
     tkey = _topic_key(routes, title)
-    touched_pages: set[str] = set()
+    touched_pages: set[tuple[str, str]] = set()
     with con:
         con.execute(
             "INSERT INTO trace_knowledge("
@@ -406,16 +428,14 @@ def save_trace(
         con.execute("DELETE FROM trace_hints WHERE trace_id=?", (tid,))
         for h in hints:
             con.execute(
-                # a hint another stored trace already holds stays that trace's (deleting this trace, or saving it
-                # again without the hint, leaves it), and a role it gave is never blanked
+                # a hint another stored trace already holds becomes this newer one's (forgetting the older trace
+                # leaves it: found by audit), and a role it gave is never blanked
                 "INSERT INTO trace_hints(trace_id, page, kind, text, role, ts) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(page, kind, text) DO UPDATE SET "
-                "trace_id=CASE WHEN EXISTS(SELECT 1 FROM trace_knowledge k WHERE k.id=trace_hints.trace_id) "
-                "THEN trace_hints.trace_id ELSE excluded.trace_id END, "
+                "ON CONFLICT(page, kind, text) DO UPDATE SET trace_id=excluded.trace_id, "
                 "role=coalesce(nullif(excluded.role, ''), trace_hints.role), ts=excluded.ts",
                 (tid, h["page"], h["kind"], h["text"], h["role"], stamp),
             )
-            touched_pages.add(str(h["page"]))
+            touched_pages.add((str(h["page"]), str(h["kind"])))
         # Enforce MAX_TRACES app-wide (evict oldest traces along with their hints)
         evicted = [
             int(r[0])
@@ -427,16 +447,16 @@ def save_trace(
         for eid in evicted:
             con.execute("DELETE FROM trace_hints WHERE trace_id=?", (eid,))
             con.execute("DELETE FROM trace_knowledge WHERE id=?", (eid,))
-        # Enforce MAX_TRACE_HINTS per touched page
-        for page in touched_pages:
+        # Enforce MAX_TRACE_HINTS per touched page and kind: many consumer hints never push out its navigation
+        for page, kind in touched_pages:
             if con.execute(
-                "SELECT 1 FROM trace_hints WHERE page=? LIMIT 1 OFFSET ?",
-                (page, core.MAX_TRACE_HINTS),
+                "SELECT 1 FROM trace_hints WHERE page=? AND kind=? LIMIT 1 OFFSET ?",
+                (page, kind, core.MAX_TRACE_HINTS),
             ).fetchone():
                 con.execute(
-                    "DELETE FROM trace_hints WHERE page=? AND id NOT IN ("
-                    "SELECT id FROM trace_hints WHERE page=? ORDER BY ts DESC, id DESC LIMIT ?)",
-                    (page, page, core.MAX_TRACE_HINTS),
+                    "DELETE FROM trace_hints WHERE page=? AND kind=? AND id NOT IN ("
+                    "SELECT id FROM trace_hints WHERE page=? AND kind=? ORDER BY ts DESC, id DESC LIMIT ?)",
+                    (page, kind, page, kind, core.MAX_TRACE_HINTS),
                 )
     return {"stored": True, "id": tid, "hints": len(hints), "files": len(anchored)}
 
@@ -546,7 +566,8 @@ def ingest_plan_trace(
         return {"stored": False, "reason": "no source_analysis summary"}
 
     files = _plan_files(sa)
-    if not files:
+    hints, consumers, routes = _plan_hints_and_consumers(sa, plan)
+    if not files and not any(c["files"] for c in consumers):  # the impact map's files anchor it too (found by audit)
         return {"stored": False, "reason": "no source files in source_analysis"}
 
     keys = [t["key"] for t in plan_file.tickets(plan)]
@@ -564,7 +585,6 @@ def ingest_plan_trace(
         or core.as_text(plan.get("title")).strip()
         or summary[:MAX_TITLE]
     )
-    hints, consumers, routes = _plan_hints_and_consumers(sa, plan)
     flow_raw = sa.get("execution_flow")
     flow = flow_raw if isinstance(flow_raw, (str, list)) else None
     all_fallbacks = [*_plan_sa_repos(sa), *fallback_repos]
@@ -1268,7 +1288,31 @@ def invalidate_consumer(con: sqlite3.Connection, tid: int, *, location: str = ""
     keep = [c for c in consumers if not hit(c)]
     if len(keep) != len(consumers):
         con.execute("UPDATE trace_knowledge SET consumers=? WHERE id=?", (json.dumps(keep, ensure_ascii=False), tid))
+        _drop_location_traces(con, tid, [c for c in consumers if hit(c)], keep)
     return len(consumers) - len(keep)
+
+
+def _drop_location_traces(con: sqlite3.Connection, tid: int, dropped: list[JsonObj], keep: list[JsonObj]) -> None:
+    """Trace #tid's consumer hints of the `dropped` locations (`<area>: <relationship>` or the area alone, as
+    _plan_hints_and_consumers writes them), and each of their routes that no kept location or hint of it still names
+    (found by audit: the card and prep kept showing the contradicted place)."""
+    for c in dropped:
+        area = str(c.get("area") or "")
+        con.execute(
+            "DELETE FROM trace_hints WHERE trace_id=? AND kind='consumer' AND (text=? OR substr(text, 1, ?)=?)",
+            (tid, area, len(area) + 2, f"{area}: "),
+        )
+    row = con.execute("SELECT routes FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
+    routes = [r for r in _parse_json(row["routes"], []) if isinstance(r, str)]
+    held = {c.get("route") for c in keep} | {
+        r[0] for r in con.execute("SELECT page FROM trace_hints WHERE trace_id=?", (tid,)).fetchall()
+    }
+    gone = {c.get("route") for c in dropped} - held
+    if any(r in gone for r in routes):
+        con.execute(
+            "UPDATE trace_knowledge SET routes=? WHERE id=?",
+            (json.dumps([r for r in routes if r not in gone], ensure_ascii=False), tid),
+        )
 
 
 def forget_trace(con: sqlite3.Connection, tid: int) -> sqlite3.Row | None:

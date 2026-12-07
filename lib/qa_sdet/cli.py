@@ -297,14 +297,25 @@ def _ingest(args: list[str]) -> int:
     return _ingest_pending(args)
 
 
+def _qa_outs(args: list[str]) -> list[str]:
+    """The qa-out folders of the hook's folders, each once: a `qa-out` named under a run folder that has none (a run
+    folder's cwd joined with `qa-out`) is the run folder's own (found by audit: SubagentStop checked nothing)."""
+    out: list[str] = []
+    for a in (os.path.realpath(a) for a in args if a):
+        q = core.qa_out_of(a)
+        q = q if q.is_dir() or q.name != "qa-out" else core.qa_out_of(q.parent)
+        if q.is_dir() and str(q) not in out:
+            out.append(str(q))
+    return out
+
+
 def _ingest_pending(args: list[str]) -> int:
     """`qa-mem ingest <folder>...` from hooks: the hook's input read, then audit.at_stop (the earlier attempt merged
     back, every changed run file and code map saved, a stopping explorer's close, the agent asked once); exit 2 with
     what the stopping agent is told. Must never break the session."""
     from . import audit
 
-    given = [os.path.realpath(a) for a in (args or ["qa-out"]) if a]  # cwd + project dir
-    roots = list(dict.fromkeys(str(q) for q in map(core.qa_out_of, given) if q.is_dir()))
+    roots = _qa_outs(args or ["."])  # cwd + project dir
     marker = _run_marker(roots)  # an explorer's run (dispatch wrote run_dir and slug)
     hin = hook_input()  # stdin is read once; a hand-run call (a terminal) reads none
     role = str(hin.get("agent_type") or "").strip().lower().split(":")[-1].strip()
