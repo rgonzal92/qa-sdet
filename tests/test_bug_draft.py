@@ -226,6 +226,17 @@ class Evidence(Base):
             ],
         )
 
+    def test_a_bugs_images_are_found_in_any_letter_case(self):  # #74 decision 7: bug-1-x.png already counted
+        self.files("evidence/bug-1.png", "evidence/Bug-1-X.png", "evidence/bug-1-Console.PNG", "evidence/bug-10.png")
+        self.assertEqual(
+            bug_draft.evidence(self.run, {"id": "BUG-1"}),
+            [
+                ("evidence/bug-1.png", "image"),
+                ("evidence/Bug-1-X.png", "more"),
+                ("evidence/bug-1-Console.PNG", "console"),
+            ],
+        )
+
     def test_an_empty_file_or_a_name_out_of_evidence_is_none(self):
         self.files("evidence/BUG-1-2.png", empty=("evidence/BUG-1.png", "evidence/BUG-1.webm"))
         for named in ("..", ".", "", "../../etc/passwd", "evidence/BUG-1-2.png"):

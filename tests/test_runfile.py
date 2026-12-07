@@ -303,6 +303,21 @@ class Case(Closing):
         code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence-error", "   ")
         self.assertEqual(code, 2, out)
 
+    def test_a_case_or_bug_image_in_another_letter_case_is_taken(self):  # #74 decision 7
+        ev = self.d / "evidence"
+        for name in ("tc-1-open.png", "Bug-1.png", "tc-10.png"):
+            (ev / name).write_bytes(support.png())
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Opened", "--evidence", str(ev / "tc-1-open.png"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.doc()["cases"][0]["evidence"], ["evidence/tc-1-open.png"])
+        code, out = self.qa(
+            "case", "TC-1", "FAIL", "--note", "131 saved", "--bug", "BUG-1", "--evidence", str(ev / "Bug-1.png")
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.doc()["cases"][0]["evidence"], ["evidence/Bug-1.png"])
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(ev / "tc-10.png"))
+        self.assertEqual(code, 2, out)
+
     def test_an_earlier_attempts_file_is_started_over(self):
         """A route dispatched again keeps its earlier run file (dispatch saved a copy for carry_prior): the first case
         of this attempt starts a file of its own."""

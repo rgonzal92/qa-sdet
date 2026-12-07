@@ -175,15 +175,10 @@ def _own_file(run_dir: Path, rel: str) -> bool:
     return not p.is_symlink() and not p.parent.is_symlink() and has_image(p)
 
 
-def _more_images(run_dir: Path, bid: str, names: tuple[str, ...] | None) -> list[str]:
-    """The names of the additional BUG-<n>-*.png screenshots in evidence/ (not its console image; non-empty and never a
-    link: _evidence checks), sorted naturally so BUG-1-2.png precedes BUG-1-10.png."""
-    if not re.fullmatch(r"BUG-\d+", bid):
-        return []
-    pat = re.compile(rf"^{re.escape(bid)}-[A-Za-z0-9][A-Za-z0-9._-]*\.png$", re.I)
-    console = f"{bid}-console.png".lower()
-    listed = run_folder.evidence_names(run_dir) if names is None else names
-    found = [x for x in listed if pat.fullmatch(x) and x.lower() != console]
+def _more_images(bid: str, listed: tuple[str, ...]) -> list[str]:
+    """The names of the additional BUG-<n>-<slug>.png screenshots in evidence/, in any letter case (not its console
+    image; non-empty and never a link: _evidence checks), sorted naturally so BUG-1-2.png precedes BUG-1-10.png."""
+    found = [x for x in listed if run_folder.image_slug(x, bid) and not run_folder.is_console_card(x, bid)]
     return sorted(found, key=lambda x: [int(n) if n.isdigit() else n for n in re.split(r"(\d+)", x.lower())])
 
 
@@ -210,20 +205,25 @@ def _evidence(
     """(bug `b`'s evidence files the scrub can read, the ones it can't): `evidence`'s files and order."""
     bid = core.as_text(b.get("id"))
     named = Path(core.as_text(b.get("evidence"))).name
+    # its images in any letter case (run_folder.find_image): only a BUG-n id is looked up in the folder's listing
+    is_bug = re.fullmatch(r"BUG-\d+", bid) is not None
+    listed = (run_folder.evidence_names(run_dir) if names is None else names) if is_bug else ()
+    ev = run_folder.evidence_rel
     rest = (
         [
-            (f"evidence/{bid}-console.png", "console"),
-            (f"evidence/{bid}.webm", "video"),
-            (f"evidence/{bid}-network.txt", "network"),
+            (ev(run_folder.find_image(listed, bid, run_folder.CONSOLE)), "console"),
+            (ev(f"{bid}.webm"), "video"),
+            (ev(f"{bid}-network.txt"), "network"),
             (f"repro/{bid}.spec.ts", "spec"),
         ]
         if bid
         else []
     )
-    files = [(f"evidence/{bid}.png", "image")] if bid else []
-    files += [(f"evidence/{x}", "more") for x in _more_images(run_dir, bid, names)]
-    if named not in ("", ".", "..") and f"evidence/{named}" not in (rel for rel, _ in rest):  # its console image...
-        files.append((f"evidence/{named}", "named"))  # ...keeps its own kind
+    files = [(ev(run_folder.find_image(listed, bid)), "image")] if bid else []
+    files += [(ev(x), "more") for x in _more_images(bid, listed)]
+    own = is_bug and run_folder.image_slug(named, bid) is not None  # one of its images, listed above in any case
+    if named not in ("", ".", "..") and not own and ev(named) not in (rel for rel, _ in rest):  # its video...
+        files.append((ev(named), "named"))  # ...keeps its own kind
     out: list[tuple[str, str]] = []
     for rel, kind in files + rest:
         if rel not in {x for x, _ in out} and _own_file(run_dir, rel):

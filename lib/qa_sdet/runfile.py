@@ -92,21 +92,21 @@ def _reopen(doc: JsonObj) -> None:
 # ---------- qa-mem case ----------
 def _case_image(run: Path, cid: str, path: str, bug_id: str = "") -> str:
     """`evidence/<name>` of a case's image: <cid>[-<slug>].png in <run-folder>/evidence/, or, for a FAIL with its BUG-<m>
-    (bug_id), that bug's BUG-<m>[-<slug>].png (found live: the explorer gave the bug's image it had just taken)."""
-    ev_dir = (run / "evidence").resolve()
+    (bug_id), that bug's BUG-<m>[-<slug>].png (found live: the explorer gave the bug's image it had just taken); in any
+    letter case (run_folder.image_slug)."""
+    ev = run_folder.evidence_dir(run)
     given = Path(path)
     p = given.resolve()
     ids = [cid, bug_id] if bug_id else [cid]
-    if p.parent != ev_dir or not any(results.case_image_re(i).fullmatch(p.name) for i in ids):
-        ev = run / "evidence"
-        bug_too = f", or its bug's {ev / f'{bug_id}.png'} or {ev / f'{bug_id}-<slug>.png'}" if bug_id else ""
+    if p.parent != ev.resolve() or not run_folder.is_image_of(p.name, ids):
+        named = lambda i: f"{ev / run_folder.image_name(i)} or {ev / run_folder.image_name(i, '<slug>')}"
+        bug_too = f", or its bug's {named(bug_id)}" if bug_id else ""
         raise core.BadInput(
-            f"case: --evidence must be {ev / f'{cid}.png'} or {ev / f'{cid}-<slug>.png'}{bug_too} "
-            "(the report finds case screenshots by the case's id)"
+            f"case: --evidence must be {named(cid)}{bug_too} (the report finds case screenshots by the case's id)"
         )
     if given.is_symlink() or p.is_symlink() or not p.is_file() or not p.stat().st_size:
         raise core.BadInput(f"case: no image at {p} yet: take it first (references/playwright-cli-tips.md)")
-    return f"evidence/{p.name}"
+    return run_folder.evidence_rel(p.name)
 
 
 def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
@@ -123,7 +123,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     ev_raw = (result.evidence,) if isinstance(result.evidence, str) else tuple(result.evidence)
     ev_given = [x for x in ev_raw if str(x).strip()]
     ev_err = " ".join(str(result.evidence_error or "").split())
-    if not re.fullmatch(r"[\w.-]{1,40}", cid):
+    if not run_folder.NAMED_ID_RE.fullmatch(cid):
         raise core.BadInput("case: give the case's id as the brief does (TC-1)")
     if status is None:
         raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)}")
@@ -298,7 +298,7 @@ def merged(doc: JsonObj, frag: JsonObj, route: str) -> JsonObj:
 
 def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
     """Inspect the PNG screenshots of the bugs in `frag` (non-empty) and record per-image `evidence_annotated`."""
-    ev_dir = run / "evidence"
+    ev_dir = run_folder.evidence_dir(run)
     if not ev_dir.is_dir() or ev_dir.is_symlink():
         return
     for b in frag.get("bugs") or []:

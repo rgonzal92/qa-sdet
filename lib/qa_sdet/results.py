@@ -142,24 +142,18 @@ def not_tested(obj):
     return [(c, t) for c, t in out if t]
 
 
-def case_image_re(cid: str) -> re.Pattern[str]:
-    """Matches `<cid>.png` or `<cid>-<slug>.png` (never matching TC-10.png for TC-1)."""
-    return re.compile(rf"^{re.escape(cid)}(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.png$")
-
-
 # a case id as a plan gives it (TC-1), parsed: REPORT.md orders cases by it and its evidence registry links the images
 # of such a case. Whether a case has evidence or is asked for it (evidence_gaps) never depends on its id's shape.
 CASE_ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
-NAMED_ID_RE = re.compile(r"[\w.-]{1,40}")  # an id safe to find images by: <cid>.png names no path out of evidence/
 
 
 def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] | None = None) -> list[str]:
     """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`, whatever its id:
-    explicit `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then, for an id NAMED_ID_RE matches,
-    the folder's `<cid>.png` and `<cid>-<slug>.png` (`<cid>.png` before `<cid>-*.png`). `names`: the folder's listing
-    (run_folder.evidence_names) when the caller has it."""
+    explicit `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then, for an id
+    run_folder.NAMED_ID_RE matches, the folder's images of it in any letter case (run_folder.image_slug: `<cid>.png`
+    before `<cid>-*.png`). `names`: the folder's listing (run_folder.evidence_names) when the caller has it."""
     cid = str(c.get("id") or "").strip()
-    ev_dir = Path(run_dir) / "evidence"
+    ev_dir = run_folder.evidence_dir(run_dir)
     if not ev_dir.is_dir() or ev_dir.is_symlink():
         return []
     out: list[str] = []
@@ -168,7 +162,7 @@ def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] 
     def add_name(name: str) -> None:
         if not name or name in (".", "..") or "/" in name or "\\" in name or not name.lower().endswith(".png"):
             return
-        rel = f"evidence/{name}"
+        rel = run_folder.evidence_rel(name)
         if rel in seen:
             return
         p = ev_dir / name
@@ -181,13 +175,13 @@ def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] 
         for item in explicit:
             if isinstance(item, str) and item.strip():
                 add_name(Path(item).name)
-    if not NAMED_ID_RE.fullmatch(cid):
+    if not run_folder.NAMED_ID_RE.fullmatch(cid):
         return out
-    pat = case_image_re(cid)
-    disk = [x for x in (run_folder.evidence_names(run_dir) if names is None else names) if pat.fullmatch(x)]
+    listed = run_folder.evidence_names(run_dir) if names is None else names
+    disk = [(x, slug) for x in listed if (slug := run_folder.image_slug(x, cid)) is not None]
     nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s)]
-    disk.sort(key=lambda name: (0 if name == f"{cid}.png" else 1, nat(name)))
-    for name in disk:
+    disk.sort(key=lambda x: (x[1] != "", nat(x[0])))
+    for name, _ in disk:
         add_name(name)
     return out
 
@@ -1326,19 +1320,20 @@ def stored_hash(b):
 
 
 def set_aside_evidence(run_dir: str | Path, case_ids: list[str]) -> None:
-    """dispatch's, for the cases it gives: each one's images in evidence/ (<cid>.png, <cid>-<slug>.png: case_image_re)
+    """dispatch's, for the cases it gives: each one's images in evidence/ (<cid>.png, <cid>-<slug>.png in any letter
+    case: run_folder.is_image_of)
     moved into the data folder's prior-evidence/ (run_folder.prior_evidence), over an older attempt's there: the
     report and the stop check find a case's images by name, and an earlier attempt's are no evidence of this one. A
     case held back is not given, so its images stay."""
-    ev, aside = Path(run_dir) / "evidence", run_folder.prior_evidence(run_dir)
-    pats = [case_image_re(c) for c in case_ids if c]
-    if not pats or not ev.is_dir() or ev.is_symlink():
+    ev, aside = run_folder.evidence_dir(run_dir), run_folder.prior_evidence(run_dir)
+    given = [c for c in case_ids if c]
+    if not given or not ev.is_dir() or ev.is_symlink():
         return
-    found = [p for p in ev.iterdir() if any(r.fullmatch(p.name) for r in pats)]
+    found = [p for p in ev.iterdir() if run_folder.is_image_of(p.name, given)]
     lent = {p.name for p in found if _lent(p, aside)}  # carry_prior put them back: that result is still the one kept
     if aside.is_dir() and not aside.is_symlink():  # an older attempt's images of a result no longer kept
         for q in aside.iterdir():
-            if q.name not in lent and any(r.fullmatch(q.name) for r in pats):
+            if q.name not in lent and run_folder.is_image_of(q.name, given):
                 q.unlink(missing_ok=True)
     if found:
         aside.mkdir(exist_ok=True)
@@ -1362,17 +1357,16 @@ def _put_back(run_dir: str | Path, kept: set[str], ran: set[str]) -> None:
     it keeps gets that attempt's images back, linked from prior-evidence/ (the copy there stays for the next dispatch),
     each under a name this attempt left free; a case run again since gives back any it got, so only this attempt's
     images show. The stop hook merges while its explorer may go on: a case it runs after is a case run again."""
-    ev, aside = Path(run_dir) / "evidence", run_folder.prior_evidence(run_dir)
+    ev, aside = run_folder.evidence_dir(run_dir), run_folder.prior_evidence(run_dir)
     if not (kept or ran) or not aside.is_dir() or aside.is_symlink() or not ev.is_dir() or ev.is_symlink():
         return
-    back, gone = [case_image_re(c) for c in kept], [case_image_re(c) for c in ran]
     for q in aside.iterdir():
         p = ev / q.name
-        if any(r.fullmatch(q.name) for r in back) and not p.exists() and not p.is_symlink():
+        if run_folder.is_image_of(q.name, kept) and not p.exists() and not p.is_symlink():
             # no link on this disk: the kept result shows no image, never a wrong one
             with contextlib.suppress(OSError):
                 os.link(q, p)
-        elif any(r.fullmatch(q.name) for r in gone) and _lent(p, aside):
+        elif run_folder.is_image_of(q.name, ran) and _lent(p, aside):
             p.unlink()
 
 

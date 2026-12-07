@@ -1050,6 +1050,30 @@ class CarryPrior(Rendering):
         self.assertEqual(self.listed(d, "TC-2"), ["evidence/TC-2-new.png"])
         self.assertEqual(results.evidence_gaps(doc["cases"], d), [])
 
+    def test_a_cases_image_in_another_letter_case_is_its_image(self):  # #74 decision 7: bug-1-x.png already was
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
+        d = f.parent.parent
+        self.images(d, "Tc-1-menu.png", "tc-1.png", "TC-10.png", "tc-1-zoom.PNG")
+        self.assertEqual(
+            self.listed(d, "TC-1"), ["evidence/tc-1.png", "evidence/Tc-1-menu.png", "evidence/tc-1-zoom.PNG"]
+        )
+        results.set_aside_evidence(d, ["TC-1"])  # the dispatch that gives TC-1 again
+        self.assertEqual(self.listed(d, "TC-1"), [])
+        self.assertEqual(run_folder.evidence_names(d), ("TC-10.png",))
+        self.merged(f, cases=[{"id": "TC-1", "status": "NOT_RUN", "notes": "not reached"}])  # its FAIL kept
+        self.assertEqual(
+            self.listed(d, "TC-1"), ["evidence/tc-1.png", "evidence/Tc-1-menu.png", "evidence/tc-1-zoom.PNG"]
+        )
+        items = report_sections.build_evidence(d, [{"id": "TC-1", "status": "FAIL"}], [])
+        self.assertEqual(
+            [(i.rel, i.label) for i in items],
+            [
+                ("evidence/tc-1.png", "screenshot"),
+                ("evidence/Tc-1-menu.png", "screenshot (menu)"),
+                ("evidence/tc-1-zoom.PNG", "screenshot (zoom)"),
+            ],
+        )
+
     def test_a_name_this_attempt_wrote_keeps_its_image(self):
         f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
         d = f.parent.parent

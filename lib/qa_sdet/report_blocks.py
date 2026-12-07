@@ -496,7 +496,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
     ]
     ev = bug_draft.evidence(run_dir, b, folder.evidence)
     of = lambda kind: next((rel for rel, k in ev if k == kind), "")
-    named = f"evidence/{Path(core.as_text(b.get('evidence'))).name}"
+    named = run_folder.evidence_rel(Path(core.as_text(b.get("evidence"))).name)
     img = of("image") or (named if named in (rel for rel, _ in ev) else "")  # its own image, else the one it names
     plain = lambda rel: " (not highlighted)" if is_plain_screenshot(run_dir, b, rel) else ""
     link = lambda label, kind: f"[{label}]({quote(of(kind))})" if of(kind) else ""
@@ -504,7 +504,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"[draft](bugs/{bid}.md)" if bid and bug_draft.file(run_dir, bid).is_file() else "",
         f"[image]({quote(img)}){plain(img)}" if img else "",
         *(
-            f"[image ({md.one_line(Path(rel).stem[len(bid) + 1 :])})]({quote(rel)}){plain(rel)}"
+            f"[image ({md.one_line(run_folder.image_slug(Path(rel).name, bid) or '')})]({quote(rel)}){plain(rel)}"
             for rel, k in ev
             if k == "more" and rel != img
         ),

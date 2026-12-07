@@ -2,10 +2,12 @@
 page's run, brief and prior files, its browser files (the request and console logs, bodies, probes, auto-locators) and
 call trace, consumers.json, next-action.json, history.jsonl, jira-dups.json, the raw images and the case images an
 earlier attempt left (prior-evidence/); with the explorer's folders beside it. The page slug inside a file name is
-written and read back here only. Here too: which run file belongs to this attempt (the run id decides, the file's mtime
-only for a file with none), its one read and its write under the lock, and the run file's shape (ADR 0005: the fields
-`qa-mem record` takes, the key each list entry is replaced by, the skeleton a tool starts it from, check_run). Imports
-only core and workspace."""
+written and read back here only, and so is every evidence image name (a case's, a capture's, a bug's, the console
+card's: built as the plan gives the id, recognised in any letter case) with the confinement of a path to evidence/.
+Here too: which run file belongs to this attempt (the run id decides, the file's mtime only for a file with none), its
+one read and its write under the lock, and the run file's shape (ADR 0005: the fields `qa-mem record` takes, the key
+each list entry is replaced by, the skeleton a tool starts it from, check_run). Imports only core, workspace and
+brief_format."""
 
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from . import brief_format, core, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from .contracts import JsonObj
 
@@ -96,10 +98,96 @@ def prior_evidence(run: str | Path) -> Path:
     return data(run) / "prior-evidence"
 
 
+# ---------- evidence images ----------
+# An image is named after its owner's id as the plan gives it (TC-1, BUG-1): its own `<id>.png`, a capture's or an
+# additional one `<id>-<slug>.png`, the console card `BUG-<n>-console.png`. Written as given, recognised ignoring
+# letter case (tc-1.png is TC-1's; #74 decision 7).
+EVIDENCE = "evidence"  # the explorer's images folder (EXPLORER_SUBDIRS)
+NAMED_ID_RE = re.compile(r"[\w.-]{1,40}")  # an id safe to name images by: <id>.png names no path out of evidence/
+_IMAGE_SLUG_HEAD, _IMAGE_SLUG_TAIL = "[A-Za-z0-9]", "[A-Za-z0-9._-]"
+# a capture's slug as run-cases takes it: its own file in the case, well under a file name's 255 bytes
+CAPTURE_SLUG_RE = re.compile(rf"{_IMAGE_SLUG_HEAD}{_IMAGE_SLUG_TAIL}{{0,59}}")
+CONSOLE = "console"  # the console card's slug: BUG-<n>-console.png
+
+
+def evidence_dir(run: str | Path) -> Path:
+    return Path(run) / EVIDENCE
+
+
+def evidence_rel(name: str) -> str:
+    """`evidence/<name>`: an evidence file's path in its run folder, as the run file and the report write it."""
+    return f"{EVIDENCE}/{name}"
+
+
+def image_name(owner: str, slug: str = "") -> str:
+    """`<owner>.png`, or `<owner>-<slug>.png` with a slug: owner a case's id or a bug's BUG-<n>, as written."""
+    return f"{owner}-{slug}.png" if slug else f"{owner}.png"
+
+
+def console_card_name(bid: str) -> str:
+    """The console card's name of bug `bid`: BUG-<n>-console.png."""
+    return image_name(bid, CONSOLE)
+
+
+def image_slug(name: str, owner: str) -> str | None:
+    """What file `name` is of `owner`'s images, its letter case ignored: '' for its own image (`<owner>.png`), the slug
+    as written for `<owner>-<slug>.png` (`console` the console card's), None for none of them (TC-10.png is not
+    TC-1's)."""
+    m = re.fullmatch(rf"{re.escape(owner)}(?:-({_IMAGE_SLUG_HEAD}{_IMAGE_SLUG_TAIL}*))?\.png", name, re.I | re.A)
+    return None if m is None else m.group(1) or ""
+
+
+def is_image_of(name: str, owners: Iterable[str]) -> bool:
+    """Whether `name` is one of the owners' images (image_slug)."""
+    return any(image_slug(name, o) is not None for o in owners)
+
+
+def is_console_card(name: str, bid: str) -> bool:
+    return (image_slug(name, bid) or "").lower() == CONSOLE
+
+
+def is_bug_image(name: str) -> bool:
+    """Whether `name` is a bug's image (BUG-<anything>, in any case): evidence keeps its unmodified copy always."""
+    return name.upper().startswith("BUG-")
+
+
+def find_image(names: Iterable[str], owner: str, slug: str = "") -> str:
+    """The name `owner`'s image `slug` has among `names` (an evidence folder's listing), its letter case ignored: as
+    image_name writes it when it is listed so, or none is, else the first spelling listed."""
+    want, names = image_name(owner, slug), tuple(names)
+    if want in names:
+        return want
+    found = (x for x in names if (s := image_slug(x, owner)) is not None and s.lower() == slug.lower())
+    return next(found, want)
+
+
+def evidence_png(path: str | Path, must_exist: bool = True) -> Path:
+    """The real path of a .png inside <run-folder>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out), or BadInput. Its
+    owner is the folder holding the run's qa-out as the path names it (the project); the png's real path must stay
+    inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
+    must_exist=False: an image about to be taken."""
+    shape = lambda q: q.suffix.lower() == ".png" and q.parent.name == EVIDENCE and core.is_run_dir(q.parent.parent)
+    given = Path(os.path.abspath(os.path.expanduser(str(path))))  # lexical: links not followed yet
+    p = Path(os.path.realpath(given))
+    qa_out = next((a for a in given.parents if a.name == "qa-out"), None)  # lexical: the qa-out the path names
+    project = Path(os.path.realpath(qa_out.parent)) if qa_out else None
+    if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
+        raise core.BadInput(f"evidence: only .png files inside <run-folder>/evidence/ of this project ({path})")
+    if must_exist and not p.is_file():
+        raise core.BadInput(f"evidence: no such image {path}")
+    return p
+
+
+def new_image(run: str | Path, owner: str, slug: str = "") -> Path:
+    """Where `owner`'s image `slug` is about to be taken (image_name), its evidence folder made: evidence_png's path."""
+    evidence_dir(run).mkdir(exist_ok=True)
+    return evidence_png(evidence_dir(run) / image_name(owner, slug), must_exist=False)
+
+
 def evidence_names(run: str | Path) -> tuple[str, ...]:
     """The names in <run-folder>/evidence/, listed once for a report's every reader of a case's or a bug's images
     (results.case_evidence_paths, bug_draft.evidence): () for none, or for a folder that is a link."""
-    ev = Path(run) / "evidence"
+    ev = evidence_dir(run)
     if ev.is_symlink() or not ev.is_dir():
         return ()
     try:
@@ -187,7 +275,7 @@ def prior_slugs(run: str | Path) -> list[str]:
 def temp_files(run: str | Path) -> list[Path]:
     """The page snapshots and map images a run leaves in its data folder, and the dot-temp files in evidence/ (a staged
     image a killed call wrote late, or an image write cut short): the teardown prunes them."""
-    d, ev = data(run), Path(run) / "evidence"
+    d, ev = data(run), evidence_dir(run)
     snaps = [*d.glob("snapshot*.md"), *d.glob("map-*.png")] if d.is_dir() and not d.is_symlink() else []
     return snaps + ([*ev.glob(".*.tmp")] if ev.is_dir() and not ev.is_symlink() else [])
 

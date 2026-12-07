@@ -86,9 +86,6 @@ OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as a
 READS = ("text", "value", "visible", "count")
 CHECK_KEYS = {"check", "read", "expect", "timeout"}
 CAPTURE_KEYS = {"capture", "target", "label"}
-# a capture's slug: TC-<n>-<slug>.png, its own file in the case (TC-<n>.png is the case image's), well under a file
-# name's 255 bytes
-CAPTURE_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}")
 MAX_CASES, MAX_STEPS = 10, 25
 POLL, WAIT, MAX_WAIT = 0.3, 5, 8  # seconds between a check's reads; how long it waits by default, and at most
 BUDGET = 90  # seconds of steps a call: the explorer's Bash call stops at 120, and closing each case takes a few
@@ -491,7 +488,7 @@ def _capture_step(step: dict, where: str) -> None:
     if extra := set(step) - CAPTURE_KEYS:
         raise core.BadInput(f"{where}: a capture takes capture, target and label only, not {', '.join(sorted(extra))}")
     slug = step.get("capture")
-    if not isinstance(slug, str) or not CAPTURE_SLUG_RE.fullmatch(slug):
+    if not isinstance(slug, str) or not run_folder.CAPTURE_SLUG_RE.fullmatch(slug):
         raise core.BadInput(
             f"{where}: `capture` is a filename slug like 'dropdown' (1-60 letters, digits, ., _, -; it saves "
             "TC-<n>-<slug>.png)"
@@ -510,7 +507,7 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
     """The step script, {"TC-1": [step, ...], ...}, or BadInput naming the first thing wrong with it. A step is a
     playwright-cli argument list (a verb of STEP_VERBS, options of STEP_OPTS only, a goto on allowedHosts), a check
     object, or a capture object {"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}, a slug once a
-    case (CAPTURE_SLUG_RE)."""
+    case (run_folder.CAPTURE_SLUG_RE)."""
     try:
         script = json.loads(text)
     except (ValueError, RecursionError) as e:
@@ -650,12 +647,6 @@ def _href() -> str | None:
     """The page's URL, or None when the browser gave none."""
     v = session.page_script("location.href", timeout=CLOSE_SECONDS).data
     return v if isinstance(v, str) else None
-
-
-def _capture_png(run: Path, cid: str, slug: str) -> Path:
-    (run / "evidence").mkdir(exist_ok=True)
-    name = f"{cid}-{slug}.png" if slug else f"{cid}.png"
-    return evidence.evidence_png(run / "evidence" / name, must_exist=False)
 
 
 # the statuses of a case's end element that take its image without the box: on a pass, all but one covered by another
@@ -875,7 +866,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         entry = dict(item)
         if "capture" in entry:
             try:
-                p = _capture_png(cr.run, cr.case_id, entry["capture"])
+                p = run_folder.new_image(cr.run, cr.case_id, entry["capture"])
             except core.BadInput:
                 p = None
             cap_pngs[k] = p
@@ -888,7 +879,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     if mark := _mark():
         data["mark"] = mark
     try:  # the case's image, at its staged name (evidence.finish names it once checked); none once a NO MATCH took it
-        case_png = None if st.loc else str(run_folder.staged(_capture_png(cr.run, cr.case_id, "")))
+        case_png = None if st.loc else str(run_folder.staged(run_folder.new_image(cr.run, cr.case_id)))
     except core.BadInput:
         case_png = None
     if case_png:
@@ -1005,7 +996,7 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     label = (st.pass_label or f"{cr.case_id} PASS: {st.last_action or 'completed'}") if passing else st.label
     target = "" if st.failed else st.last_loc if passing else st.loc
     try:
-        png = _capture_png(cr.run, cr.case_id, "")
+        png = run_folder.new_image(cr.run, cr.case_id)
     except core.BadInput as e:
         lines += [f"  end: {st.href or _href() or '?'}", f"  image_error: {str(e).removeprefix('evidence: ')}"]
         return lines

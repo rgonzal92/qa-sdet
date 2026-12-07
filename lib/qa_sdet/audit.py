@@ -184,7 +184,7 @@ def _audited(run_dir, runs, plan, unapproved, names=None):
         # its image or a BUG-<n>-<slug>.png one (qa-explorer.md), as the report shows them; an interrupted screenshot
         # leaves an empty one, which is none
         if not any(kind in ("image", "more") for _, kind in bug_draft.evidence(run_dir, b, names)):
-            issues.append((False, f"no evidence image evidence/{bid}.png"))
+            issues.append((False, f"no evidence image {run_folder.evidence_rel(run_folder.image_name(bid))}"))
         if b.get("target") in unapproved:
             issues.append((False, unapproved[b["target"]]))
         if issues:
