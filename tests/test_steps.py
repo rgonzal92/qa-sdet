@@ -2008,7 +2008,7 @@ class ParseLocatorChain(unittest.TestCase):
     own calls; None for anything else (the step runs on its own then)."""
 
     def test_chains_translate(self):
-        p = steps.parse_locator_chain
+        p = locators.parse_locator_chain
         self.assertEqual(p("getByRole('button', { name: 'Save' })"), [["role", "button", "Save", False]])
         self.assertEqual(p("page.getByTestId('save')"), [["testid", "save"]])
         self.assertEqual(p("#msg"), [["css", "#msg"]])
@@ -2047,13 +2047,13 @@ class ParseLocatorChain(unittest.TestCase):
             "getByRole('a'); process.exit(1)",
             "",
         ):
-            self.assertIsNone(steps.parse_locator_chain(loc), loc)
+            self.assertIsNone(locators.parse_locator_chain(loc), loc)
 
     def test_every_count_locator_is_a_chain(self):
         """A count check is refused unless count_target reads it; the batch reads each one it does."""
         for loc in ("getByRole('row')", FRAMED, "locator('iframe:visible').nth(2).contentFrame().getByText('x')"):
             self.assertIsNotNone(steps.count_target(loc), loc)
-            self.assertIsNotNone(steps.parse_locator_chain(loc), loc)
+            self.assertIsNotNone(locators.parse_locator_chain(loc), loc)
 
 
 class ParseLocator(unittest.TestCase):
@@ -2061,7 +2061,7 @@ class ParseLocator(unittest.TestCase):
     calls; anything else is no count (refused when the script is read)."""
 
     def test_the_four_forms_translate(self):
-        p = steps.parse_locator
+        p = locators.parse_locator
         self.assertEqual(p("getByTestId('save')"), ["testid", "save"])
         self.assertEqual(p('getByTestId("save")'), ["testid", "save"])
         self.assertEqual(p("getByRole('button', { name: 'Save' })"), ["role", "button", "Save", False])
@@ -2074,7 +2074,9 @@ class ParseLocator(unittest.TestCase):
         self.assertEqual(p("#msg"), ["css", "#msg"])
 
     def test_quotes_reach_the_page_as_json_data(self):
-        self.assertEqual(steps.parse_locator(r"""getByLabel('Driver\'s "id"')"""), ["label", 'Driver\'s "id"', False])
+        self.assertEqual(
+            locators.parse_locator(r"""getByLabel('Driver\'s "id"')"""), ["label", 'Driver\'s "id"', False]
+        )
         target = steps.count_target("getByTestId('x\\'); fetch(\\'//evil')")
         self.assertEqual(target, [[], ["testid", "x'); fetch('//evil"]])
         js = steps.COUNT_JS.replace("__DATA__", json.dumps(target))
@@ -2086,7 +2088,7 @@ class ParseLocator(unittest.TestCase):
     def test_five_more_forms_translate(self):
         """Found live: 246 of 276 unchecked locators of one app were five forms nothing read: a CSS selector in
         locator(), a text, a test id by a pattern, a title and a placeholder."""
-        p = steps.parse_locator
+        p = locators.parse_locator
         self.assertEqual(p("page.locator('#x .row')"), ["css", "#x .row"])
         self.assertEqual(p("locator(\"[data-col='name']\")"), ["css", "[data-col='name']"])
         self.assertEqual(p("getByText('Save changes')"), ["text", "Save changes", False])
@@ -2122,7 +2124,7 @@ class ParseLocator(unittest.TestCase):
             "",
             "getByLabel(`Name ${n}`)",
         ):
-            self.assertIsNone(steps.parse_locator(loc), loc)
+            self.assertIsNone(locators.parse_locator(loc), loc)
 
 
 if __name__ == "__main__":

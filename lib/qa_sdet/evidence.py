@@ -1,8 +1,8 @@
-"""Bug evidence images: `evidence` (a screenshot with the element boxed and labelled) and `console-card`."""
+"""Bug evidence images: `evidence` (a screenshot with the element boxed and labelled), and the fonts, text wrapping
+and Annotated stamp the console card (console_card) draws with."""
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
@@ -164,130 +164,8 @@ HIGHLIGHT_STYLE = (
 # in an audit: the red box drawn where the element had been, with exit 0); inline: 'center' reaches horizontal tables
 SCROLL = "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'})"
 
-# Reconstruct a Playwright locator from parse_locator_chain JSON data (shared by EVIDENCE_RC and steps.BATCH_JS), and
-# find one on a framed app (D.frames: run-cases' brief's FRAME: line).
-_STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
-_BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|getByAltText|locator"
-_CALL_RE = re.compile(rf"(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S)
-_TESTID_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*getByTestId\(\s*/((?:[^/\\\n]|\\.)+)/([dgimsuy]*)\s*\)")
-_ATTR = {"getByTitle": "title", "getByPlaceholder": "placeholder", "getByAltText": "alt"}
-_OPT_RE = re.compile(rf"\s*(name|exact)\s*:\s*({_STR}|true|false)\s*(,?)\s*", re.S)
-_LINK_RE = re.compile(
-    rf"(contentFrame|first|last)\(\)|nth\((\d{{1,3}})\)|filter\(\{{\s*hasText\s*:\s*({_STR})\s*,?\s*\}}\)", re.S
-)
-# a JS string's escapes: \u{1F600}, \u00e9, \x41, a line continuation, or one character
-_ESCAPE_RE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\s\S]))")
-_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "0": "\0"}
-_LINE_ENDS = frozenset({"\n", "\r", "\r\n", "\u2028", "\u2029"})  # an escaped one continues the line: it is no text
-
-
-def _js_char(m: re.Match) -> str:
-    code = m.group(1) or m.group(2) or m.group(3)
-    if code:
-        return chr(int(code, 16)) if int(code, 16) <= 0x10FFFF else m.group(0)
-    c = m.group(4)
-    return "" if c in _LINE_ENDS else _ESCAPES.get(c, c)
-
-
-def _js_str(token: str) -> str:
-    """The value of a quoted JS string token, its escapes decoded as JavaScript does."""
-    return _ESCAPE_RE.sub(_js_char, token[1:-1])
-
-
-def _options(body: str | None) -> dict[str, str] | None:
-    """{name|exact: token} of a locator's options object, or None when it holds anything else (a regex, `checked`, …)
-    or two fields with no comma between them."""
-    opts, pos, body = {}, 0, (body or "").strip()
-    while pos < len(body):
-        m = _OPT_RE.match(body, pos)
-        if not m or m.group(1) in opts or (not m.group(3) and m.end() < len(body)):
-            return None
-        opts[m.group(1)] = m.group(2)
-        pos = m.end()
-    return opts
-
-
-def parse_locator(text: object) -> list | None:
-    """The spec of a locator LOCATOR_BUILD_JS builds again with Playwright's own calls, or None for an unsupported form."""
-    t = str(text or "").strip()
-    by_pattern = _TESTID_RE.fullmatch(t)
-    if by_pattern:
-        return ["testidre", by_pattern.group(1), by_pattern.group(2)]
-    m = _CALL_RE.fullmatch(t)
-    if m:
-        kind, arg, opts = m.group(1), _js_str(m.group(2)), _options(m.group(3))
-        if (
-            opts is None
-            or opts.get("exact", "false") not in ("true", "false")
-            or ("name" in opts and opts["name"] in ("true", "false"))
-        ):
-            return None
-        exact = opts.get("exact") == "true"
-        if kind in ("getByTestId", "locator"):
-            return [("testid" if kind == "getByTestId" else "css"), arg] if not opts else None
-        if kind == "getByText":
-            return ["text", arg, exact] if "name" not in opts else None
-        if kind in _ATTR:
-            return ["attr", _ATTR[kind], arg, exact] if "name" not in opts else None
-        if kind == "getByLabel":
-            return ["label", arg, exact] if "name" not in opts else None
-        name = _js_str(opts["name"]) if "name" in opts else None
-        return ["role", arg, name, exact] if re.fullmatch(r"[a-z]+", arg) else None  # the role goes into a selector
-    if not t or "getBy" in t or "`" in t or re.match(r"[\w$.]+\s*\(", t):  # another method, a chain, a template
-        return None
-    return ["css", t]
-
-
-def _chain_parts(text: str) -> list[str] | None:
-    """text cut at each `.name(` outside quotes, regex literals and brackets, or None when left open."""
-    parts, start, depth, quote, regex, i = [], 0, 0, "", False, 0
-    while i < len(text):
-        c = text[i]
-        if quote or regex:
-            if c == "\\":
-                i += 1
-            elif (quote and c == quote) or (regex and c == "/"):
-                quote, regex = "", False
-        elif c in "'\"`":
-            quote = c
-        elif c == "/" and depth and text[:i].rstrip()[-1:] in ("(", ","):
-            regex = True
-        elif c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-        elif c == "." and not depth and re.match(r"[A-Za-z_$][\w$]*\(", text[i + 1 :]):
-            parts.append(text[start:i])
-            start = i + 1
-        i += 1
-    return None if quote or regex or depth else [*parts, text[start:]]
-
-
-def parse_locator_chain(text: str) -> list | None:
-    """A Playwright locator chain parsed as JSON data for LOCATOR_BUILD_JS: a list of links, each a parse_locator spec,
-    ["frame"] (.contentFrame()), ["nth", n], ["first"], ["last"] or ["filter", text] (.filter({ hasText: '…' })).
-    None for a snapshot ref or any unsupported method/option."""
-    t = re.sub(r"^(?:this\.)?page\.", "", str(text or "").strip())
-    parts = _chain_parts(t) if t and not locators.REF_RE.fullmatch(t) else None
-    if not parts:
-        return None
-    out: list = []
-    for i, part in enumerate(parts):
-        m = _LINK_RE.fullmatch(part) if i else None
-        if m:
-            name, n, has = m.groups()
-            out.append(
-                [name.replace("contentFrame", "frame")] if name else ["nth", int(n)] if n else ["filter", _js_str(has)]
-            )
-            continue
-        call = re.fullmatch(rf"(?:{_BY})\(.*", part, re.S)
-        spec = parse_locator(part) if call or (i == 0 and (len(parts) == 1 or parts[1] == "contentFrame()")) else None
-        if spec is None:
-            return None
-        out.append(spec)
-    return out or None
-
-
+# Reconstruct a Playwright locator from locators.parse_locator_chain JSON data (shared by EVIDENCE_RC and
+# steps.BATCH_JS), and find one on a framed app (D.frames: run-cases' brief's FRAME: line).
 LOCATOR_BUILD_JS = r"""const _by = (r, s) => s[0] === 'testid' ? r.getByTestId(s[1])
     : s[0] === 'testidre' ? r.getByTestId(new RegExp(s[1], s[2].replace(/[gy]/g, '')))
     : s[0] === 'role' ? r.getByRole(s[1], s[2] === null ? {} : {name: s[2], exact: s[3]})
@@ -752,7 +630,7 @@ def _parse_targets(req: CaptureRequest) -> list[dict[str, Any]]:
             raise core.BadInput("evidence: --selector needs a CSS selector")
         targets.append({"kind": "selector", "value": sel, "raw": sel})
     for loc in req.locators:
-        chain = parse_locator_chain(loc)
+        chain = locators.parse_locator_chain(loc)
         if chain is None:
             raise core.BadInput(
                 f"evidence: can't parse --locator {loc!r} (use getByRole/getByLabel/getByText/getByTestId/locator "
@@ -872,7 +750,7 @@ def locator_target(text: str) -> dict[str, Any]:
     doesn't read has value None: capture reads its box through the browser tool's own locator)."""
     if locators.REF_RE.fullmatch(text.strip()):
         return {"kind": "ref", "value": text.strip(), "raw": text}
-    return {"kind": "locator", "value": parse_locator_chain(text), "raw": text}
+    return {"kind": "locator", "value": locators.parse_locator_chain(text), "raw": text}
 
 
 def _said(what: str, r) -> str:
@@ -987,7 +865,7 @@ FRAME_BOX_JS = (
     "el.clientLeft + (parseFloat(cs.paddingLeft) || 0), r.y + el.clientTop + (parseFloat(cs.paddingTop) || 0), "
     "r.width, r.height, innerWidth, innerHeight].map(Math.round).join(','), href: location.href}); }"
 )
-_FRAME_LOCATOR_RE = re.compile(rf"(?<![\w$])frameLocator\(\s*({_STR})\s*\)\.", re.S)
+_FRAME_LOCATOR_RE = re.compile(rf"(?<![\w$])frameLocator\(\s*({locators.JS_STR})\s*\)\.", re.S)
 _STRICT_RE = re.compile(r"strict mode violation.*?resolved to (\d+) elements", re.S)
 
 
@@ -1167,9 +1045,9 @@ def _system_font() -> str | None:
     return next((f for f in names if os.path.isfile(f)), None)
 
 
-def _font(ImageFont, size):
+def label_font(ImageFont, size):
     """A system font at size (_system_font), else Pillow's bundled one, else (Pillow < 10.1) its fixed-size bitmap
-    font."""
+    font: the screenshot label's and the console card's."""
     if path := _system_font():
         try:
             return ImageFont.truetype(path, size)
@@ -1214,9 +1092,13 @@ def _cut(word: str, n: int) -> int:
     return k
 
 
-def _wrap(draw, text, font, width):
-    """Lines of text no wider than width px (words kept whole unless one alone is too wide; then never cut inside a
-    character's code or before a combining mark: _cut)."""
+def wrap_text(draw, text, font, width):
+    """Lines of text as font draws it (_shown: a character it has no glyph for written as its code) no wider than
+    width px (words kept whole unless one alone is too wide; then never cut inside a character's code or before a
+    combining mark: _cut): the screenshot label's and the console card's. A font that can't be asked for its glyphs
+    (none: draw's own) gets the text as given."""
+    if hasattr(font, "getmask"):
+        text = _shown(font, text)
     lines, cur = [], ""
     for word in text.split(" "):
         while draw.textlength(word, font=font) > width and len(word) > 1:  # break an over-long word
@@ -1288,8 +1170,8 @@ def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
     """The image with a red strip above it holding the whole label in white, wrapped to the image's width, separated
     from the application viewport by a 1 px dark divider line: the page and its boxes move down by the strip's height,
     nothing on them is covered."""
-    font, pad = _font(ImageFont, round(18 * cv.scale)), max(4, round(4 * cv.scale))
-    lines = _wrap(cv.draw, _shown(font, text), font, max(1, cv.width - 2 * pad))
+    font, pad = label_font(ImageFont, round(18 * cv.scale)), max(4, round(4 * cv.scale))
+    lines = wrap_text(cv.draw, text, font, max(1, cv.width - 2 * pad))
     asc, desc = font.getmetrics() if hasattr(font, "getmetrics") else (11, 0)
     lh = asc + desc + max(1, round(2 * cv.scale))
     sh = lh * len(lines) + 2 * pad + 1
@@ -1302,8 +1184,9 @@ def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
     return out
 
 
-def _annotated_chunk():
-    """Pillow's PNG text chunk that stamps an image it saves an Annotated image (PNG_MARKER, png_annotated)."""
+def annotated_chunk():
+    """Pillow's PNG text chunk that stamps an image it saves an Annotated image (PNG_MARKER, png_annotated): an
+    annotated screenshot or a console card."""
     from PIL.PngImagePlugin import PngInfo
 
     meta = PngInfo()
@@ -1352,118 +1235,10 @@ def annotate(path, boxes, label):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
-            img.save(f, format="PNG", pnginfo=_annotated_chunk())
+            img.save(f, format="PNG", pnginfo=annotated_chunk())
         os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
     return True
-
-
-# ---------- qa-mem console-card: a bug's console errors as an image ----------
-CONSOLE_SHOWN = 12  # different messages on one card; the rest are counted in its last line
-CONSOLE_CHARS = 2000  # a longer message is cut there, saying how much is left out (the card stays a readable size)
-CONSOLE_SECONDS = 30
-CARD_WIDTH, CARD_PAD = 1200, 24
-NO_PILLOW_CARD = (
-    "no console image: Pillow is not installed (python3 -m pip install --user pillow); the draft's Console line stays"
-)
-
-
-def console_groups(entries, match=""):
-    """[(message, source, count)] of console errors [(message, source)]: the same message from the same source once,
-    with how often it came, in the order first seen; only those whose message holds `match` (any case)."""
-    groups: dict[tuple[str, str], int] = {}
-    for msg, source in entries:
-        if match.lower() in msg.lower():
-            groups[(msg, source)] = groups.get((msg, source), 0) + 1
-    return [(msg, source, n) for (msg, source), n in groups.items()]
-
-
-def console_card_lines(text, match=""):
-    """The card's lines [(kind, text)] from a console log as playwright-cli prints it, secrets redacted: a "head" with
-    the count of errors, then for each different message (CONSOLE_SHOWN at most) a "msg" with its count and a "src"
-    with where it came from, and a "more" counting the messages left out. [] when no error holds `match` (redacted
-    as the messages are: the message as the console showed it, a token in it, still matches)."""
-    from . import signals
-
-    # as scrub_file redacts the saved console log: an image is never scrubbed afterwards
-    redact = lambda s: scrub.redact_json_text(scrub.redact_evidence(s))
-    groups = console_groups(signals.console_errors(redact(text)), redact(match))
-    if not groups:
-        return []
-    total = sum(n for _, _, n in groups)
-    head = f"{total} console error{'s' if total != 1 else ''}" + (
-        f", {len(groups)} different" if len(groups) > 1 else ""
-    )
-    lines = [("head", head)]
-    for msg, source, n in groups[:CONSOLE_SHOWN]:
-        msg = " ".join(msg.split())
-        if len(msg) > CONSOLE_CHARS:
-            msg = f"{msg[:CONSOLE_CHARS]}… (+{len(msg) - CONSOLE_CHARS} characters, see the console log)"
-        lines += [("msg", f"{n}x  {msg}"), ("src", f"source: {source or 'not given'}")]
-    left = len(groups) - CONSOLE_SHOWN
-    if left > 0:
-        lines.append(
-            ("more", f"+{left} more different message{'s' if left != 1 else ''}, not shown: see the console log")
-        )
-    return lines
-
-
-def _draw_card(path, lines):
-    """The card as a PNG at path (its folder made if need be), stamped an Annotated image: a red heading, then each
-    message wrapped to the card's width, never cut, its source in grey under it. False when Pillow is missing (nothing
-    written)."""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError:
-        return False
-    fonts = {k: _font(ImageFont, size) for k, size in (("head", 24), ("msg", 20), ("src", 16), ("more", 16))}
-    ink = {"head": WHITE, "msg": (32, 32, 32), "src": (96, 96, 96), "more": (96, 96, 96)}
-    measure, room = ImageDraw.Draw(Image.new("RGB", (1, 1))), CARD_WIDTH - 2 * CARD_PAD
-    rows, y, head_end = [], CARD_PAD // 2, 0
-    for kind, text in lines:
-        font = fonts[kind]
-        asc, desc = font.getmetrics() if hasattr(font, "getmetrics") else (11, 0)
-        y += CARD_PAD // 2 if kind == "msg" else 0  # a gap above each message
-        for t in _wrap(measure, _shown(font, text), font, room):
-            rows.append((kind, t, y))
-            y += asc + desc + 4
-        if kind == "head":
-            y += CARD_PAD // 2
-            head_end = y
-    img = Image.new("RGB", (CARD_WIDTH, y + CARD_PAD), WHITE)
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([0, 0, CARD_WIDTH - 1, head_end - 1], fill=RED)
-    for kind, t, ty in rows:
-        draw.text((CARD_PAD, ty), t, fill=ink[kind], font=fonts[kind])
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", pnginfo=_annotated_chunk())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    core.write(path, buf.getvalue())
-    return True
-
-
-def console_card(path, match=""):
-    """The console-error evidence image (references/playwright-cli-tips.md, "Evidence image"): the open page's console
-    errors since it last loaded (`console error`: never an earlier page's, decision 11 of #67), redacted, each
-    different message once with its source and count, drawn as a card at path (<run-folder>/evidence/<name>.png).
-    Prints {path, made} (made false with a note when Pillow is missing: no image, the draft keeps its Console line);
-    exit 1 when the console can't be read or no error holds `match` (nothing is saved then)."""
-
-    png = run_folder.evidence_png(path, must_exist=False)
-    ok, said = session.pw(["console", "error"], CONSOLE_SECONDS)
-    if not ok:
-        print(f"console-card: the browser's console could not be read: {core.short(said, 200)}", file=sys.stderr)
-        return 1
-    lines = console_card_lines(said, match)
-    if not lines:
-        what = f" whose message holds {match!r}" if match else ""
-        print(f"console-card: no console error{what} on this page since it last loaded: nothing saved", file=sys.stderr)
-        return 1
-    if not _draw_card(png, lines):
-        print(json.dumps({"path": str(png), "made": False, "note": NO_PILLOW_CARD}))
-        return 0
-    print(json.dumps({"path": str(png), "made": True}))
-    return 0

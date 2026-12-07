@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import Base, FakeBrowser, cli, done
 
-from qa_sdet import core, evidence, run_folder
+from qa_sdet import core, evidence, locators, run_folder
 
 
 def white_png(w, h):
@@ -142,7 +142,7 @@ class Annotate(Base):
         an arrow or a dash in the label."""
         from PIL import ImageFont
 
-        with mock.patch.object(evidence, "_font", return_value=ImageFont.load_default_imagefont()):
+        with mock.patch.object(evidence, "label_font", return_value=ImageFont.load_default_imagefont()):
             _, _, drawn = self.annotated(400, 120, [(10, 10, 20, 20)], "Saved 131 → limit is 130 — wrong")
         text = " ".join(t for _, t, _ in drawn)
         self.assertIn("131 \\u2192 limit", text)
@@ -167,13 +167,13 @@ class Annotate(Base):
                     mock.patch.object(os.path, "isfile", lambda f, path=path: f == path),
                 ):
                     font.truetype.reset_mock()
-                    self.assertEqual(evidence._font(font, 18), "system")
+                    self.assertEqual(evidence.label_font(font, 18), "system")
                     font.truetype.assert_called_once_with(path, 18)
         with mock.patch.object(os.path, "isfile", return_value=False):  # none installed
-            self.assertEqual(evidence._font(font, 18), "bundled")
+            self.assertEqual(evidence.label_font(font, 18), "bundled")
         font.truetype.side_effect = OSError("cannot open resource")  # one FreeType can't open (or no FreeType)
         with mock.patch.object(os.path, "isfile", return_value=True):
-            self.assertEqual(evidence._font(font, 18), "bundled")
+            self.assertEqual(evidence.label_font(font, 18), "bundled")
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_a_label_alone_is_a_caption_in_a_corner(self):  # an iframe shot the browser boxed: the label still fits
@@ -259,8 +259,9 @@ class Annotate(Base):
         self.assertIn("Ann", shown)  # only the secret-named key's value goes
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    @mock.patch.object(evidence, "_system_font", return_value=None)  # no system font: Pillow's bundled one
-    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self, _):
+    # no system font: Pillow's bundled one
+    @mock.patch.dict(evidence.SYSTEM_FONTS, dict.fromkeys(evidence.SYSTEM_FONTS, ()))
+    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
         # Pillow's bundled font has no glyph for an accented letter, a euro sign or a dash: each came out as a box
         label = "Zone \u00fcberschneidet sich \u2013 Preis 5 \u20ac, \u00bfqu\u00e9?"
         _, _, drawn = self.annotated(400, 300, [], label)
@@ -1485,16 +1486,16 @@ class LocatorText(unittest.TestCase):
     """parse_locator reads a locator's strings and options as JavaScript does."""
 
     def test_js_string_escapes_decode_as_javascript_does(self):  # #70 C9
-        p = evidence.parse_locator
+        p = locators.parse_locator
         self.assertEqual(p("getByText('\\x41')"), ["text", "A", False])
         self.assertEqual(p("getByText('a\\rb\\vc\\0')"), ["text", "a\rb\vc\0", False])
         self.assertEqual(p("getByText('\\u{1F600} \\u00e9')"), ["text", "\U0001f600 é", False])
         self.assertEqual(p("getByText('it\\'s \\q')"), ["text", "it's q", False])
 
     def test_options_without_a_comma_between_them_are_refused(self):  # #70 C10: Playwright refuses them too
-        self.assertIsNone(evidence.parse_locator("getByRole('button', { name: 'a' exact: true })"))
+        self.assertIsNone(locators.parse_locator("getByRole('button', { name: 'a' exact: true })"))
         self.assertEqual(
-            evidence.parse_locator("getByRole('button', { name: 'a', exact: true, })"), ["role", "button", "a", True]
+            locators.parse_locator("getByRole('button', { name: 'a', exact: true, })"), ["role", "button", "a", True]
         )
 
 

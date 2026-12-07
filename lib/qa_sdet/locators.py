@@ -1,6 +1,6 @@
-"""Locators, everything about them: their text rules (a locator's canonical spelling, its frame, whether it lasts),
-the run's auto-locator side file, how ingest saves a page's locators in memory and how every reader reads them back
-(the freshness rule, written once)."""
+"""Locators, everything about them: their text rules (a locator's canonical spelling, its frame, whether it lasts, its
+parse into the JSON data Playwright's own calls build it again from), the run's auto-locator side file, how ingest
+saves a page's locators in memory and how every reader reads them back (the freshness rule, written once)."""
 
 from __future__ import annotations
 
@@ -180,6 +180,132 @@ def locator_issue(locator: str, *, strict_auto: bool = False) -> str | None:
     ):
         return "a form whose name may be the page's data"
     return None
+
+
+# ---------- parsed for Playwright's own calls: a locator's text as the JSON data evidence.LOCATOR_BUILD_JS builds it
+# again from (EVIDENCE_RC and steps.BATCH_JS)
+# a quoted JS string token, as a regex (evidence's frameLocator reads it too)
+JS_STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
+_BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|getByAltText|locator"
+# patterns, compiled by re on their first use (and kept in its cache): every memory command imports this module, and
+# most never parse a locator
+_SPEC = rf"(?s)(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({JS_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)"
+_TESTID = r"(?:[A-Za-z_$][\w$]*\.)*getByTestId\(\s*/((?:[^/\\\n]|\\.)+)/([dgimsuy]*)\s*\)"
+_ATTR = {"getByTitle": "title", "getByPlaceholder": "placeholder", "getByAltText": "alt"}
+_OPT = rf"(?s)\s*(name|exact)\s*:\s*({JS_STR}|true|false)\s*(,?)\s*"
+_LINK = rf"(?s)(contentFrame|first|last)\(\)|nth\((\d{{1,3}})\)|filter\(\{{\s*hasText\s*:\s*({JS_STR})\s*,?\s*\}}\)"
+# a JS string's escapes: \u{1F600}, \u00e9, \x41, a line continuation, or one character
+_ESCAPE = r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\s\S]))"
+_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "0": "\0"}
+_LINE_ENDS = frozenset({"\n", "\r", "\r\n", "\u2028", "\u2029"})  # an escaped one continues the line: it is no text
+
+
+def _js_char(m: re.Match) -> str:
+    code = m.group(1) or m.group(2) or m.group(3)
+    if code:
+        return chr(int(code, 16)) if int(code, 16) <= 0x10FFFF else m.group(0)
+    c = m.group(4)
+    return "" if c in _LINE_ENDS else _ESCAPES.get(c, c)
+
+
+def _js_str(token: str) -> str:
+    """The value of a quoted JS string token, its escapes decoded as JavaScript does."""
+    return re.sub(_ESCAPE, _js_char, token[1:-1])
+
+
+def _options(body: str | None) -> dict[str, str] | None:
+    """{name|exact: token} of a locator's options object, or None when it holds anything else (a regex, `checked`, …)
+    or two fields with no comma between them."""
+    opts, pos, body = {}, 0, (body or "").strip()
+    while pos < len(body):
+        m = re.compile(_OPT).match(body, pos)
+        if not m or m.group(1) in opts or (not m.group(3) and m.end() < len(body)):
+            return None
+        opts[m.group(1)] = m.group(2)
+        pos = m.end()
+    return opts
+
+
+def parse_locator(text: object) -> list | None:
+    """The spec of a locator evidence.LOCATOR_BUILD_JS builds again with Playwright's own calls, or None for an
+    unsupported form."""
+    t = str(text or "").strip()
+    by_pattern = re.fullmatch(_TESTID, t)
+    if by_pattern:
+        return ["testidre", by_pattern.group(1), by_pattern.group(2)]
+    m = re.fullmatch(_SPEC, t)
+    if m:
+        kind, arg, opts = m.group(1), _js_str(m.group(2)), _options(m.group(3))
+        if (
+            opts is None
+            or opts.get("exact", "false") not in ("true", "false")
+            or ("name" in opts and opts["name"] in ("true", "false"))
+        ):
+            return None
+        exact = opts.get("exact") == "true"
+        if kind in ("getByTestId", "locator"):
+            return [("testid" if kind == "getByTestId" else "css"), arg] if not opts else None
+        if kind == "getByText":
+            return ["text", arg, exact] if "name" not in opts else None
+        if kind in _ATTR:
+            return ["attr", _ATTR[kind], arg, exact] if "name" not in opts else None
+        if kind == "getByLabel":
+            return ["label", arg, exact] if "name" not in opts else None
+        name = _js_str(opts["name"]) if "name" in opts else None
+        return ["role", arg, name, exact] if re.fullmatch(r"[a-z]+", arg) else None  # the role goes into a selector
+    if not t or "getBy" in t or "`" in t or re.match(r"[\w$.]+\s*\(", t):  # another method, a chain, a template
+        return None
+    return ["css", t]
+
+
+def _chain_parts(text: str) -> list[str] | None:
+    """text cut at each `.name(` outside quotes, regex literals and brackets, or None when left open."""
+    parts, start, depth, quote, regex, i = [], 0, 0, "", False, 0
+    while i < len(text):
+        c = text[i]
+        if quote or regex:
+            if c == "\\":
+                i += 1
+            elif (quote and c == quote) or (regex and c == "/"):
+                quote, regex = "", False
+        elif c in "'\"`":
+            quote = c
+        elif c == "/" and depth and text[:i].rstrip()[-1:] in ("(", ","):
+            regex = True
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "." and not depth and re.match(r"[A-Za-z_$][\w$]*\(", text[i + 1 :]):
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    return None if quote or regex or depth else [*parts, text[start:]]
+
+
+def parse_locator_chain(text: str) -> list | None:
+    """A Playwright locator chain parsed as JSON data for evidence.LOCATOR_BUILD_JS: a list of links, each a
+    parse_locator spec, ["frame"] (.contentFrame()), ["nth", n], ["first"], ["last"] or ["filter", text]
+    (.filter({ hasText: '…' })). None for a snapshot ref or any unsupported method/option."""
+    t = re.sub(r"^(?:this\.)?page\.", "", str(text or "").strip())
+    parts = _chain_parts(t) if t and not REF_RE.fullmatch(t) else None
+    if not parts:
+        return None
+    out: list = []
+    for i, part in enumerate(parts):
+        m = re.fullmatch(_LINK, part) if i else None
+        if m:
+            name, n, has = m.groups()
+            out.append(
+                [name.replace("contentFrame", "frame")] if name else ["nth", int(n)] if n else ["filter", _js_str(has)]
+            )
+            continue
+        call = re.fullmatch(rf"(?:{_BY})\(.*", part, re.S)
+        spec = parse_locator(part) if call or (i == 0 and (len(parts) == 1 or parts[1] == "contentFrame()")) else None
+        if spec is None:
+            return None
+        out.append(spec)
+    return out or None
 
 
 # ---------- the run's auto-locator side file

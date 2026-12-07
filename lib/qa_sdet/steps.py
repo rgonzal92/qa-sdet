@@ -143,11 +143,6 @@ class CaseRun:
     route: str = ""  # the brief's route: the page what its steps saw work is saved under (workspace.run_page_route)
 
 
-# Locator parsing lives in evidence.py alongside LOCATOR_BUILD_JS (re-exported here for callers and tests).
-parse_locator = evidence.parse_locator
-parse_locator_chain = evidence.parse_locator_chain
-
-
 # The steps a batch carries and the checks between them, in one fixed run-code (Node, with Playwright's page). Each
 # locator is built again from its parsed form (parse_locator_chain) with Playwright's own calls, which wait for the
 # element to be there and ready (at most 5 s, playwright-cli's own action timeout). A person's acts only: a targeted type
@@ -344,7 +339,7 @@ def batch_item(k: int, step: list | dict) -> dict | None:
             raw_list = [] if raw_t is None else ([raw_t] if isinstance(raw_t, str) else list(raw_t))
             targets = [evidence.locator_target(t) for t in raw_list]
             return {"k": k, "capture": step["capture"], "targets": targets}  # its label is drawn here, not in the page
-        loc = parse_locator_chain(step["check"])
+        loc = locators.parse_locator_chain(step["check"])
         ms = round(float(step.get("timeout", WAIT)) * 1000)
         want = step.get("expect")
         return (
@@ -356,7 +351,11 @@ def batch_item(k: int, step: list | dict) -> dict | None:
         return None
     if (submit and verb != "type") or (append and not field):
         return None
-    locs = [parse_locator_chain(w) for w in words[: 2 if verb == "drag" else 1]] if verb in _TARGETED or field else []
+    locs = (
+        [locators.parse_locator_chain(w) for w in words[: 2 if verb == "drag" else 1]]
+        if verb in _TARGETED or field
+        else []
+    )
     if None in locs:
         return None
     text = words[-1] if verb in _TEXTS else None
@@ -382,11 +381,11 @@ def count_target(loc: str) -> list | None:
     frames = []
     for part in parts:
         m = NTH_RE.fullmatch(part.strip())
-        spec = parse_locator(m.group(1) if m else part)
+        spec = locators.parse_locator(m.group(1) if m else part)
         if spec is None:
             return None
         frames.append([spec, int(m.group(2)) if m else None])
-    spec = parse_locator(tail)
+    spec = locators.parse_locator(tail)
     return [frames, spec] if spec else None
 
 
@@ -479,7 +478,7 @@ def _capture_targets(raw: object, where: str) -> list[str]:
             raise core.BadInput(
                 f"{where}: a locator can't hold a NUL or a lone surrogate (a command line can't carry it)"
             )
-        if parse_locator_chain(t) is None:
+        if locators.parse_locator_chain(t) is None:
             raise core.BadInput(f"{where}: can't parse capture target {t!r}")
     return items
 
@@ -1086,7 +1085,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         _may_change_rules(script)
     # run-cases looks for a locator that names no frame in the brief's frames, in its order, before the top document
     frames = tuple(
-        (p, c) for p in brief_format.frames(brief) if (c := parse_locator_chain(p[:-1])) and c[-1] == ["frame"]
+        (p, c) for p in brief_format.frames(brief) if (c := locators.parse_locator_chain(p[:-1])) and c[-1] == ["frame"]
     )
     start = time.monotonic()
     deadline, left = start + BUDGET, []
