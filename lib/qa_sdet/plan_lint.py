@@ -358,7 +358,7 @@ def _ids(v: object) -> list[str]:
 
 def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     """The plan lint's quality part, warnings only (the gate never reads them, ADR 0013), each silent on a plan that
-    doesn't use what it checks: a gated plan's case with no steps, expected, priority or route; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
+    doesn't use what it checks: a gated plan's case with no steps, expected, priority or route; a case with no title; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
     case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
     correction; a page named by its module route where the saved walk gives its shell route; the saved walk of another
     ticket or of an older HEAD; two cases alike; a Defect fix with no defect_analysis or no original repro case."""
@@ -395,7 +395,7 @@ def _owned(c: JsonObj, t: JsonObj, tickets: list[JsonObj]) -> bool:
 
 
 def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
-    """A gated plan's case missing what the explorer runs it from, and a case tied to nothing. An AC's own route is not
+    """A gated plan's case missing what the explorer runs it from, a case with no title, and a case tied to nothing. An AC's own route is not
     held against its cases: an AC's route is often where a setting is chosen, and its cases rightly check where the
     setting shows (3 of the 16 fixture-impact plans)."""
     out = []
@@ -406,6 +406,10 @@ def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
         if gated and (missing := [f for f in CASE_FIELDS if not _filled(c.get(f))]):
             out.append(
                 f"{cid} has no {', '.join(missing)}: the explorer runs a case from them (references/planning.md, Cases)"
+            )
+        if not _filled(c.get("title")):
+            out.append(
+                f"{cid} has no title: REPORT.md and the Jira comment name it by id alone (references/planning.md, Cases)"
             )
         tied = (
             results.case_acs(c) or _ids(c.get("impact_ids")) or _ids(c.get("risk_ids")) or _filled(c.get("rationale"))

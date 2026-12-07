@@ -560,6 +560,12 @@ class Quality(Base):
         self.assertFalse([w for w in self.lint(plan) if "defect_analysis" in w])
         plan["cases"][0]["category"] = "Original-Defect"
         self.assertFalse([w for w in self.lint(plan) if "reported steps" in w])
+        self.assertFalse([w for w in self.lint(plan) if "has no title" in w])  # every case here has one
+        plan["cases"][0]["title"] = " "  # the report and the Jira comment would name it by id alone
+        self.assertEqual(
+            [w for w in self.lint(plan) if "has no title" in w],
+            ["TC-1 has no title: REPORT.md and the Jira comment name it by id alone (references/planning.md, Cases)"],
+        )
         analysis = dict(plan, kind="analysis", cases=[])
         self.assertFalse([w for w in self.lint(analysis) if "no case covers" in w])  # an analysis has no cases yet
 
