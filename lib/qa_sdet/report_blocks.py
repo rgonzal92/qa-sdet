@@ -240,7 +240,8 @@ def approval_plan_lines(plan: JsonObj) -> list[str]:
     out = []
     for i in items:
         bits = [f"on {md.one_line(i.target)}" if i.target else "no target named"]
-        bits += [f"cases {md.one_line(', '.join(i.cases))}" if i.cases else "no case named"]
+        page = f"page {md.one_line(', '.join(i.routes))}" if i.routes else "no case named"  # an exploration's
+        bits += [f"cases {md.one_line(', '.join(i.cases))}" if i.cases else page]
         bits += [f"needs a value for {md.one_line(', '.join(i.missing_params))}"] if i.missing_params else []
         what = md.one_line(i.kind.replace("_", " ")) or "?"
         out.append(f"- {md.one_line(i.id)} ({what}): {md.one_line(i.summary) or '?'} — {'; '.join(bits)}")

@@ -160,9 +160,8 @@ class ShellMenu(CodeMapCase):
         nav["nav"][0]["key"] = "start"
         (ui / "public/config.json").write_text(json.dumps(nav))
         git(ui, "commit", "-qam", "rename")
-        s = self.scan(ui, stamp="s2")  # /home went as the scan applied the menu: the same scan again maps the tests
-        self.assertEqual([(x["why"][:12], x["scan_again"]) for x in s["remap"]], [("route /home ", True)])
-        self.scan(ui, stamp="s3")
+        s = self.scan(ui, stamp="s2")  # /home went as the scan applied the menu, first: this scan maps the tests
+        self.assertEqual(s["remap"], [])  # one pass (edge-case audit: the menu applied last took a second scan)
         t = json.loads((self.out / "scan-tests.json").read_text())["repos"][0]
         self.assertEqual(t["files"], ["e2e/home.spec.ts"])
         self.write_map(
@@ -243,15 +242,16 @@ class ShellMenu(CodeMapCase):
         self.ingest_all()
         (ui / "public/config.json").write_text('{"nav": [{"key": "a", "module": {"url": "/x"} BROKEN')
         git(ui, "commit", "-qam", "broken")
-        self.assertTrue(self.scan(ui, stamp="s2")["remap"][0]["scan_again"])  # the menu's routes went: one pass
+        self.assertEqual(self.scan(ui, stamp="s2")["remap"], [])  # the menu's routes went: this scan lists the rest
         self.assertEqual(self.routes(), [("/m/daily", "D")])  # the menu's two routes are gone, the router's stays
-        self.scan(ui, stamp="s3")
+        frontend = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]
+        self.assertEqual(frontend["files"], ["src/routes.js"])
         self.write_map(
             "frontend",
             [{"page": "/m/daily", "kind": "route", "label": "Daily", "value": "D", "file": "src/routes.js:1"}],
         )
         self.ingest_all()
-        s = self.scan(ui, stamp="s4")  # and not on every scan after it
+        s = self.scan(ui, stamp="s3")  # and not on every scan after it
         self.assertTrue(s["incremental"])
         self.assertEqual(s["areas"]["frontend"]["files"], 0)
 

@@ -40,6 +40,7 @@ ReasonKind = Literal[
     "no evidence",
     "not run",
     "discovery gap",
+    "unapproved change",
     "unexplained question",
     "no cases",
     "repeated id",

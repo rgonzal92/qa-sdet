@@ -343,7 +343,7 @@ def _area_entries(con, repos, full, summary):
             had = {
                 r[0] for r in con.execute("SELECT DISTINCT src FROM codemap WHERE repo=? AND area=?", (repo, a))
             } | set(stored)
-            if full or not had:
+            if full or not had - (keep - set(mine)):  # the menu's own rows (written just before) make no map
                 # with a shell menu, replaced file by file (files + deleted cover the rest): its code-written rows stay
                 entry: dict[str, Any] = {
                     "path": repo,
@@ -453,10 +453,12 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     with con:
         full = full or codemap.dev_routes_loosened(con, core.config())  # rows dropped before come back by a full pass
     _reuse_twin(con, repos, summary)
-    with con:  # a note of the last map's: this scan lists what it asked for
+    # the menu first: a route it renames clears the hashes of the files its rows may sit on, and this scan lists them
+    # (found by audit: applied after, a menu-only change took a second scan)
+    _apply_shell_menu(con, repos)
+    with con:  # a note of the last map's, or the menu's just now: this scan lists what it asked for
         con.executemany("DELETE FROM meta WHERE key=?", [(f"codemap_remap:{r[0]}",) for r in repos])
     areas = _area_entries(con, repos, full, summary)
-    _apply_shell_menu(con, repos)
     with con:
         summary["dev_routes_dropped"] = codemap.drop_dev_routes(con, core.config())
         codemap.drop_code_only_pages(con)

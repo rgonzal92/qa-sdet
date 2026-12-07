@@ -183,7 +183,11 @@ def for_cases(plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[s
         refusals=_refusals(a, mine),
         may_change=_changes(plan, mine)[:MAY_CHANGE_LINES],
         scope=list(dict.fromkeys(line(i) for i in mine if i.status == "approved" and i.kind == "target_scope")),
-        declined=[(f"{', '.join(i.cases)}: " if i.cases else "") + line(i) for i in mine if i.status == "declined"],
+        declined=[  # led by its cases, else by an exploration's pages (found by audit: it named neither)
+            (f"{', '.join(named)}: " if (named := i.cases or i.routes) else "") + line(i)
+            for i in mine
+            if i.status == "declined"
+        ],
     )
 
 

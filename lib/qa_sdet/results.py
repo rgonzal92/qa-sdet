@@ -876,6 +876,7 @@ MEDIUM = (
     "no evidence",
     "not run",
     "discovery gap",
+    "unapproved change",
 )
 # what a report says without lowering Confidence: a run with no known status, a build some runs did not give
 UNCOUNTED = ("run unknown", "partly unknown build")
@@ -939,6 +940,7 @@ class Checks:
     severe: dict[str, list[str]]  # per run file name, the severe browser signals no bug explains
     doubted: dict[str, str]  # per bug id, what the audit doubts about its draft (audit.DOUBTS)
     evidence: tuple[str, ...] | None = None  # the names in evidence/ (run_folder.evidence_names); None: listed here
+    unapproved: tuple[str, ...] = ()  # the run files whose run changed app data it was not approved to
 
 
 @core.record
@@ -1086,6 +1088,8 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
         out.append(Reason("not run", stuck))
     if testing.impact is not None and testing.impact.discovery_gaps:
         out.append(Reason("discovery gap", list(testing.impact.discovery_gaps)))
+    if wrote := [str(r.get("target") or name) for name, r in s.runs if name in checks.unapproved]:
+        out.append(Reason("unapproved change", wrote))  # found by audit: such a run read Passed, High
     out += [Reason("unexplained question", s.unexplained)] if s.unexplained else []
     return out
 

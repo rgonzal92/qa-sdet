@@ -452,9 +452,9 @@ def _triage(run_dir, runs, cfg, baseline, known=None):
     return tri, triaged, changed
 
 
-def _checks(runs, triaged, audited):
+def _checks(runs, triaged, audited, changed):
     """What results reads beside the run files for the caveats and Confidence: each run file's severe signals no bug
-    explains, and each bug draft the audit doubts (audit.DOUBTS)."""
+    explains, each bug draft the audit doubts (audit.DOUBTS), and each run that changed app data without approval."""
     return results.Checks(
         severe={
             name: [k for k, _ in sig if signals.signal_severity(k) == "severe"]
@@ -465,6 +465,7 @@ def _checks(runs, triaged, audited):
             for bid, issues in audited.items()
             if (doubt := next((x for _, x in issues if x.startswith(audit.DOUBTS)), ""))
         },
+        unapproved=tuple(name for (name, _), (_, c) in zip(runs, changed, strict=True) if c and c["unapproved"]),
     )
 
 
@@ -496,7 +497,7 @@ def judged_read(
     tri, triaged, changed = _triage(run_dir, d.runs, cfg, baseline, known)
     names = run_folder.evidence_names(run_dir)
     audited = audit.audit_bugs(run_dir, d, tri, names) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
-    fr = results.folder_results(run_dir, d, core.replace(_checks(d.runs, triaged, audited), evidence=names))
+    fr = results.folder_results(run_dir, d, core.replace(_checks(d.runs, triaged, audited, changed), evidence=names))
     fr.warnings.extend(plan_lint.unknown_acs(plan_file.tickets(d.plan), fr.cases))  # such a case covers nothing
     return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr, evidence=names)
 

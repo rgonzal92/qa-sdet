@@ -271,13 +271,13 @@ def folder_outcome(rep: Report):
     tickets', an exploration's Outcome; while nothing has run, `Not planned yet` (an analysis) or `Not tested yet`, with no disposition."""
     if unrun(rep):
         return (NOT_PLANNED_YET if rep.kind == "analysis" else NOT_TESTED_YET), ""
-    if rep.tickets:
+    if rep.tickets:  # the worst QA Status, with the disposition of the tickets that have it (found by audit: apart)
         each = [rep.info[t["key"]].verdict for t in rep.tickets]
-        return min((x.qa_status for x in each), key=QA_STATUSES.index), min(
-            (x.disposition for x in each), key=DISPOSITIONS.index
-        )
+        worst = min((x.qa_status for x in each), key=QA_STATUSES.index)
+        return worst, min((x.disposition for x in each if x.qa_status == worst), key=DISPOSITIONS.index)
     o = explore_outcome(rep)
-    return o, "No Action Required" if o == "Passed" else "Further Investigation"
+    wrote = any(r.kind == "unapproved change" for r in rep.reasons)  # its changes are someone's to check first
+    return o, "No Action Required" if o == "Passed" and not wrote else "Further Investigation"
 
 
 def _known_builds(rep: Report):
@@ -316,6 +316,7 @@ def _reason_said(r: results.Reason):
         "no evidence": lambda: _ids_say(r.ids, "has no screenshot", "have no screenshot"),
         "not run": lambda: _ids_say(r.ids, "did not run", "did not run"),
         "discovery gap": lambda: "the dependency trace could not confirm every place",
+        "unapproved change": lambda: "changes made in the app without approval",
     }
     return said[r.kind]()
 
@@ -475,7 +476,10 @@ def _needed(rep: Report):
         out += [f"{place(x.entry)}: no case on its page." for x in rep.impact.uncovered]
         return out
     out = []
-    for b in rep.folder.bugs:
+    keys = {t["key"] for t in rep.tickets}
+    for b, owners in zip(rep.folder.bugs, rep.owners, strict=True):
+        if keys and not keys & set(owners):  # a bug no ticket of the folder owns asks nothing of its sign-off
+            continue
         found = ", ".join(disp_id(c["id"]) for c in _found_by(rep, b))
         if results.first_word(b.get("classification")) == "suspected":
             out.append(f"Confirm or rule out {results.bug_in_line(b)} (suspected).")

@@ -1247,7 +1247,8 @@ STORAGE_CAP = 256 * 1024  # characters of one origin's session storage handed ov
 HANDOFF_SECONDS = 45
 
 # On the sign-in window, still open: its User-Agent, its session cookies (no expiry: Chromium keeps them in memory
-# only, so they die with the window) and the session storage of each tab on allowedHosts (never ssoHost's). Its answer
+# only, so they die with the window) and the session storage of each tab's frames on allowedHosts (never ssoHost's: an
+# app frame of another origin keeps its own, found by audit; one that throws costs only itself). Its answer
 # holds secrets: qa-mem reads it from the pipe and never prints or logs it.
 CAPTURE_RC = """async page => { const D = __DATA__; const ctx = page.context();
   const ua = await page.evaluate(() => navigator.userAgent);
@@ -1256,9 +1257,9 @@ CAPTURE_RC = """async page => { const D = __DATA__; const ctx = page.context();
   const cookies = (await ctx.cookies()).filter(c => c.expires === -1 || c.expires === 0).map(keep);
   const ours = h => h !== D.sso && D.hosts.some(a => h === a || h.endsWith('.' + a));
   const storage = {};
-  for (const p of ctx.pages()) { let u; try { u = new URL(p.url()); } catch (e) { continue; }
+  for (const p of ctx.pages()) for (const f of p.frames()) { let u; try { u = new URL(f.url()); } catch (e) { continue; }
     if (!ours(u.hostname) || storage[u.origin]) continue;
-    try { const e = await p.evaluate(() => Object.entries(sessionStorage));
+    try { const e = await f.evaluate(() => Object.entries(sessionStorage));
       if (e.reduce((n, [k, v]) => n + k.length + v.length, 0) <= D.cap) storage[u.origin] = Object.fromEntries(e);
     } catch (e) {} }
   return {ua, cookies, storage}; }"""
