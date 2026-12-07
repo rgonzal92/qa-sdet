@@ -1,7 +1,8 @@
 """The plan lint and the dispatch gate (ADR 0013), one module: what the PostToolUse hook says when plan.json is
-written (`write_warnings`), what `dispatch` refuses (`gate`), and which plans are gated (`is_gated`). Each refusal the
-gate makes is a warning the lint gave at write (tests/test_plan_lint.py pins it). The report repeats only the impact
-map's warnings and `unknown_acs`."""
+written (`write_warnings`), what `dispatch` refuses (`gate`) and warns of (`approval_warnings` of its given cases), and
+which plans are gated (`is_gated`), and `qa-mem plan-lint`'s read before the run approvals (`audit_summary`,
+`format_audit`). Each refusal the gate makes is a warning the lint gave at write (tests/test_plan_lint.py pins it).
+The report repeats only the impact map's warnings and `unknown_acs`."""
 
 from __future__ import annotations
 
@@ -58,17 +59,389 @@ def refusals(
     return uncovered_said(plan, results.merged_cases(plan, [], [])) + impact.refusals + approved.refusals
 
 
-WRITE_STEP_RE = re.compile(r"\bsetup:|\b(?:create|save|edit|delete|remove|toggle|upload|import|submit)\b", re.I)
+QUOTED = r"(?:'[^'\n]{1,80}'|\"[^\"\n]{1,80}\")"  # a title or label a step quotes
+CONTAINER = (
+    r"(?:modal|dialog|drawer|form|tab|panel|section|page|header|title|label|tooltip|card|screen|view|column|badge|menu"
+    r"|dropdown)"
+)
+COMMIT = (  # what makes a form's change stick: with none, Cancel undoes what a step typed
+    r"save|submit|confirm|apply|delete|remove|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import|"
+    r"publish|archive|restore|reset|revoke|invite|override"
+)
+WRITE_STEP_RE = re.compile(  # a step that changes the app's data, or takes an action a rule may gate, once cleaned
+    r"\bsetup:"
+    r"|\bset\s+enabled\s+to\s+off\b|\bturn\s+(?:off|on)\b|\bopt[- ]out\b|\bexport(?:s|ed|ing)?\b"
+    r"|\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|command|message|invite|test|report)s?\b"
+    r"|\bclear\s+(?:the\s+|an?\s+|all\s+)?(?:alarm|alert|event|override|schedule|queue|notification|assignment|device"
+    r"|record|rule|lock|data|history)s?\b"
+    r"|\badd\b[^.;]{0,40}?\band\s+(?:save|submit|confirm|apply)\b"
+    r"|\badd\s+(?:a\s+)?new\s+(?!filter|column|tab\s+view)\w+"
+    r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b"
+    r"|\b(?:create|save|edit|update|modify|delete|remove|upload|import|submit|publish|archive|restore|reset|revoke"
+    r"|invite|override|deactivate|disable|enable|toggle|assign|unassign|trigger|resync|synchronize|sync)\b",
+    re.I,
+)
+SOFT_WRITES = ("edit", "create", "update", "modify")  # opening a form and typing in it: Cancel undoes them
+# what a step only opens, reads or undoes, dropped before WRITE_STEP_RE reads it (found live: a modal's title, a
+# filter toggle and a cancelled edit each read as a write, while deactivate, export and send were missed)
+SCRUBS = tuple(
+    (re.compile(p, re.I), to)
+    for p, to in (
+        (rf"\b((?:open|inspect|view|hover(?:\s+over)?|see|find|navigate\s+to|go\s+to)\s+(?:the\s+)?){QUOTED}", r"\1"),
+        (rf"{QUOTED}(?=\s+{CONTAINER}\b)", " "),
+        (rf"{QUOTED}(?=\s+(?:button|link|icon)\s+(?:to\s+open|that\s+opens|opens)\b)", " "),
+        (
+            r"\btoggle\s+(?:the\s+)?(?:quick\s+)?(?:filters?|dark\s+mode|light\s+mode|theme|columns?|sidebar|drawer"
+            r"|panel|preview|sort(?:ing)?|view|details|expand|collapse|visibility|legend|map|layer|menu|dropdown"
+            r"|search|group(?:ing)?|compact|grid|list|show/hide)\b",
+            " ",
+        ),
+        (
+            r"\b(?:open|close|inspect|view|navigate\s+to|go\s+to|hover(?:\s+over)?)\s+(?:the\s+)?(?:edit|create|new"
+            r"|delete|add)\s+(?:form|modal|dialog|drawer|page|view|screen|panel|tab)\b",
+            " ",
+        ),
+        (
+            r"\b(?:is|are|stays|remains|appears|becomes|was|were)\s+(?:still\s+)?(?:not\s+)?(?:disabled|enabled|hidden"
+            r"|visible|shown|saved|unchanged|created|deleted|exported|sent|updated)\b",
+            " ",
+        ),
+        (
+            r"\b(?:nothing|not|never)\s+(?:is\s+|gets\s+|was\s+|been\s+)?(?:saved|created|edited|deleted|sent|exported"
+            r"|updated|removed)\b",
+            " ",
+        ),
+        (r"\bwithout\s+saving\b|\bdo\s+not\s+save\b|\bdon'?t\s+save\b|\bdiscard\w*", " "),
+        (r"\bin\s+sync\b|\bsync\s+status\b", " "),
+        (
+            r"\b(?:disabled|enabled)\s+(?:button|state|badge|field|input|control|tab|alarm|receiver|device|record"
+            r"|rule|schedule|flag|option|item|row|entry)s?\b",
+            " ",
+        ),
+        (
+            r"\b(?:create|save|edit|update|delete|remove|export|import|upload|submit|deactivate|disable|enable|assign"
+            r"|sync)\s+(?:permission|access|role|title|label|header)s?\b",
+            " ",
+        ),
+        (r"\bwait\s+for\b[^.;]{0,80}", " "),  # a passive wait is CONDITIONAL_RE's and WAIT_RE's
+    )
+)
+CLICK_RE = re.compile(r"\b(?:click|press|tap|hit|select|choose|use)\b", re.I)
+NAMED_CONTROL_RE = re.compile(  # `Save button` in a step that clicks nothing: a control it only looks at
+    r"\b(?:create|save|edit|update|delete|remove|export|import|upload|submit|deactivate|disable|enable|assign|sync"
+    r"|send)\s+(?:button|icon|link|tab|menu|option|item)s?\b",
+    re.I,
+)
+ASSERT_RE = re.compile(r"\s*(?:verify|confirm|check|assert|ensure|observe|inspect|read|note|expect|see)\b", re.I)
+CHAINED_RE = re.compile(  # an assertion step that goes on to change something: `Verify X, then click Save`
+    rf"(?:;|,?\s+(?:then|and))\s+(?=(?:click\s+(?:the\s+)?(?:{COMMIT})|create|save|delete|remove|deactivate|disable"
+    r"|export|send|sync|trigger|clear|assign|upload|import|submit)\b)",
+    re.I,
+)
+CANCEL_RE = re.compile(r"\b(?:click|press|tap|hit|choose|select)\s+(?:the\s+|on\s+)?['\"]?(?:cancel|close)\b", re.I)
+COMMIT_RE = re.compile(rf"\b(?:{COMMIT})\b", re.I)
+PREREQ_WRITE_RE = re.compile(  # a prerequisite written as an order: something the run would do, not find
+    r"\s*(?:create|save|delete|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import"
+    r"|run\s+(?:a\s+|the\s+)?command)\b",
+    re.I,
+)
+PASSIVE_RE = re.compile(r"\b(?:role|permission|access|flag|already|exists?|must\s+be|has|is|are)\b", re.I)
+CONDITIONAL_RE = re.compile(  # references/planning.md, Cases: no `if … otherwise`
+    r"\bif\b[^.?!]{1,80}?\b(?:then|otherwise|becomes?|appears?|shows?|exists?|is\s+(?:enabled|disabled|visible"
+    r"|present|available|shown|active|missing|absent))\b|\botherwise\b|\bif\s+(?:available|present|enabled"
+    r"|applicable|needed|missing|possible|shown)\b",
+    re.I,
+)
+WAIT_RE = re.compile(  # a wait for something only the app's own traffic or another user makes happen
+    r"\bwait\s+for\b[^.?!]{0,60}?\b(?:live|background|subscription|websocket|ws|sse|push|real-?time|incoming"
+    r"|spontaneous|next|new)\b|\b(?:when|once)\s+(?:an?\s+|the\s+)?(?:live|background|new|incoming|spontaneous)\s+"
+    r"(?:event|update|message|alert|notification|alarm|signal)\s+(?:arrives?|fires?|occurs?|triggers?|appears?)\b",
+    re.I,
+)
+UNVERIFIED_RE = re.compile(r"\bprecondition\s+unverified\b|\bunverified\s+precondition\b", re.I)
+MAYBE_ABSENT_RE = re.compile(
+    r"\b(?:if\s+(?:absent|missing|not\s+present|unavailable|none\s+exists?)|may\s+not\s+exist)\b", re.I
+)
+NOUNS = (
+    r"(device|receiver|unit|controller|signal|variant|record|schedule|alarm|group|tenant|agency|site|account|user"
+    r"|profile|zone|vehicle|sensor|node|peer|endpoint)"
+)
+SECONDARY_RE = re.compile(  # a second record of a kind: the test data names one, or none
+    rf"\b(?:second|another|other|different|additional|multiple|compare\s+(?:with|against|two))\s+(?:existing\s+"
+    rf"|approved\s+|enabled\s+|standalone\s+)?{NOUNS}s?\b",
+    re.I,
+)
+PICK_RE = re.compile(  # a record the run would pick itself
+    rf"\b(?:an?\s+existing|any|another|other|second|a\s+different)\s+(?:(?:existing|approved|enabled|standalone)\s+)?"
+    rf"{NOUNS}s?\b",
+    re.I,
+)
+SECOND_WORD_RE = re.compile(r"\b(?:second|two|compare\w*|variants?)\b", re.I)  # test data that plans for a second one
 FIXTURE_RE = re.compile(r"qa-sdet-[\w-]*\w")
+# qa-rules.md read by kind (ADR 0007): each check below runs only when a rule line declares its kind, and a warning
+# names that kind, never the rule's words (they would reach the plugin log)
+RULE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#+)\s*")
+WINDOW_RE = re.compile(r"\b(?:window|interval|time\s*range|duration|time\s*slot)s?\b", re.I)
+LIMIT_RE = re.compile(
+    r"\b(?:earliest|shortest|fastest|nearest|soonest|minimum|minimal|limit\w*|only|must|never|do\s+not|don'?t|avoid"
+    r"|restrict\w*)\b",
+    re.I,
+)
+CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:to|[-–—]|through)\s*\d{1,2}:\d{2}\b", re.I)
+BAN_RE = re.compile(r"\b(?:never|do\s+not|don'?t|forbid\w*|prohibit\w*|must\s+not|cannot|can'?t|ban(?:ned)?)\b", re.I)
+APPROVAL_RE = re.compile(r"\bapprov\w*|\bexplicit\s+permission\b|\bask\s+(?:the\s+)?user\b", re.I)
+ONE_TARGET_RE = re.compile(
+    r"\b(?:only|single|one|dedicated|default|approved)\s+(?:\w+\s+){0,2}?(?:device|target|record|receiver|controller"
+    r"|unit|tenant|site)s?\b|\btarget\s*scope\b|\bbeyond\s+the\s+default\b|\bother\s+(?:device|record|target|receiver"
+    r"|user)s?\b",
+    re.I,
+)
+ACTION_KINDS = {  # a rule-gated kind of action: (how a rule line names it, how a cleaned step does it)
+    "deactivate or disable": (
+        r"\b(?:deactivat|disabl)\w*",
+        r"\b(?:deactivate|disable)\b|\bset\s+enabled\s+to\s+off\b|\bturn\s+off\b",
+    ),
+    "export": (r"\bexport\w*", r"\bexport(?:s|ed|ing)?\b"),
+    "outbound email, SMS or notification": (
+        r"\b(?:e-?mail|sms|text\s+message|notification)s?\b",
+        r"\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|message)s?\b",
+    ),
+    "sync": (r"\b(?:re)?sync\w*|\bsynchroni[sz]\w*", r"\b(?:resync|synchronize|sync)\b"),
+    "live command": (
+        r"\bcommands?\b",
+        r"\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b",
+    ),
+    "delete or remove": (r"\b(?:delet|remov)\w*", r"\b(?:delete|remove)\b"),
+}
 
 
-def approval_warnings(plan: JsonObj) -> list[str]:
+@core.record
+class RuleKinds:
+    """What a project's qa-rules.md declares, by kind only (rule_kinds): the plan lint's rule checks it turns on."""
+
+    clock: bool  # a rule limits time windows (`the shortest window`, `08:00 only`)
+    banned: list[str]  # the ACTION_KINDS a rule bans, no approval allowing it
+    gated: list[str]  # the ACTION_KINDS a rule allows only with an approval
+    one_target: bool  # a rule keeps runs on a default or dedicated target
+
+
+@core.record
+class CaseRead:
+    """One case as the approval lint reads it (_case_read): its words and what covers them."""
+
+    id: str
+    title: str
+    steps: list[str]  # as written
+    acts: list[str]  # each step as _actions leaves it: what it does, its titles, reads and checks dropped
+    prereqs: list[str]  # its prerequisites, each a text
+    named: bool  # a needed approval names it
+    covered: bool  # a data_change or target_scope item names it, or one with a fallback
+    test_data: str  # its ticket's test data, as one line
+
+
+def rule_kinds(rules: str) -> RuleKinds:
+    """The kinds of rule qa-rules.md (its text, workspace.read_rules) declares, each line read alone, its bullet or
+    heading mark dropped. Plain Markdown, no format of its own: a rule worded otherwise turns no check on, and the run's
+    approval review still reads the file itself."""
+    kinds = RuleKinds(False, [], [], False)
+    for raw in rules.splitlines():
+        line = RULE_BULLET_RE.sub("", raw)
+        kinds.clock = kinds.clock or bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
+        kinds.one_target = kinds.one_target or bool(ONE_TARGET_RE.search(line))
+        ban, ask = bool(BAN_RE.search(line)), bool(APPROVAL_RE.search(line))
+        for label, (said, _) in ACTION_KINDS.items():
+            if not re.search(said, line, re.I):
+                continue
+            if ban and not ask and label not in kinds.banned:
+                kinds.banned.append(label)
+            elif ask and label not in kinds.gated:
+                kinds.gated.append(label)
+    kinds.gated = [g for g in kinds.gated if g not in kinds.banned]  # a hard ban outranks an approval
+    return kinds
+
+
+def _actions(step: str) -> str:
+    """What a step does, for WRITE_STEP_RE: a pure check (`Verify Save is disabled`) is nothing unless it goes on to
+    change something, and the titles it opens, the toggles that only change a view, the states it reads and a control
+    it only looks at are dropped."""
+    if ASSERT_RE.match(step):
+        if not (m := CHAINED_RE.search(step)):
+            return ""
+        step = step[m.end() :]
+    for pattern, to in SCRUBS:
+        step = pattern.sub(to, step)
+    return step if CLICK_RE.search(step) else NAMED_CONTROL_RE.sub(" ", step)
+
+
+def _write_cue(case: CaseRead) -> str:
+    """The first change a case's steps make, as written (lower case), or ''. A case that clicks Cancel or Close and
+    commits nothing only opened a form and typed in it: its edit or create is undone."""
+    cancel_only = any(CANCEL_RE.search(s) for s in case.steps) and not any(COMMIT_RE.search(a) for a in case.acts)
+    for act in case.acts:
+        for m in WRITE_STEP_RE.finditer(act):
+            cue = " ".join(m.group(0).lower().split())
+            if not (cancel_only and cue in SOFT_WRITES):
+                return cue
+    return ""
+
+
+def _prereq_cue(case: CaseRead) -> str:
+    """A prerequisite that is an order (`Setup: create record qa-sdet-1`, `Create zone 7`), not a state the case finds
+    (`Role: editor`, `Record exists`, `Setup: zone 7 exists`): the first, as written, or ''. The explorer never does
+    what a prerequisite says (found in the fixture runs: `Setup: save zone ...` there left its case BLOCKED)."""
+    for part in (p for text in case.prereqs for p in text.split(";")):
+        _, setup, after = part.lower().rpartition("setup:")
+        if (m := PREREQ_WRITE_RE.match(after)) and not PASSIVE_RE.search(after):
+            return ("setup: " if setup else "") + " ".join(m.group(0).split())
+    return ""
+
+
+def _case_read(c: JsonObj, items: list[approvals.ApprovalItem], tickets: list[JsonObj]) -> CaseRead:
+    """Case `c` as the approval lint reads it: `items` are the plan's needed approvals, `tickets` its tickets (a case
+    naming no ticket is the one ticket's, in a plan of one)."""
+    cid = workspace.flat(c.get("id"))
+    mine = [i for i in items if cid in i.cases]
+    key = _ticket_of(c)
+    own = [t for t in tickets if plan_file.key(t) == key] if key else tickets if len(tickets) == 1 else []
+    data = [x for t in own for x in _test_data_of(t)]
+    steps = plan_file.texts(c.get("steps"))
+    return CaseRead(
+        id=cid,
+        title=plan_file.text(c.get("title")),
+        steps=steps,
+        acts=[_actions(s) for s in steps],
+        prereqs=plan_file.texts(c.get("prerequisites")),
+        named=bool(mine),
+        covered=any(i.kind in ("data_change", "target_scope") or _fallback(i) for i in mine),
+        test_data="; ".join(data),
+    )
+
+
+def _test_data_of(ticket: JsonObj) -> list[str]:
+    """A ticket's `plan.test_data`, each a text: the records, roles and tenants its cases use (GLOSSARY: Test data)."""
+    own = ticket.get("plan")
+    return plan_file.texts(own.get("test_data") if isinstance(own, dict) else None)
+
+
+def _fallback(item: approvals.ApprovalItem) -> bool:
+    """Whether a needed approval says how to choose its record when the named one is absent (`parameters.fallback`)."""
+    return any(k.strip().lower() == "fallback" and not approvals.is_placeholder(v) for k, v in item.parameters.items())
+
+
+def _names(test_data: str, noun: str) -> bool:
+    """Whether a ticket's test data names a record of kind `noun` (singular or plural), or plans for a second one."""
+    return bool(re.search(rf"\b{re.escape(noun)}s?\b", test_data, re.I) or SECOND_WORD_RE.search(test_data))
+
+
+def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str]]:
+    """What qa-rules.md's kinds of rule (rule_kinds) say of a case, and the generic checks a sharper one replaces
+    (`write`, `secondary`). A clock window and a banned action are named even under an approval: no approval allows
+    what a rule bans, and a window a rule limits is wrong even in an unsaved preview."""
+    out, sharper = [], set()
+    acts, said = " ; ".join(case.acts), " ; ".join(case.steps + case.prereqs)
+    if kinds.clock and (m := CLOCK_RE.search(said)):
+        out.append(
+            f"{case.id} uses a clock window ({m.group(0)}), and a safety rule (qa-rules.md) limits time windows: check "
+            "the window it allows before the run, even for an unsaved preview"
+        )
+    for label in kinds.banned:
+        if re.search(ACTION_KINDS[label][1], acts, re.I):
+            sharper.add("write")  # "add a needed approval" would contradict it
+            out.append(
+                f"{case.id} has a step of a kind a safety rule (qa-rules.md) bans ({label}): no approval allows it; "
+                "check the rule, then drop the step or make it an out_of_scope item"
+            )
+    for label in [] if case.named else kinds.gated:
+        if re.search(ACTION_KINDS[label][1], acts, re.I):
+            sharper.add("write")
+            out.append(
+                f"{case.id} has a step of a kind a safety rule (qa-rules.md) allows only with approval ({label}): add "
+                f"a needed approval naming {case.id} with every parameter the rule asks for (references/planning.md, "
+                "Needed approvals)"
+            )
+    if kinds.one_target and not case.named and (m := PICK_RE.search(said)) and not _names(case.test_data, m.group(1)):
+        sharper.add("secondary")
+        out.append(
+            f"{case.id} picks {' '.join(m.group(0).lower().split())}, and a safety rule (qa-rules.md) keeps runs on a "
+            f"default target: name it in its ticket's `test_data`, or add a `target_scope` needed approval naming "
+            f"{case.id}"
+        )
+    return out, sharper
+
+
+def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
+    """The approval lint's warnings for one case: what it changes or picks that no needed approval or test data names,
+    a conditional step or a passive wait, an unverified precondition with no fallback decided, and its rules' kinds."""
+    out, sharper = _rule_warnings(case, kinds)
+    cid = case.id
+    if not case.named and "write" not in sharper:
+        if cue := _write_cue(case):
+            out.append(
+                f"{cid}'s steps change data ({cue}): if they do, add a needed approval naming {cid} "
+                "(references/planning.md, Needed approvals)"
+            )
+        if cue := _prereq_cue(case):
+            out.append(
+                f"{cid}'s prerequisites change data ({cue}): a prerequisite is what exists before the case; make it a "
+                f"setup step with a needed approval naming {cid} (references/planning.md, Needed approvals)"
+            )
+    if m := next(filter(None, map(CONDITIONAL_RE.search, case.steps)), None):
+        out.append(
+            f"{cid} has a conditional step ({core.short(m.group(0), 40)}): the explorer can't choose a branch; write "
+            "one case per branch, or an out_of_scope item for a step this run can't do (references/planning.md, Cases)"
+        )
+    wait = next(filter(None, map(WAIT_RE.search, case.steps)), None)
+    if wait and not case.named and not any("setup:" in s.lower() for s in case.steps):
+        out.append(
+            f"{cid} waits for something nothing in the run makes happen ({core.short(wait.group(0), 40)}): add a "
+            f"setup step that triggers it, with a needed approval naming {cid}, or make it an out_of_scope item"
+        )
+    unverified = any(UNVERIFIED_RE.search(s) for s in [case.title, *case.steps, *case.prereqs])
+    unverified = unverified or any(MAYBE_ABSENT_RE.search(p) for p in case.prereqs)
+    if unverified and not case.covered:
+        out.append(
+            f"{cid} rests on an unverified precondition: before the run, ask the user to name the record, approve a "
+            "fallback (`target_scope` for another eligible record, or `data_change` to set it up, recorded in "
+            f"`parameters`), or run it read only and accept BLOCKED if it is absent ({approvals.DOC})"
+        )
+    said = " ; ".join(case.steps + case.prereqs)
+    m = None if case.named or "secondary" in sharper else SECONDARY_RE.search(said)
+    if m and not _names(case.test_data, m.group(1)):
+        out.append(
+            f"{cid} uses {' '.join(m.group(0).lower().split())}, which its ticket's `test_data` doesn't name: add it "
+            f"there, or a `target_scope` needed approval naming {cid} if the rules restrict it"
+        )
+    return out
+
+
+def _item_warnings(item: approvals.ApprovalItem) -> list[str]:
+    """What a needed approval's target says to the plan lint: none or a placeholder (an approved one the gate refuses),
+    or a pick by kind alone with no fallback (approvals.is_vague_target): the explorer would choose the record."""
+    if item.status != "approved" and not item.target:
+        return [f"{item.id} has no `target`: name the record, device, tenant or page"]
+    if item.status != "approved" and approvals.is_placeholder(item.target):
+        return [
+            f"{item.id} has placeholder `target` ({core.short(item.target, 40)}): name the concrete record, device, "
+            "tenant or page"
+        ]
+    if item.status != "declined" and approvals.is_vague_target(item.target) and not _fallback(item):
+        return [
+            f"{item.id} has a vague `target` ({core.short(item.target, 60)}): name a concrete record or ID, or "
+            "confirm a fallback selection rule in `parameters` (`fallback`) before running"
+        ]
+    return []
+
+
+def approval_warnings(
+    plan: JsonObj, run_dir: str | Path | None = None, given_ids: Iterable[str] | None = None
+) -> list[str]:
     """The plan lint's run-approval warnings for a plan or ticket plan with cases, or an explore plan with `approvals`:
     on a ticket or explore plan, what the gate will refuse some dispatch for (approvals.for_cases of the whole plan);
     on a plan, a missing block or a decision planning made for the user; on all, what the block can't be read as, an
-    item naming an unknown case or none (on an explore plan of several pages: no case and no route), a pending item
-    with no target, a case whose steps change data with no item naming it, and a `qa-sdet-` record a case lists as a
-    prerequisite and creates itself."""
+    item naming an unknown case or none (on an explore plan of several pages: no case and no route), an item with no,
+    a placeholder or a vague target, and each case's own (_case_warnings_of): with `run_dir`, its project's
+    qa-rules.md's kinds of rule too (rule_kinds). `given_ids`: only those cases and the items naming one of them or
+    none (dispatch's warnings); else the whole plan."""
     kind = plan_file.kind(plan)
     explore = kind == "explore" and approvals.present(plan)
     if not explore and (kind not in ("plan", "ticket") or not impact_map.has_cases(plan)):
@@ -98,29 +471,26 @@ def approval_warnings(plan: JsonObj) -> list[str]:
     } | {
         core.norm_route(t) for t in plan_file.targets(plan)
     }  # found by audit: a batch with no case yet has its targets
-    for i in a.items:
+    want = None if given_ids is None else set(given_ids)
+    for i in a.items if want is None else [i for i in a.items if not i.cases or want & set(i.cases)]:
         out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
         if not explore:
             out += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
         elif not i.cases and not i.routes and len(pages) > 1:
             out.append(f"{i.id} names no case or route: on a plan of several pages it reaches every page's brief")
-        out += (
-            [f"{i.id} has no `target`: name the record, device, tenant or page"]
-            if not i.target and i.status != "approved"
-            else []
-        )
-    named = {c for i in a.items for c in i.cases}
+        out += _item_warnings(i)
+    kinds = rule_kinds(workspace.read_rules(core.project_of(run_dir)) if run_dir else "")
+    tickets = plan_file.tickets(plan)
     for c in cases:
-        cid, steps = workspace.flat(c.get("id")), " ".join(plan_file.texts(c.get("steps")))
-        if cid and cid not in named and (m := WRITE_STEP_RE.search(steps)):
-            out.append(
-                f"{cid}'s steps change data ({m.group(0).lower()}): if they do, add a needed approval naming {cid} "
-                "(references/planning.md, Needed approvals)"
-            )
+        case = _case_read(c, a.items, tickets)
+        if not case.id or (want is not None and case.id not in want):
+            continue
+        out += _case_warnings_of(case, kinds)
+        steps = " ".join(case.steps)
         for name in dict.fromkeys(FIXTURE_RE.findall(plan_file.text(c.get("prerequisites")))):
             if name in steps and re.search(r"\b(?:create|add|new)\b", steps, re.I):
                 out.append(
-                    f"{cid} lists {name} under `prerequisites` and creates it in its steps: prerequisites are what "
+                    f"{case.id} lists {name} under `prerequisites` and creates it in its steps: prerequisites are what "
                     "exists before the case; drop it there"
                 )
     return out
@@ -198,7 +568,7 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
             "approved for one page hides an unapproved write on another: write each as an approved `approvals` item "
             f"naming its `routes` ({approvals.DOC})."
         )
-    warnings += [w + "." for w in approval_warnings(doc)]
+    warnings += [w + "." for w in approval_warnings(doc, run_dir)]
     impact = impact_map.read(doc, None, run_dir)
     warnings += [w + "." for w in impact.warnings]
     warnings += [w + "." for w in plan_shape_warnings(doc)]
@@ -208,6 +578,96 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     warnings += [w + "." for w in plain_words_warnings(doc, impact)]
     warnings += [w + "." for w in quality_warnings(doc, run_dir)]
     return warnings
+
+
+def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | None = None) -> JsonObj:
+    """`qa-mem plan-lint`'s read of a plan before its run approvals are asked (references/run-setup.md, Run
+    approvals): its tickets' test data, its needed approvals with what each target and parameter lacks, what the
+    dispatch gate refuses, the approval and rule warnings, and the plan lint's other warnings. `case_ids`: only those
+    cases, their tickets and the items naming one of them or none (the gate's refusals as dispatch of them would make
+    them); the other warnings are the whole plan's."""
+    ids = None if case_ids is None else list(case_ids)
+    want = None if ids is None else set(ids)
+    a = approvals.read(plan)
+    tickets = plan_file.tickets(plan)
+    cases = [c for c in plan_file.entries(plan, "cases") if want is None or workspace.flat(c.get("id")) in want]
+    keys = {_ticket_of(c) for c in cases}
+    mine = [t for t in tickets if want is None or plan_file.key(t) in keys or ("" in keys and len(tickets) == 1)]
+    if is_gated(plan):
+        refused = refusals(plan, run_dir, None, ids)
+    else:
+        refused = approvals.for_cases(plan, ids).refusals if approvals.present(plan) else []
+    whole = approval_warnings(plan, run_dir)
+    return {
+        "kind": plan_file.kind(plan),
+        "run_dir": str(run_dir),
+        "rules_loaded": bool(workspace.read_rules(core.project_of(run_dir))),
+        "case_count": len(cases),
+        "test_data": {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))},
+        "run_approvals": {
+            "present": a.present,
+            "reviewed": a.reviewed,
+            "items": [
+                {
+                    "id": i.id,
+                    "kind": i.kind,
+                    "status": i.status,
+                    "target": i.target,
+                    "cases": i.cases,
+                    "routes": i.routes,
+                    "parameters": i.parameters,
+                    "missing_target": approvals.is_placeholder(i.target),
+                    "vague_target": approvals.is_vague_target(i.target),
+                    "missing_params": i.missing_params,
+                }
+                for i in a.items
+                if want is None or not i.cases or want & set(i.cases)
+            ],
+        },
+        "gate_refusals": refused,
+        "approval_warnings": [w for w in approval_warnings(plan, run_dir, ids) if "dispatch refuses" not in w],
+        "other_warnings": [
+            w for w in write_warnings(plan, run_dir) if w.removesuffix(".") not in whole and "dispatch refuses" not in w
+        ],
+    }
+
+
+def format_audit(summary: JsonObj) -> str:
+    """audit_summary as `qa-mem plan-lint` prints it: what the run's approval review shows the user, then what to fix
+    or ask first."""
+    n, ok = summary["case_count"], summary["rules_loaded"]
+    out = [f"PLAN LINT ({summary['run_dir']}: {summary['kind']}, {n} case{'s' * (n != 1)}, qa-rules.md "
+           f"{'read' if ok else 'none'})"]  # fmt: skip
+    data = summary["test_data"]
+    out += ["", "TEST DATA:", *([f"- {k}: {v}" for k, v in data.items()] or ["- none"])]
+    block = summary["run_approvals"]
+    reviewed = (
+        "missing" if not block["present"] else {True: "true", False: "false"}.get(block["reviewed"], "unreadable")
+    )
+    out += ["", f"APPROVALS (reviewed: {reviewed}):"]
+    for i in block["items"]:
+        lacks = ["placeholder target"] * i["missing_target"] + ["vague target"] * i["vague_target"]
+        lacks += [f"no value for {', '.join(i['missing_params'])}"] if i["missing_params"] else []
+        params = "; ".join(f"{k}: {v}" for k, v in i["parameters"].items())
+        out.append(
+            f"- {i['id']} {i['kind'] or '?'} {i['status'] or '?'}: target {i['target'] or '(none)'}; cases "
+            f"{', '.join(i['cases']) or '(none)'}"
+            + (f"; routes {', '.join(i['routes'])}" if i["routes"] else "")
+            + (f"; {params}" if params else "")
+            + (f" [{'; '.join(lacks)}]" if lacks else "")
+        )
+    if not block["items"]:
+        out.append("- none")
+    parts = (
+        ("DISPATCH GATE REFUSALS:", summary["gate_refusals"]),
+        ("APPROVAL & RULE WARNINGS:", summary["approval_warnings"]),
+        ("OTHER LINT WARNINGS:", summary["other_warnings"]),
+    )
+    if not any(said for _, said in parts):
+        return "\n".join([*out, "", "plan-lint: clean (no refusals or warnings)"])
+    for head, said in parts:
+        out += ["", head, *[f"- {w}" for w in said]] if said else []
+    return "\n".join(out)
 
 
 def _shown_at() -> dict[str, str]:
