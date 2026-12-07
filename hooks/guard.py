@@ -234,6 +234,7 @@ EXPLORER_BLOCKED_QAMEM = {  # the user's and the coordinator's qa-mem commands: 
     "codemap-scan",
     "dup-check",
     "rundir",  # makes and renames run folders
+    "plan-lint",  # the coordinator's read before the run approvals: the explorer runs what its brief gives
     "trace-out",  # a saved /qa-sdet:qa-plan --trace report's path in qa-out/traces/
     "trace-save",  # /qa-sdet:qa-plan --trace --save persisting trace knowledge to memory
     "consumers",  # these three read the app's source: the explorer tests black-box

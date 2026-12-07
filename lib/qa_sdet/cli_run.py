@@ -384,6 +384,26 @@ def cmd_plan_find(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_plan_lint(args: list[str]) -> int | None:
+    """A run folder's plan lint before its run approvals are asked (references/run-setup.md, Run approvals): its test
+    data, needed approvals, the dispatch gate's refusals and every warning, read only and with no memory DB made."""
+    from . import plan_file, plan_lint
+
+    o = usage.parse("plan-lint", args)
+    if len(o["_"]) != 1:
+        return usage.error("plan-lint", "give one run folder")
+    ids = [x for x in re.split(r"[,\s]+", o["--cases"]) if x] if "--cases" in o else None
+    if ids == []:
+        return usage.error("plan-lint", "--cases names no case id")
+    run = run_folder.require_dir(o["_"][0], "plan-lint")
+    plan, why = plan_file.read(run)
+    if not isinstance(plan, dict):
+        raise core.BadInput(f"plan-lint: {run_folder.plan(run)} is {why or 'no JSON object'}")
+    summary = plan_lint.audit_summary(plan, run, ids)
+    print(json.dumps(summary, indent=1) if o.get("--json") else plan_lint.format_audit(summary))
+    return 0
+
+
 def cmd_trace_context(args: list[str]) -> int | None:
     """/qa-sdet:qa-plan --trace's read-only bundle: here, not in cli_memory, so a machine with no memory DB gets none made."""
     from . import trace
@@ -757,6 +777,7 @@ HANDLERS = {
     "dup-check": cmd_dup_check,
     "audit-bugs": cmd_audit_bugs,
     "plan-find": cmd_plan_find,
+    "plan-lint": cmd_plan_lint,
     "trace-context": cmd_trace_context,
     "consumers": cmd_consumers,
     "trace-out": cmd_trace_out,

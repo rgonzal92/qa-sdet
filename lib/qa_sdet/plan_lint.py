@@ -648,7 +648,7 @@ def format_audit(summary: JsonObj) -> str:
     for i in block["items"]:
         lacks = ["placeholder target"] * i["missing_target"] + ["vague target"] * i["vague_target"]
         lacks += [f"no value for {', '.join(i['missing_params'])}"] if i["missing_params"] else []
-        params = "; ".join(f"{k}: {v}" for k, v in i["parameters"].items())
+        params = "; ".join(f"{k}: {v or '(blank)'}" for k, v in i["parameters"].items())
         out.append(
             f"- {i['id']} {i['kind'] or '?'} {i['status'] or '?'}: target {i['target'] or '(none)'}; cases "
             f"{', '.join(i['cases']) or '(none)'}"
