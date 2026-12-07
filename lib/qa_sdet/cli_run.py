@@ -495,6 +495,7 @@ def cmd_bug_stage(args: list[str]) -> int | None:
         bug_hash=o.get("--bug-hash", ""),
         run=o.get("--run"),
         bug=o.get("--bug"),
+        allow_duplicate=bool(o.get("--allow-duplicate")),
     )
     print(json.dumps(bug_ticket.stage_ticket(pos[0], req), indent=1, ensure_ascii=False))
     return 0

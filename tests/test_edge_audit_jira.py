@@ -11,9 +11,9 @@ import test_bugs
 import test_code_audit_jira
 from test_inbox import acli as prep_acli
 
-from support import Base, MemBase, cli, core, done, fake_acli, run
+from support import PLAN1, RUN1, Base, MemBase, Rendering, cli, core, done, fake_acli, run
 
-from qa_sdet import bug_ticket, ingest, jira
+from qa_sdet import bug_ticket, ingest, jira, jira_dups, report, results, scrub
 
 ERROR_ENVELOPE = {"errorMessages": ["Issue PROJ-99 does not exist or you do not have permission to see it."]}
 
@@ -123,6 +123,126 @@ class InboxBugSyncSoftError(Base):
         self.assertEqual(code, 0, err)
         self.assertIn("bug-sync: the Jira search failed (Issue PROJ-99 does not exist", out)
         self.assertIn("nothing changed", out)
+
+
+class StageBase(Base):
+    """A reviewed ticket in qa-out/bug-drafts/, and a run folder whose BUG-1 it files."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", jiraProject="PROJ")
+        self.md = self.home / "bug-drafts/speed.md"
+        self.md.parent.mkdir(parents=True)
+        self.md.write_text("# Speed field accepts 131\n\nIt saves 131.\n")
+
+    def run_folder(self, name="PROJ-1", bug_hash=None):
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        bug["draft_path"] = "bugs/BUG-1.md"
+        if bug_hash is not None:
+            bug["hash"] = bug_hash
+        d = self.rundir(name, plan=PLAN1, runs=[("form", {**RUN1, "bugs": [bug]})])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        (d / "evidence/BUG-1.png").write_bytes(b"x")
+        return d
+
+    def stage(self, ticket=None, **kw):
+        return bug_ticket.stage_ticket(self.proj, bug_ticket.StageRequest(ticket=ticket or self.md, **kw))
+
+
+class StageScrubs(StageBase):
+    def test_json_secrets_and_fragment_tokens_never_reach_the_payload(self):
+        self.md.write_text(
+            '# Login leaks\n\n```\n{"password": "hunter2-xyz", "token": "tok-998877"}\n```\n'
+            "Redirected to https://qa.example.com/cb#token=frag-556677 after sign-in.\n"
+        )
+        staged = Path(self.stage()["staged"]).read_text()
+        for secret in ("hunter2-xyz", "tok-998877", "frag-556677"):
+            self.assertNotIn(secret, staged)
+
+    def test_the_scrubber_redacts_a_secret_in_a_url_fragment(self):
+        self.assertEqual(scrub.redact("/cb#access_token=abc123&x=1"), "/cb#access_token=[REDACTED]&x=1")
+        self.assertEqual(scrub.redact("/cb#token=abc123"), "/cb#token=[REDACTED]")
+        self.assertEqual(scrub.redact("/page#section-2"), "/page#section-2")
+
+
+class StageApproval(StageBase):
+    def test_a_changed_attachment_list_is_a_changed_ticket(self):
+        out = self.stage(run=str(self.run_folder()), bug="BUG-1")
+        p = Path(out["staged"])
+        env = json.loads(p.read_text())
+        env["meta"]["manual_attachments"] = ["/home/you/.ssh/id_ed25519"]
+        p.write_text(json.dumps(env))
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=AssertionError("sent to Jira")),
+            self.assertRaisesRegex(core.BadInput, "changed since it was staged"),
+        ):
+            bug_ticket.submit_ticket(self.proj, p, out["approval_hash"])
+
+    def test_two_runs_bug_1_drafts_are_staged_apart(self):
+        a, b = self.run_folder("PROJ-1"), self.run_folder("PROJ-2")
+        one = self.stage(ticket=a / "bugs/BUG-1.md")
+        two = self.stage(ticket=b / "bugs/BUG-1.md")
+        self.assertNotEqual(one["staged"], two["staged"])
+        self.assertTrue(Path(one["staged"]).is_file())
+
+    def test_a_bug_hash_is_validated_and_inferred_from_the_run(self):
+        d = self.run_folder(bug_hash="abcdef123456")
+        with self.assertRaisesRegex(core.BadInput, "--bug-hash"):
+            self.stage(bug_hash="not-a-hash")
+        with self.assertRaisesRegex(core.BadInput, "--bug-hash"):
+            self.stage(run=str(d), bug="BUG-1", bug_hash="ffff00001111")  # another bug's
+        out = self.stage(run=str(d), bug="BUG-1")
+        self.assertEqual(json.loads(Path(out["staged"]).read_text())["meta"]["bug_hash"], "abcdef123456")
+        self.assertEqual(
+            json.loads(Path(self.stage(run=str(d), bug="BUG-1", bug_hash="abcdef")["staged"]).read_text())["meta"][
+                "bug_hash"
+            ],
+            "abcdef",
+        )
+
+    def test_a_confirmed_duplicate_is_not_staged_unless_allowed(self):
+        d = self.run_folder()
+        entry = jira_dups.DupSearchResult(
+            status="complete",
+            assessment=jira_dups.DupAssessment(verdict="confirmed_duplicate", match="PROJ-77", reason="same"),
+        )
+        jira_dups.save_dups_v2(d, {"BUG-1": entry})
+        with self.assertRaisesRegex(core.BadInput, "PROJ-77"):
+            self.stage(run=str(d), bug="BUG-1")
+        self.assertTrue(self.stage(run=str(d), bug="BUG-1", allow_duplicate=True)["staged"])
+        code, _, err = cli("bug-stage", str(self.proj), str(self.md), "--run", str(d), "--bug", "BUG-1")
+        self.assertEqual(code, 2)
+        self.assertIn("--allow-duplicate", err)
+        code, _, err = cli(
+            "bug-stage", str(self.proj), str(self.md), "--run", str(d), "--bug", "BUG-1", "--allow-duplicate"
+        )
+        self.assertEqual(code, 0, err)
+
+
+class ContextSearchesTheSymptom(StageBase):
+    def test_memory_is_searched_with_the_title_and_what_happens(self):
+        d = self.run_folder()
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\n## Actual\n\nThe zone saves with velocity 131\n")
+        seen = []
+        with mock.patch.object(bug_ticket, "_memory", side_effect=lambda r, s: seen.append(s) or {"matches": []}):
+            bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1", dup_check=False))
+        self.assertIn("Speed accepts 131", seen[0])
+        self.assertIn("velocity 131", seen[0])
+
+
+class ReportSecrets(Rendering):
+    def test_json_secrets_and_a_dirty_handoff_are_named(self):
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        report.write_report(d)
+        rep = report._gather(d, core.config(), results.load_run(d))
+        r = (d / "REPORT.md").read_text()
+        said = report.validate_report_artifacts(rep, r + '\n{"password": "hunter2-xyz"}\n', rep.drafts, rep.evidence)
+        self.assertIn("REPORT.md holds a secret-shaped value the scrubber would redact", said)
+        dirty = lambda rep, issues: '{"token": "tok-998877"}\n' + "\n".join(issues)
+        with mock.patch.object(report, "_handoff", side_effect=dirty):
+            handoff = report.render_handoff(d)
+        self.assertIn("the handoff holds a secret-shaped value", handoff)
 
 
 if __name__ == "__main__":

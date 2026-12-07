@@ -570,6 +570,11 @@ LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")  # a Markdown link's target
 REVISION_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")  # the commit hash of the plan's own revision, alone
 
 
+def secret_shaped(body: str) -> bool:
+    """Whether the scrub would change `body`: a token, a header's value, or a secret-named key's in JSON text."""
+    return scrub.redact_json_text(scrub.redact(body)) != body
+
+
 def validate_report_artifacts(
     rep: Report, report_md: str, drafts: Mapping[str, str], evidence_items: Sequence[report_sections.EvidenceItem]
 ) -> list[str]:
@@ -600,7 +605,7 @@ def validate_report_artifacts(
     ]
     for name, body in [("REPORT.md", report_md), *drafts.items()]:
         issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
-        if scrub.redact(body) != body:
+        if secret_shaped(body):
             issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
         # a link's target is a file of the folder (repro/BUG-1.spec.ts), never a code name the reader is shown
         said = LINK_TARGET_RE.sub("]", body)
@@ -625,7 +630,10 @@ def render_report_bundle(
     rep = _gather(run_dir, core.config() if cfg is None else cfg, d, known)
     text = render_markdown(rep)
     issues = validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
-    return text, rep.drafts, _handoff(rep, issues)
+    handoff = _handoff(rep, issues)
+    if secret_shaped(handoff):  # its filing commands quote drafts: said in it, as REPORT.md's would be
+        handoff = _handoff(rep, [*issues, "the handoff holds a secret-shaped value the scrubber would redact"])
+    return text, rep.drafts, handoff
 
 
 def render_report_parts(

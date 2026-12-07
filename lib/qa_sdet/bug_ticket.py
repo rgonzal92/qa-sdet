@@ -72,6 +72,7 @@ class StageRequest:
     bug_hash: str = ""  # the memory DB's bug, marked FILED once created
     run: str | None = None  # a run folder (path or name), with `bug`: its bug's evidence files are listed to attach
     bug: str | None = None  # BUG-n, or n, with `run`
+    allow_duplicate: bool = False  # stage it even when the run's duplicate check says it is a confirmed duplicate
 
 
 # ---------- reading: bug-context
@@ -125,16 +126,32 @@ def _run_files(run: Path, bid: str, entry: JsonObj) -> list[Path]:
     return [run / rel for rel, _ in bug_draft.evidence(run, {"id": bid, "evidence": entry.get("evidence")})]
 
 
-def _staged_run_files(project: Path, req: StageRequest) -> list[Path]:
-    """bug-stage's --run with --bug: that bug's evidence files (_run_files), [] without them."""
+def _staged_run_files(project: Path, req: StageRequest) -> tuple[list[Path], str]:
+    """bug-stage's --run with --bug: (that bug's evidence files (_run_files), the memory bug it files: --bug-hash,
+    checked against the run's, else the run's); ([], --bug-hash) without them. Refused when the run's duplicate check
+    recorded it as a confirmed duplicate, unless `allow_duplicate`."""
+    given = req.bug_hash.strip().lower()
+    if given and core.given_hash(given) != given:
+        raise core.BadInput(f"bug-stage: --bug-hash is not a bug hash (4 to 12 hex digits): {req.bug_hash!r}")
     if req.run is None and req.bug is None:
-        return []
+        return [], given
     if req.run is None or req.bug is None:
         raise core.BadInput("bug-stage: a run's bug is --run <folder> with --bug BUG-n, both")
     bid = _bug_id(req.bug, "bug-stage")
     run = run_folder.require_dir(workspace.resolve_run_dir(project, req.run, "bug-stage"), "bug-stage", need_data=False)
     merged = results.folder_results(run, results.load_run(run), judged=False)
-    return _run_files(run, bid, next((b for b in merged.bugs if b["id"] == bid), {}))
+    entry = next((b for b in merged.bugs if b["id"] == bid), {})
+    own = results.stored_hash(entry) if entry else ""
+    if given and own and not (own.startswith(given) or given.startswith(own)):
+        raise core.BadInput(f"bug-stage: --bug-hash {given} is not {bid}'s ({own}) in {run.name}")
+    dup = jira_dups.load_dups(run).get(bid)
+    said = dup.assessment if dup else None
+    if said and said.verdict == "confirmed_duplicate" and not req.allow_duplicate:
+        raise core.BadInput(
+            f"bug-stage: {bid} is a confirmed duplicate of {said.match or 'a Jira ticket'} (dup-check): comment there "
+            "instead, or pass --allow-duplicate when the user wants a new ticket anyway"
+        )
+    return _run_files(run, bid, entry), given or own
 
 
 def _exists(p: Path) -> bool:
@@ -236,7 +253,9 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
         "run": run,
         "routes": list(dict.fromkeys(routes)),
         "audit_warnings": warnings,
-        "memory": _memory(routes[0] if routes else "", title),
+        "memory": _memory(
+            routes[0] if routes else "", " ".join(x for x in (title, parsed.actual if parsed else "") if x)
+        ),
         "jira_config": {
             "project": str(cfg.get("jiraProject") or ""),
             "base_url": core.jira_base_url(cfg.get("jiraBaseUrl")),
@@ -443,9 +462,11 @@ def _heading(text: str) -> str:
 
 # ---------- staging: bug-stage
 def approval_hash(payload: JsonObj, meta: JsonObj) -> str:
-    """What the user approves: the payload, the story it links and the memory bug it marks, their SHA-256's first 16
-    hex digits (any change gives another)."""
+    """What the user approves: the payload, the story it links, the memory bug it marks and the files listed to attach
+    by hand, their SHA-256's first 16 hex digits (any change gives another; a ticket with no file hashes as before)."""
     what = {"payload": payload, "link": meta.get("link_ticket") or "", "bug_hash": meta.get("bug_hash") or ""}
+    if files := meta.get("manual_attachments"):
+        what["files"] = files
     canon = json.dumps(what, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
 
@@ -478,7 +499,8 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     approval hash bug-submit checks."""
     proj, cfg = workspace.project_dir(project), core.config()
     raw = _read_source(Path(req.ticket))
-    head, _, body = scrub.redact(raw).partition("\n")
+    # a JSON body pasted in the ticket (`"password": "…"`) too: scrub._scrub_file's rule for a draft
+    head, _, body = scrub.redact_json_text(scrub.redact(raw)).partition("\n")
     m = re.match(r"#[ \t]+(.*)", head)
     title = _heading(m.group(1)) if m else ""
     if not title:
@@ -494,7 +516,7 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     for name, v in (("--parent", req.parent), ("--link", req.link)):
         if v and not ISSUE_RE.fullmatch(v.strip().upper()):
             raise core.BadInput(f"bug-stage: {name} is not a Jira key: {v!r}")
-    own = _staged_run_files(proj, req)
+    own, bug_hash = _staged_run_files(proj, req)
     text, found, warnings = strip_local_refs(body.strip(), bases)
     found = list(dict.fromkeys([*in_title, *found]))
     payload: dict[str, Any] = {
@@ -514,13 +536,12 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     if extra:
         payload["additionalAttributes"] = extra
     d = drafts_dir(proj, make=True)
-    staged = d / f"{Path(req.ticket).stem}.json"
-    if staged.is_symlink():
-        raise core.BadInput(f"bug-stage: {staged} is a link; move it away")
-    if staged.is_file() and (done := _staged(proj, staged)[1].get("submitted_key")):
-        raise core.BadInput(f"bug-stage: {staged.name} was submitted as {done}; write a new ticket under another name")
+    src = Path(req.ticket)
+    # a run's draft (<run>/bugs/BUG-1.md) is named by its run: every run has a BUG-1
+    in_run = src.parent.name == "bugs" and core.is_run_dir(src.parent.parent)
+    staged = d / f"{src.parent.parent.name + '-' if in_run else ''}{src.stem}.json"
     files = _attachments([*own, *found])  # the run's bug's own files first
-    meta = {"link_ticket": req.link.strip().upper(), "bug_hash": req.bug_hash, "manual_attachments": files}
+    meta = {"link_ticket": req.link.strip().upper(), "bug_hash": bug_hash, "manual_attachments": files}
     envelope = {
         "version": 1,
         "approval_hash": approval_hash(payload, meta),
@@ -530,7 +551,14 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
         "meta": meta,
         "submitted_key": None,
     }
-    _write_private(staged, json.dumps(envelope, indent=1, ensure_ascii=False) + "\n")
+    with workspace.qa_out_lock(d):  # one writer at a time: bug-submit marks the same file under this lock
+        if staged.is_symlink():
+            raise core.BadInput(f"bug-stage: {staged} is a link; move it away")
+        if staged.is_file() and (done := _staged(proj, staged)[1].get("submitted_key")):
+            raise core.BadInput(
+                f"bug-stage: {staged.name} was submitted as {done}; write a new ticket under another name"
+            )
+        _write_private(staged, json.dumps(envelope, indent=1, ensure_ascii=False) + "\n")
     return {
         "staged": str(staged.resolve()),
         "approval_hash": envelope["approval_hash"],

@@ -67,11 +67,11 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]*:[^/\s?#@\"'`]+@"),
         r"\1[REDACTED]@",
     ),  # user:pass@host
-    # not ?code=: usually an ordinary value (road/segment codes); an OAuth code is single-use and short-lived
+    # a fragment's too (`#access_token=…`: an OAuth implicit flow's redirect). Not ?code=: usually an ordinary value (road/segment codes); an OAuth code is single-use and short-lived
     (
         re.compile(
             # a name masked as a JSON key is masked as a parameter too (reset_token, authToken, client_secret)
-            rf"(?i)([?&](?:{SECRET_KEYS}|sig|signature|"
+            rf"(?i)([?&#](?:{SECRET_KEYS}|sig|signature|"
             r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)=|"
             r"\b(?:access_token|id_token|api_key|apikey)=)"  # also outside a URL: `GET /x api_key=…`, `export API_KEY=…`
             r"(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+"
