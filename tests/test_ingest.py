@@ -87,6 +87,41 @@ class OpenRecord(MemBase):
         self.assertEqual(pages, {"/incidents/:id"})
 
 
+class SpotCheck(MemBase):
+    """ADR 0021: a COMPLETED spot-check verified one component of a secondary page, not the page: memory keeps what it
+    found there, never marks the page freshly explored or verified, and never resolves its blind spots."""
+
+    def test_a_spot_check_keeps_its_findings_and_leaves_the_page_as_it_was(self):
+        first = run("1.0", coverage=[{"target": "Name", "heuristic": "boundary", "result": "pass"}])
+        first["not_tested"] = [{"category": "safety", "text": "delete not tried"}]
+        ingest.ingest(self.con, first, "2026-01-01T00:00:00Z")
+        before = tuple(
+            self.con.execute("SELECT build, last_verified, explored FROM pages WHERE route='/form'").fetchone()
+        )
+        spot = run("2.0", facts=[{"kind": "rule", "text": "Zone picker lists only active zones"}])
+        spot["mode"] = "spot-check"
+        ingest.ingest(self.con, spot, "2026-02-01T00:00:00Z")
+        after = tuple(
+            self.con.execute("SELECT build, last_verified, explored FROM pages WHERE route='/form'").fetchone()
+        )
+        self.assertEqual(after, before)  # gaps still sees the page as verified on 1.0 only
+        self.assertEqual(self.con.execute("SELECT resolved FROM blind_spots").fetchone()[0], 0)
+        self.assertIn("Zone picker lists only active zones", cards.card(self.con, "/form"))
+        fresh = {**run("2.0", facts=[{"kind": "note", "text": "x"}]), "mode": "spot-check", "target": "/zones"}
+        fresh["pages"] = [{"route": "/zones", "facts": [{"kind": "note", "text": "Zones list loads"}]}]
+        ingest.ingest(self.con, fresh)
+        self.assertIsNone(self.con.execute("SELECT explored FROM pages WHERE route='/zones'").fetchone()[0])
+
+    def test_a_heuristic_left_out_is_no_blind_spot(self):  # found by audit: `outside the charter` became a blocker
+        doc = run()
+        doc["not_tested"] = [
+            {"category": "heuristic", "text": "outside the charter"},
+            {"category": "needs_setup", "text": "no second tenant"},
+        ]
+        ingest.ingest(self.con, doc)
+        self.assertEqual([r[0] for r in self.con.execute("SELECT category FROM blind_spots")], ["needs_setup"])
+
+
 class Builds(MemBase):
     """A new build marks old knowledge stale; a plan or an unreadable build never does."""
 

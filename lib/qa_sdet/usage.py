@@ -115,7 +115,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark|keyboard | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",
-    "dispatch": "<run-folder> --route <route> [--mode ticket|explore] [--focus <charter>] "
+    "dispatch": "<run-folder> --route <route> [--mode ticket|explore|spot-check] [--focus <charter>] "
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> ([--selector <css>]... [--locator <pw-locator>]... [--ref <ref>]... | --no-box) [--keep-raw] --label <text>",

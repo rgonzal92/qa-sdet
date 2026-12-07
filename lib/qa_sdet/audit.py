@@ -237,6 +237,7 @@ class Judgement:
     lines: list[str]  # the app signals no bug or note explains, the 200s still suspect, a missing field
     coverage: list[JsonObj]  # an explore run's console-errors and network-failures checks ([]: none to record)
     unexplained: int  # the app signals no bug or note explains, those the user ignored left out
+    severe: list[str]  # of those, the severe ones (5xx, failed calls, an error body, a leak): no run closes over one
 
 
 def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known | None = None) -> Owed:
@@ -272,7 +273,7 @@ def judgement(run_dir: str | Path, slug: str, said: Owed) -> Judgement:
     """What the explorer judges before `finish` closes its run, from `said`'s triage: the memory DB is read (the
     signals the user ignored) only here, and only when the run has app signals."""
     if not said.known:
-        return Judgement(lines=[], coverage=[], unexplained=0)
+        return Judgement(lines=[], coverage=[], unexplained=0, severe=[])
     ((run, t),) = said.known.values()
     seen = signals.drop_ignored(t, run) if t.app else t
     mode = run_folder.brief_fields(run_dir, slug).mode
@@ -281,6 +282,7 @@ def judgement(run_dir: str | Path, slug: str, said: Owed) -> Judgement:
         lines=signals.triage_lines(seen, run_dir, slug, quiet=True) + _unfilled(run),
         coverage=_signal_coverage(seen) if mode == "explore" and not blocked else [],
         unexplained=len(seen.app),
+        severe=[key for key, _, _ in seen.app if signals.signal_severity(key) == "severe"],
     )
 
 
@@ -344,7 +346,8 @@ def close_blocked(run_dir: str | Path, slug: str, doc: JsonObj) -> None:
 
 def _stop_check(run_dir, slug, run, mode, status, unlisted):
     """owed's `todo` of this attempt's `run`, of the brief's `mode`, its `status` as closed; `unlisted`: what
-    _unlisted_changes asks."""
+    _unlisted_changes asks. A completed run says what it found and, in explore or spot-check mode, why its loop ended
+    (found by audit: `finish --close` closed both blank)."""
     todo = [
         f"save the browser signals before closing: `qa-mem finish '{run_dir}' --slug {slug}` writes "
         f"{f.relative_to(run_dir)}"
@@ -390,6 +393,11 @@ def _stop_check(run_dir, slug, run, mode, status, unlisted):
             f"your card listed {', '.join(open_items)}, but `coverage` and `not_tested` are both empty: check them, or add a "
             "`not_tested` line for each saying why you did not"
         )
+    if status == "completed":
+        if not str(run.get("summary") or "").strip():
+            todo.append("record a one-line `summary` of what this run found (`qa-mem record`)")
+        if mode in ("explore", "spot-check") and not run.get("stop_reason"):
+            todo.append("record why the loop ended in `stop_reason` (saturated, charter_complete, diminishing_returns)")
     todo += unlisted
     listed = {run_folder.bug_id(b) for b in results.entries(run, "bugs")} - {""}
     since = run_folder.dispatched(run_dir, slug)  # its own dispatch: a resumed explorer's too

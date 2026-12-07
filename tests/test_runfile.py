@@ -788,6 +788,29 @@ class Finish(Closing):
             (self.doc()["status"], cover()), ("COMPLETED", {"console-errors": "pass", "network-failures": "pass"})
         )
 
+    def test_close_never_completes_a_run_with_no_summary_stop_reason_or_unexplained_severe_signal(self):
+        """Found by audit: these lived only in finish's judgement, so `finish --close` closed a run COMPLETED with a
+        blank summary and stop_reason and a 500 nobody explained."""
+        for n, said in ((1, "Saved"), (2, "Error shown")):
+            (png := self.d / f"evidence/TC-{n}.png").write_bytes(b"png")
+            self.qa("case", f"TC-{n}", "PASS", "--note", said, "--evidence", str(png))
+        code, out = self.qa("finish", "--close", browser=Browser(console=""))
+        self.assertEqual(self.doc()["status"], "INCOMPLETE", out)
+        self.assertIn("`summary`", out)
+        self.assertNotIn("`stop_reason`", " ".join(self.owed().todo))  # a ticket run stops after its cases
+        self.qa("record", json.dumps({"summary": "2 cases pass"}))
+        code, out = self.qa("finish", "--close", browser=Browser(requests=self.FAILED, console=""))
+        self.assertEqual(self.doc()["status"], "INCOMPLETE", out)
+        self.assertIn("explain each severe app signal", out)
+        self.qa("record", json.dumps({"notes": "GET /api/zones → 500: the QA env lacks zones"}))
+        code, out = self.qa("finish", "--close", browser=Browser(requests=self.FAILED, console=""))
+        self.assertEqual(self.doc()["status"], "COMPLETED", out)
+        brief(self.d, mode="explore", rid="explore-form-2")  # an explore run says why its loop ended
+        self.ready(stop_reason="")
+        code, out = self.qa("finish", "--close", browser=Browser(console=""))
+        self.assertEqual(self.doc()["status"], "INCOMPLETE", out)
+        self.assertIn("record why the loop ended in `stop_reason`", out)
+
     NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
     DUPLICATE = {
         "category": "needs_setup",
@@ -895,11 +918,14 @@ class Finish(Closing):
             self.qa("finish", browser=Browser())
         self.assertEqual(held, [True])
 
-    def test_close_with_a_signal_still_unexplained_completes_the_run(self):  # the report lists it
+    def test_close_with_a_minor_signal_still_unexplained_completes_the_run(self):  # the report lists it
+        """A console error nobody explained still closes; a severe one (a 5xx) keeps the run open (found by audit)."""
         self.ready()
-        b = Browser(requests=self.FAILED)
+        b = Browser(console="[error] Zone list slow")
         code, out = self.qa("finish", "--close", browser=b)
         self.assertEqual((code, self.doc()["status"], b.closed()), (0, "COMPLETED", False), out)
+        code, out = self.qa("finish", "--close", browser=Browser(requests=self.FAILED))
+        self.assertEqual(self.doc()["status"], "INCOMPLETE", out)
 
     def test_a_blocked_run_closes_blocked_with_its_cases_not_run(self):
         self.qa("record", json.dumps({"status": "BLOCKED", "block_scope": "session",

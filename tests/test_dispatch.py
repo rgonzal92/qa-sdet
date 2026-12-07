@@ -123,7 +123,7 @@ class Dispatch(Base):
         self.assertNotIn("OTHER-7", briefs["ticket"])
         asked = briefs["ticket"].split("## Open plan questions")[1].split("\n## ")[0]
         self.assertNotIn("Is 0 allowed?", asked)  # answered: a decision, not an open question
-        self.assertNotIn("## Open plan questions", briefs["explore"])
+        self.assertIn("- Q1 [BLOCKING] What should a typed hour 13 show?", briefs["explore"])  # an exploration's too
 
     def test_a_ticket_brief_holds_its_plans_answers_before_memory_has_them(self):
         """A plan answered after its last ingest (the user's edit before `go`, a retest's answers from Jira) or a page
@@ -165,9 +165,41 @@ class Dispatch(Base):
         for label in ("RELATED PAGES", "CLIENT/SERVER", "CROSS-PAGE", "impacted_routes"):  # tests/test_graph.py NoGraph
             self.assertNotIn(label, brief)
         explore = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
-        self.assertNotIn("Impact focus", explore)
+        self.assertIn("Impact focus", explore)  # an exploration's trace has an impact map too
         run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         self.assertNotIn("Impact focus", Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text())
+
+    def test_a_spot_check_brief_is_scoped_to_its_component(self):
+        """ADR 0021: a spot-check of a secondary page gets its given cases and Impact focus, a ticket-sized card with
+        no explore-only lists, and the rule to check only that component."""
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
+        impact = [{"id": "IMP-1", "area": "Zone picker", "route": "/list", "dependency_kind": "shared-component",
+                   "risk": "High", "relationship": "Same ZonePicker as /form", "exclusion_reason": "x"}]  # fmt: skip
+        run_folder.plan(self.run_dir).write_text(json.dumps({**plan, "impact_map": impact}))
+        out = self.dispatch("/list?a=1", "--mode", "spot-check")[1]
+        brief = Path(out["brief"]).read_text()
+        self.assertEqual(out["mode"], "spot-check")
+        self.assertIn("mode: spot-check", brief)
+        self.assertIn("- IMP-1 [shared-component, High]: Zone picker", brief)
+        self.assertIn("SPOT-CHECK:", brief)
+        self.assertNotIn("UNTRIED:", brief.split(brief_format.CARD, 1)[1])
+        (self.home / ".active").unlink()
+        self.assertNotIn("SPOT-CHECK:", Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text())
+
+    def test_an_explore_card_caps_its_code_rules(self):  # found by audit: every rule made 100K-token briefs
+        con = core.connect()
+        try:
+            with con:
+                con.execute("INSERT OR IGNORE INTO pages(route) VALUES('/list')")
+                con.executemany(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    [("/list", "rule", f"field {n}", "required", "a.jsx:1", "/repo", "frontend", core.now(), "a.jsx")
+                     for n in range(30)],
+                )  # fmt: skip
+        finally:
+            con.close()
+        brief = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
+        self.assertIn("more rules and endpoints: qa-mem code '/list'", brief)
 
     def test_a_brief_emits_optional_case_prerequisites_and_rationale(self):
 
@@ -257,15 +289,16 @@ class Dispatch(Base):
             self.dispatch("/list?a=1", "--focus", "rounding")
             self.dispatch("/list?a=1", "--mode", "explore", "--focus", "rounding")
         (ticket, explore) = [c.kwargs for c in card.call_args_list]
-        self.assertEqual((ticket["full_rules"], explore["full_rules"]), (False, True))
         caps = ticket["opts"].caps
         self.assertEqual((caps.locators, caps.rules, caps.apis), (25, 10, 6))
-        self.assertIsNone(explore["opts"].caps)  # a plain card's caps; full_rules prints every rule and endpoint
+        caps = explore["opts"].caps  # found by audit: every rule and endpoint made 100K-token explorer turns
+        self.assertEqual((caps.locators, caps.rules, caps.apis), (40, 20, 15))
         self.assertIn("rounding", ticket["focus"])
         self.assertIn("Save 130", ticket["focus"])  # TC-1's title
         self.assertIn("Saved", ticket["focus"])  # its expected result
         self.assertIn("Open", ticket["focus"])  # its steps
-        self.assertEqual(explore["focus"], "rounding")
+        self.assertTrue(explore["focus"].startswith("rounding"))
+        self.assertIn("Save 130", explore["focus"])  # an explore run given cases ranks by them too
         self.assertEqual(ticket["opts"].tickets, explore["opts"].tickets)
         self.assertEqual(list(ticket["opts"].tickets), ["PROJ-1", "PROJ-2"])
 
@@ -296,7 +329,7 @@ class Dispatch(Base):
         self.assertIn("## Answered plan questions", ticket.split("Is 0 valid?")[0])
         self.assertIn("- Units? → km/h", ticket.split("DECISIONS")[1])
         explore = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
-        self.assertIn("- Is 0 valid? → No", explore.split("DECISIONS")[1])  # its only copy there
+        self.assertEqual(explore.count("Is 0 valid?"), 1)  # an explore brief prints the plan's answers too, once
 
     def test_the_plans_known_bugs_reach_every_brief_without_the_flag(self):
         """The Known bugs search runs once per ticket and is stored as the plan's `known_bugs`: each dispatch reads it,
@@ -438,8 +471,12 @@ class Dispatch(Base):
         self.assertIn("a record of the group 'group-a'", said)
         self.assertIn("BLOCKED, needs_setup", said)
         self.assertIn("click the tree titles 'settings' > 'general' in order", said)
+        self.assertNotIn("run-cases", said)  # the brief gives no case
+        run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": [
+            {"id": "TC-1", "route": section, "steps": ["Open"], "expected": "x", "priority": "P1"}]}))  # fmt: skip
         self.assertIn(
-            "run-cases starts each case at /workspace: begin each case's steps with that pick and those clicks", said
+            "run-cases starts each case at /workspace: begin each case's steps with that pick and those clicks",
+            line(section),
         )
         said = line("/workspace#/section/group-a/settings/entry%2fexit")  # a title's own slash: one title to click
         self.assertIn("click the tree titles 'settings' > 'entry/exit' in order", said)

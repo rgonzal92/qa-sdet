@@ -707,7 +707,7 @@ def _live_brief(url: str) -> LiveBrief | None:
         return None
     run, slug = found.run, found.slug
     fields = run_folder.brief_fields(run, slug)
-    if fields.target != url or fields.mode not in ("explore", "ticket"):
+    if fields.target != url or fields.mode not in ("explore", "ticket", "spot-check"):
         return None
     return run, slug, fields
 

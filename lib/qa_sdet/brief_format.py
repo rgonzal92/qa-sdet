@@ -29,7 +29,9 @@ FRAME = "FRAME:"  # the card's line naming the frame prefixes, each in backticks
 UNVISITED_STATES = "UNVISITED STATES"
 UNEXERCISED_ENDPOINTS = "UNEXERCISED ENDPOINTS"
 UNTESTED_TARGETS = "UNTESTED TARGETS"
-OPEN_SECTIONS = (UNVISITED_STATES, UNEXERCISED_ENDPOINTS, UNTESTED_TARGETS)  # each written `<name> (...): ...`
+UNTRIED = "UNTRIED"  # written `UNTRIED: <heuristics>` (`none`: every one tried), or a first visit's NO CARD line
+OPEN_SECTIONS = (UNVISITED_STATES, UNEXERCISED_ENDPOINTS, UNTESTED_TARGETS, UNTRIED)  # the rest `<name> (...): ...`
+_UNTRIED_RE = re.compile(rf"^(?:{UNTRIED}: (?!none$)\S|NO CARD for .+\. Untried heuristics: \S)", re.M)
 
 
 @core.record
@@ -112,4 +114,5 @@ def _card(text: str) -> str:
 def open_sections(text: str) -> list[str]:
     """The names of the card's open sections (OPEN_SECTIONS) its card lists, in that order: a ticket brief has none."""
     said = _card(text)
-    return [k for k in OPEN_SECTIONS if re.search(rf"^{re.escape(k)} \(", said, re.M)]
+    has = lambda k: _UNTRIED_RE.search(said) if k == UNTRIED else re.search(rf"^{re.escape(k)} \(", said, re.M)
+    return [k for k in OPEN_SECTIONS if has(k)]

@@ -1069,8 +1069,10 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     fields = run_folder.brief_fields(run, slug)
     if not fields.run_id:
         raise core.BadInput(f"run-cases: no brief at {run_folder.brief(run, slug)} (dispatch writes it)")
-    if fields.mode != "ticket":
-        raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.mode or '?'}")
+    if fields.mode not in ("ticket", "explore", "spot-check"):
+        raise core.BadInput(f"run-cases: a run's given cases' tool; this brief's mode is {fields.mode or '?'}")
+    if not results.given_cases(run, slug):
+        raise core.BadInput("run-cases: this brief gives no case to run (its `cases:` line)")
     brief = results.read_text(run_folder.brief(run, slug))
     may = brief_format.may_change(brief)
     if may is None:

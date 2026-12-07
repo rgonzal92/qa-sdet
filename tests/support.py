@@ -446,9 +446,17 @@ class Closing(Base):
             run_folder.browser_file(self.d, slug, k).write_text(said)
 
     def run_file(self, slug="form", **fields):
-        """This attempt's run file (its brief's run id and mode), COMPLETED unless `fields` say otherwise."""
+        """This attempt's run file (its brief's run id and mode), COMPLETED with a summary and stop_reason unless
+        `fields` say otherwise."""
         head = run_folder.brief_fields(self.d, slug)
-        doc = {"run_id": head.run_id, "mode": head.mode, "status": "COMPLETED", **fields}
+        doc = {
+            "run_id": head.run_id,
+            "mode": head.mode,
+            "status": "COMPLETED",
+            "summary": "s",
+            "stop_reason": "saturated",
+        }
+        doc |= fields
         return run_folder.save(self.d, slug, doc)
 
     def doc(self):

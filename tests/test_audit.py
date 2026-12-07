@@ -206,7 +206,7 @@ class StopCheck(Closing):
         """The stop check of a page dispatched in `mode` with `head` and the card's `card` items in its brief, its
         request log `requests` and its run file `run_fields` (COMPLETED)."""
         cards = "".join(f"\n{self.CARD[k]}" for k in card)
-        self.dispatch(mode=mode, rid=f"{mode}-form-1", extra=f"{head}\n## Card{cards}\nUNTRIED: boundary\n")
+        self.dispatch(mode=mode, rid=f"{mode}-form-1", extra=f"{head}\n## Card{cards}\nUNTRIED: none\n")
         self.logs(requests=requests)
         self.run_file(**run_fields)
         return self.owed().todo

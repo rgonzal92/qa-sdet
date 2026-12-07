@@ -71,11 +71,12 @@ def ingest(
     _store(con, run, pages, bug_list, stamp)
 
 
-def _store_page(con, pg, explored, stamp: Stamp, tested=True):
+def _store_page(con, pg, explored, stamp: Stamp, tested=True, spot=False):
     """One page of a run: the page row, its facts, locators, states and coverage. A run older than what memory holds
     (ingested late) adds what is new and never rolls the page back. A run that tested nothing (`tested` False: a crawl,
     or an older version's locators run: mode map) takes the page's build but is no visit: last_verified, what CHANGED SINCE LAST VISIT
-    and gaps' 'source changed' count from, stays the last test run's."""
+    and gaps' 'source changed' count from, stays the last test run's. A spot-check (`spot`, ADR 0021) checked one
+    component: what it found is kept, but the page row (its build, last_verified, explored) stays as it was."""
     route = pg["route"]
     old = con.execute("SELECT build, last_verified FROM pages WHERE route=?", (route,)).fetchone()
     # A run older than what we already know (ingested late) must not roll the page back.
@@ -88,7 +89,7 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
     ):  # new build: re-verify
         con.execute("UPDATE facts SET stale=1 WHERE page=? AND pinned=0", (route,))  # the user's own stay
         locators.mark_stale(con, route)
-    if late:
+    if late or spot:
         con.execute("INSERT OR IGNORE INTO pages(route, name, build) VALUES(?,?,?)", (route, None, stamp.build))
     elif stamp.known:
         con.execute(
@@ -103,7 +104,7 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
             "SET name=coalesce(name, excluded.name), build=coalesce(build, excluded.build)",
             (route, core.cap(pg.get("name")) or None, core.UNKNOWN),
         )
-    if explored:
+    if explored and not spot:
         con.execute("UPDATE pages SET explored=max(coalesce(explored, ''), ?) WHERE route=?", (stamp.ts, route))
     for f in pg.get("facts") or []:
         text = core.cap(f.get("text"))
@@ -271,8 +272,9 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
 
         tested = core.norm(run.get("mode")) != "map"
         explored = tested and results.first_word(run.get("status")) != "blocked"
+        spot = core.as_text(run.get("mode")).strip() == "spot-check"  # one component checked, not the page (ADR 0021)
         for pg in locators.owned(con, pages, run.get("target")):
-            _store_page(con, pg, explored, stamp, tested)
+            _store_page(con, pg, explored, stamp, tested, spot)
         _cap_pages(con, pages)
         _store_bugs(con, bug_list, stamp)
         target = (
@@ -283,7 +285,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
         _store_questions(con, _unscoped(run.get("questions")), target or "*", stamp.ts, tenant=stamp.tenant)
         entry = str(run.get("entry_route") or "")
         _store_way_in(con, pages, core.norm_route(core.cap(entry)) if entry.startswith(("/", "#")) else target, stamp)
-        if explored and target:
+        if explored and target and not spot:
             _store_blind_spots(con, run, target, stamp)
         if (
             _over(con, "SELECT 1 FROM runs LIMIT 1 OFFSET ?", (core.MAX_RUNS,))
@@ -317,6 +319,8 @@ def _store_blind_spots(con, run, page, stamp: Stamp):
     from . import results
 
     for cat, text in results.not_tested(run):
+        if cat == "heuristic":  # a heuristic left out by choice (outside the charter, a read-only page) blocks nothing
+            continue
         con.execute(
             "INSERT INTO blind_spots(page,category,text,build,first_seen,last_seen,last_run) VALUES(?,?,?,?,?,?,?) "
             "ON CONFLICT(page,category,text) DO UPDATE SET seen_runs=seen_runs + (last_run IS NOT excluded.last_run), "

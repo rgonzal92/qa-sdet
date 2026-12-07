@@ -64,7 +64,7 @@ def _brief(run: Path, slug: str, what: str) -> BriefHead:
     fields = run_folder.brief_fields(run, slug)
     if not fields.run_id:
         raise core.BadInput(f"{what}: no brief with a run_id at {run_folder.brief(run, slug)} (dispatch writes it)")
-    if fields.mode not in ("explore", "ticket"):
+    if fields.mode not in ("explore", "ticket", "spot-check"):
         raise core.BadInput(
             f"{what}: the brief is of a {fields.mode or '?'} run, a mode qa-sdet no longer has (the locators mode "
             "was removed): `qa-mem locators` lists the page's locators; dispatch the page again with --mode explore to "
@@ -415,6 +415,12 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     # the run as it would be closed: a check of a completed run fires here, not in the stop hook after (found in review)
     owed = audit.owed(run, slug, as_closed=True)  # the sweep's triage is not taken: the bodies it read changed since
     judged, left = audit.judgement(run, slug, owed), owed.todo
+    if judged.severe and not blocked:  # found by audit: `--close` closed a run COMPLETED over a 500 nobody explained
+        left = [
+            *left,
+            "explain each severe app signal: a real failure is a bug, a known or harmless one a `notes` line by "
+            "method and path: " + "; ".join(core.short(k, 80) for k in judged.severe[:5]),
+        ]
     if not close and (judged.lines or said or left):
         print(
             "\n".join(

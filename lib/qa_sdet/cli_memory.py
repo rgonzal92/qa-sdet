@@ -258,9 +258,12 @@ def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
+RUN_MODES = ("ticket", "explore", "spot-check")  # a run's mode (GLOSSARY: Run mode; spot-check: ADR 0021)
+
+
 def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("dispatch", args)
-    if len(o["_"]) != 1 or not o.get("--route") or o.get("--mode", "ticket") not in ("ticket", "explore"):
+    if len(o["_"]) != 1 or not o.get("--route") or o.get("--mode", "ticket") not in RUN_MODES:
         return usage.error(cmd)
     if "--cases" in o and o.get("--all"):
         return usage.error(cmd, "--cases and --all can't go together")

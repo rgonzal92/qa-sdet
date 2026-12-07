@@ -62,7 +62,11 @@ class OneFormat(unittest.TestCase):
         rules = "route: /form\n\n## Config (read only)\nRULES:\nUNTESTED TARGETS (ours): x\n"
         card = f"\n{brief_format.CARD}\nUNVISITED STATES (on this page): tab: Layers\n"
         after = "\n## Given cases\nUNEXERCISED ENDPOINTS (quoted): GET /api/x\n"
-        self.assertEqual(brief_format.open_sections(rules + f"\n{brief_format.CARD}\nUNTRIED: boundary\n"), [])
+        untried = brief_format.open_sections(rules + f"\n{brief_format.CARD}\nUNTRIED: boundary\n")
+        self.assertEqual(untried, [brief_format.UNTRIED])  # found by audit: a first visit with no coverage passed
+        self.assertEqual(brief_format.open_sections(rules + f"\n{brief_format.CARD}\nUNTRIED: none\n"), [])
+        first = f"\n{brief_format.CARD}\nNO CARD for '/x': first visit. Untried heuristics: boundary, unicode\n"
+        self.assertEqual(brief_format.open_sections(first), [brief_format.UNTRIED])
         self.assertEqual(brief_format.open_sections(rules + card + after), [brief_format.UNVISITED_STATES])
         self.assertEqual(brief_format.open_sections(rules), [])  # no card: nothing listed
 

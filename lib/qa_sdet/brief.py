@@ -41,7 +41,7 @@ class Order:
     """What `qa-mem dispatch` asks of one explorer beyond its route: the command's options. dispatch() says what each
     one does."""
 
-    mode: str | None = None  # "ticket" or "explore"; left out: the plan's kind decides
+    mode: str | None = None  # "ticket", "explore" or "spot-check"; left out: the plan's kind decides
     focus: str | None = None  # the charter
     faults: bool = False  # the run marker lets the explorer inject faults
     known_bugs: str = ""  # Jira bugs it names and never lists as its own
@@ -61,7 +61,7 @@ class Job:
     plan: JsonObj  # the run folder's plan.json
     run: Path  # the run folder
     order: Order  # what the command asked for
-    mode: str  # "ticket" or "explore": the order's, else what the plan's kind says
+    mode: str  # "ticket", "explore" or "spot-check": the order's, else what the plan's kind says
     page: str  # the page the explorer tests: the route, or the detail page it leads to
     routes: tuple[str, ...]  # the page and the route dispatch was asked for: a run approval's `routes` name either
     target: str  # the route's URL
@@ -131,9 +131,16 @@ def _test_data(job: Job) -> list[str]:
     return ["", head, core.short("\n".join(lines), TEST_DATA_CAP)]
 
 
-def _section_line(section: core.Section) -> str:
+SPOT_CHECK_LINE = (
+    "SPOT-CHECK: one traced component of this page only (ADR 0021): run the given cases and the Impact focus entries, "
+    "plus that component's own edge cases; explore nothing else here and stop once they are done. A component your "
+    "role, tenant or flags hide: BLOCKED, needs_setup, not a bug."
+)
+
+
+def _section_line(section: core.Section, cases: bool = True) -> str:
     """How the explorer reaches a section of an app that keeps its URL (ADR 0015): page-start and every run-cases case
-    start on its host page, so each case's steps open the section first."""
+    start on its host page, so each case's steps open the section first (`cases`: the brief gives some)."""
     say = lambda x: f"'{core.short(x, 60)}'"
     clicks = (
         ", then click the tree titles " + " > ".join(map(say, section.titles)) + " in order (lower case, `-` for a "
@@ -144,9 +151,15 @@ def _section_line(section: core.Section) -> str:
     return brief_format.head_line(
         brief_format.SECTION,
         f"page-start opens {section.host}; pick a record of the group {say(section.group)} (none: BLOCKED, "
-        f"needs_setup){clicks}. run-cases starts each case at {section.host}: begin each case's steps with that pick"
-        + (" and those clicks" if section.titles else "")
-        + "; record all under the route above",
+        f"needs_setup){clicks}. "
+        + (
+            f"run-cases starts each case at {section.host}: begin each case's steps with that pick"
+            + (" and those clicks" if section.titles else "")
+            + "; "
+            if cases
+            else ""
+        )
+        + "record all under the route above",
     )
 
 
@@ -180,7 +193,9 @@ def _brief_head(job: Job):
     if tenant := core.last_tenant(job.con):  # the card's: `record` says so when the run's env.tenant differs
         out.append(line(bf.TENANT, _flat(tenant)))
     if section := core.section_of(job.page):
-        out.append(_section_line(section))
+        out.append(_section_line(section, bool(job.given)))
+    if job.mode == "spot-check":
+        out.append(SPOT_CHECK_LINE)
     if job.order.open_record:
         out.append(
             "open a record: the target is a list page; open one record and test its detail page (an edit there is a "
@@ -217,12 +232,19 @@ EXPLORE_ONLY = (
 )
 
 
-TICKET_CAPS = (25, 10, 6)  # a ticket brief's FROM CODE: locators, rules and endpoints its cases rank first
+TICKET_CAPS = (
+    25,
+    10,
+    6,
+)  # a ticket or spot-check brief's FROM CODE: locators, rules and endpoints its cases rank first
+# an explore brief's: its `+N more` line names the `qa-mem code` call for the rest (found by audit: every rule and
+# endpoint made explorer turns of 100K tokens on pages of 40+ code-map rows)
+EXPLORE_CAPS = (40, 20, 15)
 
 
 def _ticket_focus(job: Job):
-    """A ticket run's focus: the order's, then its given cases' titles, expected results and steps (the card ranks by
-    their first words but filler)."""
+    """A run's focus: the order's, then its given cases' titles, expected results and steps (the card ranks by their
+    first words but filler)."""
     parts = [job.order.focus or ""]
     parts += [_flat(c.get("title")) for c in job.given]
     parts += [plan_file.text(c.get("expected")) for c in job.given]
@@ -243,34 +265,29 @@ def _ticket_card(card):
 
 
 def _brief_card(job: Job):
-    """The page card (a ticket run's without its explore-only lines, focused on its cases), and what a resumed run
-    keeps."""
+    """The page card (a ticket or spot-check run's without its explore-only lines; every card focused on the given
+    cases), and what a resumed run keeps."""
     from . import cards
 
     out = []
     keys = t if isinstance(t := job.plan.get("tickets"), list) else []
-    ticket = job.mode == "ticket"
-    # a plan's answers (an approval among them) go to its own ticket's runs; a ticket run's cases are its charter:
-    # the facts, fields and code they name first, and the answers its brief prints (_brief_cases) only there
+    scoped = job.mode in ("ticket", "spot-check")  # it stops after its cases: no open-ended lists
+    # a plan's answers (an approval among them) go to its own ticket's runs; a run's cases are its charter: the facts,
+    # fields and code they name first, and the answers its brief prints (_brief_cases) only there
     opts = cards.CardOpts(
         tickets=[t.get("key") for t in keys if isinstance(t, dict)],
-        exclude_decisions=tuple(
-            core.norm(core.cap(q["text"]))
-            for q in (_plan_questions(job) if ticket and job.given else [])
-            if q["resolved"]
-        ),
-        caps=codemap.Caps(*TICKET_CAPS) if ticket else None,
+        exclude_decisions=tuple(core.norm(core.cap(q["text"])) for q in _printed_questions(job) if q["resolved"]),
+        caps=codemap.Caps(*(TICKET_CAPS if scoped else EXPLORE_CAPS)),
     )
     card = cards.card(
         job.con,
         job.page,
-        focus=_ticket_focus(job) if ticket else job.order.focus,
-        full_rules=not ticket,  # an explore run's every rule and endpoint: no `qa-mem code` turn for the ones cut
+        focus=_ticket_focus(job),
         # a duplicate save is a change: with none approved, the card lists it NOT APPLICABLE, nothing to record
         skip=None if _approved(job).may_change else {"duplicate": "nothing may change: a duplicate save is a change"},
         opts=opts,
     )
-    out += ["", brief_format.CARD, _ticket_card(card) if ticket else card]
+    out += ["", brief_format.CARD, _ticket_card(card) if scoped else card]
     if job.held and job.earlier:  # what an explorer doesn't run it must not rewrite: carry_prior puts it back
         out += [
             "",
@@ -282,7 +299,7 @@ def _brief_card(job: Job):
     return out
 
 
-IMPACT_LINES = 8  # a ticket brief's Impact focus lines at most
+IMPACT_LINES = 8  # a brief's Impact focus lines at most
 
 
 def _impact_line(x: JsonObj) -> str:
@@ -296,10 +313,9 @@ def _impact_line(x: JsonObj) -> str:
 
 
 def _brief_impact(job: Job):
-    """A ticket brief's Impact focus: the impact map's affected locations on this page or covered by a given case (an
-    entry with no route), at most IMPACT_LINES, each one short line (no page graph: tests/test_graph.py NoGraph)."""
-    if job.mode != "ticket":
-        return []
+    """A brief's Impact focus, in every mode (an exploration's trace has an impact map too): the impact map's affected
+    locations on this page or covered by a given case (an entry with no route), at most IMPACT_LINES, each one short
+    line (no page graph: tests/test_graph.py NoGraph)."""
     given, page = {str(c.get("id")) for c in job.given}, core.norm_route(job.page)
     lines = [
         _impact_line(x.entry)
@@ -317,6 +333,12 @@ def _plan_questions(job: Job):
     return [
         q for q in results.question_items(job.plan, "plan") if not q["ticket"] or _flat(q["ticket"]).upper() in keys
     ]
+
+
+def _printed_questions(job: Job):
+    """The plan questions the brief prints (_brief_cases): a ticket brief's when it gives cases, an explore or
+    spot-check brief's always."""
+    return _plan_questions(job) if job.given or job.mode != "ticket" else []
 
 
 def _known_bugs(plan: JsonObj) -> str:
@@ -338,6 +360,24 @@ def _known_bugs(plan: JsonObj) -> str:
         if (line := f"- {_flat(x)}") != "- " and line not in lines:
             lines.append(line)
     return "\n".join(lines)
+
+
+def _questions_block(qs):
+    """The plan questions a brief prints: open ones (a case's "See Q1" needs Q1: found live, its behaviour was filed as
+    a CONFIRMED bug), then answered ones, from the plan itself (the card has them only once ingested, never on a first
+    visit, and at most 5; a decision for one tenant says which, ADR 0016: the card's label, before memory has it)."""
+    from . import cards
+
+    out = []
+    if open_qs := [q["text"] for q in qs if not q["resolved"]]:
+        out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]
+        out += [f"- {q}" for q in open_qs]
+    answered = [
+        f"- {cards.scope_label(q['scope'])}{q['text']} → {q['answer'] or '(answered)'}" for q in qs if q["resolved"]
+    ]
+    if answered:
+        out += ["", "## Answered plan questions (DECISIONS: oracles; an approval permits nothing now)", *answered]
+    return out
 
 
 def _brief_cases(job: Job):
@@ -380,24 +420,7 @@ def _brief_cases(job: Job):
             if rest:
                 head = "Other acceptance criteria of their tickets (context: other cases check them, you don't)"
                 out += ["", f"## {head}" if mine else "## Acceptance criteria of their tickets", *rest]
-            # a case's "See Q1" needs Q1: found live, its behaviour was filed as a CONFIRMED bug
-            qs = _plan_questions(job)
-            open_qs = [q["text"] for q in qs if not q["resolved"]]
-            if open_qs:
-                out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]
-                out += [f"- {q}" for q in open_qs]
-            # from the plan itself: the card has them only once ingested, never on a first visit, and at most 5
-            # a decision for one tenant says which (ADR 0016): the card's label, before memory has it
-            from . import cards
-
-            answered = [
-                f"- {cards.scope_label(q['scope'])}{q['text']} → {q['answer'] or '(answered)'}"
-                for q in qs
-                if q["resolved"]
-            ]
-            if answered:
-                out += ["", "## Answered plan questions (DECISIONS: oracles; an approval permits nothing now)"]
-                out += answered
+    out += _questions_block(_printed_questions(job))
     # the Known bugs search, given here or stored once in plan.json for every dispatch of the run
     known = job.order.known_bugs or _known_bugs(job.plan)
     if known.strip():

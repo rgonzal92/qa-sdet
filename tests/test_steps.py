@@ -185,9 +185,13 @@ class Refusals(RunCasesBase):
         self.assertIn(why, out)
         self.assertEqual(page.calls, [], out)
 
-    def test_only_a_ticket_run(self):
-        brief(self.d, mode="explore", extra=NOTHING)
-        self.refused({"TC-1": [["click", "e1"]]}, "ticket")
+    def test_only_a_run_given_cases(self):  # explore and spot-check runs batch their given cases too (ADR 0021)
+        brief(self.d, mode="locators", extra=NOTHING)
+        self.refused({"TC-1": [["click", "e1"]]}, "mode is locators")
+        brief(self.d, mode="explore", extra=NOTHING, cases=[])
+        self.refused({"TC-1": [["click", "e1"]]}, "gives no case")
+        brief(self.d, mode="spot-check", extra=MAY)
+        self.refused({"TC-1": [["click", "e1"]]}, "ref")  # past the mode: a step names a snapshot ref
 
     def test_not_for_a_brief_with_no_may_change_block(self):
         brief(self.d)  # no block at all: it promised nothing either way
