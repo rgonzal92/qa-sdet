@@ -142,12 +142,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         m = re.search(r"\b(BUG-\d+)\b", bug) if status == "FAIL" else None
         ev_list = list(dict.fromkeys(_case_image(run, cid, p, m.group(1) if m else "") for p in ev_given))
     fields = _brief(run, slug, "case")
-    given = results.given_cases(run, slug)
-    if given and cid not in given:  # found in review: any id was taken, another page's case too
-        raise core.BadInput(
-            f"case: {cid} is not one of the cases your brief gives ({', '.join(given)}); a check of your own goes in "
-            "`coverage` or `notes` (qa-mem record)"
-        )
+    _refuse_not_given(run, slug, [cid], "case")  # found in review: any id was taken, another page's case too
     # fail closed: an image is annotated only when it is a whole PNG with the marker; one that is no PNG is plain
     ev_ann = {rel: not result.unannotated and evidence.png_annotated(run / rel) is True for rel in ev_list}
     all_plain = result.unannotated or (bool(ev_ann) and all(v is False for v in ev_ann.values()))
@@ -201,6 +196,16 @@ def _keyed(
         else:
             out[at] = {**out[at], **item} if update and isinstance(out[at], dict) else item
     return out
+
+
+def _refuse_not_given(run: Path, slug: str, ids: list[str], what: str) -> None:
+    """BadInput for a case id this page's explorer may give no result (results.not_given)."""
+    if bad := results.not_given(run, slug, ids):
+        given = results.given_cases(run, slug)
+        raise core.BadInput(
+            f"{what}: {', '.join(bad)} is not one of the cases your brief gives ({', '.join(given) or 'none'}); a check "
+            "of your own goes in `coverage` or `notes` (qa-mem record)"
+        )
 
 
 def _shape(frag: object) -> JsonObj:
@@ -336,6 +341,7 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
     frag = _shape(parsed)
     _stamp_bug_evidence(run, frag)
     fields = _brief(run, slug, "record")
+    _refuse_not_given(run, slug, [str(c.get("id")) for c in frag.get("cases") or []], "record")
     with run_folder.locked(run, slug):
         doc = merged(load_or_start(run, slug, fields), frag, fields.route or "/")
         try:
@@ -428,6 +434,10 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
         doc = load_or_start(run, slug, fields)
         if end.coverage:
             doc = merged(doc, {"coverage": end.coverage}, fields.route or "/")
+        # read again (found by the code audit: a BLOCKED recorded while the stop check ran was closed COMPLETED)
+        if not blocked and results.first_word(doc.get("status")) == "blocked":
+            blocked = True
+            audit.close_blocked(run, slug, doc)
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
         run_folder.save(run, slug, doc)

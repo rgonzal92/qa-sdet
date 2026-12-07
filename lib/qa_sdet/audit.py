@@ -370,6 +370,9 @@ def _stop_check(run_dir, slug, run, mode: run_folder.RunMode | None, status, unl
             "(NOT_RUN with why, when the run ended before you reached it)"
         )
     done = [(str(c.get("id")), core.case_status(c.get("status")), c) for c in results.entries(run, "cases")]
+    # only what this explorer can still record: a case kept from the earlier attempt is the report's caveat
+    kept = set(results.not_given(run_dir, slug, [cid for cid, _, _ in done]))
+    done = [x for x in done if x[0] not in kept]
     if blank := [
         cid for cid, status, c in done if status in ("PASS", "FAIL") and not str(c.get("actual") or "").strip()
     ]:

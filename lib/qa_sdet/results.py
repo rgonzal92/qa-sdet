@@ -64,6 +64,19 @@ def given_cases(run_dir: str | Path, slug: str) -> list[str]:
     ]
 
 
+def not_given(run_dir: str | Path, slug: str, ids: Iterable[str]) -> list[str]:
+    """The ids among `ids` this page's explorer may give no result: beside given cases, every other id; with none given
+    (a page's own checks are its cases), a plan case's, another page's or one held back. One rule for `qa-mem case`,
+    `qa-mem record` and the stop check (found by the code audit: a brief giving none took another page's plan case, and
+    `record` took any, so a ticket passed on a page that never ran; the stop check asked for a kept case `case`
+    refuses)."""
+    given = given_cases(run_dir, slug)
+    if given:
+        return [i for i in ids if i not in given]
+    planned = {workspace.flat(c.get("id")) for c in entries(plan_file.load(run_dir), "cases")}
+    return [i for i in ids if i in planned]
+
+
 @core.record
 class FolderRead:
     """A run folder as load_run reads it: its plan and its run files, and what could not be read."""

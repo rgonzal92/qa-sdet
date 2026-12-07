@@ -1210,7 +1210,10 @@ class Hooks(Base):
 
         from support import PLAN
 
-        d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:3]})
+        # each on this brief's page: the stop check asks only for cases its explorer can record (results.not_given)
+        d = self.rundir(
+            "2026-11-25-PROJ-1", plan={**PLAN, "cases": [{**c, "route": "/form"} for c in PLAN["cases"][:3]]}
+        )
         run_folder.brief(d, "form").write_text("# Explorer brief: /form\nroute: /form\n")
         for kind in ("requests", "console"):
             run_folder.browser_file(d, "form", kind).write_text("")
