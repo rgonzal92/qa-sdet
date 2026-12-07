@@ -102,7 +102,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "gaps": "[--changed] [--top N] [--json]",
     "blindspots": "[route] [--json]",
     "search": "<words> [-word to exclude]",
-    "bugs": "[STATUS]",
+    "bugs": "[STATUS|ALL]",
     "hash": "<route> <symptom>",
     "bug-status": "<hash-prefix> <" + "|".join(sorted(core.STATUSES)) + "> [--jira KEY]",
     "bug-sync": "[--jql]",

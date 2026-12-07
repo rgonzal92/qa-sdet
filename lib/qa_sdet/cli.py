@@ -350,9 +350,12 @@ def _main(argv: list[str]) -> int:
             pass
     # bytes that aren't UTF-8 arrive as surrogates, which sqlite3 and print() refuse: make them U+FFFD
     argv = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in argv]
-    if not argv or argv[0] in ("-h", "--help", "help"):
+    if not argv:
         print(usage.USAGE)
         return 2
+    if argv[0] in ("-h", "--help", "help"):
+        print(usage.USAGE)
+        return 0
     if argv == ["--version"]:  # the plugin's version (.claude-plugin/plugin.json), for a report from another machine
         from . import plugin_log
 
@@ -366,6 +369,9 @@ def _main(argv: list[str]) -> int:
         usage.log_cli_error(core.short(cmd, 40), 2, "unknown command")
         return 2
     if (why := usage.check_options(cmd, args)) is not None:
+        if why == "":
+            print(f"usage: qa-mem {cmd} {usage.COMMANDS.get(cmd, '')}".rstrip())
+            return 0
         return usage.error(cmd, why)
     if hook := HOOK_COMMANDS.get(cmd):  # the hooks' own command: its exit code is the agent's feedback
         return hook(args)

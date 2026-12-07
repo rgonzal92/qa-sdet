@@ -396,7 +396,10 @@ def cmd_plan_lint(args: list[str]) -> int | None:
     ids = [x for x in re.split(r"[,\s]+", o["--cases"]) if x] if "--cases" in o else None
     if ids == []:
         return usage.error("plan-lint", "--cases names no case id")
-    run = run_folder.require_dir(o["_"][0], "plan-lint")
+    target = Path(o["_"][0])
+    if target.name == "plan.json" and target.parent.name == run_folder.DATA and not target.is_symlink():
+        target = target.parent.parent
+    run = run_folder.require_dir(target, "plan-lint")
     plan, why = plan_file.read(run)
     if not isinstance(plan, dict):
         raise core.BadInput(f"plan-lint: {run_folder.plan(run)} is {why or 'no JSON object'}")

@@ -563,7 +563,7 @@ COMMAND_RE = re.compile(r"(?:^|[\s`(])(acli\s+jira\b|qa-mem\s+[a-z][\w-]+)", re.
 # a link to a file of the folder's evidence (`[screenshot](evidence/TC-2.png)`), its target as written (quoted)
 EVIDENCE_LINK_RE = re.compile(r"\]\(((?:evidence|bugs|repro)/[^)\s]+)\)")
 LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")  # a Markdown link's target
-REVISION_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")  # the commit hash of the plan's own revision, alone
+REVISION_HASH_RE = md.REVISION_HASH_RE  # the commit hash of the plan's own revision, alone
 
 
 def secret_shaped(body: str) -> bool:
@@ -581,8 +581,7 @@ def validate_report_artifacts(
     already: the impact map's warnings (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
     rels, issues = {x.rel for x in evidence_items}, []
-    sa = rep.folder.plan.get("source_analysis")
-    revision = REVISION_HASH_RE.findall(core.as_text(sa.get("revision"))) if isinstance(sa, dict) else []
+    revision = md.revision_hashes(rep.folder.plan.get("source_analysis"))
     for rel in sorted({unquote(x) for x in EVIDENCE_LINK_RE.findall(report_md)}):
         if rel not in rels:
             issues.append(f"{rel} is cited but is no evidence file of this folder")

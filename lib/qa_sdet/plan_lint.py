@@ -112,7 +112,12 @@ SCRUBS = tuple(
             " ",
         ),
         (r"\bwithout\s+saving\b|\bdo\s+not\s+save\b|\bdon'?t\s+save\b|\bdiscard\w*", " "),
-        (r"\bin\s+sync\b|\bsync\s+status\b", " "),
+        (r"\bin\s+sync\b", " "),
+        (
+            r"\b(?:sync|synchroni[sz]\w*)\s+(?:option|mode|setting|type|status|state|column|field|value|filter"
+            r"|dropdown|indicator|badge|label|header|section|tab|view|panel|source|interval|method|schedule|policy)s?\b",
+            " ",
+        ),
         (
             r"\b(?:disabled|enabled)\s+(?:button|state|badge|field|input|control|tab|alarm|receiver|device|record"
             r"|rule|schedule|flag|option|item|row|entry)s?\b",
@@ -188,8 +193,21 @@ LIMIT_RE = re.compile(
     re.I,
 )
 CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:to|[-–—]|through)\s*\d{1,2}:\d{2}\b", re.I)
+# Capitalized two-word UI option/label naming Sync (`Time Sync`, `Auto Sync`, `Sync Source`) is a label, not a sync
+# action; imperative verbs (`Click Sync`, `Trigger Sync`, `Force Sync`) and targets (`Sync Now`, `Sync All`) stay one.
+_SYNC_VERBS = r"Click|Press|Tap|Hit|Trigger|Run|Execute|Perform|Start|Force|Manual|Full|Retry|Initiate|Do|To|And|Then"
+_SYNC_ACT_NEXT = r"Now|All|Device|Devices|Receiver|Receivers|Controller|Controllers|Record|Records|Data|Schedule|Schedules|Unit|Units|Node|Nodes|Target|Targets"
+UI_SYNC_LABEL_RE = re.compile(
+    rf"(?<!\w)(?:(?!\b(?:{_SYNC_VERBS})\b)[A-Z][A-Za-z0-9-]*\s+Sync\b"
+    rf"|\bSync\s+(?!\b(?:{_SYNC_ACT_NEXT})\b)[A-Z][A-Za-z0-9-]*)"
+)
 BAN_RE = re.compile(r"\b(?:never|do\s+not|don'?t|forbid\w*|prohibit\w*|must\s+not|cannot|can'?t|ban(?:ned)?)\b", re.I)
 APPROVAL_RE = re.compile(r"\bapprov\w*|\bexplicit\s+permission\b|\bask\s+(?:the\s+)?user\b", re.I)
+# Conditional/gating clause on a prohibition (`never X unless ...`, `do not X without ...`): gated, not a hard ban
+CONDITIONAL_RULE_RE = re.compile(
+    r"\b(?:unless|without|except\s+(?:with|when|if|for)|only\s+(?:with|when|if|after|under|for))\b",
+    re.I,
+)
 ONE_TARGET_RE = re.compile(
     r"\b(?:only|single|one|dedicated|default|approved)\s+(?:\w+\s+){0,2}?(?:device|target|record|receiver|controller"
     r"|unit|tenant|site)s?\b|\btarget\s*scope\b|\bbeyond\s+the\s+default\b|\bother\s+(?:device|record|target|receiver"
@@ -248,7 +266,8 @@ def rule_kinds(rules: str) -> RuleKinds:
         line = RULE_BULLET_RE.sub("", raw)
         kinds.clock = kinds.clock or bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
         kinds.one_target = kinds.one_target or bool(ONE_TARGET_RE.search(line))
-        ban, ask = bool(BAN_RE.search(line)), bool(APPROVAL_RE.search(line))
+        ban = bool(BAN_RE.search(line))
+        ask = bool(APPROVAL_RE.search(line) or (ban and CONDITIONAL_RULE_RE.search(line)))
         for label, (said, _) in ACTION_KINDS.items():
             if not re.search(said, line, re.I):
                 continue
@@ -268,6 +287,7 @@ def _actions(step: str) -> str:
         if not (m := CHAINED_RE.search(step)):
             return ""
         step = step[m.end() :]
+    step = UI_SYNC_LABEL_RE.sub(" ", step)
     for pattern, to in SCRUBS:
         step = pattern.sub(to, step)
     return step if CLICK_RE.search(step) else NAMED_CONTROL_RE.sub(" ", step)
@@ -497,8 +517,19 @@ def approval_warnings(
 
 
 def _whole(plan: JsonObj) -> list[str]:
-    """What the gate refuses some dispatch of the plan for, on its run approvals (approvals.for_cases of it all)."""
-    return approvals.for_cases(plan, None).refusals
+    """What the gate refuses some dispatch of the plan for, on its run approvals (approvals.for_cases of it all),
+    leaving out `reviewed: false` and `pending` items: reset_run_approvals puts a ticket plan back into that state
+    between runs, and Stage 3's `qa-mem plan-lint` and `dispatch` gate enforce it (ADR 0013)."""
+    a = approvals.read(plan)
+    pending = {
+        f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'}) is pending:" for i in a.items if i.status == "pending"
+    }
+    return [
+        r
+        for r in approvals.for_cases(plan, None).refusals
+        if not (a.reviewed is False and r.startswith("`approvals.reviewed` is not true:"))
+        and not any(r.startswith(p) for p in pending)
+    ]
 
 
 def gate(
@@ -792,17 +823,23 @@ def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[st
     return out
 
 
+def _coded(text: str, rev: list[str]) -> list[str]:
+    """Code names (md.code_names) plus any source_analysis.revision commit hash present in user-facing text."""
+    return list(dict.fromkeys(md.code_names(text) + [h for h in rev if h in text]))
+
+
 def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[str]:
     """The plan lint's words check, warnings only: the fields a report shows people (each ticket's `overview`, each
     affected location's `area`, `component` and `expected`, each ruled-out route's `reason`, the discovery gaps a
-    key of impact_map.GAP_SOURCES names: `inaccessible_areas`, `uncertain_areas`) holding a code name (md.code_names),
-    and a ticket of an analysis, plan or ticket run with no overview; `impact` is the plan's impact map
-    (impact_map.read). The technical fields (`relationship`, `files`, the rest of `source_analysis`) are the plan's
-    own record, never read here. Kept out of the impact map's warnings, which the report's validation repeats into the
-    handoff: the plan hook says these once, as the plan is written."""
+    key of impact_map.GAP_SOURCES names: `inaccessible_areas`, `uncertain_areas`) holding a code name (md.code_names)
+    or a `source_analysis.revision` commit hash, and a ticket of an analysis, plan or ticket run with no overview;
+    `impact` is the plan's impact map (impact_map.read). The technical fields (`relationship`, `files`, the rest of
+    `source_analysis`) are the plan's own record, never read here. Kept out of the impact map's warnings, which the
+    report's validation repeats into the handoff: the plan hook says these once, as the plan is written."""
     if not isinstance(plan, dict):
         return []
     rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
+    rev = md.revision_hashes(plan.get("source_analysis"))
     out = []
     for t in plan_file.tickets(plan):
         overview = plan_file.text(t.get("overview"))
@@ -811,22 +848,30 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
                 f"{t['key']} has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a "
                 "user sees after it (references/planning.md)"
             )
-        if names := md.code_names(overview):
+        if names := _coded(overview, rev):
             out.append(f"{t['key']} overview names code ({', '.join(names)}): {rule}")
+        if rev and (fixed := plan_file.text(t.get("fixed_note"))) and (hits := [h for h in rev if h in fixed]):
+            out.append(f"{t['key']} fixed_note names code ({', '.join(hits)}): {rule}")
     for x in impact.locations:
         for field in ("area", "component", "expected"):
-            if names := md.code_names(plan_file.text(x.entry.get(field))):
+            if names := _coded(plan_file.text(x.entry.get(field)), rev):
                 out.append(f"{x.id} {field} names code ({', '.join(names)}): {rule}")
     for r in impact.ruled_out:
-        if names := md.code_names(r["reason"]):
+        if names := _coded(r["reason"], rev):
             out.append(f"ruled-out {r['route']} reason names code ({', '.join(names)}): {rule}")
     for path in impact_map.GAP_SOURCES:  # the keyed discovery gaps, read as the report reads them; memory corrections
         if callable(path):  # have their own check (quality_warnings)
             continue
         label = path[-1].replace("_areas", "").replace("_", " ")
         for n, said in enumerate(impact_map.gap_texts(plan, path), 1):
-            if names := md.code_names(said):
+            if names := _coded(said, rev):
                 out.append(f"{label} area {n} names code ({', '.join(names)}): {rule}")
+    if rev:
+        for c in plan_file.entries(plan, "cases"):
+            cid = core.as_text(c.get("id")) or "a case"
+            for field in ("title", "expected"):
+                if hits := [h for h in rev if h in plan_file.text(c.get(field))]:
+                    out.append(f"{cid} {field} names code ({', '.join(hits)}): {rule}")
     return out
 
 
@@ -963,9 +1008,10 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
             out.append(
                 f"{x.get('id') or 'an impact_map entry'} evidence {x.get('evidence')!r} is none of {', '.join(EVIDENCE)}"
             )
+    rev = md.revision_hashes(plan.get("source_analysis"))
     for n, fix in enumerate(plan_file.corrections(plan), 1):
         text = fix.get("text") if isinstance(fix, dict) else fix
-        if isinstance(text, str) and (names := md.code_names(text)):
+        if isinstance(text, str) and (names := _coded(text, rev)):
             out.append(
                 f"memory correction {n} names code ({', '.join(names)}): the report shows it; write it in the app's own words"
             )

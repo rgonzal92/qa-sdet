@@ -254,11 +254,16 @@ def set_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: str 
 
 
 def listing(con, status="OPEN"):
-    """`qa-mem bugs`: the newest LISTING bugs of `status`, one line each, and how many older ones are not shown."""
-    total = con.execute("SELECT count(*) FROM bugs WHERE status=?", (status,)).fetchone()[0]
-    rows = con.execute(
-        "SELECT * FROM bugs WHERE status=? ORDER BY last_seen DESC LIMIT ?", (status, LISTING)
-    ).fetchall()
+    """`qa-mem bugs`: the newest LISTING bugs of `status` (or every status when `status == 'ALL'`), one line each,
+    and how many older ones are not shown."""
+    if status == "ALL":
+        total = con.execute("SELECT count(*) FROM bugs").fetchone()[0]
+        rows = con.execute("SELECT * FROM bugs ORDER BY last_seen DESC LIMIT ?", (LISTING,)).fetchall()
+    else:
+        total = con.execute("SELECT count(*) FROM bugs WHERE status=?", (status,)).fetchone()[0]
+        rows = con.execute(
+            "SELECT * FROM bugs WHERE status=? ORDER BY last_seen DESC LIMIT ?", (status, LISTING)
+        ).fetchall()
     lines = [
         f"{x['hash']} {x['status']}"
         + (f" {x['jira_key']}" if x["jira_key"] else "")
@@ -266,9 +271,10 @@ def listing(con, status="OPEN"):
         f"(seen {x['seen_count']}) {x['draft_path'] or ''}"
         for x in rows
     ]
+    label = "bugs" if status == "ALL" else f"{status} bugs"
     if total > len(rows):
-        lines.append(f"... {total - len(rows)} older {status} bugs not shown (search facts or ask for a page's card)")
-    return "\n".join(lines) or f"no {status} bugs"
+        lines.append(f"... {total - len(rows)} older {label} not shown (search facts or ask for a page's card)")
+    return "\n".join(lines) or f"no {label}"
 
 
 def sync_keys(con):

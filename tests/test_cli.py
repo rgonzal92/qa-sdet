@@ -30,14 +30,20 @@ class Cli(Base):
         self.assertEqual(code, 2)
         for name in usage.COMMANDS:
             self.assertIn(f"  qa-mem {name}", out)
-        self.assertEqual(cli("--help")[0], 2)
+        for flag in ("--help", "-h", "help"):
+            code, out, err = cli(flag)
+            self.assertEqual((code, err), (0, ""), flag)
+            self.assertIn("usage: qa-mem", out)
         self.assertEqual(cli("nope")[0], 2)
         for name in usage.COMMANDS:
-            for args in (["--help"], ["-h"], ["--bogus"], ["x", "--help"]):
+            for args in (["--help"], ["-h"], ["x", "--help"]):
                 code, out, err = cli(name, *args)
-                self.assertEqual(code, 2, (name, args, out, err))
-                self.assertIn(f"usage: qa-mem {name}", err + out, (name, args))
-        self.assertEqual(cli("stale", "--help")[0], 2)
+                self.assertEqual((code, err), (0, ""), (name, args, out, err))
+                self.assertIn(f"usage: qa-mem {name}", out, (name, args))
+            code, out, err = cli(name, "--bogus")
+            self.assertEqual(code, 2, (name, out, err))
+            self.assertIn(f"usage: qa-mem {name}", err, name)
+        self.assertEqual(cli("stale", "--help")[0], 0)
         con = core.connect()
         self.addCleanup(con.close)
         self.assertIsNone(core.meta(con, "build"))  # was: the build became "--help"
@@ -337,7 +343,7 @@ class Launcher(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.returncode, 0)
         self.assertIn("usage: qa-mem <command>", r.stdout)
 
     def test_a_read_command_does_not_load_report_or_doctor(self):

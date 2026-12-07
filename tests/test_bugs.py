@@ -85,6 +85,23 @@ class Bugs(MemBase):
         self.assertEqual(code, 0)
         self.assertIn("Saves 131", out)
 
+    def test_bugs_all_lists_every_status(self):
+        """`qa-mem bugs ALL` lists bugs across OPEN, FILED, FIXED, etc., while an unknown status still exits 2."""
+        self.assertEqual(qa_mem("bugs", "ALL"), (0, "no bugs\n", ""))
+        a = {"route": "/form", "title": "Open bug", "symptom": "open bug"}
+        b = {"route": "/list", "title": "Filed bug", "symptom": "filed bug"}
+        ingest.ingest(self.con, {"run_id": "r1", "build": "1", "bugs": [a, b]})
+        h_b = self.con.execute("SELECT hash FROM bugs WHERE title='Filed bug'").fetchone()[0]
+        bug_memory.set_status(self.con, h_b, "FILED", "PROJ-9")
+        self.con.commit()
+        code, out, _ = qa_mem("bugs", "all")
+        self.assertEqual(code, 0)
+        self.assertIn("OPEN", out)
+        self.assertIn("Open bug", out)
+        self.assertIn("FILED PROJ-9", out)
+        self.assertIn("Filed bug", out)
+        self.assertEqual(qa_mem("bugs", "BOGUS")[0], 2)
+
     def test_a_bug_dropped_because_no_run_lists_it_leaves_a_notice(self):
         """Memory deletes it on its own (a checkpoint listed it, the final run file didn't): the plugin log says so."""
         src = run_folder.run_file(self.proj / "qa-out/2026-11-25-PROJ-1", "form")

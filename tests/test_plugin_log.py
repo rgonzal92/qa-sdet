@@ -715,6 +715,16 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertNotRegex(md.lower(), r"depot|north|gettitles", md)
         for kept in ("IMP-1", "names several components", "give each one that shows the change its own entry", "4-1"):
             self.assertIn(kept, md)
+        # plan_lint.py and approvals.py messages also keep their own wording (not aliased to w1/w2)
+        lint_note = (
+            "qa-sdet: plan.json: TC-1 has a conditional step (if DepotBox shows): the explorer can't choose a branch; "
+            "APR-1 has placeholder `target` (TBD): name the concrete record, device, tenant or page."
+        )
+        pl.append_event(home, "nudge", {"agent": "main", "kind": "file_lint", "file_kind": "plan", "detail": lint_note})
+        md2 = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertNotIn("DepotBox", md2)
+        for kept in ("conditional step", "explorer", "placeholder", "concrete record"):
+            self.assertIn(kept, md2)
 
     def test_the_name_of_an_agent_of_the_users_own_is_aliased_the_plugins_stay(self):
         """denied.py and the hooks log the agent type of any agent in a project that uses qa-sdet: a name the user gave
@@ -1529,7 +1539,7 @@ class PluginLogCli(Base):
 
             # Now qa-out exists: a failing qa-mem command logs cli_error; --help does NOT
             self.assertEqual(cli("stale", "none")[0], 2)
-            self.assertEqual(cli("stale", "--help")[0], 2)
+            self.assertEqual(cli("stale", "--help")[0], 0)
             recs = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
             cli_errs = [r for r in recs if r["type"] == "cli_error"]
             self.assertEqual(len(cli_errs), 1)

@@ -94,3 +94,14 @@ def code_names(text: object, backticks: bool = True) -> list[str]:
     source file (`main.js`, `src/x.js`), a path through a `src` or `lib` folder, or a revision (`main@abc1234`). A route (`/agency/signals.html`), a URL, quoted on-screen text and camelCase words are not code names."""
     found = _code_name_res()[0 if backticks else 1].finditer(str(text or ""))
     return list(dict.fromkeys(m.group() for m in found))
+
+
+REVISION_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")  # a commit hash in source_analysis.revision
+
+
+def revision_hashes(source_analysis: object) -> list[str]:
+    """Commit hashes named in a plan's `source_analysis.revision`, each once: never shown in user-facing text."""
+    if not isinstance(source_analysis, dict):
+        return []
+    raw = source_analysis.get("revision")
+    return list(dict.fromkeys(REVISION_HASH_RE.findall(raw if isinstance(raw, str) else "")))

@@ -132,12 +132,6 @@ class GateAndLintAgree(Base):
         apr = {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
                "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "approved"}  # fmt: skip
         yield "no approvals", {k: v for k, v in self.plan.items() if k != "approvals"}, None
-        yield "unreviewed approvals", {**self.plan, "approvals": {"reviewed": False, "items": []}}, None
-        yield (
-            "a pending item",
-            {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"status": "pending"}]}},
-            None,
-        )
         yield (
             "an approved item with no target",
             {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"target": ""}]}},
@@ -171,16 +165,20 @@ class GateAndLintAgree(Base):
         self.assertFalse([w for w in plan_lint.write_warnings(self.plan, self.run_dir) if "dispatch refuses" in w])
 
     def test_the_one_exception_is_a_plans_approval_review_which_only_the_run_makes(self):
-        """A plan of kind `plan` records needed approvals, all pending and unreviewed: the lint says nothing of it
-        (warning there would push qa-plan to approve for the user), and the gate refuses it until Stage 3 asks."""
+        """Pending and unreviewed approvals wait for Stage 3 (`qa-mem plan-lint` and the dispatch gate) rather than
+        emitting PostToolUse write nudges — on `plan`, `ticket` (reset_run_approvals resets them between runs) and
+        `explore` alike — while malformed blocks and approved placeholder targets are still warned at write."""
         item = {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "form record qa-sdet-1",
                 "cases": ["TC-1"], "parameters": {"cleanup": "set it back"}, "status": "pending"}  # fmt: skip
-        plan = {**self.plan, "kind": "plan", "approvals": {"reviewed": False, "items": [item]}}
-        self.assertFalse([w for w in plan_lint.write_warnings(plan, self.run_dir) if "approv" in w.lower()])
-        refused = plan_lint.refusals(plan, self.run_dir)
-        self.assertEqual(len(refused), 2, refused)  # unreviewed, and APR-1 pending
-        with self.assertRaisesRegex(core.BadInput, "APR-1"):
-            plan_lint.gate(plan, self.run_dir, "ticket")
+        for kind in ("plan", "ticket"):
+            with self.subTest(kind=kind):
+                plan = {**self.plan, "kind": kind, "approvals": {"reviewed": False, "items": [item]}}
+                self.assertFalse([w for w in plan_lint.write_warnings(plan, self.run_dir) if "approv" in w.lower()])
+                refused = plan_lint.refusals(plan, self.run_dir)
+                self.assertEqual(len(refused), 2, refused)  # unreviewed, and APR-1 pending
+                self.assertEqual(plan_lint.audit_summary(plan, self.run_dir)["gate_refusals"], refused)
+                with self.assertRaisesRegex(core.BadInput, "APR-1"):
+                    plan_lint.gate(plan, self.run_dir, "ticket")
 
 
 class Approvals(Base):
@@ -249,8 +247,11 @@ class Approvals(Base):
         plan = self.with_items(self.item(cases=[], status="pending"), reviewed=False, kind="explore")
         plan |= {"cases": cases}
         said = self.approval_warnings(plan)
-        for want in ("APR-1 names no case or route", "TC-1's steps change data", "`approvals.reviewed` is not true"):
+        for want in ("APR-1 names no case or route", "TC-1's steps change data"):
             self.assertTrue(any(want in w for w in said), (want, said))
+        self.assertFalse([w for w in said if "`approvals.reviewed` is not true" in w], said)
+        with self.assertRaisesRegex(core.BadInput, "reviewed"):
+            plan_lint.gate(plan, self.run_dir, "explore", [], ["/a"])
         written = plan_lint.write_warnings(plan, self.run_dir)
         self.assertTrue(any(w.startswith("TC-2 has no steps, expected, priority") for w in written), written)
         self.assertFalse([w for w in written if "names no AC" in w], written)
@@ -478,6 +479,30 @@ class ApprovalScope(Base):
         for words in ("shortest", "dedicated", "Never export", "requires explicit"):
             self.assertNotIn(words, everything)  # a kind's label, never the rule's words (they reach the plugin log)
 
+    def test_conditional_rules_are_gated_and_capitalized_sync_ui_labels_are_not_sync_actions(self):
+        """Found in a digest: a conditional safety rule (`Never sync unless ...`) was misread as unconditionally banned,
+        and capitalized two-word UI option names (`Time Sync`, `Sync Source`) tripped bare `sync`."""
+        cond_rules = (
+            "- Never sync a device unless a schedule window is given.\n- Do not delete records without cleanup."
+        )
+        kinds = plan_lint.rule_kinds(cond_rules)
+        self.assertEqual(kinds.banned, [])
+        self.assertEqual(sorted(kinds.gated), ["delete or remove", "sync"])
+        self.assertEqual(self.steps("Sync the device", rules=cond_rules, items=[self.item()]), [])
+        hard_sync = "- Never sync devices."
+        for ui_step in (
+            "Select 'Time Sync' in Mode dropdown",
+            "Choose Auto Sync from the list",
+            "Set Sync Source to Primary",
+            "Click 'External Sync' option",
+        ):
+            with self.subTest(ui_step=ui_step):
+                self.assertEqual(self.steps(ui_step, rules=hard_sync), [])
+        for real_sync in ("Sync the device", "Click Sync", "Click 'Sync Now'", "Force Sync", "Resync controller"):
+            with self.subTest(real_sync=real_sync):
+                said = self.steps(real_sync, rules=hard_sync)
+                self.assertTrue(any("bans (sync)" in w for w in said), (real_sync, said))
+
     def test_given_cases_scope_the_warnings(self):
         plan = self.plan({"steps": ["Delete row 1"]}, {"steps": ["If it shows, click it"]})
         self.assertEqual(len(plan_lint.approval_warnings(plan, self.run_dir)), 2)
@@ -531,6 +556,12 @@ class PlanLintCommand(Base):
         code, out, _ = cli("plan-lint", str(d))
         self.assertEqual(code, 0)
         self.assertTrue(out.rstrip().endswith("plan-lint: clean (no refusals or warnings)"), out)
+        # Also accepts the run folder's .data/plan.json directly (never a symlink or another file)
+        code, out2, err2 = cli("plan-lint", str(run_folder.plan(d)))
+        self.assertEqual((code, err2, out2), (0, "", out))
+        bad_file = d / "REPORT.md"
+        bad_file.write_text("hi")
+        self.assertEqual(cli("plan-lint", str(bad_file))[0], 2)
 
     def test_bad_input_exits_2(self):
         d = self.rundir("2026-12-07-PROJ-1")
@@ -644,6 +675,17 @@ class PlainWords(unittest.TestCase):
             ["PROJ-1 overview names code (`terms.jsx`)", "IMP-1 area names code (.data/x)",
              "IMP-1 expected names code (main.js)"],
         )  # fmt: skip
+        rev_plan = self.plan(overview="Updated at 484826a83264.", expected="Shows 484826a83264")
+        rev_plan["source_analysis"] = {"revision": "main@484826a83264"}
+        rev_plan["cases"] = [{**rev_plan["cases"][0], "expected": "Matches 484826a83264"}]
+        self.assertEqual(
+            [w.split(":")[0] for w in plain_words(rev_plan)],
+            [
+                "PROJ-1 overview names code (484826a83264)",
+                "IMP-1 expected names code (484826a83264)",
+                "TC-1 expected names code (484826a83264)",
+            ],
+        )
 
     def test_the_technical_fields_are_never_read(self):
         plan = self.plan(

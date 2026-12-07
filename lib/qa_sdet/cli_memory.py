@@ -300,8 +300,8 @@ def cmd_bugs(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) > 1:
         return usage.error(cmd)
     status = args[0].upper() if args else "OPEN"
-    if status not in core.STATUSES:
-        print(f"unknown status '{args[0]}'; use one of {sorted(core.STATUSES)}")
+    if status != "ALL" and status not in core.STATUSES:
+        print(f"unknown status '{args[0]}'; use one of {sorted(core.STATUSES)} or ALL")
         return 2
     print(bug_memory.listing(con, status))
     return 0
