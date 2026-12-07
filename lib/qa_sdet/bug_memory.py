@@ -269,9 +269,14 @@ def listing(con, status="OPEN"):
     return "\n".join(lines) or f"no {status} bugs"
 
 
+def sync_keys(con):
+    """The Jira keys of every bug bug-sync reads (SYNCED), sorted."""
+    return [r[0] for r in con.execute(SYNCED_KEYS)]
+
+
 def sync_jql(con):
     """Read-only JQL covering every bug bug-sync reads (SYNCED) by its linked Jira key, or '' when none exist."""
-    keys = [r[0] for r in con.execute(SYNCED_KEYS)]
+    keys = sync_keys(con)
     return f"key in ({', '.join(keys)})" if keys else ""
 
 

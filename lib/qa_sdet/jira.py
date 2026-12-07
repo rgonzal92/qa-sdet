@@ -215,13 +215,18 @@ def spelled(name):
 
 
 REJECTED = {spelled(x) for x in REJECTED_RESOLUTIONS}
-# a name that only holds one of these says rejected too ("Closed as Duplicate"), in the same letters-only spelling
-REJECTION_WORDS = ("duplicate", "wont", "invalid", "cancel", "obsolete", "rejected", "notabug", "cannotreproduce")
+# a name that holds one of these as a word, or as up to three words run together, says rejected too ("Closed as
+# Duplicate", "Not a Bug"); never as part of a longer word ("Invalidation Complete" is no rejection)
+REJECTION_WORDS = {"duplicate", "duplicated", "wont", "wontfix", "wontdo", "invalid", "cancel", "cancelled", "canceled"}
+REJECTION_WORDS |= {"obsolete", "rejected", "notabug", "cannotreproduce"}
 
 
 def says_rejected(name):
-    s = spelled(name)
-    return s in REJECTED or any(w in s for w in REJECTION_WORDS)
+    if spelled(name) in REJECTED:
+        return True
+    words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", str(name or "").lower()))
+    runs = {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, min(len(words), i + 3) + 1)}
+    return bool(runs & REJECTION_WORDS)
 
 
 FIXED = {spelled(x) for x in FIXED_RESOLUTIONS}
@@ -234,7 +239,8 @@ def classify_jira_state(status_obj, resolution_obj=None):
     cat = status_obj.get("statusCategory") if isinstance(status_obj, dict) else None
     cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
     res_name = field_name(resolution_obj).strip()
-    is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES or (not cat_key and says_rejected(st_name))
+    # the category, when Jira gives one, decides: a team's "Resolved" in In Progress is open; the name only without it
+    is_done = cat_key == "done" or (not cat_key and (st_name.lower() in DONE_STATUSES or says_rejected(st_name)))
     if not is_done:
         return "open", st_name, cat_key, res_name
     if says_rejected(st_name) or (res_name and says_rejected(res_name)):
@@ -281,6 +287,44 @@ def search_truncated(data, raw_count, limit):
         if isinstance(total, int) and not isinstance(total, bool) and total > raw_count:
             return True
     return limit > 0 and raw_count >= limit
+
+
+KEY_CHUNK = 50  # the most keys one `key in (...)` search names
+
+
+def search_keys(acli, keys, fields, timeout=120):
+    """(items, warnings, error) of read-only `key in (...)` searches for `keys`, KEY_CHUNK at a time. Jira refuses a
+    whole query that names one deleted, moved or hidden key: such a chunk is split in halves until the key is alone,
+    named in a warning, so every other key is still read. A failure no split helps (sign-in, network, rate limit) is
+    `error`, with no items."""
+    found, warnings = [], []
+
+    def run(batch):
+        argv = ["jira", "workitem", "search", "--jql", f"key in ({', '.join(batch)})", "--fields", fields]
+        data, err = acli_json(acli, [*argv, "--paginate", "--json"], timeout)
+        if err is None and not has_items(data):
+            err = "no list of items"
+        if err is None:
+            got = items(data)
+            found.extend(got)
+            if search_truncated(data, len(got), 0):
+                warnings.append(f"{', '.join(batch)}: Jira returned part of the answer")
+            return ""
+        # only Jira's refusal of what the query names is split (classify_acli_error's "query" is also its fallback)
+        if classify_acli_error(err) not in ("query", "permission") or not (
+            ACLI_QUERY_RE.search(err) or ACLI_PERM_RE.search(err)
+        ):
+            return err
+        if len(batch) == 1:
+            warnings.append(f"{batch[0]}: {core.short(err, 200)}")
+            return ""
+        mid = len(batch) // 2
+        return run(batch[:mid]) or run(batch[mid:])
+
+    for n in range(0, len(keys), KEY_CHUNK):
+        if err := run(list(keys[n : n + KEY_CHUNK])):
+            return [], [], err
+    return found, warnings, ""
 
 
 def classify_acli_error(err):

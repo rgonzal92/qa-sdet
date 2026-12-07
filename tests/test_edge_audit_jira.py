@@ -121,8 +121,8 @@ class InboxBugSyncSoftError(Base):
         with fake_acli(reply):
             code, out, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 0, err)
-        self.assertIn("bug-sync: the Jira search failed (Issue PROJ-99 does not exist", out)
-        self.assertIn("nothing changed", out)
+        # one key's refusal is that key's alone (jira.search_keys): said, and nothing of it changed
+        self.assertIn("bug-sync: skipped PROJ-80: Issue PROJ-99 does not exist", out)
 
 
 class StageBase(Base):

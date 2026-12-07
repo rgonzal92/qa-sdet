@@ -713,10 +713,12 @@ def cmd_inbox(args: list[str]) -> int | None:
     con = core.connect()
     try:
         text, archive_res = inbox.inbox_run(con, o["_"][0], parsed, core.config().get("jiraKeyPrefix"))
-        print(text, end="")
-        if note := inbox.format_archive_summary(archive_res):
-            print(note, file=sys.stderr)
-        print(f"qa-mem inbox: wrote {inbox.inbox_path(Path(o['_'][0]).resolve())}", file=sys.stderr)
+        # as the sync prints it, all on stdout: the inbox and its Next line, then the archive lines, then the path
+        note = inbox.format_archive_summary(archive_res)
+        print(text.rstrip("\n") + "\n")
+        if note:
+            print(note)
+        print(f"qa-mem inbox: wrote {inbox.inbox_path(Path(o['_'][0]).resolve())}")
     finally:
         con.close()
     return 0

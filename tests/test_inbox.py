@@ -12,6 +12,12 @@ from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, fake_acli
 
 from qa_sdet import bug_memory, core, inbox, results, run_folder, runstate, workspace
 
+
+def next_line(out):
+    """The inbox's Next line: the sync and --stdin print the archive lines and the path after it."""
+    return next(x for x in reversed(out.splitlines()) if x.startswith("Next:"))
+
+
 OPEN = {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}
 DONE = {"name": "Done", "statusCategory": {"key": "done"}}
 
@@ -91,9 +97,9 @@ class Inbox(Base):
                 "| NEW | PROJ-5 | Old one | In Progress | High | 2026-11-20 |",
             ],
         )
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify 7 5")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify 7 5")
         # INBOX.md, in the project's qa-out, is the table: what to do next is said, never filed
-        self.assertEqual((self.home / "INBOX.md").read_text(), out.removesuffix("\nNext: /qa-sdet:qa-verify 7 5\n"))
+        self.assertEqual((self.home / "INBOX.md").read_text(), out[: out.index("\nNext: ")])
         self.assertNotIn("Next:", (self.home / "INBOX.md").read_text())
         self.assertTrue(out.startswith("# Jira inbox\n"))
         wrapped = {"issues": self.ACLI + [{"key": "OPS-9", "fields": {"summary": "Other", "updated": "2026-11-01"}}]}
@@ -102,9 +108,9 @@ class Inbox(Base):
         )  # an object with `issues` works too
         rows = [ln for ln in out.splitlines() if ln.startswith("| ")][1:]
         self.assertEqual([r.split(" | ")[0:2] for r in rows], [["| NEW", "OPS-9"], ["| ", "PROJ-7"], ["| ", "PROJ-5"]])
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify OPS-9")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify OPS-9")
         code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(self.ACLI))
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify 7 5")  # nothing new: top 3
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify 7 5")  # nothing new: top 3
         self.assertNotIn("| NEW", out)
 
     def test_next_takes_untested_tickets_before_tested_ones_that_did_not_pass(self):
@@ -139,15 +145,15 @@ class Inbox(Base):
         cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))  # the first look: every ticket is NEW
         code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))
         self.assertIn("| PROJ-1 | t1 | In QA |  | ❌ FAIL |", out)
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-3 PROJ-4 PROJ-5")  # never run here
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify PROJ-3 PROJ-4 PROJ-5")  # never run here
         moved = [{**items[0], "fields": {**items[0]["fields"], "status": {"name": "Ready for QA"}}}, *items[1:]]
         code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(moved))
         self.assertIn("| CHANGED | PROJ-1 |", out)
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-3 PROJ-4 PROJ-5")  # untested first
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify PROJ-3 PROJ-4 PROJ-5")  # untested first
         code, out, _ = cli(
             "inbox", str(self.proj), "--stdin", stdin=json.dumps(moved[:2])
         )  # nothing untested: as before
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-1")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify PROJ-1")
 
     def test_a_ticket_whose_plan_never_ran_is_untested(self):
         """A plan qa-plan wrote, or a --review, waits for qa-run or qa-verify: Next skipped it for untested tickets below it."""
@@ -172,7 +178,7 @@ class Inbox(Base):
         self.assertIn("| PROJ-4 | t4 | In QA |  | analysis |", out)
         self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-4"}), {"PROJ-4": "analysis"})
         # a plan that never ran is qa-run's to run; an analysis still needs its cases, qa-verify's
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-run PROJ-2 PROJ-3 · /qa-sdet:qa-verify PROJ-4")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-run PROJ-2 PROJ-3 · /qa-sdet:qa-verify PROJ-4")
 
     def test_next_says_nothing_to_test_when_every_ticket_already_passed_here(self):
         """Found by audit: with every listed ticket PASS, Next fell back to the first 3, as if they needed testing."""
@@ -197,16 +203,16 @@ class Inbox(Base):
         nothing = "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)"
         out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(passing))[1]
         self.assertIn("| PROJ-1 | t1 | In QA |  | ✅ PASS |", out)
-        self.assertEqual(out.splitlines()[-1], nothing)
+        self.assertEqual(next_line(out), nothing)
         out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))[
             1
         ]  # one never run here: it is the one to test
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-3")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify PROJ-3")
         moved = {**passing[0], "fields": {**passing[0]["fields"], "status": {"name": "Ready for QA"}}}
         out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([moved, passing[1]]))[
             1
         ]  # a changed ticket still counts
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-1")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify PROJ-1")
 
     def test_bad_input(self):
         self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin="not json")[0], 2)
@@ -219,7 +225,7 @@ class Inbox(Base):
         self.assertFalse((self.proj / "qa-out").exists() or self.home.exists())
         code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin="[]")
         self.assertIn("No open tickets in the inbox search.", out)
-        self.assertEqual(out.splitlines()[-1], "Next: nothing to test")
+        self.assertEqual(next_line(out), "Next: nothing to test")
         code, out, _ = cli(
             "inbox", str(self.proj), "--stdin", stdin='[{"key": "AB-1", "summary": "bad \\ud800 char"}]'
         )  # was: UnicodeEncodeError
@@ -267,8 +273,9 @@ class Inbox(Base):
         self.home.mkdir(parents=True)
         for name in (".INBOX.md.tmp", ".README.md.tmp", ".REPORT.md.tmp"):
             (self.home / name).symlink_to(victim)
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
-        self.assertEqual((code, err), (0, f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n"))  # where it went
+        code, out, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[-1], f"qa-mem inbox: wrote {self.home / 'INBOX.md'}")  # where it went
         self.assertEqual(victim.read_text(), "keep")
         self.assertFalse((self.home / "INBOX.md").is_symlink())
         self.assertEqual(stat.S_IMODE((self.home / "INBOX.md").stat().st_mode), 0o644)
@@ -331,7 +338,7 @@ class Inbox(Base):
         self.assertIn("| New | Key | Summary | Status | Priority | Last QA |", out)
         self.assertIn("|  | PROJ-5 | Passed one | In QA | Low | ✅ PASS |", out)
         self.assertIn("| NEW | PROJ-7 | Failed one | In Progress | High | ❌ FAIL |", out)
-        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify 7")
+        self.assertEqual(next_line(out), "Next: /qa-sdet:qa-verify 7")
         # Next check: PROJ-7 status changes In Progress -> Ready for QA -> flagged CHANGED; unchanged PASS PROJ-5 skipped
         items2 = [
             items[0],
@@ -343,11 +350,11 @@ class Inbox(Base):
         code, out2, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items2))
         self.assertEqual(code, 0)
         self.assertIn("| CHANGED | PROJ-7 |", out2)
-        self.assertEqual(out2.splitlines()[-1], "Next: /qa-sdet:qa-verify 7")
+        self.assertEqual(next_line(out2), "Next: /qa-sdet:qa-verify 7")
         # Next check: nothing new or changed -> Next skips ✅ PASS PROJ-5 and picks PROJ-7
         code, out3, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items2))
         self.assertEqual(code, 0)
-        self.assertEqual(out3.splitlines()[-1], "Next: /qa-sdet:qa-verify 7")
+        self.assertEqual(next_line(out3), "Next: /qa-sdet:qa-verify 7")
 
     def test_last_qa_comes_from_a_newer_ticket_folder_over_an_older_combined_run(self):  # the new layout's re-run
         import os
@@ -900,15 +907,15 @@ class InboxArchive(Base):
 
         code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-2"}]))
         self.assertEqual(code, 0)
-        self.assertIn("archive: skipped archiving (--stdin gives no Jira status); moved nothing\n", err)
+        self.assertIn("archive: skipped archiving (--stdin gives no Jira status of the tickets it does not list)", out)
         self.assertTrue(t_ret.is_dir() and t_gone.is_dir())
 
         # no ticket folder at all: nothing to say
         other = self.t / "proj2"
         (other / "qa-out").mkdir(parents=True)
-        code, _, err = cli("inbox", str(other), "--stdin", stdin="[]")
+        code, out, _ = cli("inbox", str(other), "--stdin", stdin="[]")
         self.assertEqual(code, 0)
-        self.assertNotIn("archive:", err)
+        self.assertNotIn("archive:", out)
 
     def test_naming_conflicts_never_overwrite_on_archive_or_restore(self):
         # 1. Archive collision with existing dir, file, and symlink in archive/
@@ -1021,9 +1028,9 @@ class InboxArchive(Base):
         # Symlinked archive/ refuses reconciliation and touches nothing outside
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
         (self.home / "archive").symlink_to(outside)
-        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin="[]")
         self.assertEqual(code, 0)
-        self.assertIn("archive: skipped reconciliation", err)
+        self.assertIn("archive: skipped reconciliation", out)
         self.assertTrue(t1.is_dir())
         self.assertEqual([p.name for p in outside.iterdir()], ["secret.txt"])
         (self.home / "archive").unlink()
@@ -1045,9 +1052,9 @@ class InboxArchive(Base):
         other_proj.mkdir()
         (other_proj / "qa-out").mkdir()
         (other_proj / "qa-out/tickets").symlink_to(outside)
-        code, _, err = cli("inbox", str(other_proj), "--stdin", stdin="[]")
+        code, out, _ = cli("inbox", str(other_proj), "--stdin", stdin="[]")
         self.assertEqual(code, 0)
-        self.assertIn("archive: skipped reconciliation", err)
+        self.assertIn("archive: skipped reconciliation", out)
         self.assertEqual([p.name for p in outside.iterdir()], ["secret.txt"])
 
         # Symlinked qa-out/ itself fails with exit 2 before touching anything
