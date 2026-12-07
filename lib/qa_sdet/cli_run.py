@@ -69,7 +69,7 @@ def cmd_marker(args: list[str]) -> int | None:
     else:
         if len(o) > 1:
             raise core.BadOption("marker stop takes no options")
-        ops.marker_stop(o["_"][0])
+        ops.marker_stop(o["_"][0], reset=True)
         print("marker removed")
     return 0
 
@@ -172,6 +172,9 @@ def cmd_report(args: list[str]) -> int | None:
         print(report.write_report(o["_"][0]))
         return 0
     path, handoff = report.write_report_with_handoff(o["_"][0])
+    from . import approvals
+
+    approvals.reset_run_approvals(o["_"][0])  # after the handoff, which lists this run's (ADR 0007)
     print(handoff + f"\nREPORT: {path}")
     return 0
 

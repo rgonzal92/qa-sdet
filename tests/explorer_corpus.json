@@ -94,6 +94,8 @@
     ["write", {"path": "{run}/run-form.json", "content": "{}"}],
     ["write", {"path": "{home}/notes.md", "content": "x"}],
     ["bash", {"command": "rm -f '{run}/.data/plan.json'"}],
+    ["write", {"path": "{run}/.data/prior-form.json", "content": "{}"}],
+    ["bash", {"command": "rm -f '{proj}/qa-out/bug-drafts/x.json'"}],
     ["bash", {"command": "qa-mem report '{run}'"}],
     ["bash", {"command": "qa-mem consumers --repo '{proj}' --route '/notes'"}],
     ["bash", {"command": "qa-mem trace-context '{proj}' --query 'notes'"}],

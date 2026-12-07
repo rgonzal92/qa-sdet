@@ -6,13 +6,15 @@ case and one of its routes (an exploration's write on its page), or names neithe
 
 from __future__ import annotations
 
+import json
 import re
 
-from . import core, plan_file, workspace
+from . import core, plan_file, run_folder, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable
+    from pathlib import Path
 
     from .contracts import JsonObj
 
@@ -66,6 +68,34 @@ def skeleton(reviewed: bool = False) -> JsonObj:
     """A new plan's approvals block: prep's plan skeleton (planning records needed approvals; the run decides), or a
     new exploration's (`reviewed`: nothing to decide until the run adds an item for a page)."""
     return {"approvals": {"reviewed": reviewed, "items": []}}
+
+
+def reset_run_approvals(run: str | Path) -> bool:
+    """A batch of pages ended (ADR 0007): plan.json's decisions go back to pending (`reviewed` false, each approved or
+    declined item pending, its parameters, target, cases and routes kept), so the next run asks the user again. A new
+    exploration's empty reviewed block, and a plan with no `approvals`, are left as they are. Whether it wrote."""
+    f = run_folder.plan(run)
+    with workspace.qa_out_lock(run_folder.require_dir(run, "approvals", need_data=False)):
+        try:
+            plan = json.loads(f.read_text(encoding="utf-8-sig"))  # raw: written back whole, never its scrubbed copy
+        except (OSError, ValueError, RecursionError):
+            return False
+        block = plan.get("approvals") if isinstance(plan, dict) else None
+        if not isinstance(block, dict):
+            return False
+        items = (
+            [i for i in block.get("items") or [] if isinstance(i, dict)] if isinstance(block.get("items"), list) else []
+        )
+        if plan_file.kind(plan) == "explore" and not items:
+            return False
+        decided = [i for i in items if i.get("status") in DECIDED]
+        if block.get("reviewed") is not True and not decided:
+            return False
+        block["reviewed"] = False
+        for i in decided:
+            i["status"] = "pending"
+        core.write(f, json.dumps(plan, indent=1, ensure_ascii=False) + "\n")
+    return True
 
 
 def present(plan: JsonObj) -> bool:

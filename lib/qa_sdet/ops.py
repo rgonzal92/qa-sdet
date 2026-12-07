@@ -12,7 +12,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import brief_format, bug_memory, codemap, core, plan_file, run_folder, session, subagents
+from . import brief_format, bug_memory, codemap, core, plan_file, run_folder, scrub, session, subagents
 from .run_folder import EXPLORER_SUBDIRS
 from .workspace import (
     MARKER_HOURS,
@@ -388,7 +388,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page)."""
     from . import brief as briefs  # its card, code map and gaps reads cost a call that dispatches nothing
-    from . import plan_lint, results, scrub
+    from . import plan_lint, results
 
     order = order or briefs.Order()
     run, plan = _plan_of_run(run)
@@ -595,7 +595,11 @@ def _log_run_summary(root, run, lines):
         pass
 
 
-def marker_stop(project: str | Path) -> None:
+def marker_stop(project: str | Path, reset: bool = False) -> None:
+    """The run marker removed, the run it names keeping its call trace and summary. `reset` (`qa-mem marker stop`, a
+    batch ended by hand): that run's approvals go back to pending (approvals.reset_run_approvals)."""
+    from . import approvals
+
     root = core.qa_out_of(project_dir(project))
     run = run_folder.named_run(root)
     lines = _trace_lines(root, run.marker.get("expires")) if run else []
@@ -604,6 +608,8 @@ def marker_stop(project: str | Path) -> None:
         _keep_trace(run.run, run.slug, lines)
     for name in (".active", ".active.progress"):
         (root / name).unlink(missing_ok=True)
+    if reset and run and run.run.is_dir():
+        approvals.reset_run_approvals(run.run)
 
 
 def _remove_tree(top):
@@ -741,7 +747,8 @@ def _live_brief(url: str) -> LiveBrief | None:
         return None
     run, slug = found.run, found.slug
     fields = run_folder.brief_fields(run, slug)
-    if fields.target != url or run_folder.mode(fields.mode) is None:
+    # dispatch wrote the brief scrubbed: a target holding a secret (`?token=…`) is its redacted spelling there
+    if fields.target not in (url, scrub.redact(url)) or run_folder.mode(fields.mode) is None:
         return None
     return run, slug, fields
 
@@ -820,7 +827,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     qa-out/README.md. Prints REPORT.md's digest (report.report_digest), the
     handoff's (report.handoff_digest: the changes made in the app, What to do, validation warnings), the path, the prune count
     and a last line `next-action: <json>`."""
-    from . import audit, ingest, report, runstate, session  # audit, report and runstate sit below this module
+    from . import approvals, audit, ingest, report, runstate, session  # audit, report and runstate sit below
 
     run = run_folder.require_dir(run_dir, "teardown")
     if not run_folder.is_slug(slug):
@@ -831,6 +838,8 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     ingest.ingest_pending(run, known=owed.known)  # after the report, which reads the run once; never raises
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)
+    if index or nxt.get("action") == "abort":  # the batch ended: its approvals are the next run's to ask (ADR 0007)
+        approvals.reset_run_approvals(run)
     if not closed and nxt.get("action") == "recover_sso":  # a dead sign-in: qa-login starts from a closed browser
         closed = session.close_qa_safely(reason="expired")
     print(report.report_digest(path.read_text(encoding="utf-8")))

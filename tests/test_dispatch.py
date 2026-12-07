@@ -12,7 +12,7 @@ from unittest import mock
 from support import ROOT, Base, FakeBrowser, cli, core
 
 from qa_sdet import brief as briefs
-from qa_sdet import brief_format, run_folder
+from qa_sdet import brief_format, ops, run_folder
 
 
 class Dispatch(Base):
@@ -1502,7 +1502,7 @@ class DispatchGate(Base):
         said = Path(json.loads(out)["brief"]).read_text()
         self.assertNotIn("Delete device", said)
         self.assertIn("\nMAY CHANGE: nothing (", said)
-        cli("marker", "stop", str(self.proj))
+        ops.marker_stop(self.proj)  # a page between two of one batch: its approvals stand
         run_folder.brief(self.run_dir, "form").unlink()
         self.assertIn("APR-1 (Delete device) is approved with no `target`", self.refused("--cases", "TC-2"))
 

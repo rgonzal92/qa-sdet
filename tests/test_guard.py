@@ -334,6 +334,8 @@ class LibMirrorsGuard(unittest.TestCase):
         from qa_sdet import plugin_log, run_folder
 
         owned = [run_folder.run_file("r", "form"), run_folder.plan("r"), run_folder.brief("r", "form")]
+        owned += [run_folder.prior("r", "form"), run_folder.consumers("r"), run_folder.jira_dups("r")]
+        owned += [run_folder.history("r"), run_folder.next_action("r"), run_folder.browser_file("r", "form", "bodies")]
         names = [p.name for p in owned] + ["REPORT.md", "jira-comment.txt", "jira-comment-PROJ-1.txt", ".active"]
         for name in [*names, plugin_log.LOG_NAME]:
             self.assertTrue(g.OWNED.fullmatch(name), name)
@@ -341,6 +343,9 @@ class LibMirrorsGuard(unittest.TestCase):
             self.assertFalse(g.OWNED.fullmatch(run_folder.browser_file("r", "form", kind).name), kind)
         for name in ("BUG-1.md", "TC-1.png", "map-1.png", "page.yml", run_folder.DATA):
             self.assertFalse(g.OWNED.fullmatch(name), name)
+        from qa_sdet import bug_ticket
+
+        self.assertEqual(g.DRAFTS, bug_ticket.BUG_DRAFTS_DIR)
 
     def test_lib_refuses_the_guards_secret_folders(self):  # bug-context and trace-save read files the guard can't see
         from qa_sdet import source_files

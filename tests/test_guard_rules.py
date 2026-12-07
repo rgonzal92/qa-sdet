@@ -813,6 +813,25 @@ class Explorer(Case):
         for path in (OUT / ".data/run-form.json", OUT / ".data/plan.json", CFG, ERUN / "src.ts"):
             self.assertEqual(file_tool("Edit", path, EX), "deny", path)
 
+    def test_qa_mems_data_files_and_bug_drafts_are_not_the_explorers(self):  # edge audit F4
+        """The guard named only some of qa-mem's files: the explorer could write dispatch's prior copy (carry_prior
+        merges it into its results), the saved walk, the duplicate check, the history, the next action and the body
+        verdicts, and anything in qa-bug's qa-out/bug-drafts/. Its own notes in .data/ stay its own (#39)."""
+        drafts = ERUN / "qa-out/bug-drafts"
+        drafts.mkdir(parents=True, exist_ok=True)
+        (drafts / "x.json").write_text("{}")
+        owned = [OUT / ".data" / n for n in ("prior-form.json", "consumers.json", "consumers-routes.json",
+                 "jira-dups.json", "history.jsonl", "next-action.json", "bodies-form.json")]  # fmt: skip
+        for path in [*owned, drafts / "x.json", drafts / "new.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(file_tool("Write", path, EX, content="x"), "deny")
+                self.assertEqual(file_tool("Edit", path, EX), "deny")
+        for cmd in (f"rm '{drafts}/x.json'", f"rm -rf '{drafts}'", f"mv '{drafts}/x.json' '{OUT}/scratch/'",
+                    f"echo x > '{OUT}/.data/prior-form.json'", f"rm '{OUT}/.data/history.jsonl'"):  # fmt: skip
+            self.assertEqual(ex(cmd), "deny", cmd)
+        for path in (OUT / ".data/notes.json", OUT / ".data/requests-form.log"):
+            self.assertEqual(file_tool("Write", path, EX, content="x"), "allow", path)
+
     def test_reads_no_local_secret(self):  # Pi has no permission prompt of its own: a read there runs at once
         (ERUN / ".env").write_text("x")
         for path in (ERUN / ".env", HOME / ".ssh/id_rsa", HOME / ".aws/credentials", DB, ERUN / "secrets.yaml"):

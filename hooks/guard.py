@@ -38,12 +38,20 @@ DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem write
 OUTSIDE = "the explorer writes and removes only in the project's qa-out/, never through a link out of it; a throwaway "
 OUTSIDE += "file goes in <run-folder>/scratch/"
 # the files qa-mem owns, by name (any case: a macOS disk folds it): run files, the plan, briefs, the report and Jira
-# comments, the run marker, the plugin log
+# comments, the run marker, the plugin log, and the data folder's files dispatch, the consumer finder, the duplicate
+# check, the report, the teardown and body-check write (lib's run_folder names them: LibMirrorsGuard)
 OWNED = re.compile(
-    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|jira-comment[^/]*\.txt|\.active|plugin-log\.jsonl"
+    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|jira-comment[^/]*\.txt|\.active|plugin-log\.jsonl|"
+    r"prior-[^/]*\.json|consumers(?:-routes)?\.json|jira-dups\.json|history\.jsonl|next-action\.json|bodies-[^/]*\.json"
 )
-OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, jira-comment*.txt, the run marker and plugin-log.jsonl are "
-OWNED_FILE += "qa-mem's (a folder holding one too): the explorer's results go through qa-mem case, record and finish"
+OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, jira-comment*.txt, the run marker, plugin-log.jsonl and "
+OWNED_FILE += (
+    "the data folder's prior-*, consumers*, jira-dups, history, next-action and bodies-* files are qa-mem's (a "
+)
+OWNED_FILE += "folder holding one too): the explorer's results go through qa-mem case, record and finish"
+DRAFTS = "bug-drafts"  # qa-bug's folder in qa-out (lib's bug_ticket.BUG_DRAFTS_DIR)
+DRAFTS_FILE = "qa-out/bug-drafts/ is qa-bug's (tickets staged for the user's approval): the explorer's draft goes in "
+DRAFTS_FILE += "<run-folder>/bugs/"
 
 # ---------- 1 Jira ----------
 ACLI_READ = {"view", "search", "list", "get", "help", "version", "whoami"}
@@ -410,7 +418,13 @@ def explorer_change(call, w, removal=False):
     if not lex or not real or not all(any(gp.under(p, q) for q in call.qa_outs) for p in (lex, real)):
         return OUTSIDE
     named = any(OWNED.fullmatch(os.path.basename(p)) for p in (lex, real))
-    return OWNED_FILE if named or (removal and _holds_owned(real)) else None
+    if named or (removal and _holds_owned(real)):
+        return OWNED_FILE
+    # by its place, never its name: the explorer's own .json notes are its own (#39)
+    drafts = [os.path.join(q, DRAFTS) for q in call.qa_outs]
+    if any(gp.under(p, d) or (removal and gp.ancestor(p, d)) for p in (lex, real) for d in drafts):
+        return DRAFTS_FILE
+    return None
 
 
 def _lands(call, src, dst):
