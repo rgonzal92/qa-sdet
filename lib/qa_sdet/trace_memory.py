@@ -605,10 +605,20 @@ def _parse_iso(ts: object) -> datetime | None:
         return None
 
 
-def _file_label(entry: Mapping[str, Any], multi_repo: bool) -> str:
+def _repo_names(repos: Sequence[str]) -> dict[str, str]:
+    """{repo: the name its files are labelled by} for a trace of several repos, {} for one: its folder name, and its
+    whole path when another of the trace's repos has that folder name (found by the code audit: /a/web and /b/web
+    gave their files one label, so a change in one made the other's locations stale)."""
+    if len(repos) < 2:
+        return {}
+    names = [os.path.basename(r) for r in repos]
+    return {r: n if names.count(n) == 1 else r for r, n in zip(repos, names, strict=True)}
+
+
+def _file_label(entry: Mapping[str, Any], names: Mapping[str, str]) -> str:
     src = str(entry.get("src") or "")
     repo = str(entry.get("repo") or "")
-    return f"{os.path.basename(repo)}/{src}" if multi_repo and repo else src
+    return f"{names.get(repo) or os.path.basename(repo)}/{src}" if names and repo else src
 
 
 def _trace_repos(stored_files: Sequence[object], stored_repos: Mapping[str, Any]) -> list[str]:
@@ -710,7 +720,7 @@ def check_freshness(
     stored_files = _parse_json(row["files"], [])[: core.MAX_TRACE_FILES]
     stored_repos = _parse_json(row["repos"], {})
     all_repos = _trace_repos(stored_files, stored_repos)
-    multi_repo = len(all_repos) > 1
+    names = _repo_names(all_repos)
 
     missing_repos: list[str] = []
     branch_mismatch = False
@@ -739,7 +749,7 @@ def check_freshness(
         repo = str(entry.get("repo") or "")
         rel = _norm_src(entry.get("src"))
         want = str(entry.get("sha1") or "")
-        label = _file_label(entry, multi_repo) or str(entry.get("src") or "")
+        label = _file_label(entry, names) or str(entry.get("src") or "")
         labels.append(label)
         if not repo or not rel or not want or repo in missing_repos:
             changed_files.append(label)
@@ -900,7 +910,7 @@ def prior_traces(
             if isinstance(c, dict)
         ]
         stored_files = _parse_json(row["files"], [])[: core.MAX_TRACE_FILES]
-        multi_repo = len(_parse_json(row["repos"], {})) > 1
+        names = _repo_names(_trace_repos(stored_files, _parse_json(row["repos"], {})))
         out.append(
             {
                 "id": tid,
@@ -925,7 +935,7 @@ def prior_traces(
                     for h in hints
                 ],
                 "consumers": consumers,
-                "files": [_file_label(f, multi_repo) for f in stored_files if isinstance(f, dict)],
+                "files": [_file_label(f, names) for f in stored_files if isinstance(f, dict)],
             }
         )
     return out
@@ -963,7 +973,7 @@ def suggested_locations(
     for row in con.execute(
         "SELECT id, consumers, repos, files, source_ref, ts FROM trace_knowledge ORDER BY ts DESC, id DESC"
     ):
-        multi_repo = len(_trace_repos(_parse_json(row["files"], []), _parse_json(row["repos"], {}))) > 1
+        names = _repo_names(_trace_repos(_parse_json(row["files"], []), _parse_json(row["repos"], {})))
         for loc in _parse_json(row["consumers"], []):
             if not isinstance(loc, dict):
                 continue
@@ -981,9 +991,7 @@ def suggested_locations(
             )
             if key not in seen:
                 seen.add(key)
-                hits[matched].append(
-                    (row, {**loc, "matched": matched}, [_file_label(f, multi_repo) for f in loc_files])
-                )
+                hits[matched].append((row, {**loc, "matched": matched}, [_file_label(f, names) for f in loc_files]))
     ranked = hits["file"] + hits["route"]
     checked: dict[int, JsonObj] = {}
     out: list[JsonObj] = []

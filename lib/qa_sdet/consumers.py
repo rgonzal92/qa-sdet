@@ -331,7 +331,7 @@ class Index:
         for rel in source_files.rel_files(repo):
             path = os.path.normpath(os.path.join(repo, rel))
             name, folder, reads = os.path.basename(rel), os.path.dirname(path), _read_as(rel)
-            if reads == "document" and self.inside(path):
+            if reads == "document" and self.inside(path) and os.path.isfile(path):  # not one deleted, uncommitted
                 self.graphql.append(path)
             if name not in ("tsconfig.json", "jsconfig.json", "package.json") and reads != "walked":
                 continue
@@ -591,16 +591,26 @@ def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
     return out
 
 
+def _quoted(text: str, i: int) -> int:
+    """Where the string that opens at the quote `text[i]` closes; `i` itself when it opens none: a `'` or `"` with no
+    partner on its line, or a `'` inside a word, is an apostrophe of JSX text (found by the code audit: `Can't` hid
+    the `}` after it, and the next export or route object was read as part of the one before)."""
+    c = text[i]
+    if c == "'" and text[i - 1 : i].isalnum() and text[i + 1 : i + 2].isalpha():
+        return i
+    j = i + 1
+    while j < len(text) and text[j] != c and not (c != "`" and text[j] == "\n"):
+        j += 2 if text[j] == "\\" else 1
+    return j if c == "`" or text[j : j + 1] == c else i
+
+
 def _spans(text: str) -> list[tuple[int, int]]:
     """(open, close) of each balanced {...} in the text, strings skipped; [] when the braces don't balance."""
     out, stack, i = [], [], 0
     while i < len(text):
         c = text[i]
         if c in "'\"`":
-            j = i + 1
-            while j < len(text) and text[j] != c and not (c != "`" and text[j] == "\n"):
-                j += 2 if text[j] == "\\" else 1
-            i = j
+            i = _quoted(text, i)
         elif c == "{":
             stack.append(i)
         elif c == "}":
@@ -1023,8 +1033,10 @@ def _chunks(text: str) -> list[list]:
                     i += 1
                 elif c == quote:
                     quote = ""
-            elif c in "'\"`":
+            elif c == "`":
                 quote = c
+            elif c in "'\"":
+                i = _quoted(line, i)  # past the string, or on an apostrophe of JSX text
             elif c in "{([":
                 depth += 1
             elif c in "})]":
@@ -1032,7 +1044,6 @@ def _chunks(text: str) -> list[list]:
             elif c == "," and depth == 0 and out and out[-1][3]:
                 out[-1][2] = ""  # `export const a = 1, b = 2`: two names
             i += 1
-        quote = quote if quote == "`" else ""  # a '...' or "..." string ends with its line
     return out
 
 
@@ -1064,12 +1075,27 @@ def _owned(mod: Mod, spans: Sequence[tuple[int, int]], imports: bool = True) -> 
     return names
 
 
+_TOP_PRIVATE = re.compile(r"(?:async\s+)?(?:function\b\s*\*?|class\b|const\b|let\b|var\b)\s*([A-Za-z_$][\w$]*)")
+
+
 def _readers(mod: Mod, names: set[str]) -> set[str]:
-    """`names`, with every export of the file that reads one of them in its own statements, and so on."""
+    """`names`, with every export of the file that reads one of them in its own statements, and so on: also through
+    a declaration the file keeps to itself (found by the code audit: `validate` calls a private `clamp` that reads the
+    changed `LIMIT`, and the page importing `validate` was missed)."""
     chunks, lines = _chunks(mod.text), mod.text.split("\n")
-    while names and (more := {ch[2] for ch in chunks if ch[2] not in names | {"", "import"} and re.search(
-            rf"\b(?:{'|'.join(map(re.escape, names))})\b", "\n".join(lines[ch[0] - 1 : ch[1]]))}):  # fmt: skip
-        names = names | more  # an export that reads a changed one in its own file changes with it
+    own: list[tuple[str, bool, str]] = []  # (its name, exported, its text) of each top-level declaration
+    for first, last, kind, _ in chunks:
+        private = _TOP_PRIVATE.match(lines[first - 1]) if not kind else None
+        if kind not in ("", "import") or private:
+            own.append((kind or private.group(1), bool(kind), "\n".join(lines[first - 1 : last])))  # type: ignore[union-attr]
+    read = set(names)  # the changed names and every declaration that reads one, exported or not
+    while read:
+        word = re.compile(rf"\b(?:{'|'.join(map(re.escape, read))})\b")
+        more = {(name, exported) for name, exported, text in own if name not in read and word.search(text)}
+        if not more:
+            break
+        read |= {name for name, _ in more}
+        names = names | {name for name, exported in more if exported}  # it changes with the one it reads
     return names
 
 
@@ -1946,12 +1972,21 @@ def _hub_size(idx: Index, graph: RouteGraph, rfs: Iterable[str]) -> int:
     return len(named) if len(named) > max(HUB_FLOOR, int(HUB_SHARE * total)) else 0
 
 
-def _same_route(a: str, b: str) -> bool:
-    """Two routes name one page: the same segments, a `:param` (or a masked id) matching any one."""
-    sa, sb = a.strip("/").split("/"), b.strip("/").split("/")
-    return len(sa) == len(sb) and all(
-        x == y or x.startswith(":") or y.startswith(":") for x, y in zip(sa, sb, strict=True)
-    )
+def _route_match(declared: str, wanted: str) -> int:
+    """How closely a declared route names the wanted page: 2 segment for segment, a word by the same word and a
+    `:param` by a `:param` (a masked id); 1 when a `:param` of either stands for the other's word; 0 for another
+    page."""
+    sa, sb = declared.strip("/").split("/"), wanted.strip("/").split("/")
+    if len(sa) != len(sb):
+        return 0
+    score = 2
+    for x, y in zip(sa, sb, strict=True):
+        px, py = x.startswith(":"), y.startswith(":")
+        if x != y and not (px and py):
+            if not (px or py):
+                return 0
+            score = 1
+    return score
 
 
 def _route_entry(
@@ -1972,10 +2007,12 @@ def _route_entry(
         spots.append(Spot("section-host", target, None, text, {"route": target, "host": section.host}))
     module_of = {shell: module for module, shells in shown_at.items() for shell in shells}
     wanted |= {module_of[w] for w in wanted if w in module_of}
-    files = sorted(
-        (f for f, es in route_files.items() if any(_same_route(core.norm_route(r), w) for r, _ in es for w in wanted)),
-        key=idx.show,
-    )
+    found: set[str] = set()
+    for w in wanted:  # the closest route files alone, as a router picks `/zones/new` before `/zones/:id` (found by the
+        # code audit: a record page's walk also started from its static sibling's file, which then left `routes`)
+        near = {f: max(_route_match(core.norm_route(r), w) for r, _ in es) for f, es in route_files.items() if es}
+        found |= {f for f, score in near.items() if score and score == max(near.values())}
+    files = sorted(found, key=idx.show)
     if not files:
         text = (
             f"{target}: no route file in the source folders names it, nor the module page of a shell route: the walk "

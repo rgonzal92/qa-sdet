@@ -74,23 +74,34 @@ def _naming(key: str) -> re.Pattern:
     return re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", re.I)
 
 
+def _back_merge(word: re.Pattern[str], subject: str) -> bool:
+    """Whether a merge commit's subject says it merged another branch into the ticket's own (`Merge branch 'main' into
+    PROJ-30-fix`: the key is not named before ` into `): what it changed against its first parent is the other
+    branch's work, never the ticket's."""
+    merged, into, _ = subject.partition(" into ")
+    return bool(into) and not word.search(merged)
+
+
 def _log(folder: str, key: str, timeout: float = 30) -> list[KeyCommit] | None:
     """Each commit on HEAD whose message names `key` (_naming), newest first: one read-only `git log`, and one
     `git rev-parse` once a commit names the key (where the folder sits in its repository); [] outside git, None for a git
-    folder whose history git could not read (it failed or timed out)."""
-    out = core.git(
-        folder,
-        "log",
+    folder whose history git could not read (it failed or timed out). A merge's files are the ones it changed against
+    its first parent, what its branch brought in (found by the code audit: git lists none for a merge, so a ticket
+    named only by `Merge pull request #12 from org/PROJ-30-fix` seeded nothing); none for a merge into the ticket's own
+    branch (_back_merge)."""
+    asked = (
         "--no-show-signature",
         "--fixed-strings",
         "--regexp-ignore-case",
         f"--grep={key}",  # PROJ-7 finds PROJ-70 too: _naming drops it
         "--name-only",  # every file, named from the top-level: a folder inside a larger repository has files outside
-        "--format=%x1e%H%x1f%ct%x1f%B%x1f",
+        "--format=%x1e%H%x1f%P%x1f%ct%x1f%B%x1f",
         "HEAD",
         "--",
-        timeout=timeout,
     )
+    out = core.git(folder, "log", "--diff-merges=first-parent", *asked, timeout=timeout)
+    if out is None and folder not in core.GIT_SLOW:  # a git before 2.31 has no such option: a merge lists no files
+        out = core.git(folder, "log", *asked, timeout=timeout)
     if out is None and (
         folder in core.GIT_SLOW
         or os.path.exists(os.path.join(folder, ".git"))
@@ -101,11 +112,14 @@ def _log(folder: str, key: str, timeout: float = 30) -> list[KeyCommit] | None:
     found: list[tuple[str, int, str, list[str]]] = []  # (sha, time, subject, files from the top-level)
     for part in (out or "").split("\x1e")[1:]:
         sha, _, rest = part.partition("\x1f")
+        parents, _, rest = rest.partition("\x1f")
         stamp, _, rest = rest.partition("\x1f")
         message, _, names = rest.partition("\x1f")
         if word.search(message):
-            files = [n for n in names.split("\n") if n.strip()]
-            found.append((sha, int(stamp) if stamp.isdigit() else 0, message.strip().split("\n")[0], files))
+            subject = message.strip().split("\n")[0]
+            back = len(parents.split()) > 1 and _back_merge(word, subject)
+            files = [] if back else [n for n in names.split("\n") if n.strip()]
+            found.append((sha, int(stamp) if stamp.isdigit() else 0, subject, files))
     # git, not a `.git` in the folder, says where the folder sits: a stray or empty `.git` is no repository
     top_and_prefix = core.git(folder, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
     top, _, prefix = (top_and_prefix or "").rstrip("\n").partition("\n")
@@ -238,6 +252,11 @@ def read(folders: Sequence[str], key: str, roots: Sequence[str] = (), dirty: boo
     return TicketChange(key, every, commits, unread, found_siblings, uncommitted, prs)
 
 
+# a diff as _spans reads it, whatever the user's git config says (found by the code audit: with diff.mnemonicPrefix the
+# file was `+++ w/...`, read as unchanged, and the change was narrowed to the wrong export)
+_PLAIN_DIFF = ("--no-renames", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/")
+
+
 def _spans(diff: str, prefix: str) -> dict[str, list[tuple[int, int]]]:
     """{file relative to the folder: its changed new-side lines (first, count; count 0 a deletion after `first`)} of a
     `--unified=0` diff whose files are named from the top-level folder."""
@@ -253,9 +272,7 @@ def _spans(diff: str, prefix: str) -> dict[str, list[tuple[int, int]]]:
 def hunks(c: KeyCommit, rels: Sequence[str]) -> dict[str, list[tuple[int, int]]]:
     """{file relative to the folder: its changed new-side lines (first, count)} of one commit's diff of `rels`; a file
     git gave no plain hunk for (a merge's combined diff, a binary) is not in it."""
-    diff = core.git(
-        c.folder, "show", "--no-show-signature", "--no-renames", "--unified=0", "--format=", c.sha, "--", *rels
-    )
+    diff = core.git(c.folder, "show", "--no-show-signature", *_PLAIN_DIFF, "--format=", c.sha, "--", *rels)
     return {f: spans for f, spans in _spans(diff or "", c.prefix).items() if spans}
 
 
@@ -263,7 +280,7 @@ def since(c: KeyCommit, rels: Sequence[str]) -> dict[str, list[tuple[int, int]]]
     """{file relative to the folder: its lines changed since the commit, committed or not, against the file as it is
     now (first, count; count 0 a deletion after `first`)} of `rels`: a file unchanged is not in it, one changed in no
     line (its mode alone) has no span; None when git can't say."""
-    diff = core.git(c.folder, "diff", "--no-renames", "--unified=0", c.sha, "--", *rels)
+    diff = core.git(c.folder, "diff", *_PLAIN_DIFF, c.sha, "--", *rels)
     return None if diff is None else _spans(diff, c.prefix)
 
 
