@@ -361,7 +361,9 @@ class CarryOver(MemBase):
             {"target": "x", "heuristic": "sequence-repeat", "result": "blocked"},
             {"target": "abc123", "heuristic": "regression", "result": "pass"},
         ]
-        ingest.ingest(self.con, {"run_id": f"r{days}{build}", "build": build, "pages": [page]}, days_ago(days))
+        at = days_ago(days)  # read once: a second boundary between two reads made the test flaky
+        ingest.ingest(self.con, {"run_id": f"r{days}{build}", "build": build, "pages": [page]}, at)
+        return at
 
     def new_build(self):  # another page's run reads the new build: /form was last verified on 1.0
         ingest.ingest(self.con, {"run_id": "r2", "build": "2.0", "pages": [{"route": "/other"}]}, days_ago(1))
@@ -374,7 +376,7 @@ class CarryOver(MemBase):
         return line.split(", "), info["untried"], info["untested_fields"], card
 
     def test_unchanged_source_carries_coverage_to_the_new_build(self):
-        self.tested()
+        at = self.tested()
         self.new_build()
         untried, n, untested, card = self.untried()
         self.assertNotIn("boundary", untried)
@@ -385,7 +387,7 @@ class CarryOver(MemBase):
         line = next(x for x in card.splitlines() if x.startswith("COVERED EARLIER"))
         self.assertTrue(
             line.startswith(
-                f"COVERED EARLIER (builds 1.0; no mapped source changed since {days_ago(3)[:10]}; each expires 14 days "
+                f"COVERED EARLIER (builds 1.0; no mapped source changed since {at[:10]}; each expires 14 days "
                 "after its test): "
             ),
             line,
@@ -396,7 +398,7 @@ class CarryOver(MemBase):
         self.assertNotIn("sequence-repeat", line)
         self.assertNotIn("COVERED on build", card)  # nothing on 2.0 itself
         self.assertIn("NOTE: current build is 2.0; facts and locators below are from build 1.0: re-verify", card)
-        self.assertEqual(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"), days_ago(3))
+        self.assertEqual(coverage.carried_since(self.con, "2.0", ["/form"]).get("/form"), at)
 
     def test_a_commit_to_a_mapped_file_since_the_test_carries_nothing(self):
         self.tested()
