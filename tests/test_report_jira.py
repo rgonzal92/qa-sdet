@@ -868,6 +868,20 @@ class JiraTemplate(Rendering):
         self.assertIn("\n**Required resolution**\n\n- Resolve what blocked TC-1, then retest TC-1.\n", draft)
         self.assertIn("- Total: 2\n- Passed: 0\n- Failed: 1\n- Blocked: 1\n- Not Executed: 0\n", draft)
 
+    def test_a_failure_beside_a_run_that_ended_blocked_says_both(self):
+        """A run that ended BLOCKED on another page is said beside a failure: its cases may have passed, yet the run
+        stopped before it was done (found in the review of the new comment: FAILED hid it)."""
+        plan = {**NO_FIX, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        form = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "Nothing saved"}]}
+        stopped = {**RUN1, "target": "/list", "status": "BLOCKED", "summary": "signed out"}
+        stopped["cases"] = [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]
+        draft = self.comment([("form", form), ("list", stopped)], plan)
+        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
+        self.assertIn("\n**Blocker**\n\n- The run on /list ended BLOCKED: signed out.\n", draft)
+        self.assertIn("\n**Required resolution**\n\n- Clear what stopped the run, then re-run it.\n", draft)
+        draft = self.comment([("form", form), ("list", {**stopped, "status": "COMPLETED"})], plan)  # control
+        self.assertNotIn("**Blocker**", draft)
+
     def test_each_failure_has_its_own_details(self):
         two = [{"id": "TC-1", "status": "FAIL", "actual": "Nothing saved"}, {"id": "TC-2", "status": "FAIL"}]
         draft = self.comment([("form", {**RUN1, "cases": two})])

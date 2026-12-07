@@ -1135,7 +1135,7 @@ class TicketVerdict:
     passed: int  # its cases that passed, the passes kept from an earlier build included
     total: int  # its cases, the passes kept from an earlier build included
     questions: list[Question]  # every question it counts for, as REPORT.md's Questions orders them
-    blocked: list[Reason]  # why it is BLOCKED, every reason (blocked_reasons; [] for another verdict)
+    blocked: list[Reason]  # why it is BLOCKED, or what else is unverified beside a FAIL (blocked_reasons; [] otherwise)
     bugs: list[JsonObj]  # its bugs, as its verdict counts them (a pass kept from an earlier build keeps its page's)
     prior: list[JsonObj]  # its passes kept from an earlier build, not re-run here (kept())
     acs: list[AcResult]  # each of its ACs, once, in the plan's order (one written as text too)
@@ -1208,7 +1208,7 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
         passed=sum(c.get("status") == "PASS" for c in mine) + len(prior),
         total=len(mine) + len(prior),
         questions=[q for q in testing.asked if key in q.tickets],
-        blocked=blocked_reasons(key, cases, testing) if v == "BLOCKED" else [],
+        blocked=blocked_reasons(key, cases, testing) if v in ("BLOCKED", "FAIL") else [],
         bugs=its_bugs,
         prior=prior,
         acs=[_ac_result(ac, scope, bugs, testing) for ac in acs] if testing.impact is not None else [],
