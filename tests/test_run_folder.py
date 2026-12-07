@@ -513,3 +513,49 @@ class OneOwner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunModes(unittest.TestCase):
+    """One record per run mode (GLOSSARY: Run mode): every place that differs by mode reads one of its answers (found
+    by the 2026-12-06 review: 15 comparisons in 5 modules and 4 copies of the valid set; adding spot-check meant editing
+    10 lines in 9 modules)."""
+
+    def test_each_mode_answers_the_four_questions(self):
+        said = {m.name: (m.open_ended, m.ticketed, m.visit, m.stop_reason) for m in run_folder.MODES}
+        self.assertEqual(
+            said,
+            {
+                "ticket": (False, True, True, False),  # its given cases, then bugs around them; a ticket's ACs
+                "explore": (True, False, True, True),  # the whole page, until its stop condition
+                "spot-check": (False, False, False, True),  # one component of a secondary page (ADR 0021)
+            },
+        )
+        self.assertEqual(run_folder.MODE_NAMES, tuple(said))
+
+    def test_a_name_that_is_no_mode_reads_as_none(self):
+        self.assertIs(run_folder.mode("explore"), run_folder.MODES[1])
+        for name in ("map", "", None, "Explore", "locators", 3):  # an older version's map and locators runs among them
+            with self.subTest(name):
+                self.assertIsNone(run_folder.mode(name))
+
+    def test_the_words_for_a_mode_name_every_mode(self):
+        from qa_sdet import brief, report_sections
+
+        self.assertEqual(set(report_sections.RUN_KINDS), set(run_folder.MODE_NAMES))
+        self.assertLessEqual(set(brief.MODE_LINES), set(run_folder.MODE_NAMES))
+
+    def test_no_module_but_this_one_compares_a_mode_to_its_name(self):
+        """A new mode is one row of MODES: a comparison of a mode with its name elsewhere is an answer it skipped."""
+        names = set(run_folder.MODE_NAMES)
+        found = []
+        for f in sorted((ROOT / "lib/qa_sdet").glob("*.py")):
+            if f.name == "run_folder.py":
+                continue
+            for node in ast.walk(ast.parse(f.read_text())):
+                if not isinstance(node, ast.Compare):
+                    continue
+                sides = [node.left, *node.comparators]
+                said = {c.value for s in sides for c in ast.walk(s) if isinstance(c, ast.Constant) and c.value in names}
+                if said and any("mode" in ast.unparse(s) for s in sides):
+                    found.append(f"{f.name}:{node.lineno}: {ast.unparse(node)}")
+        self.assertEqual(found, [])

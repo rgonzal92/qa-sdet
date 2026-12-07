@@ -23,9 +23,14 @@ def mode_of(plan: JsonObj) -> str:
 
 
 def is_gated(plan: JsonObj, mode: str | None = None) -> bool:
-    """Whether `dispatch` gates the plan's cases (in `mode`, else mode_of): a ticket run of a plan with cases (an
+    """Whether `dispatch` gates the plan's cases (in `mode`, else mode_of): a ticketed run of a plan with cases (an
     analysis has none yet: impact_map.has_cases)."""
-    return (mode or mode_of(plan)) == "ticket" and impact_map.has_cases(plan)
+    return _ticketed(mode or mode_of(plan)) and impact_map.has_cases(plan)
+
+
+def _ticketed(mode: str) -> bool:
+    """Whether a run in `mode` belongs to a ticket (run_folder.MODES): the whole gate, not run approvals alone."""
+    return bool((m := run_folder.mode(mode)) and m.ticketed)
 
 
 def refusals(
@@ -122,11 +127,11 @@ def gate(
     `routes` names: BadInput for an analysis run as a ticket run (no cases yet), else naming each refusal that keeps a
     gated plan's cases from running. A plan made before the finder (no saved walk) is gated on its ACs and entries
     only, and told so. An explore or spot-check run is gated on the plan's run approvals alone, when it has them."""
-    if mode == "ticket" and not impact_map.has_cases(plan):
+    if _ticketed(mode) and not impact_map.has_cases(plan):
         raise core.BadInput(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
         )
-    if mode in ("explore", "spot-check") and approvals.present(plan):
+    if not _ticketed(mode) and approvals.present(plan):
         if said := approvals.for_cases(plan, given_ids, routes).refusals:
             raise core.BadInput(
                 f"dispatch: {run_folder.plan(run)} is not reconciled: record the user's decision on each needed "

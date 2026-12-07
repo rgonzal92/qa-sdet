@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import approvals, brief_format, codemap, core, impact_map, plan_file
+from . import approvals, brief_format, codemap, core, impact_map, plan_file, run_folder
 from .workspace import LINE_CHARS, read_rules
 from .workspace import flat as _flat
 
@@ -73,6 +73,13 @@ class Job:
     given: list[JsonObj]  # the cases it runs
     held: list[str]  # the ids of the cases it leaves alone
 
+    @property
+    def run_mode(self) -> run_folder.RunMode:
+        """What its mode asks of the brief (run_folder.MODES): dispatch takes no other name."""
+        if (m := run_folder.mode(self.mode)) is None:
+            raise ValueError(f"no run mode is called {self.mode!r}")
+        return m
+
 
 def _approved(job: Job) -> approvals.Scoped:
     """What the plan's run approvals say for the given cases on this page: the gate read the same answer
@@ -136,6 +143,7 @@ SPOT_CHECK_LINE = (
     "plus that component's own edge cases; explore nothing else here and stop once they are done. A component your "
     "role, tenant or flags hide: BLOCKED, needs_setup, not a bug."
 )
+MODE_LINES = {"spot-check": SPOT_CHECK_LINE}  # a run mode's own line under the brief's head: what to run, when to stop
 
 
 def _section_line(section: core.Section, cases: bool = True) -> str:
@@ -194,15 +202,19 @@ def _brief_head(job: Job):
         out.append(line(bf.TENANT, _flat(tenant)))
     if section := core.section_of(job.page):
         out.append(_section_line(section, bool(job.given)))
-        if job.mode == "explore":  # page-start maps the host page, not the section
+        if job.run_mode.open_ended:  # page-start maps the host page, not the section
             out.append("page-start maps no states of the section: run `qa-mem probe map` once it shows")
-    if job.mode == "spot-check":
-        out.append(SPOT_CHECK_LINE)
+    if said := MODE_LINES.get(job.mode):
+        out.append(said)
     if job.order.open_record:
         out.append(
             "open a record: the target is a list page; open one record and test its detail page (an edit there is a "
             "change like any other: only as MAY CHANGE says)"
-            + ("; page-start maps no states there: run `qa-mem probe map` once on it" if job.mode == "explore" else "")
+            + (
+                "; page-start maps no states there: run `qa-mem probe map` once on it"
+                if job.run_mode.open_ended
+                else ""
+            )
         )
         chain = gaps.entry_chain(job.con, job.page) if job.order.target_route else []
         if chain:
@@ -213,7 +225,7 @@ def _brief_head(job: Job):
     out.append(TENANT_LINE)
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
     out += _approval_blocks(job)
-    if job.mode == "ticket":
+    if job.run_mode.ticketed:
         out += _test_data(job)
     if job.order.focus:
         out += ["", f"FOCUS: {_flat(job.order.focus)}"]
@@ -274,7 +286,7 @@ def _brief_card(job: Job):
 
     out = []
     keys = t if isinstance(t := job.plan.get("tickets"), list) else []
-    scoped = job.mode in ("ticket", "spot-check")  # it stops after its cases: no open-ended lists
+    scoped = not job.run_mode.open_ended  # it stops after its cases: no open-ended lists
     # a plan's answers (an approval among them) go to its own ticket's runs; a run's cases are its charter: the facts,
     # fields and code they name first, and the answers its brief prints (_brief_cases) only there
     opts = cards.CardOpts(
@@ -341,7 +353,7 @@ def _plan_questions(job: Job):
 def _printed_questions(job: Job):
     """The plan questions the brief prints (_brief_cases): a ticket brief's when it gives cases, an explore or
     spot-check brief's always."""
-    return _plan_questions(job) if job.given or job.mode != "ticket" else []
+    return _plan_questions(job) if job.given or not job.run_mode.ticketed else []
 
 
 def _known_bugs(plan: JsonObj) -> str:
@@ -410,7 +422,7 @@ def _brief_cases(job: Job):
             if plan_file.key(t) in keys
             for a in plan_file.entries(t, "acs")
         ]
-        if job.mode == "ticket":
+        if job.run_mode.ticketed:
             from . import results  # results sits below this module
 
             # found live: an explorer given one case checked three more AC of its ticket, all listed alike

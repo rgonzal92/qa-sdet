@@ -259,6 +259,20 @@ class Gaps(MemBase):
         self.assertIsNone(pg["last_verified"])
         self.assertEqual(coverage.last_visits(self.con, [pg]), {"/p": "2026-01-06T00:00:00Z"})
 
+    def test_a_spot_check_is_no_visit_of_a_page_no_run_verified(self):
+        """ADR 0021: a spot-check checked one component of a secondary page. Found by the 2026-12-06 review: on a page
+        no run had verified, its time became the page's last visit, so CHANGED SINCE LAST VISIT counted from it."""
+        spot = {"run_id": "s-q", "mode": "spot-check", "target": "http://qa/q", "build": "1.0", "status": "COMPLETED",
+                "pages": [{"route": "/q"}]}  # fmt: skip
+        ingest.ingest(self.con, spot, "2026-01-07T00:00:00Z")
+        pg = self.con.execute("SELECT * FROM pages WHERE route='/q'").fetchone()
+        self.assertIsNone(pg["last_verified"])
+        self.assertEqual(coverage.last_visits(self.con, [pg]), {})
+        explored = {**spot, "run_id": "e-q", "mode": "explore", "build": "unknown"}
+        ingest.ingest(self.con, explored, "2026-01-08T00:00:00Z")
+        pg = self.con.execute("SELECT * FROM pages WHERE route='/q'").fetchone()
+        self.assertEqual(coverage.last_visits(self.con, [pg]), {"/q": "2026-01-08T00:00:00Z"})
+
     def test_tiers_changed_new_with_forms_old_build_current_and_history_breaks_ties(self):
         self.row("/static", "locator", "Help", "getByText('Help')", "src/Help.jsx")  # never explored, nothing to submit
         self.row("/new-form", "rule", "speed", "max 130", "src/New.jsx")  # never explored, a validated form

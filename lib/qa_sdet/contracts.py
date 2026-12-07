@@ -55,5 +55,5 @@ class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_s
     faults: bool
     run_dir: str
     slug: str
-    mode: str  # "ticket" or "explore"; from dispatch
+    mode: str  # one of run_folder.MODE_NAMES; from dispatch
     run_id: str  # the explorer's run id (its brief's), from dispatch: the plugin log's events of the run name it

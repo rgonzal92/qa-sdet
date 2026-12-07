@@ -248,7 +248,7 @@ def marker_start(
     run_id: str | None = None,
 ) -> Marker:
     """qa-out/.active for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
-    hooks. faults is the run's opt-in flag (route / network-state-set). mode is the run's ("ticket" or "explore": the hooks read it). run_id is its brief's: the plugin log's events of the run name it. A run has no limit: it goes until the agent reaches its verdict."""
+    hooks. faults is the run's opt-in flag (route / network-state-set). mode is the run's (one of run_folder.MODE_NAMES). run_id is its brief's: the plugin log's events of the run name it. A run has no limit: it goes until the agent reaches its verdict."""
     t = time.time() if t is None else t
     root = core.ensure_qa_out(project_dir(project))
     data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults)}
@@ -683,7 +683,7 @@ def page_start(url):
     # a section opens on its host page, whose states and links are the host's, not the section's: no map
     # an --open-record run starts on its list page: that page's states and links are not the detail page's either
     here = live and core.norm_route(live[2].route) == page_route(url)
-    explore = live if live and here and live[2].mode == "explore" and not section else None
+    explore = live if live and here and (m := run_folder.mode(live[2].mode)) and m.open_ended and not section else None
     looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
     started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if section else url, looks=looks)
     mapped: dict = {}
@@ -707,7 +707,7 @@ def _live_brief(url: str) -> LiveBrief | None:
         return None
     run, slug = found.run, found.slug
     fields = run_folder.brief_fields(run, slug)
-    if fields.target != url or fields.mode not in ("explore", "ticket", "spot-check"):
+    if fields.target != url or run_folder.mode(fields.mode) is None:
         return None
     return run, slug, fields
 

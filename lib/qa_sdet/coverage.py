@@ -9,7 +9,7 @@ import re
 import time
 from datetime import UTC, datetime
 
-from . import codemap, core
+from . import codemap, core, run_folder
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -26,7 +26,9 @@ class Sources:
     since: str | None = None  # the card's carried_since: when its checks carried over from earlier builds start
 
 
-TESTED = "lower(coalesce(mode, '')) != 'map'"  # a run that tested (a crawl, mode map, is no visit)
+# a run that visited its page: neither a crawl (an older version's mode map) nor a spot-check (ADR 0021: one component)
+NO_VISIT = ("map", *(m.name for m in run_folder.MODES if not m.visit))
+VISITED = f"lower(coalesce(mode, '')) NOT IN ({', '.join(repr(m) for m in NO_VISIT)})"
 # heuristics that try to break a rule: only these clear a code-map rule from UNTESTED TARGETS (a happy-path save of a
 # valid value proves nothing about the rule)
 ADVERSARIAL = {
@@ -71,12 +73,12 @@ def on_build(build, ts, current, week):
 # ---------- visits and source changes
 def last_visits(con, pages) -> dict[str, str]:
     """{route: when it was last visited} of `pages` (rows with route and last_verified): its last verification, else
-    (build never read) its last test run's time (a crawl, or an older version's locators run: mode map, is no visit)."""
+    (build never read) its last visiting run's time (a crawl, an older version's mode map, and a spot-check are none)."""
     verified = {pg["route"]: pg["last_verified"] for pg in pages if pg["last_verified"]}
     if all(pg["route"] in verified for pg in pages):
         return verified
     visits: dict[str, str] = {}  # a page no run verified (its build never read, or a crawl's): its last test run
-    for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {TESTED}"):
+    for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {VISITED}"):
         r = core.norm_route(target)
         visits[r] = max(visits.get(r, ""), ts)
     return verified | {

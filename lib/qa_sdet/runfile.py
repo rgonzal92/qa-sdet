@@ -64,7 +64,7 @@ def _brief(run: Path, slug: str, what: str) -> BriefHead:
     fields = run_folder.brief_fields(run, slug)
     if not fields.run_id:
         raise core.BadInput(f"{what}: no brief with a run_id at {run_folder.brief(run, slug)} (dispatch writes it)")
-    if fields.mode not in ("explore", "ticket", "spot-check"):
+    if run_folder.mode(fields.mode) is None:
         raise core.BadInput(
             f"{what}: the brief is of a {fields.mode or '?'} run, a mode qa-sdet no longer has (the locators mode "
             "was removed): `qa-mem locators` lists the page's locators; dispatch the page again with --mode explore to "

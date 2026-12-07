@@ -45,7 +45,9 @@ class BriefHead:
     slug: str = ""  # names the brief and the run file
     run_id: str = ""  # this dispatch's run id: the run file, the run marker and the plugin log name it
     refs: str = ""  # the plugin's references folder
-    mode: str = ""  # "ticket" or "explore" (an older version's "locators")
+    mode: str = (
+        ""  # one of run_folder.MODE_NAMES as written (an older version's "locators": run_folder.mode reads None)
+    )
     faults: str = ""  # "yes": the run marker lets the explorer inject faults
     cases: list[str] | None = None  # the given cases' ids ([] for `none`); None for a brief written before the line
     tenant: str = ""  # the tenant memory saw last (core.last_tenant)

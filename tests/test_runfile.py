@@ -805,11 +805,12 @@ class Finish(Closing):
         self.qa("record", json.dumps({"notes": "GET /api/zones → 500: the QA env lacks zones"}))
         code, out = self.qa("finish", "--close", browser=Browser(requests=self.FAILED, console=""))
         self.assertEqual(self.doc()["status"], "COMPLETED", out)
-        brief(self.d, mode="explore", rid="explore-form-2")  # an explore run says why its loop ended
-        self.ready(stop_reason="")
-        code, out = self.qa("finish", "--close", browser=Browser(console=""))
-        self.assertEqual(self.doc()["status"], "INCOMPLETE", out)
-        self.assertIn("record why the loop ended in `stop_reason`", out)
+        for n, mode in enumerate(("explore", "spot-check"), 2):  # each says why its loop ended (run_folder.MODES)
+            brief(self.d, mode=mode, rid=f"{mode}-form-{n}")
+            self.ready(stop_reason="")
+            code, out = self.qa("finish", "--close", browser=Browser(console=""))
+            self.assertEqual(self.doc()["status"], "INCOMPLETE", (mode, out))
+            self.assertIn("record why the loop ended in `stop_reason`", out)
 
     NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
     DUPLICATE = {

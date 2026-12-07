@@ -918,6 +918,30 @@ class PageStart(Base):
         doc = json.loads(run_folder.run_file(d, "rec").read_text())
         self.assertEqual((doc["target"], doc["entry_route"]), ("/incidents/:id", "/incidents"))
 
+    def test_a_spot_check_page_start_maps_nothing_of_its_page(self):
+        """ADR 0021: a spot-check checks one component of a secondary page; page-start maps the page only for a run
+        that explores it whole (run_folder.MODES: open_ended). Found by the 2026-12-06 review: no test said so."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/zones"
+        d = self.rundir("2026-12-06-explore-maps")
+        run_folder.brief(d, "zones").write_text(
+            f"# Explorer brief\nroute: /zones\ntarget: {url}\nslug: zones\nrun_id: spot-check-zones-1\nmode: spot-check\n"
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="zones")
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        looks = [{"top": {"v": [], "frames": 0}, "frames": []}]
+        code, out, mrun = self.start(
+            [done(0, out="opened"), done(0, out=json.dumps({**state, "looks": looks}))], url=url
+        )
+        self.assertEqual((code, out["recorded"], "map" in out), (0, "run-zones.json", False))
+        asked = json.loads(mrun.call_args_list[1][0][0][-1].split("const D = ", 1)[1].split(";\n", 1)[0])["looks"]
+        self.assertEqual(len(asked), 1)  # the broken-output look only
+        doc = json.loads(run_folder.run_file(d, "zones").read_text())
+        self.assertEqual((doc["mode"], doc["build"]), ("spot-check", "1.43.0"))
+
     def test_without_build_source_the_build_from_qa_mem_stale_is_used(self):  # no browser-readable build
         cfg = {k: v for k, v in self.CFG.items() if k != "buildSource"}
         self.config(**cfg)

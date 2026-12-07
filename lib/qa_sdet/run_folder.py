@@ -30,6 +30,33 @@ if TYPE_CHECKING:  # NOSONAR
 
 DATA = ".data"  # the tool's own files in a run folder; spelled only here (the guard names only a page file's name)
 CLOSED = ("COMPLETED", "BLOCKED")  # a run file status `qa-mem finish --close` leaves: its explorer is done
+
+
+@core.record
+class RunMode:
+    """One run mode (GLOSSARY: Run mode) and what it asks of the tool: every place that differs by mode reads one of
+    these answers, so a new mode is one row of MODES (found by review: adding spot-check edited 10 lines in 9 modules)."""
+
+    name: str  # as the brief head, the run marker and the run file spell it
+    open_ended: bool  # it explores the whole page until its stop condition: page-start maps it, its card lists the open sections
+    ticketed: bool  # it belongs to a ticket: its ACs, its test data and the whole dispatch gate
+    visit: bool  # it counts as a visit of its page in memory (a spot-check checked one component: ADR 0021)
+    stop_reason: bool  # its explorer says why its loop ended (a ticket run stops after its cases)
+
+
+MODES = (
+    RunMode("ticket", open_ended=False, ticketed=True, visit=True, stop_reason=False),
+    RunMode("explore", open_ended=True, ticketed=False, visit=True, stop_reason=True),
+    RunMode("spot-check", open_ended=False, ticketed=False, visit=False, stop_reason=True),
+)
+MODE_NAMES = tuple(m.name for m in MODES)
+
+
+def mode(name: object) -> RunMode | None:
+    """The run mode `name` spells, as written; None for one that is no mode (an older version's map or locators run)."""
+    return next((m for m in MODES if m.name == name), None)
+
+
 SLUG = r"[\w.-]+"  # a page's slug: one file-name word (workspace.route_slug writes it; '/.well-known' keeps its dot)
 _SLUG_RE = re.compile(SLUG)
 # the explorer's folders: dispatch makes them (a shell redirect into one makes no folder), the teardown (prune) drops

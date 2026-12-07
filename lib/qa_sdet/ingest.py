@@ -272,7 +272,8 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
 
         tested = core.norm(run.get("mode")) != "map"
         explored = tested and results.first_word(run.get("status")) != "blocked"
-        spot = core.as_text(run.get("mode")).strip() == "spot-check"  # one component checked, not the page (ADR 0021)
+        mode = run_folder.mode(core.as_text(run.get("mode")).strip())
+        spot = bool(mode and not mode.visit)  # a spot-check checked one component, not the page (ADR 0021)
         for pg in locators.owned(con, pages, run.get("target")):
             _store_page(con, pg, explored, stamp, tested, spot)
         _cap_pages(con, pages)

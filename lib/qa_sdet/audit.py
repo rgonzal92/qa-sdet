@@ -258,7 +258,7 @@ def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known |
     given = (known or {}).get(at)
     t = given[1] if given and given[0] == run else signals.triage_signals(run_dir, slug, run)
     unlisted = _unlisted_changes(run_dir, slug, run, t)
-    mode = run_folder.brief_fields(run_dir, slug).mode  # the head only: page text below it names no mode
+    mode = run_folder.mode(run_folder.brief_fields(run_dir, slug).mode)  # the head only: page text below names none
     status = results.first_word(run.get("status"))
     closed = "completed" if as_closed and status != "blocked" else status
     return Owed(
@@ -276,11 +276,11 @@ def judgement(run_dir: str | Path, slug: str, said: Owed) -> Judgement:
         return Judgement(lines=[], coverage=[], unexplained=0, severe=[])
     ((run, t),) = said.known.values()
     seen = signals.drop_ignored(t, run) if t.app else t
-    mode = run_folder.brief_fields(run_dir, slug).mode
+    mode = run_folder.mode(run_folder.brief_fields(run_dir, slug).mode)
     blocked = results.first_word(run.get("status")) == "blocked"
     return Judgement(
         lines=signals.triage_lines(seen, run_dir, slug, quiet=True) + _unfilled(run),
-        coverage=_signal_coverage(seen) if mode == "explore" and not blocked else [],
+        coverage=_signal_coverage(seen) if mode and mode.open_ended and not blocked else [],
         unexplained=len(seen.app),
         severe=[key for key, _, _ in seen.app if signals.signal_severity(key) == "severe"],
     )
@@ -344,8 +344,8 @@ def close_blocked(run_dir: str | Path, slug: str, doc: JsonObj) -> None:
     doc["stop_reason"] = doc.get("stop_reason") or "blocked"
 
 
-def _stop_check(run_dir, slug, run, mode, status, unlisted):
-    """owed's `todo` of this attempt's `run`, of the brief's `mode`, its `status` as closed; `unlisted`: what
+def _stop_check(run_dir, slug, run, mode: run_folder.RunMode | None, status, unlisted):
+    """owed's `todo` of this attempt's `run`, of the brief's `mode` (None: a brief with none), its `status` as closed; `unlisted`: what
     _unlisted_changes asks. A completed run says what it found and, in explore or spot-check mode, why its loop ended
     (found by audit: `finish --close` closed both blank)."""
     todo = [
@@ -380,7 +380,8 @@ def _stop_check(run_dir, slug, run, mode, status, unlisted):
     if (
         open_items
         and status == "completed"
-        and mode == "explore"
+        and mode
+        and mode.open_ended
         # what finish records itself is no check of the explorer's: a second `finish --close` counted the first one's
         and not any(
             c.get("target") != FINISH_TARGET
@@ -396,7 +397,7 @@ def _stop_check(run_dir, slug, run, mode, status, unlisted):
     if status == "completed":
         if not str(run.get("summary") or "").strip():
             todo.append("record a one-line `summary` of what this run found (`qa-mem record`)")
-        if mode in ("explore", "spot-check") and not run.get("stop_reason"):
+        if mode and mode.stop_reason and not run.get("stop_reason"):
             todo.append("record why the loop ended in `stop_reason` (saturated, charter_complete, diminishing_returns)")
     todo += unlisted
     listed = {run_folder.bug_id(b) for b in results.entries(run, "bugs")} - {""}
