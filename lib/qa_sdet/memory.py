@@ -499,18 +499,18 @@ def forget_page(con, route, force=False):
 
 def _search(con, q, page=None, pages=None):
     """Facts matching the FTS query `q` (on `page`, or on one of `pages`); `stale` as the card marks it: a fact not
-    pinned, on a page last verified on another build than the one deployed now (not `unknown`, not known from code
-    only), is stale too."""
+    pinned and not seen on the build deployed now, on a page last verified on another build than that one (not
+    `unknown`, not known from code only), is stale too."""
     deployed = core.meta(con, "build")
     on = [page] if page else list(pages or ())
     return con.execute(
         f"SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,{core.scope_column(con, 'facts', 'f.')},f.stale OR (f.pinned=0 AND "
-        "coalesce((SELECT build FROM pages WHERE route=f.page), ?) NOT IN (?, ?)) AS stale "
+        "f.build IS NOT ? AND coalesce((SELECT build FROM pages WHERE route=f.page), ?) NOT IN (?, ?)) AS stale "
         "FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
         "WHERE facts_fts MATCH ?"
         + (f" AND f.page IN ({','.join('?' * len(on))})" if on else "")
         + " ORDER BY rank LIMIT 20",
-        (deployed, deployed, core.UNKNOWN, q, *on),
+        (deployed, deployed, deployed, core.UNKNOWN, q, *on),
     ).fetchall()
 
 
@@ -555,10 +555,12 @@ def _view_resolutions(keys):
 
 def stale_unverified(con: sqlite3.Connection, build: str) -> None:
     """A fact that is not pinned, on a page no run gave a build (or `unknown`: none could read it), or on `*`, is stale
-    once `build` is not its own, and current again when it is: no page row carries its build."""
+    once `build` is not its own, and current again when it is: no page row carries its build. One remembered before
+    memory knew any build has none of its own: the first build set makes it stale (found by the code audit: it stayed
+    fresh for good)."""
     nowhere = "page NOT IN (SELECT route FROM pages WHERE build IS NOT NULL AND build != ?)"
     con.execute(
-        f"UPDATE facts SET stale=1 WHERE pinned=0 AND build IS NOT NULL AND build NOT IN (?, ?) AND {nowhere}",
+        f"UPDATE facts SET stale=1 WHERE pinned=0 AND (build IS NULL OR build NOT IN (?, ?)) AND {nowhere}",
         (build, core.UNKNOWN, core.UNKNOWN),
     )
     con.execute(f"UPDATE facts SET stale=0 WHERE build=? AND {nowhere}", (build, core.UNKNOWN))

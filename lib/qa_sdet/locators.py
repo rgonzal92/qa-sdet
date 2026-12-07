@@ -708,12 +708,14 @@ def newest_framed(con):
 
 
 def seen(con, pages, stale_only):
-    """Every locator of `pages` (only the stale ones: `stale_only`) with its build, newest first."""
+    """Every locator of `pages` with its build, newest first; `stale_only`: only the ones that are not fresh (FRESH):
+    the stale ones, and an unreadable build's once its week is over (found by the code audit: such a one was on no
+    LOCATORS line at all)."""
+    old = "AND (stale=1 OR (build IS 'unknown' AND coalesce(last_verified, '') < ?)) " if stale_only else ""
     return con.execute(
-        f"SELECT name,locator,build,top FROM locators WHERE page IN ({','.join('?' * len(pages))}) "
-        + ("AND stale=1 " if stale_only else "")
-        + "ORDER BY last_verified DESC",
-        pages,
+        f"SELECT name,locator,build,top FROM locators WHERE page IN ({','.join('?' * len(pages))}) {old}"
+        "ORDER BY last_verified DESC",
+        (*pages, *([core.week_ago()] if stale_only else [])),
     ).fetchall()
 
 

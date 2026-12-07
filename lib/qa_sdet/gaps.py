@@ -275,7 +275,7 @@ def route_risk(con, routes):
         entry = {
             "hotspot": info.get("hotspot"),
             "open_bugs": info.get("open_bugs"),
-            "regressed": r in ctx.regressed or None,
+            "regressed": any(p in ctx.regressed for p in group) or None,
             "unrechecked_fixed": info.get("unrechecked_fixed"),
             "changed_files": (info.get("changed_files") or [])[:RISK_ITEMS],
             "untested_rules": coverage.untested_rules(con, r, targets)[:RISK_ITEMS],

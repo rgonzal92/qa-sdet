@@ -249,7 +249,9 @@ def classes(rel: str, folder: str = "", among: Collection[str] = CLASSES) -> fro
     name = rel.rsplit("/", 1)[-1]
     suffix = os.path.splitext(name)[1].lower()
     rules = {
-        "secret": lambda: SECRET_FILE_RE.search(name),
+        # by its name, or in a credential folder anywhere (found by the code audit: codemap-scan opened and listed
+        # `deploy/.aws/handler.py`, which is_secret_path never reads)
+        "secret": lambda: SECRET_FILE_RE.search(name) or SECRET_DIRS & set(rel.split("/")[:-1]),
         "generated": lambda: GENERATED_FILE_RE.search(name),
         "declaration": lambda: name.endswith(".d.ts"),
         "config": lambda: CONFIG_FILE_RE.search(rel),

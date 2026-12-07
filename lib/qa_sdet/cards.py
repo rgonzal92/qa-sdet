@@ -50,15 +50,17 @@ def tenant_filter(con, col="scope"):
     return (f" AND ({col} IS NULL OR {col}=?)", (tenant,)) if tenant else ("", ())
 
 
-def _tenant_line(con, r):
-    """LAST TENANT: the tenant the card is for, and how many of the page's facts and questions it leaves out (another
-    tenant's), which `search` and `questions all` list with their ids; [] when no run has read a tenant."""
+def _tenant_line(con, group):
+    """LAST TENANT: the tenant the card is for, and how many of the facts and questions of the page's routes (`group`:
+    the ones the card filters) it leaves out (another tenant's), which `search` and `questions all` list with their
+    ids; [] when no run has read a tenant."""
     tenant = core.last_tenant(con)
     if not tenant:
         return []
     hidden = sum(
         con.execute(
-            f"SELECT count(*) FROM {table} WHERE page IN (?, '*') AND scope IS NOT NULL AND scope != ?", (r, tenant)
+            f"SELECT count(*) FROM {table} WHERE page IN ({_in(group)}, '*') AND scope IS NOT NULL AND scope != ?",
+            (*group, tenant),
         ).fetchone()[0]
         for table in ("facts", "questions")
     )
@@ -78,9 +80,11 @@ def _in(group):
     return ",".join("?" * len(group))
 
 
-def _card_facts(con, group, focus_words, ids, current):
+def _card_facts(con, group, focus_words, ids, deployed):
     """FACTS of the page's routes (`group`: codemap.page_group): the charter's first, then rules before plain notes; a
-    restatement collapses to the freshest."""
+    restatement collapses to the freshest. `deployed`: the build deployed now when the page was last seen on another
+    (None: on that one), which marks stale every fact not pinned and not seen on it (found by the code audit: a fact
+    a spot-check had just seen on the deployed build was marked too)."""
     out = []
     facts, seen = [], []
     where, args = tenant_filter(con, "f.scope")
@@ -88,7 +92,7 @@ def _card_facts(con, group, focus_words, ids, current):
     # ticket-stated ones before plain notes: 15 recent notes must not push the page's rules off the card
     on_focus = (
         con.execute(
-            "SELECT f.id,f.kind,f.text,f.stale,f.source,f.scope FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
+            "SELECT f.id,f.kind,f.text,f.stale,f.source,f.scope,f.build FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
             f"WHERE facts_fts MATCH ? AND f.page IN ({_in(group)}){where} ORDER BY rank LIMIT 15",
             (fts_query([[w] for w in focus_words], []), *group, *args),
         ).fetchall()
@@ -96,12 +100,12 @@ def _card_facts(con, group, focus_words, ids, current):
         else []
     )
     pinned = con.execute(
-        f"SELECT id,kind,text,stale,source,scope FROM facts f WHERE pinned=1 AND page IN ({_in(group)}, '*')"
+        f"SELECT id,kind,text,stale,source,scope,build FROM facts f WHERE pinned=1 AND page IN ({_in(group)}, '*')"
         f"{where} ORDER BY ts DESC LIMIT 10",
         (*group, *args),
     ).fetchall()  # the user's own (qa-mem remember), app-wide ones included
     rest = con.execute(  # the page's own and the app-wide build-scoped ones (`*` is every page)
-        f"SELECT id,kind,text,stale,source,scope FROM facts f WHERE page IN ({_in(group)}, '*'){where} ORDER BY stale, "
+        f"SELECT id,kind,text,stale,source,scope,build FROM facts f WHERE page IN ({_in(group)}, '*'){where} ORDER BY stale, "
         "CASE WHEN kind IN ('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN "
         "('','observed') THEN 0 ELSE 1 END, ts DESC LIMIT 60",
         (*group, *args),
@@ -131,7 +135,7 @@ def _card_facts(con, group, focus_words, ids, current):
             + f" {scope_label(f['scope'])}{f['text']}"
             + (f" (from {f['source']})" if f["source"] and f["source"].lower() not in ("observed", "user") else "")
             + (f" #{f['id']}" if ids else "")
-            + (" *" if f["id"] not in pinned_ids and (f["stale"] or not current) else "")
+            + (" *" if f["id"] not in pinned_ids and (f["stale"] or (deployed and f["build"] != deployed)) else "")
             for f in facts
         ]
     return out
@@ -494,9 +498,10 @@ def card(con, q, focus=None, ids=False, skip=None, opts: CardOpts | None = None)
     module = codemap.module_bindings(con).get(r)
     if module:  # an app-shell route: its module page's rows (code, rules, endpoints, changes) are read as this page's
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
-    out += _tenant_line(con, r)
     group = sorted(codemap.page_group(con, r))  # a shell route and its module page are one page, as gaps reads them
-    fact_lines = _card_facts(con, group, fts_words, ids, current)
+    out += _tenant_line(con, group)
+    # a fact is from the deployed build by its own row: a spot-check leaves the page's build as it was (ADR 0021)
+    fact_lines = _card_facts(con, group, fts_words, ids, None if current else b)
     route_lines = _card_routes(con, r)
     out += fact_lines
     out += _card_questions(con, group, ids, opts.tickets, opts.exclude_decisions)
