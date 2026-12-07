@@ -95,13 +95,17 @@ def _db_report_context():
         return {}, {}
 
 
-# a Jira comment file as a render names it: jira-comment.txt, jira-comment-<KEY>.txt, and each one's older .md twin
-_COMMENT_FILE_RE = re.compile(rf"jira-comment(-{workspace.KEY_RE.pattern})?\.(txt|md)", re.I | re.ASCII)
-# a leftover note that names nothing, a closed list: `none`, `nothing left behind`, `no old records seen`, `n/a`, `-`,
-# each alone or before punctuation; any other wording (`none of the zones went: qa-sdet-9 is left`) names something
+# a Jira comment file as a render names it: jira-comment.txt, jira-comment-<KEY>.txt, and each one's older .md twin;
+# a key in upper case (one the plan spells another way is its own ticket's: write_report), so the user's own
+# jira-comment-draft-2.txt is none
+_COMMENT_FILE_RE = re.compile(rf"jira-comment(-{workspace.KEY_RE.pattern})?\.(txt|md)", re.ASCII)
+# a leftover note that names nothing, a closed list: `none`, `nothing`, `n/a`, alone or before punctuation and a remark
+# that names no test record (`none. Browser closed.`); `nothing left behind`, `no old records seen`, alone; `-`. Any
+# other wording names something (`none of the zones went: qa-sdet-9 is left`, `nothing left behind, except zone 9`)
 _NOTHING_RE = re.compile(
-    r"(?:none|nothing|n/a|no (?:old |test |leftover )*(?:records?|data|items?|rows?|entries))"
-    r"(?: (?:was |were |is |are )?(?:left(?: behind)?|remain(?:s|ing)?|seen|found|created))*\s*(?:[.;,(].*)?|-",
+    r"(?:none|nothing|n/a)\s*(?:[.;,(](?!.*qa-sdet).*)?"
+    r"|(?:none|nothing|no (?:old |test |leftover )*(?:records?|data|items?|rows?|entries))"
+    r"(?: (?:was |were |is |are )?(?:left(?: behind)?|remain(?:s|ing)?|seen|found|created))*\s*\.?|-",
     re.S,
 )
 
@@ -810,8 +814,9 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
         for name, body in drafts.items():
             core.write(run_dir / name, body)
         # only a name a render writes (found by the code audit: the user's own jira-comment-edited.txt was deleted)
+        theirs = {f"jira-comment-{t['key']}" for t in plan_file.tickets(loaded.plan)} if loaded else set()
         for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
-            mine = _COMMENT_FILE_RE.fullmatch(old.name) and old.name not in drafts
+            mine = (_COMMENT_FILE_RE.fullmatch(old.name) or old.stem in theirs) and old.name not in drafts
             if mine and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
         if index and run_dir.parent.name in ("qa-out", core.TICKETS_DIR):  # tickets and plans; explore runs have none
@@ -857,8 +862,8 @@ def report_digest(text: str) -> str:
 def handoff_digest(text: str) -> str:
     """The handoff's head as teardown prints it: the status lines, the changes made in the app and What to do with its
     Jira commands (the filing blocks wait for qa-mem report --handoff), then any report validation warnings."""
-    head = core.short(_head_through(text, "## What to do"), DIGEST_CHARS)
-    warned = text.split("\n## Report validation warnings\n", 1)
-    # a handoff with no What to do (a plan's) is its own head, warnings and all (found by the code audit: twice)
-    again = len(warned) > 1 and "\n## Report validation warnings\n" not in head
-    return head + (f"\n\n## Report validation warnings\n{warned[1].rstrip()}" if again else "")
+    # the warnings once and whole, never in the head's cut: a handoff with no What to do (a plan's) is its own head
+    # (found by the code audit: there they came twice)
+    body, _, warned = text.partition("\n## Report validation warnings\n")
+    head = core.short(_head_through(body, "## What to do"), DIGEST_CHARS)
+    return head + (f"\n\n## Report validation warnings\n{warned.rstrip()}" if warned else "")

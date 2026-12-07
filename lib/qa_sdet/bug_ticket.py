@@ -393,8 +393,9 @@ def markdown_to_adf(md: str) -> JsonObj:
         line = lines[i]
         if not line.strip():
             i += 1
-        # a backtick fence's line holds no other backtick (CommonMark): "```npm test``` fails" is a paragraph
-        elif fence := re.match(r"\s*(```(?!.*`)|~~~)\s*([\w+-]*)", line):
+        # a fence is 3 or more backticks, its line holding no other one (CommonMark): "```npm test``` fails" is a
+        # paragraph; it ends at a line of as many, so ```` holds a ``` line as code
+        elif fence := re.match(r"\s*(`{3,}(?!.*`)|~{3,})\s*([\w+-]*)", line):
             end = next((k for k in range(i + 1, len(lines)) if lines[k].strip().startswith(fence.group(1))), len(lines))
             code = "\n".join(lines[i + 1 : end])
             node: JsonObj = {"type": "codeBlock", "content": [{"type": "text", "text": code}] if code else []}

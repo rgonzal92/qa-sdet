@@ -76,10 +76,11 @@ def _naming(key: str) -> re.Pattern:
 
 def _back_merge(word: re.Pattern[str], subject: str) -> bool:
     """Whether a merge commit's subject says it merged another branch into the ticket's own (`Merge branch 'main' into
-    PROJ-30-fix`: the key is not named before ` into `): what it changed against its first parent is the other
-    branch's work, never the ticket's."""
-    merged, into, _ = subject.partition(" into ")
-    return bool(into) and not word.search(merged)
+    PROJ-30-fix`: the key is named after ` into `, not before): what it changed against its first parent is the other
+    branch's work, never the ticket's. A subject that names the key on neither side is the ticket's own merge (a
+    merge request's `Merge branch 'fix-badge' into 'main'`, the key in its body)."""
+    merged, _, into = subject.partition(" into ")
+    return bool(word.search(into)) and not word.search(merged)
 
 
 def _log(folder: str, key: str, timeout: float = 30) -> list[KeyCommit] | None:

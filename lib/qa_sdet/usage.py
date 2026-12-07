@@ -13,10 +13,16 @@ if TYPE_CHECKING:
 
 
 def _opts(
-    args: Sequence[str], flags: Collection[str] = (), valued: Collection[str] = (), multi: Collection[str] = ()
+    args: Sequence[str],
+    flags: Collection[str] = (),
+    valued: Collection[str] = (),
+    multi: Collection[str] = (),
+    text: bool = False,
 ) -> dict[str, Any]:
     """{'--x': value or True, '--m': [values], '_': [positionals]} from --x v / --x=v / --flag; unknown options are
-    BadInput."""
+    BadInput. `text`: the positionals are a text in the user's words (TEXT_PART), where any argument of several
+    words is text (`'--since=7d dropped my events'`); elsewhere only one whose name holds a space, so a typo of an
+    option with a value of several words is still refused."""
     out: dict[str, Any] = {"_": []}
     it = iter(args)
     for a in it:
@@ -33,7 +39,7 @@ def _opts(
                 out[name] = v
         elif a in flags:
             out[a] = True
-        elif a.startswith("--") and not any(c.isspace() for c in name):  # words in one argument: text, no option
+        elif a.startswith("--") and not any(c.isspace() for c in (a if text else name)):  # words: text, no option
             raise core.BadOption(f"unknown option {a}")
         else:
             out["_"].append(a)
@@ -60,7 +66,7 @@ def parse(cmd: str, args: Sequence[str], part: str = "") -> dict[str, Any]:
     if part:
         line = next(x for x in line.split(" | ") if x.split()[0] == part)
     flags, valued, multi = spec(line)
-    return _opts(args, flags, valued, multi)
+    return _opts(args, flags, valued, multi, text=(cmd, part) == TEXT_PART)
 
 
 def count(o: Mapping[str, Any], name: str, most: int | None = None) -> int:
@@ -161,6 +167,7 @@ USAGE = "usage: qa-mem <command> [args] | qa-mem --version; commands:\n" + "\n".
 )
 
 
+TEXT_PART = ("plugin-log", "note")  # its positionals are the user's own words
 ANSWER_EXITS = {"agents", "doctor", "ingest"}  # an exit they give is the answer (setup gaps, a parked file), no failure
 FREE_TEXT = {"hash"}  # their words after the route are text a symptom may hold, "--" and "-h" too
 
@@ -182,7 +189,8 @@ def check_options(cmd: str, args: Sequence[str]) -> str | None:
         if a == "--help" or (a == "-h" and (cmd not in FREE_TEXT or k == 0)):
             return ""
         name = a.split("=")[0]  # words in one argument are text (`plugin-log note '--retest ran ...'`), no option
-        if cmd not in FREE_TEXT and re.match(r"--[A-Za-z]", a) and name not in known and not re.search(r"\s", name):
+        words = a if (cmd, args[0]) == TEXT_PART else name
+        if cmd not in FREE_TEXT and re.match(r"--[A-Za-z]", a) and name not in known and not re.search(r"\s", words):
             return f"unknown option {a}"
         skip = a in valued
     return f"{cmd} takes no arguments" if args and not line else None

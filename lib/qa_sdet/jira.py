@@ -160,9 +160,12 @@ def ticket_fingerprint(fields, ac_field="", legacy=False):
 
 
 # an acli error that says it is not signed in, not that the ticket is wrong
-# whole words: Jira's error for a project key that holds AUTH (`The value 'OAUTH' does not exist`) is no sign-in failure
+# whole words, and never the value Jira quotes back: its error for a project key that holds AUTH or is the word
+# (`The value 'OAUTH' does not exist`, `The value 'AUTH' ...`) is no sign-in failure
 ACLI_AUTH_RE = re.compile(
-    r"not (?:logged|signed) in|\b(?:log ?in|sign ?in|auth(?:enticat\w*|ori[sz]\w*)?|unauth\w*|credentials?|401)\b", re.I
+    r"not (?:logged|signed) in"
+    r"|(?<!value ['\"])\b(?:log ?in|sign ?in|auth(?:enticat\w*|ori[sz]\w*)?|unauth\w*|credentials?|401)\b",
+    re.I,
 )
 ACLI_PERM_RE = re.compile(r"\b403\b|forbidden|permission|access denied|not permitted", re.I)
 ACLI_RATE_RE = re.compile(r"\b429\b|rate.?limit|too many requests|throttl", re.I)

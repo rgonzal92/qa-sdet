@@ -212,14 +212,16 @@ def may_change_cut(plan: JsonObj) -> tuple[int, int]:
     """(How many change lines (the legacy lines and the approved writes) of the plan's fullest brief come after the
     first MAY_CHANGE_LINES: no brief passes them on; how many of the `may_change` lines it does pass on are longer than
     LINE_CHARS characters: it passes on only their start.) A brief is one page's cases, scoped as for_cases scopes them
-    (found by the code audit: the whole plan's approvals were counted, so 25 of one case each, 5 a page, read as cut);
-    a plan with no case: every item."""
+    (found by the code audit: the whole plan's approvals were counted, so 25 of one case each, 5 a page, read as cut),
+    an exploration's target page with no case too: its items name it in `routes`; a plan of no page: every item."""
     lines = workspace.full_lines(_may_change_items(plan))
     items, pages = read(plan).items, {}
     for c in plan_file.entries(plan, "cases"):
         pages.setdefault(core.route_key(c.get("route")), (set(), [core.as_text(c.get("route"))]))[0].add(
             workspace.flat(c.get("id"))
         )
+    for r in plan_file.targets(plan):
+        pages.setdefault(core.route_key(r), (set(), [r]))
     briefs = [_mine(items, ids, routes) for ids, routes in pages.values()] or [items]
     total = max(len(_changes(plan, mine)) for mine in briefs)
     return max(0, total - MAY_CHANGE_LINES), sum(len(x) > workspace.LINE_CHARS for x in lines[:MAY_CHANGE_LINES])

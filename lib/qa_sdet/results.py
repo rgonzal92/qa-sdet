@@ -666,7 +666,7 @@ def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]
     # a reason names cases, never quotes what they saw: REPORT.md shows that once, in full, under the case's AC; a case
     # not run that said nothing gets its page (no result reported for it)
     route = lambda c: (
-        core.norm_route(c["route"])
+        core.keyed_route(c["route"])  # with its query: a query-routed app's pages are each their own
         if st(c) == "NOT_RUN" and c.get("route") and not (c.get("notes") or c.get("actual"))
         else ""
     )

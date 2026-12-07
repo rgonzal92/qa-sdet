@@ -567,17 +567,18 @@ def stale_unverified(con: sqlite3.Connection, build: str) -> None:
 
 
 def set_build(con: sqlite3.Connection, build: str) -> None:
-    """`build` is the deployed build: what pages of other builds verified is stale (the user's pinned facts stay), and
-    what this build verified is current again (a corrected build: stale 1.44 then stale 1.43). _store does the same per
-    page when a run reports a new build."""
+    """`build` is the deployed build: what pages of other builds verified is stale (the user's pinned facts stay; what
+    a spot-check saw on `build` too: it leaves its page's row on the older build, ADR 0021), and what this build
+    verified is current again (a corrected build: stale 1.44 then stale 1.43). _store does the same per page when a
+    run reports a new build."""
     with con:
         core.set_meta(con, "build", build)
         core.set_meta(con, "build_ts", core.now())
         for table in ("facts", "locators"):
             con.execute(
-                f"UPDATE {table} SET stale=1 WHERE page IN (SELECT route FROM pages WHERE build!=?)"
+                f"UPDATE {table} SET stale=1 WHERE build IS NOT ? AND page IN (SELECT route FROM pages WHERE build!=?)"
                 + (" AND pinned=0" if table == "facts" else ""),
-                (build,),
+                (build, build),
             )
             con.execute(
                 f"UPDATE {table} SET stale=0 WHERE build=? AND page IN (SELECT route FROM pages WHERE build=?)",

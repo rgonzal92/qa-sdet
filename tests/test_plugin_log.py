@@ -11,7 +11,7 @@ import unittest
 
 from support import ROOT, Base, FakeBrowser, cli, core
 
-from qa_sdet import digest, run_folder
+from qa_sdet import digest, run_folder, usage
 
 
 class PluginLogCore(Base):
@@ -1454,14 +1454,15 @@ class PluginLogAnonymizerAndExport(Base):
     def test_the_digest_lists_every_group_with_up_to_three_full_samples(self):
         pl = self._mod()
         home = core.ensure_qa_out(self.proj)  # the plugin log's folder
-        for i in range(20):
-            pl.append_event(home, "cli_error", {"cmd": f"stale{i}", "exit_code": 2, "reason": "bad"})
+        cmds = list(usage.COMMANDS)[:20]  # real commands: any other first word is the user's text, and aliased
+        for cmd in cmds:
+            pl.append_event(home, "cli_error", {"cmd": cmd, "exit_code": 2, "reason": "bad"})
         details = [f"failure number {n} " + "word " * 60 for n in range(4)]
         for d in details + details[:1]:  # a repeated sample is shown once
             pl.append_event(home, "hook_error", {"hook": "posttooluse", "error_type": "KeyError", "detail": d})
         md = digest.export_digest(self.proj, preview=True)["markdown"]
-        for i in range(20):
-            self.assertIn(f"`qa-mem stale{i}` exit 2 (×1)", md)
+        for cmd in cmds:
+            self.assertIn(f"`qa-mem {cmd}` exit 2 (×1)", md)
         line = next(x for x in md.splitlines() if x.startswith("- `posttooluse: KeyError` (×5)"))
         for d in details[:3]:
             self.assertEqual(line.count(d.strip()), 1, d[:20])

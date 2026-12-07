@@ -915,10 +915,12 @@ GIT_SLOW: list[str | Path] = []
 
 
 def git(repo: str | Path, *args: str, timeout: float = 30) -> str | None:
-    """git output (text) or None. Paths stay unquoted (core.quotePath=false) so non-ASCII names round-trip."""
+    """git output (text) or None. Paths stay unquoted (core.quotePath=false) so non-ASCII names round-trip, and a
+    diff names its files from the top-level unless the call asks `--relative` (diff.relative=false: with the user's
+    own set, a ticket's change in a folder of a larger repository read as outside the folder)."""
     try:
         r = subprocess.run(
-            ["git", "-c", "core.quotePath=false", "-C", str(repo), *args],
+            ["git", "-c", "core.quotePath=false", "-c", "diff.relative=false", "-C", str(repo), *args],
             capture_output=True,
             encoding="utf-8",
             errors="surrogateescape",

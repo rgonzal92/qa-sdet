@@ -591,13 +591,20 @@ def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
     return out
 
 
+# the words a string may follow with no space (`return'x'`, minified code); after any other word a `'` opens none
+_BEFORE_STRING = frozenset("return case from import export default typeof in of else throw yield await".split())
+
+
 def _quoted(text: str, i: int) -> int:
     """Where the string that opens at the quote `text[i]` closes; `i` itself when it opens none: a `'` or `"` with no
-    partner on its line, or a `'` inside a word, is an apostrophe of JSX text (found by the code audit: `Can't` hid
-    the `}` after it, and the next export or route object was read as part of the one before)."""
+    partner on its line, or a `'` right after a word (`Can't`, `Students' work`), is an apostrophe of JSX text (found
+    by the code audit: `Can't` hid the `}` after it, and the next export or route object was read as part of the one
+    before)."""
     c = text[i]
-    if c == "'" and text[i - 1 : i].isalnum() and text[i + 1 : i + 2].isalpha():
-        return i
+    if c == "'" and text[i - 1 : i].isalnum():
+        word = re.search(r"[A-Za-z]+$", text[max(0, i - 8) : i])
+        if not (word and word.group() in _BEFORE_STRING):
+            return i
     j = i + 1
     while j < len(text) and text[j] != c and not (c != "`" and text[j] == "\n"):
         j += 2 if text[j] == "\\" else 1

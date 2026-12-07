@@ -273,7 +273,7 @@ def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
         for i in _impact_ids(c):
             if i not in seen:
                 out.append(f"{c.get('id')} names {i}, which impact_map does not list")
-            elif str(c.get("id")) not in first[i].named:
+            elif workspace.flat(c.get("id")) not in first[i].named:  # flat: as _own_cases keys it
                 out.append(
                     f"{c.get('id')} names {i}, but {i}'s covering_cases don't list {c.get('id')}: the two must agree"
                 )

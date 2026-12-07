@@ -844,7 +844,7 @@ def finish(shot: Shot, res: dict[str, Any] | None, why: str = "") -> Taken:
         if taken.error:
             # every spelling of its name: an image is found in any letter case (found by the code audit: TC-1.png
             # stayed after a failed tc-1.png, and the report cited it)
-            for f in shot.png.parent.glob("*.png"):
+            for f in shot.png.parent.glob("*"):  # not "*.png": `TC-1.PNG` is its image too
                 if f.name.lower() == shot.png.name.lower():
                     f.unlink(missing_ok=True)
         else:

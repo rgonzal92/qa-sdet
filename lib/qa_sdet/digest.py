@@ -65,8 +65,10 @@ _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
 # a route or a file path, with the label text() put in front of it; its words are the app's (found live: 82 of a
 # digest's 202 lines held real route words), so each becomes an alias: Anonymizer._path
 _PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_:.<%+~-])((?:<(?:project|plugin|home|src-\d+)>)?)"
-    r"((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!%+~-]+)+)"  # `%+~`: a route's escaped space (`/zones/North%20Depot`)
+    # `%+~` in a segment: a route's escaped space (`/zones/North%20Depot`); none of them before the path, where one
+    # would hide the `/` a path starts at (`~/zones/new` is `~` and `/zones/new`)
+    r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)"
+    r"((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!%+~-]+)+)"
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {
@@ -251,6 +253,7 @@ class Anonymizer:
         self._keys = {str(cfg.get(k) or "").strip().upper() for k in ("jiraKeyPrefix", "jiraProject")} - {""}
         self._app = ""
         self._paths = []
+        self._beside: tuple[str, ...] = ()
         self._words = {}
         self._own = None  # the plugin's file names, read when the first source file name shows up
 
@@ -291,6 +294,10 @@ class Anonymizer:
         if home and home != "/":
             raw_paths.append((home, "<home>"))
         self._paths = sorted(raw_paths, key=lambda kv: len(kv[0]), reverse=True)
+        # the folders the project and its source sit in: a sibling there is the user's, even under /usr
+        self._beside = tuple(
+            {p.rpartition("/")[0] + "/" for p, label in raw_paths if label not in ("<plugin>", "<home>")}
+        )
 
     @staticmethod
     def _bare_host(raw):
@@ -361,7 +368,9 @@ class Anonymizer:
     def _path(self, path, label=""):
         """A route or a file path with its ids masked and its words aliased; the plugin's and the machine's kept."""
         segs, rel = core.mask_ids(path).split("/")[1:], not path.startswith("/")
-        if label == "<plugin>" or (not label and segs[:1] and segs[0] in _SYS_DIRS):
+        if label == "<plugin>" or (
+            not label and segs[:1] and segs[0] in _SYS_DIRS and not path.startswith(self._beside)
+        ):
             return path
         if (
             rel
@@ -433,7 +442,8 @@ class Anonymizer:
         out = _EMAIL_RE.sub("<email>", out)
         for raw_p, label in self._paths:  # the folder itself, never the start of a sibling's name (`traffic-ui-admin`)
             if raw_p in out:
-                out = re.sub(rf"{re.escape(raw_p)}(?![A-Za-z0-9_.-])", label, out)  # a label holds no `\`
+                # a label holds no `\`; a `.` goes on a name only before more of it (`traffic-ui.old`)
+                out = re.sub(rf"{re.escape(raw_p)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])", label, out)
         out = _HOME_RE.sub("<home>", out)
         # Known bare hosts (longest first so api.acme.internal replaces before acme.internal)
         for host, alias in sorted(self._hosts.items(), key=lambda kv: len(kv[0]), reverse=True):
@@ -617,6 +627,15 @@ def _bounce_rows(rows):
     ]  # fmt: skip
 
 
+def _cli_name(e, anon):
+    """A failed `qa-mem` call's command: a name of the command table as it is, any other (an unknown command's first
+    word, as typed: a route, a URL, a ticket key) anonymized."""
+    from . import usage  # here: below digest in the module map
+
+    cmd = str(e.get("cmd", "?"))
+    return cmd if cmd in usage.COMMANDS else anon.command(cmd)
+
+
 def _friction_sections(by_type, anon, shadowed=0):
     """Recurring Friction & Failures: one section per kind of automatic event that has entries. `shadowed`: the
     tool_fail events left out of by_type for mirroring a cli_error (diagnostics.dedup_tool_fails)."""
@@ -639,7 +658,7 @@ def _friction_sections(by_type, anon, shadowed=0):
                              lambda e: f"[{anon.agent(e['agent'])}] {e['kind']}: {anon.text(e['item'])}",
                              lambda e: f"`{anon.name(e['run'])}`" if e["run"] else "", " (run {})", ", "),
         cli and _section(f"CLI Errors (`qa-mem`) ({len(cli)})", cli,
-                         lambda e: f"`qa-mem {e.get('cmd', '?')}` exit {e.get('exit_code', '?')}",
+                         lambda e: f"`qa-mem {_cli_name(e, anon)}` exit {e.get('exit_code', '?')}",
                          lambda e: anon.excerpt(e.get("reason", ""))),  # what it printed: a selector, a typed value
         nudges and _section(f"Agent Nudges ({len(nudges)})", nudges, lambda e: _nudge_key(e, anon),
                             lambda e: _nudge_detail(e, anon)),

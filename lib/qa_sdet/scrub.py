@@ -48,8 +48,9 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         lambda m: "[REDACTED-API-KEY]" if re.search(r"\d", m.group(0)) else m.group(0),
     ),
     (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"), "[REDACTED-GITLAB-TOKEN]"),
-    # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`)
-    (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),
+    # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`); a placeholder is
+    # none, as in a query (`;jsessionid=${sid}` of a repro spec stays runnable)
+    (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),
     (
         re.compile(
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"

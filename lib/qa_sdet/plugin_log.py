@@ -147,11 +147,13 @@ _COUNTS = ("turns", "duration_s", "bugs_found", "audit_issues")  # the counts a 
 def _as_written(doc):
     """An event with its fields in the types its writer gives them, for a line edited by hand (found by the code
     audit: a notice's `items` an object, a run's `turns` a word ended show, analyze and export in a traceback):
-    `items` a list of texts, a count a number; one of another type goes."""
+    `items` a list of texts, a count a number; one of another type goes, and a number no count can be (`1e999`,
+    JSON's infinity, which no reader can make whole)."""
     if "items" in doc:
         doc["items"] = [str(x) for x in doc["items"]] if isinstance(doc["items"], list) else []
     for k in _COUNTS:
-        if k in doc and (isinstance(doc[k], bool) or not isinstance(doc[k], (int, float))):
+        v = doc.get(k)
+        if k in doc and (isinstance(v, bool) or not isinstance(v, (int, float)) or not -1e15 < v < 1e15):  # NaN too
             del doc[k]
     return doc
 
