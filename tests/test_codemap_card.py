@@ -59,7 +59,7 @@ class Card(CodeMapCase):
     def test_rule_and_api_overflow_is_its_own_line_and_a_brief_card_prints_them_all(self):
         """Found by the perf plan: one `+N more` line summed locators, rules and endpoints, so an explorer ran
         `qa-mem code` for a rule it could not tell was missing. Rules and endpoints get their own overflow line (with
-        `--kind rule,api`), and a brief's card (full_rules) prints every one."""
+        `--kind rule,api`), and a card with no caps on rules and endpoints prints every one."""
         self.scan(FIX / "frontend")
         rows = [{"page": "/form.html", "kind": "route", "label": "Speed zone", "value": "F", "file": "src/routes.js:4"}]
         rows += [

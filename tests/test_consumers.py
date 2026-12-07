@@ -1854,6 +1854,52 @@ class RouteWalk(Base):
         saved_walk.save(d, a)  # and a route's walk replaces a change's
         self.assertEqual(json.loads(run_folder.consumers(d).read_text()), a)
 
+    def test_a_walk_of_no_target_is_left_out_of_the_read(self):
+        """Found by audit: a walk of a mistyped or wrong route stayed joined for good, its `route-entry` spot a
+        discovery gap that held the report's Confidence down; read with the plan's targets keeps their walks alone."""
+        from qa_sdet import saved_walk
+
+        d = self.rundir()
+        spot = lambda text: {"kind": "route-entry", "file": "", "line": 0, "text": text}
+        a = {"mode": "route", "route": "/zones", "repos": ["/r"], "repo_heads": {"/r": "h1"},
+             "routes": [{"route": "/maps"}], "unresolved": []}  # fmt: skip
+        typo = {**a, "route": "/zonez", "routes": [], "unresolved": [spot("no route /zonez")]}
+        saved_walk.save(d, typo)
+        saved_walk.save(d, a)
+        self.assertEqual(saved_walk.read(d).unresolved, ["no route /zonez"])  # no targets: every walk
+        walk = saved_walk.read(d, ["/zones/"])  # a target as workspace.page_key reads it
+        self.assertEqual(
+            (walk.unresolved, walk.routes, walk.walks), ([], [{"route": "/maps"}], {"/zones": {"/r": "h1"}})
+        )
+        saved_walk.save(d, a | {"route": "/elsewhere"})
+        self.assertEqual(saved_walk.read(d, ["/nothing"]).routes, [])  # the plan's targets have no walk yet
+
+    def test_route_walks_saved_at_once_all_join(self):
+        """Found by audit: the read, join and write took no lock, so walks of several routes saved at once (the
+        skill's parallel calls) each joined only itself to the old file, and the last write won."""
+        import threading
+        import time
+
+        from qa_sdet import run_folder as rf
+        from qa_sdet import saved_walk
+
+        d, real = self.rundir(), rf.read
+
+        def slow(path):
+            said = real(path)
+            time.sleep(0.05)  # every writer reads before any writes, as two processes can
+            return said
+
+        walks = [{"mode": "route", "route": f"/p{n}", "routes": [], "unresolved": []} for n in range(5)]
+        with mock.patch.object(saved_walk.run_folder, "read", side_effect=slow):
+            threads = [threading.Thread(target=saved_walk.save, args=(d, w)) for w in walks]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        saved = json.loads(run_folder.consumers(d).read_text())
+        self.assertEqual(sorted(w["route"] for w in saved["targets"]), [w["route"] for w in walks])
+
     def test_route_takes_no_seeds_ticket_or_dirty_and_needs_a_source_folder(self):
         web = str(self.repo(MODULE))
         for args in (

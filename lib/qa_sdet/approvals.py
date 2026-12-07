@@ -35,7 +35,7 @@ class ApprovalItem:
     summary: str  # the action, in the user's words
     target: str  # the record, device, tenant or page it acts on
     cases: list[str]  # the case ids that need it
-    routes: list[str]  # with no cases, the pages it is for (an exploration's), each as core.norm_route spells it
+    routes: list[str]  # with no cases, the pages it is for (an exploration's), as written: compared by page_key
     parameters: dict[str, str]  # what its safety rule asks for (window, baseline, cleanup...), each value on one line
     rule: str  # the safety rule that gates it, '' for none
     status: str  # one of STATUSES as written, else what was written
@@ -120,7 +120,7 @@ def _item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
         summary=flat(x.get("summary")),
         target=flat(x.get("target")),
         cases=[c for c in map(flat, cases if isinstance(cases, list) else []) if c],
-        routes=[r for r in map(core.norm_route, routes if isinstance(routes, list) else []) if r],
+        routes=[r for r in map(workspace.flat, routes if isinstance(routes, list) else []) if r],
         parameters=values,
         rule=flat(x.get("rule")),
         status=status,
@@ -149,11 +149,12 @@ def for_cases(plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[s
     reached every page of the batch, so an unapproved write on the others was never flagged."""
     a = read(plan)
     ids = None if given_ids is None else set(given_ids)
-    here = {core.norm_route(r) for r in routes}
+    here = {workspace.page_key(r) for r in routes}  # a URL and its route alike (found by audit)
     mine = [
         i
         for i in a.items
-        if ids is None or (ids & set(i.cases) if i.cases else not i.routes or bool(here & set(i.routes)))
+        if ids is None
+        or (ids & set(i.cases) if i.cases else not i.routes or bool(here & {workspace.page_key(r) for r in i.routes}))
     ]
     return Scoped(
         refusals=_refusals(a, mine),

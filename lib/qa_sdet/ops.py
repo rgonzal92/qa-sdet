@@ -299,6 +299,15 @@ def _shell_route(con, route):
     return shell[0] + sep + rest if shell else route
 
 
+def _target_spellings(con, page, said, open_record):
+    """The spellings of the dispatched page an exploration's `targets` may name it by (plan_lint.mode_of): the page and
+    the route asked, the page alone for --open-record (found by audit: its list page, a target, made a secondary detail
+    page explore), and the module route a shell route shows (found by audit: a target named so was refused)."""
+    out = [said[0]] if open_record else list(said)
+    module = codemap.module_bindings(con).get(core.norm_route(page))
+    return out + ([module[1]] if module and module[1] else [])
+
+
 def _tested_page(con, route, target_route, open_record):
     """(the page the explorer tests, a tag for its slug): the route itself, or with open_record the detail page it leads to
     (the one named, else the one memory knows; the tag is 'record' when it knows none)."""
@@ -398,15 +407,21 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     # the plan is read scrubbed (`?session_id=[REDACTED]`): the route asked is matched as the scrub spells it
     said = [scrub.redact(r) for r in (page, asked)]
-    mode = order.mode or plan_lint.mode_of(plan, said)
+    mode = order.mode or plan_lint.mode_of(plan, _target_spellings(con, page, said, order.open_record))
     keys = {core.route_key(r) for r in said}
     cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
     run_mode = run_folder.mode(mode)
     if run_mode and not run_mode.open_ended and not run_mode.ticketed and not cases:  # it has no charter but its cases
         why = "" if order.mode else f" (it is not a target of this exploration: {', '.join(plan_file.targets(plan))})"
+        hint = (
+            ", or name the detail page it opens with --target-route"
+            if order.open_record and not order.target_route
+            else ""
+        )
         raise core.BadInput(
             f"dispatch: {asked} runs as a spot-check{why}, which runs only the plan's cases on its route, and "
-            "plan.json has none there: add one for the traced component it checks, or dispatch it with --mode explore"
+            f"plan.json has none there: add one for the traced component it checks{hint}, or dispatch it with "
+            "--mode explore"
         )
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)

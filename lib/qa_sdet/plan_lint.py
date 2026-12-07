@@ -25,10 +25,8 @@ def mode_of(plan: JsonObj, routes: Iterable[str] | None = None) -> str:
     plan that names no targets, or no `routes` (the plan as a whole), is explore."""
     if plan_file.kind(plan) != "explore":
         return "ticket"
-    # a page as memory names it: a URL under qaBaseUrl and its route alike (found in review: a full-URL target read as
-    # /app/zones, its dispatch as /zones); another site's URL names no page of the app
-    targets = {r for t in plan_file.targets(plan) if (r := workspace.page_route(t))}
-    if routes is None or not plan_file.targets(plan) or targets & {workspace.page_route(r) for r in routes}:
+    targets = {workspace.page_key(t) for t in plan_file.targets(plan)}
+    if routes is None or not targets or targets & {workspace.page_key(r) for r in routes}:
         return "explore"
     return "spot-check"
 
@@ -97,7 +95,9 @@ def approval_warnings(plan: JsonObj) -> list[str]:
     have = {workspace.flat(c.get("id")) for c in cases}
     pages = {
         core.norm_route(x.get("route")) for x in [*cases, *plan_file.entries(plan, "impact_map")] if x.get("route")
-    }
+    } | {
+        core.norm_route(t) for t in plan_file.targets(plan)
+    }  # found by audit: a batch with no case yet has its targets
     for i in a.items:
         out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
         if not explore:
@@ -184,6 +184,12 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
             "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
         )
     warnings += _may_change_cut(doc)
+    if plan_file.kind(doc) == "explore" and impact_map.has_cases(doc) and not plan_file.targets(doc):
+        warnings.append(  # found by audit: a plan rewritten without them explored every secondary page whole
+            "`targets` names none of this exploration's target pages (a list of their routes, as `qa-mem rundir "
+            "--init-explore` wrote it): without it dispatch explores every route of the plan, a secondary page's too, "
+            "instead of spot-checking it (ADR 0021)."
+        )
     # found by review: route scoping (ADR 0007) covers `approvals` items only, and an untraced exploration of several
     # pages still wrote its approved changes as lines, so one page's approval hid an unapproved write on the others
     if plan_file.kind(doc) == "explore" and approvals.may_change_lines(doc):
@@ -446,7 +452,7 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
             out.append(
                 f"memory correction {n} names code ({', '.join(names)}): the report shows it; write it in the app's own words"
             )
-    walk = saved_walk.read(run_dir)
+    walk = saved_walk.read(run_dir, plan_file.targets(plan))
     if walk.state != "saved":  # the impact map says an unreadable one is refused
         return out
     out += _module_routes(plan, walk.routes, tickets)
@@ -459,10 +465,20 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
         from . import trace_memory
 
         live = trace_memory.live_repo_meta([str(r) for r in heads])
-        moved = sorted(r for r, h in heads.items() if (now := live.get(r, {}).get("head")) and now != h)
-        if moved:
+
+        def moved(of: dict[str, str]) -> list[str]:
+            return sorted(r for r, h in of.items() if (now := live.get(r, {}).get("head")) and now != h)
+
+        # found by audit: of several routes' walks, the one to walk again is named (the joined heads are the oldest)
+        for route, own in walk.walks.items() if len(walk.walks) > 1 else []:
+            if gone := moved(own):
+                out.append(
+                    f"the saved walk of {route} is older than the HEAD of {', '.join(gone)}: run qa-mem consumers "
+                    "--route again with --save for it"
+                )
+        if len(walk.walks) < 2 and (gone := moved(heads)):
             out.append(
-                f"the saved walk is older than the HEAD of {', '.join(moved)}: run qa-mem consumers again with --save"
+                f"the saved walk is older than the HEAD of {', '.join(gone)}: run qa-mem consumers again with --save"
             )
     return out
 

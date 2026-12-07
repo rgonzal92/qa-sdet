@@ -482,8 +482,9 @@ def card(con, q, focus=None, ids=False, skip=None, opts: CardOpts | None = None)
         out.append("NOTE: known from source code (or a link) only; no run has visited it yet.")
     elif not current and since:
         out.append(
-            f"NOTE: current build is {b}; facts and locators below are from build {pg['build']}: re-verify them "
-            "(COVERED EARLIER is checks no mapped source change has touched since)."
+            f"NOTE: current build is {b}; facts and locators below are from build {pg['build']}: re-verify them"
+            # found by audit: a scoped card prints no COVERED EARLIER for the note to explain
+            + (" (COVERED EARLIER is checks no mapped source change has touched since)." if opts.open_ended else ".")
         )
     elif not current:
         out.append(f"NOTE: current build is {b}; everything below is from build {pg['build']}: re-verify.")

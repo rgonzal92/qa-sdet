@@ -86,6 +86,11 @@ class RunDir(Base):
         self.assertEqual(
             (plan["title"], plan["targets"], plan["env"]["url"]), ("/a, /b", ["/a", "/b"], "https://qa.example/app")
         )
+        code, out, _ = cli(
+            "rundir", str(self.proj), "--label", "explore-3", "--init-explore", "--target", "", "--target", "/a"
+        )  # found by audit: an empty target read as none, so every route was explored
+        plan = json.loads(run_folder.plan(out.strip()).read_text())
+        self.assertEqual((plan["title"], plan["targets"]), ("/a", ["/a"]))
         code, out, _ = cli("rundir", str(self.proj), "--label", "explore-dates", "--init-explore", "--title", "Dates")
         self.assertEqual(json.loads(run_folder.plan(out.strip()).read_text())["targets"], [])  # no page named
         for bad in (("--keys", "PROJ-1", "--init-explore"), ("--route", "/x", "--prefix", "plan-", "--init-explore"),

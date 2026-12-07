@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import core, md, plan_file, run_folder, saved_walk
+from . import core, md, plan_file, run_folder, saved_walk, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -196,9 +196,10 @@ def _ruled_out(plan: JsonObj) -> list[JsonObj]:
 def _unaccounted(
     plan: JsonObj, locations: list[Location], ruled: list[JsonObj], routes: list[JsonObj]
 ) -> list[JsonObj]:
-    """Each saved-walk route that is neither a location's route, an AC's route (the ticket's own page) nor ruled out,
-    and nor is any shell route it is shown at (`shown_at`: one page, the route a plan names): its first `routes` entry,
-    the route normalized."""
+    """Each saved-walk route that is neither a location's route, an AC's route (the ticket's own page), an exploration's
+    target page (found by audit: targets whose walks reach each other were each to be placed or ruled out) nor ruled
+    out, and nor is any shell route it is shown at (`shown_at`: one page, the route a plan names): its first `routes`
+    entry, the route normalized."""
     known = (
         {x.route for x in locations}
         | {
@@ -207,6 +208,7 @@ def _unaccounted(
             for a in plan_file.entries(t, "acs")
         }
         | {x["route"] for x in ruled}
+        | {workspace.page_key(t) for t in plan_file.targets(plan)}
     )
     out = []
     for r in routes:
@@ -335,7 +337,7 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     plan = plan if isinstance(plan, dict) else {}
     locations = _locations(plan, cases)
     ruled = _ruled_out(plan)
-    saved = saved_walk.read(run_dir)
+    saved = saved_walk.read(run_dir, plan_file.targets(plan))
     walk, routes, unresolved = saved.state, saved.routes, saved.unresolved
     unaccounted = _unaccounted(plan, locations, ruled, routes)
     traced = isinstance(plan.get("impact_map"), list) and plan_file.kind(plan) != "explore"

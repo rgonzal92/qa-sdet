@@ -251,9 +251,9 @@ class Dispatch(Base):
         from qa_sdet import cards
 
         with mock.patch.object(cards, "card", return_value="PAGE /list") as card:
-            for m in ("ticket", "explore"):
+            for m in ("ticket", "explore", "spot-check"):  # found by audit: no test pinned spot-check's
                 self.dispatch("/list?a=1", "--mode", m)
-        self.assertEqual([c.kwargs["opts"].open_ended for c in card.call_args_list], [False, True])
+        self.assertEqual([c.kwargs["opts"].open_ended for c in card.call_args_list], [False, True, False])
 
     def test_a_brief_card_is_focused_on_the_given_cases_and_capped_by_mode(self):
         """Found by the perf plan: a ticket brief's card ordered its facts and untested fields by the charter only.
@@ -1310,6 +1310,41 @@ class DispatchGate(Base):
         self.assertEqual(self.dispatch("/a", "--mode", "spot-check")[0], 2)  # a spot-check runs its cases alone
         self.write({k: v for k, v in plan.items() if k != "targets"})  # an older plan: every route explored
         self.assertEqual(mode("/b"), "explore")
+
+    def test_a_secondary_detail_page_opened_from_a_target_list_page_is_a_spot_check(self):
+        """Found by audit: an --open-record dispatch was matched on the list page it starts on, a target, so the
+        secondary detail page it tests was explored whole."""
+        case = {"id": "TC-1", "route": "/incidents/:id", "steps": ["Open"], "expected": "x", "priority": "P1"}
+        self.write({"kind": "explore", "tickets": [], "cases": [case], "questions": [], "targets": ["/incidents"],
+                    "approvals": {"reviewed": True, "items": []}})  # fmt: skip
+        code, out, err = self.dispatch("/incidents", "--open-record", "--target-route", "/incidents/:id")
+        self.assertEqual((code, code == 0 and json.loads(out)["mode"]), (0, "spot-check"), err)
+
+    def test_a_target_named_by_its_module_route_matches_its_shell_route(self):
+        """Found by audit: a target written as the module route was refused when dispatched at its shell route."""
+        case = {"id": "TC-1", "route": "/maps", "steps": ["Open"], "expected": "x", "priority": "P1"}
+        self.write({"kind": "explore", "tickets": [], "cases": [case], "questions": [], "targets": ["/m/zones"],
+                    "approvals": {"reviewed": True, "items": []}})  # fmt: skip
+        Dispatch.mount(self, "/zones", "/m/zones")
+        code, out, err = self.dispatch("/zones")
+        self.assertEqual((code, code == 0 and json.loads(out)["mode"]), (0, "explore"), err)
+
+    def test_a_pages_approval_reaches_it_spelled_as_a_url_or_a_route(self):
+        """Found by audit: with a qaBaseUrl path, an item for /a missed a dispatch of its URL, so the page was neither
+        refused nor told MAY CHANGE."""
+        self.config(app="x", browser="chrome", qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"])
+        item = {"id": "APR-1", "kind": "data_change", "summary": "Rename zone qa-sdet-1", "target": "zone qa-sdet-1",
+                "cases": [], "routes": ["/a"], "parameters": {}, "status": "pending"}  # fmt: skip
+        plan = {"kind": "explore", "tickets": [], "cases": [], "questions": [], "targets": ["/a"],
+                "approvals": {"reviewed": True, "items": [item]}}  # fmt: skip
+        self.write(plan)
+        self.assertEqual(self.dispatch("https://qa.example.com/app/a")[0], 2)
+        item["status"] = "approved"
+        self.write(plan)
+        code, out, err = self.dispatch("https://qa.example.com/app/a")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(brief_format.may_change(Path(json.loads(out)["brief"]).read_text()), [
+            "Rename zone qa-sdet-1 (target: zone qa-sdet-1)"])  # fmt: skip
 
     def test_an_ac_with_no_case_is_refused_and_named(self):
         self.write({**self.plan, "cases": [c for c in self.plan["cases"] if c["id"] != "TC-2"]})

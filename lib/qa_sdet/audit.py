@@ -290,8 +290,15 @@ def at_finish(run_dir: str | Path, slug: str) -> Finish:
         if severe and not blocked
         else []
     )  # fmt: skip
+    # a completed run owes its summary in the stop check; a blocked one is asked here, once (found by audit: when the
+    # fields left the judge lines, a BLOCKED run with no summary lost the reason its report and next-action give)
+    why = (
+        ["- no `summary` yet: record why the run was blocked, in one line"]
+        if blocked and not str(run.get("summary") or "").strip()
+        else []
+    )
     return Finish(
-        judge=signals.triage_lines(seen, run_dir, slug, quiet=True),
+        judge=signals.triage_lines(seen, run_dir, slug, quiet=True) + why,
         todo=[*said.todo, *left],
         writes=said.writes,
         coverage=_signal_coverage(seen) if mode and mode.open_ended and not blocked else [],

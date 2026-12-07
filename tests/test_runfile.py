@@ -871,6 +871,17 @@ class Finish(Closing):
         code, out = self.qa("finish", browser=Browser())
         self.assertEqual((out.count("`summary`"), out.count("`stop_reason`")), (1, 1), out)
 
+    def test_a_blocked_run_with_no_summary_is_asked_why_once(self):
+        """Found by audit: when the missing fields became stop-check items (a completed run's), a BLOCKED run with a
+        blank summary was no longer asked for one, and its report said only that it ended blocked."""
+        self.qa("record", json.dumps({"status": "BLOCKED", "block_scope": "page"}))
+        code, out = self.qa("finish", browser=Browser())
+        self.assertEqual((self.doc()["status"], out.count("`summary`")), ("BLOCKED", 1), out)
+        self.assertIn("why the run was blocked", out)
+        self.qa("record", json.dumps({"summary": "the zones list answers 403 for this role"}))
+        code, out = self.qa("finish", browser=Browser())
+        self.assertNotIn("`summary`", out)
+
     def test_close_with_stop_check_items_left_keeps_the_run_incomplete(self):  # Q20
         self.qa("case", "TC-1", "PASS", "--note", "Saved")
         self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "s"}))

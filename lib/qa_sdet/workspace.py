@@ -269,6 +269,13 @@ def page_route(url: object) -> str:
     return core.norm_route(rest or "/")
 
 
+def page_key(r: object) -> str:
+    """A page as an exploration's targets, a run approval's routes and dispatch compare it: page_route (a URL under
+    qaBaseUrl and its route alike, found by review: a target written as a URL never matched its route), else the text
+    as written, so a URL of another host or path matches itself (found by audit: it matched nothing)."""
+    return page_route(r) or core.as_text(r).strip()
+
+
 def run_page_route(url: object, brief_route: object) -> str:
     """page_route in a run on its brief's route: a section's host page is that section, since the section keeps its
     host page's URL (ADR 0015)."""

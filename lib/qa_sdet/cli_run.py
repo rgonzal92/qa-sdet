@@ -50,7 +50,8 @@ def cmd_rundir(args: list[str]) -> int | None:
         label = workspace.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or "")
         run = ops.make_rundir(o["_"][0], label, plan=o.get("--prefix") == "plan-")  # a plan in qa-out, else qa-out/runs
         if o.get("--init-explore"):
-            targets = [o["--route"]] if "--route" in o else o.get("--target", [])
+            # found by audit: an empty --target read as no target, so every route was explored
+            targets = [o["--route"]] if "--route" in o else [t for t in o.get("--target", []) if t.strip()]
             title = o.get("--title") or ", ".join(targets) or o["--label"]
             ops.init_explore_plan(run, o.get("--route"), title, o.get("--objective"), targets)
         print(run)

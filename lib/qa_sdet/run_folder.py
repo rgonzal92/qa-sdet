@@ -424,7 +424,20 @@ _HELD: set[tuple[str, int]] = set()  # (lock file, thread) this process holds: a
 def locked(run: str | Path, slug: str) -> Iterator[None]:
     """One writer of the page's run file at a time: each read, change and write of it is one step. A thread that holds
     it already goes on (finish merges the earlier attempt back inside its own step). Never through a link."""
-    path = _lock(run, slug)
+    with _flocked(_lock(run, slug)):
+        yield
+
+
+def walk_locked(run: str | Path) -> contextlib.AbstractContextManager[None]:
+    """One writer of the saved walk at a time: its read, join and write are one step (found by audit: two route walks
+    saved at once each joined only itself to the old file, and the last write won)."""
+    return _flocked(data(run) / ".consumers.lock")
+
+
+@contextlib.contextmanager
+def _flocked(path: Path) -> Iterator[None]:
+    """An exclusive flock on `path` (made 0600, never through a link) while the block runs; a thread that holds it
+    already goes on."""
     key = (os.path.realpath(path), _thread.get_ident())
     if key in _HELD:
         yield

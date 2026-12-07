@@ -58,9 +58,39 @@ class ModeOf(Base):
         ):
             with self.subTest(target=target, asked=asked):
                 self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [asked]), "explore")
+        for target in ("https://admin.example.com/zones", "https://qa.example.com/other/zones"):  # found by audit
+            with self.subTest(target=target):  # a URL outside qaBaseUrl matches itself
+                self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [target]), "explore")
         for target, asked in (("/zones", "/maps"), ("https://other.example.com/zones", "/zones")):
             with self.subTest(target=target, asked=asked):
                 self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [asked]), "spot-check")
+
+
+class ExploreTargets(Base):
+    """Found by audit: dispatch's spot-check default rests on the plan's `targets`; a plan rewritten without them, or
+    with ones it can't read, explored every secondary page and the lint said nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_dir = self.rundir("2026-12-07-explore-2pages")
+
+    def test_an_explore_plan_with_cases_and_no_readable_targets_is_named(self):
+        case = {"id": "TC-1", "route": "/b", "steps": ["Open"], "expected": "x", "priority": "P1"}
+        base = {"kind": "explore", "tickets": [], "cases": [case], "approvals": {"reviewed": True, "items": []}}
+        for targets in (None, [], "/a", [{"route": "/a"}]):
+            plan = base if targets is None else {**base, "targets": targets}
+            with self.subTest(targets=targets):
+                said = [w for w in plan_lint.write_warnings(plan, self.run_dir) if "`targets`" in w]
+                self.assertEqual(len(said), 1, said)
+        quiet = [w for w in plan_lint.write_warnings({**base, "targets": ["/a"]}, self.run_dir) if "`targets`" in w]
+        self.assertEqual(quiet, [])
+
+    def test_an_item_naming_no_case_or_route_is_named_on_a_plan_of_several_targets(self):
+        item = {"id": "APR-1", "kind": "data_change", "summary": "x", "target": "y", "cases": [], "routes": [],
+                "parameters": {}, "status": "approved"}  # fmt: skip
+        plan = {"kind": "explore", "tickets": [], "cases": [], "targets": ["/a", "/b"],
+                "approvals": {"reviewed": True, "items": [item]}}  # fmt: skip
+        self.assertTrue(any("APR-1 names no case or route" in w for w in plan_lint.approval_warnings(plan)))
 
 
 class GateAndLintAgree(Base):
@@ -522,6 +552,22 @@ class Quality(Base):
         self.assertEqual(self.lint(BVA, walk), [])
         git(repo, "commit", "-q", "--allow-empty", "-m", "later")
         self.assertTrue(any(w.startswith("the saved walk is older than the HEAD of") for w in self.lint(BVA, walk)))
+
+    def test_a_route_walk_older_than_the_repos_head_is_named_by_its_route(self):
+        """Found by audit: of several routes' walks the warning named none, and walking again the last one walked left
+        it in place."""
+        repo = git_repo(self.t / "web", {"a.ts": "export const a = 1;\n"})
+        old = core.git(str(repo), "rev-parse", "HEAD").strip()
+        git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+        now = core.git(str(repo), "rev-parse", "HEAD").strip()
+        r = str(repo.resolve())
+        walk = {"mode": "route", "targets": [
+            {"mode": "route", "route": "/a", "repo_heads": {r: old}, "routes": [], "unresolved": []},
+            {"mode": "route", "route": "/b", "repo_heads": {r: now}, "routes": [], "unresolved": []}],
+            "repo_heads": {r: old}, "routes": [], "unresolved": []}  # fmt: skip
+        said = [w for w in self.lint(BVA, walk) if "older than the HEAD" in w]
+        self.assertEqual(said, [f"the saved walk of /a is older than the HEAD of {r}: run qa-mem consumers --route again "
+                                "with --save for it"])  # fmt: skip
 
     def test_a_page_named_by_its_module_route_is_told_its_shell_route(self):  # #59, behaviour change 2
         walk = {

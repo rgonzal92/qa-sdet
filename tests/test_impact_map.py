@@ -365,6 +365,17 @@ class SavedWalk(Base):
             ],
         )
 
+    def test_an_explorations_own_target_pages_are_never_unaccounted(self):
+        """Found by audit: two targets whose walks reach each other were each called a route the plan must place or
+        rule out, though the exploration explores both."""
+        walk = {"mode": "route", "route": "/maps", "routes": [{"route": "/zones", "component": "Zones"}, {"route": "/maps/"}],
+                "unresolved": []}  # fmt: skip
+        plan = {"kind": "explore", "tickets": [], "cases": [], "targets": ["/maps", "/zones"]}
+        m = impact_map.read(plan, None, self.folder(walk))
+        self.assertEqual(m.unaccounted, [])
+        m = impact_map.read({**plan, "targets": ["/maps"]}, None, self.folder(walk))
+        self.assertEqual([r["route"] for r in m.unaccounted], ["/zones"])
+
     def test_no_saved_walk_checks_no_route(self):
         for d in (None, self.folder()):
             with self.subTest(d):
