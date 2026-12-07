@@ -218,7 +218,7 @@ def _may_change_cut(plan: JsonObj) -> list[str]:
     out = []
     if extra:
         out.append(
-            f"`may_change` has {n + extra} lines: a brief passes on only the first {n}; the other {extra} are not passed "
+            f"`may_change` has {n + extra} lines for one page: a brief passes on only the first {n}; the other {extra} are not passed "
             "to the explorer, so a case that needs one ends BLOCKED. Merge or drop lines."
         )
     if long:

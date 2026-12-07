@@ -646,6 +646,15 @@ def keyed_route(r: object) -> str:
     return path + (f"?{query}" if path and query else "")
 
 
+def same_page(a: object, b: object) -> bool:
+    """Whether two routes name one page, as a verdict and the impact map compare a case's, a run's and a bug's: one
+    path, and one query when both have one (found by the code audit: a query-routed app's /index.php?page=zones and
+    ?page=maps read as one page, so a run blocked on one blocked the other's ticket). One written with no query is any
+    query's page: nothing a reader took for the same page before is another now."""
+    (pa, qa), (pb, qb) = route_key(a), route_key(b)
+    return bool(pa) and pa == pb and (not qa or not qb or qa == qb)
+
+
 ID_SEGMENT = re.compile(
     r"\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|"
     r":\w+|\{\w+\}|\[\.{0,3}\w+\]|<[^/>]+>|\$\{[^}/]*\}",

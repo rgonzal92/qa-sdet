@@ -96,8 +96,10 @@ def _impact_ids(case: JsonObj) -> list[str]:
     return [str(i) for i in said] if isinstance(said, list) else []  # as the brief's Impact focus reads them
 
 
-def _on_route(route: str, case: JsonObj) -> bool:
-    return not route or core.norm_route(case.get("route")) == route
+def _on_route(route: object, case: JsonObj) -> bool:
+    """Whether `case` runs on an entry's page (`route` as the entry writes it; none: any case): core.same_page, so a
+    case on another query page of a query-routed app covers nothing (found by the code audit)."""
+    return not core.norm_route(route) or core.same_page(route, case.get("route"))
 
 
 def _ruled(x: object) -> bool:
@@ -146,7 +148,7 @@ def _status(cases: list[JsonObj], excluded: str, ran: bool) -> LocationStatus:
 
 def _own_cases(plan: JsonObj) -> dict[str, JsonObj]:
     """The plan's cases by id, an id's first case (the one the merge keeps)."""
-    return {str(c.get("id")): c for c in reversed(plan_file.entries(plan, "cases"))}
+    return {workspace.flat(c.get("id")): c for c in reversed(plan_file.entries(plan, "cases"))}  # as the merge keys it
 
 
 def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ran: bool) -> Location:
@@ -154,7 +156,7 @@ def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ra
     covers nothing; a case's route and (after a run) its result are `by_id`'s."""
     route, named = core.norm_route(x.get("route")), _named(x)
     known = [i for i in dict.fromkeys(named) if i in own]
-    on = [by_id[i] for i in known if _on_route(route, by_id[i])]
+    on = [by_id[i] for i in known if _on_route(x.get("route"), by_id[i])]
     excluded = plan_file.text(x.get("exclusion_reason"))
     return Location(
         entry=x,
@@ -163,7 +165,7 @@ def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ra
         named=named,
         cases=on,
         unknown=[i for i in dict.fromkeys(named) if i not in own],
-        off_route=[i for i in known if not _on_route(route, by_id[i])],
+        off_route=[i for i in known if not _on_route(x.get("route"), by_id[i])],
         excluded=excluded,
         status=_status(on, excluded, ran),
     )
@@ -173,7 +175,7 @@ def _locations(plan: JsonObj, cases: list[JsonObj] | None) -> list[Location]:
     """One Location per IMP-<n> id, its first entry's; a case's route and result are the given case's, else the
     plan's."""
     own = _own_cases(plan)
-    by_id = {**own, **{str(c.get("id")): c for c in reversed(cases or [])}}
+    by_id = {**own, **{workspace.flat(c.get("id")): c for c in reversed(cases or [])}}
     out: dict[str, Location] = {}
     for x in plan_file.entries(plan, "impact_map"):
         iid = str(x.get("id") or "")
@@ -251,9 +253,9 @@ def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
         out += [f"{iid} names {tc}, which no case has" for tc in loc.unknown if not analysis]
         for tc in (tc for tc in dict.fromkeys(loc.named) if tc not in loc.unknown):
             if tc in loc.off_route:
-                where = core.norm_route(own[tc].get("route"))
+                where = core.keyed_route(own[tc].get("route"))
                 out.append(
-                    f"{iid} ({loc.route}) names {tc}, which "
+                    f"{iid} ({core.keyed_route(x.get('route')) or loc.route}) names {tc}, which "
                     + (f"runs on {where}" if where else "has no route")
                     + ": a case covers an affected location on its route only"
                 )

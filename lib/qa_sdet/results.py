@@ -248,6 +248,9 @@ def merged_cases(
     kept under that id gets `id_tickets` (every ticket using the id: verdict() blocks them)."""
     warnings = [] if warnings is None else warnings
     valid_id = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool) and v != ""  # as core.txt
+    # an id as dispatch, the brief and `qa-mem case` spell it (found by the code audit: the plan's "TC-1 " never got the
+    # result its explorer could only record as TC-1)
+    flat = workspace.flat
     rank = lambda c: MERGE_RANK.index(core.case_status(c.get("status")) or "NOT_RUN")
     order, passed, reported = build_rank(runs), MERGE_RANK.index("PASS"), {}
     # id -> [(result, its run file's build, its own build's (lowest, highest) rank: None when unknown)]
@@ -255,7 +258,7 @@ def merged_cases(
         for c in entries(r, "cases"):
             if valid_id(c.get("id")):
                 built = order.get(core.norm_build(c["build"] if isinstance(c.get("build"), str) else r.get("build")))
-                reported.setdefault(str(c["id"]), []).append((c, r.get("build"), built))
+                reported.setdefault(flat(c["id"]), []).append((c, r.get("build"), built))
     results, run_build = {}, {}
     for cid, got in reported.items():
         # a BLOCKED or NOT_RUN result on a newer build than each of its passes: it ran again since. A pass from an
@@ -272,13 +275,13 @@ def merged_cases(
     now = now_build(runs)
     out, seen = [], set()
     plan_cases = entries(plan, "cases")
-    plan_ids = {str(p["id"]) for p in plan_cases if valid_id(p.get("id"))}
+    plan_ids = {flat(p["id"]) for p in plan_cases if valid_id(p.get("id"))}
     tickets = plan_file.tickets(plan)
     keys = [t["key"] for t in tickets]
     canon = {plan_file.key(t): t["key"] for t in tickets}
     repeated = {}  # id -> the tickets of every plan case under it: which one a result belongs to can't be told
-    for n, c in enumerate(plan_cases + [c for c in results.values() if str(c["id"]) not in plan_ids]):
-        cid = str(c["id"]) if valid_id(c.get("id")) else ""  # a numeric id 0 is still an id; bool/list is not
+    for n, c in enumerate(plan_cases + [c for c in results.values() if flat(c["id"]) not in plan_ids]):
+        cid = flat(c["id"]) if valid_id(c.get("id")) else ""  # a numeric id 0 is still an id; bool/list is not
         tk = c.get("ticket")  # its plan ticket, however the key is written; every verdict matches on the exact key
         if isinstance(tk, str) and tk.strip():
             tk = canon.get(tk.strip().upper(), tk)
@@ -342,12 +345,13 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
     """Every bug of every run, once, with id (BUG-n from its draft) and route. Two different bugs under one BUG-n
     (two explorers numbered alike) are both kept and named in `warnings`. A re-sighting by hash with no draft of a bug
     drafted here, or of one an earlier run file re-sighted by that hash, is that bug: its pages go in the first one's
-    `seen_on` (_ticket_bugs reads them)."""
+    `seen_on` (_found_on reads them). A route keeps its query (core.keyed_route): a query-routed app's pages share a
+    path, and _ticket_bugs and pass_trust tell them apart (core.same_page)."""
     out, seen = [], {}
     for name, r in runs:
-        route = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
+        route = core.keyed_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
         for b in entries(r, "bugs"):
-            b = {**b, "id": run_folder.bug_id(b), "route": core.norm_route(b.get("route")) or route, "target": route}
+            b = {**b, "id": run_folder.bug_id(b), "route": core.keyed_route(b.get("route")) or route, "target": route}
             # the run that saw it; a bug carried from an earlier attempt keeps that attempt's
             if not b.get("run_id") and isinstance(r.get("run_id"), str):
                 b["run_id"] = r["run_id"]
@@ -372,7 +376,8 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
             kept.append(b)
             drafted += [(given, b)] if given else []  # a known bug another page re-sights too is this one
         else:
-            twin.setdefault("seen_on", []).extend((b["route"], b["target"]))
+            # a list of its own, whatever its run file wrote there (found by the code audit: a text failed every report)
+            twin["seen_on"] = [*_seen_again(twin), b["route"], b["target"]]
             twin.setdefault("hash", stored_hash(twin))  # a case may call it by that hash (bug_refs)
             # seen again is a reproduction rated like a new bug (run-json.md): what it adds is the drafted one's
             if tags := sorted(bug_tags(b) - bug_tags(twin) - {"NONE"}):
@@ -389,9 +394,9 @@ SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
 def case_bugs(c):
-    """Bugs a case names in `bug` (core.bug_refs_in): BUG-n ids and known bugs' 12-char hashes ("BUG-2", "BUG-2,
-    3f9a…", "see BUG-2")."""
-    return {r.value for r in core.bug_refs_in(c.get("bug")) if r.kind in ("draft", "hash")}
+    """Bugs a case names in `bug` (core.bug_refs_in): BUG-n ids, known bugs' 12-char hashes and Jira keys ("BUG-2",
+    "BUG-2, 3f9a…", "see BUG-2", "PROJ-12")."""
+    return {r.value for r in core.bug_refs_in(c.get("bug"))}
 
 
 def names_bug(text):
@@ -401,8 +406,10 @@ def names_bug(text):
 
 
 def bug_refs(b):
-    """What a case may call this bug by: its BUG-n id and, for a known bug, its hash (core.given_hash)."""
-    return {x for x in (str(b.get("id") or ""), core.given_hash(b.get("hash"))) if x}
+    """What a case may call this bug by: its BUG-n id and, for a known bug, what its `hash` names (core.bug_ref): the
+    hash, or the Jira key (found by the code audit: a case naming `PROJ-12` was no case of the bug recorded by it)."""
+    ref = core.bug_ref(b.get("hash"))
+    return {x for x in (str(b.get("id") or ""), ref.value if ref.kind in ("hash", "jira") else "") if x}
 
 
 def known_label(b):
@@ -414,7 +421,8 @@ def known_label(b):
 
 def bug_cases(b, cases):
     """Those of `cases` that name bug `b` in their `bug` (case_bugs): by its BUG-n id or, for a known bug, its
-    12-character hash (bug_refs). Every reader asks this, so a case naming its bug by hash counts everywhere."""
+    12-character hash or its Jira key (bug_refs). Every reader asks this, so a case naming its bug by hash counts
+    everywhere."""
     refs = bug_refs(b)
     return [c for c in cases if refs & case_bugs(c)]
 
@@ -426,13 +434,18 @@ def bug_tags(b):
     return {str(w).strip().upper() for w in words if str(w).strip()}
 
 
+def _seen_again(b):
+    """The pages that re-sighted bug `b` (run_bugs' `seen_on`); [] for a `seen_on` that is no list."""
+    return b["seen_on"] if isinstance(b.get("seen_on"), list) else []
+
+
 def _ticket_bugs(key, cases, bugs, known=()):
     """Bugs that belong to one ticket: tagged with it, referenced by one of its cases, or untagged on one of its routes
     (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page)."""
     mine = [c for c in cases if c.get("ticket") == key]
     refs = set().union(*map(case_bugs, mine))
     named = set().union(*(case_bugs(c) for c in cases if c.get("ticket") and c.get("ticket") != key))
-    routes = {core.norm_route(c.get("route")) for c in mine if c.get("route")}
+    routes = [c["route"] for c in mine if c.get("route")]
     tickets = {str(c.get("ticket")).strip().upper() for c in cases if c.get("ticket")} | {
         str(k).strip().upper() for k in known
     }
@@ -445,7 +458,7 @@ def _ticket_bugs(key, cases, bugs, known=()):
         or (bug_refs(b) & refs)
         or (
             not (bug_tags(b) & tickets)
-            and {b.get("route"), b.get("target"), *b.get("seen_on", ())} & routes
+            and any(core.same_page(p, r) for p in (b.get("route"), b.get("target"), *_seen_again(b)) for r in routes)
             and not (bug_refs(b) & named)
         )
     ]
@@ -531,12 +544,13 @@ def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
 def _blocked_runs(cases, runs):
     """[(file name, run)] of the runs that ended BLOCKED on one of these cases' pages or reporting one of them: their
     PASS results can't be trusted. The one rule for verdict() and for what a partial --retest must re-run."""
-    ids, routes = {c["id"] for c in cases}, {core.norm_route(c.get("route")) for c in cases if c.get("route")}
+    ids, routes = {c["id"] for c in cases}, [c["route"] for c in cases if c.get("route")]
+    on_page = lambda r: any(core.same_page(r.get("target"), x) for x in routes)
     return [
         (name, r)
         for name, r in runs
         if first_word(r.get("status")) == "blocked"
-        and (core.norm_route(r.get("target")) in routes or any(str(x.get("id")) in ids for x in entries(r, "cases")))
+        and (on_page(r) or any(workspace.flat(x.get("id")) in ids for x in entries(r, "cases")))
     ]
 
 
@@ -555,12 +569,12 @@ def pass_trust(cases, runs, tickets, unread):
     }
 
     def trusted(c):
-        rt = core.norm_route(c.get("route"))
+        found_here = lambda b: any(core.same_page(p, c.get("route")) for p in (b.get("route"), b.get("target")))
         return (
             c["status"] == "PASS"
             and not unread
             and not _blocked_runs([c], runs)
-            and not any((rt and rt in (b.get("route"), b.get("target"))) or bug_cases(b, [c]) for b in serious[tkey(c)])
+            and not any(found_here(b) or bug_cases(b, [c]) for b in serious[tkey(c)])
         )
 
     return trusted
@@ -692,7 +706,7 @@ def blocked_said(r: Reason) -> list[str]:
     if r.kind == "no cases":
         return ["no test cases"]
     if r.kind == "run blocked":
-        where = (core.norm_route(r.ids[0]) if r.ids else "") or r.file
+        where = (core.keyed_route(r.ids[0]) if r.ids else "") or r.file
         return [
             (f"the run on {where}" if where else "a run") + " ended BLOCKED" + (f": {r.detail}" if r.detail else "")
         ]
@@ -932,13 +946,14 @@ def question_entries(items: list[JsonObj], cases: list[JsonObj], keys: list[str]
 
 
 def _entry_of(entries: Sequence[Question], q: JsonObj) -> Question:
-    """A plan question (open_blocking's) as an entry: the id of the entry with its own id, else with its words, and
-    its own text (two questions can share an id: each names its own ACs)."""
+    """A plan question (open_blocking's) as an entry: the id of the entry with its words, else with its own id, and
+    its own text (two questions can share an id: each names its own ACs; found by the code audit: the number was read
+    first, so two questions both written `Q1` were both the first one's entry)."""
     n, said = own_number(q["text"]), " ".join(question_said(q).lower().split())
     asked_qs = [(x, x.question) for x in entries if x.question is not None]
     x = next(
-        (x for x, y in asked_qs if n and own_number(y["text"]) == n),
-        next((x for x, y in asked_qs if " ".join(question_said(y).lower().split()) == said), None),
+        (x for x, y in asked_qs if " ".join(question_said(y).lower().split()) == said),
+        next((x for x, y in asked_qs if n and own_number(y["text"]) == n), None),
     )
     return Question(x.id, x.rank, x.tickets, q, None) if x else Question("a question", 0, [], q, None)
 

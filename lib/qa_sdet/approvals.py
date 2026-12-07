@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import core, workspace
+from . import core, plan_file, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -148,19 +148,22 @@ def for_cases(plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[s
     CHANGE, the gate and the brief scoping it two ways; found by audit: an exploration's write approval for one page
     reached every page of the batch, so an unapproved write on the others was never flagged."""
     a = read(plan)
-    ids = None if given_ids is None else set(given_ids)
-    routes = list(routes)  # read once per item
-    mine = [
-        i
-        for i in a.items
-        if ids is None or (ids & set(i.cases) if i.cases else not i.routes or workspace.covers(i.routes, routes))
-    ]
+    mine = _mine(a.items, None if given_ids is None else set(given_ids), list(routes))
     return Scoped(
         refusals=_refusals(a, mine),
         may_change=_changes(plan, mine)[:MAY_CHANGE_LINES],
         scope=list(dict.fromkeys(line(i) for i in mine if i.status == "approved" and i.kind == "target_scope")),
         declined=[(f"{', '.join(i.cases)}: " if i.cases else "") + line(i) for i in mine if i.status == "declined"],
     )
+
+
+def _mine(items: list[ApprovalItem], ids: set[str] | None, routes: list[str]) -> list[ApprovalItem]:
+    """for_cases' scoping rule: the items that cover a dispatch of the cases `ids` (None: every item) on `routes`."""
+    return [
+        i
+        for i in items
+        if ids is None or (ids & set(i.cases) if i.cases else not i.routes or workspace.covers(i.routes, routes))
+    ]
 
 
 def _changes(plan: JsonObj, mine: list[ApprovalItem]) -> list[str]:
@@ -206,11 +209,19 @@ def may_change_unreadable(plan: JsonObj) -> bool:
 
 
 def may_change_cut(plan: JsonObj) -> tuple[int, int]:
-    """(How many of the plan's change lines (the legacy lines and every approved write) come after the first
-    MAY_CHANGE_LINES: no brief passes them on; how many of the `may_change` lines it does pass on are longer than
-    LINE_CHARS characters: it passes on only their start.)"""
+    """(How many change lines (the legacy lines and the approved writes) of the plan's fullest brief come after the
+    first MAY_CHANGE_LINES: no brief passes them on; how many of the `may_change` lines it does pass on are longer than
+    LINE_CHARS characters: it passes on only their start.) A brief is one page's cases, scoped as for_cases scopes them
+    (found by the code audit: the whole plan's approvals were counted, so 25 of one case each, 5 a page, read as cut);
+    a plan with no case: every item."""
     lines = workspace.full_lines(_may_change_items(plan))
-    total = len(_changes(plan, read(plan).items))
+    items, pages = read(plan).items, {}
+    for c in plan_file.entries(plan, "cases"):
+        pages.setdefault(core.route_key(c.get("route")), (set(), [core.as_text(c.get("route"))]))[0].add(
+            workspace.flat(c.get("id"))
+        )
+    briefs = [_mine(items, ids, routes) for ids, routes in pages.values()] or [items]
+    total = max(len(_changes(plan, mine)) for mine in briefs)
     return max(0, total - MAY_CHANGE_LINES), sum(len(x) > workspace.LINE_CHARS for x in lines[:MAY_CHANGE_LINES])
 
 
