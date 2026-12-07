@@ -628,7 +628,7 @@ class InboxSync(Base):
         # A failed status search, or one Jira answers with an error, moves nothing and says why
         for reply, why in (
             (done(1, err="Error: request failed"), "the Jira status search failed (Error: request failed)"),
-            (done(0, out='{"errorMessages": ["bad key"]}'), "the Jira status search returned an error (bad key)"),
+            (done(0, out='{"errorMessages": ["bad key"]}'), "the Jira status search failed (bad key)"),
         ):
             with self.subTest(why=why), fake_acli(self.fake(calls, status_reply=reply)):
                 code3, out3, _ = cli("inbox", str(self.proj))

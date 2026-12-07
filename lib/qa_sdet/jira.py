@@ -33,9 +33,11 @@ def acli_json(acli, argv, timeout=30):
     if r.returncode != 0:
         return None, core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
     try:
-        return json.loads(r.stdout), None
+        data = json.loads(r.stdout)
     except (ValueError, RecursionError) as e:
         return None, f"unreadable JSON ({e})"
+    # acli can exit 0 with Jira's error JSON: every caller reads it as the failure it is
+    return (None, soft) if (soft := search_error(data)) else (data, None)
 
 
 ADF_JOIN = {
@@ -301,14 +303,10 @@ def view_workitem(acli, key, fields, fallback_fields="", timeout=30):
     """Read-only `acli jira workitem view <key> --fields <fields> --json`, falling back to `fallback_fields` on a
     query/field-rejection error (never on auth, permission, rate-limit, or network failures)."""
     data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"], timeout=timeout)
-    if err is None and (soft := search_error(data)):
-        data, err = None, soft
     if err and fallback_fields and fallback_fields != fields and classify_acli_error(err) == "query":
         data, err = acli_json(
             acli, ["jira", "workitem", "view", key, "--fields", fallback_fields, "--json"], timeout=timeout
         )
-        if err is None and (soft := search_error(data)):
-            data, err = None, soft
     if err:
         return None, err
     if not isinstance(data, dict):

@@ -171,11 +171,21 @@ def mark_fixed(con, h):
     _stamp_fixed(con, h, only_filed=True)
 
 
-def filed(con):
-    """The FILED bugs with a Jira key, as rows of hash, page, title, jira_key."""
-    return con.execute(
-        "SELECT hash, page, title, jira_key FROM bugs WHERE status='FILED' AND jira_key IS NOT NULL AND jira_key!=''"
-    ).fetchall()
+# what bug-sync reads, and the same bugs' Jira keys
+SYNCED = "FROM bugs WHERE status IN ('FILED', 'FIXED', 'REGRESSED') AND jira_key IS NOT NULL AND jira_key!=''"
+SYNCED_ROWS = "SELECT hash, page, title, jira_key, status " + SYNCED
+SYNCED_KEYS = "SELECT DISTINCT jira_key " + SYNCED + " ORDER BY jira_key"
+
+
+def synced(con):
+    """The bugs bug-sync reads Jira for (FILED, and FIXED or REGRESSED ones whose ticket may be reopened), as rows of
+    hash, page, title, jira_key, status."""
+    return con.execute(SYNCED_ROWS).fetchall()
+
+
+def refile(con, h):
+    """bug-sync: a FIXED or REGRESSED bug whose Jira item is open again is FILED: Jira tracks it until it closes."""
+    con.execute("UPDATE bugs SET status='FILED' WHERE hash=? AND status IN ('FIXED', 'REGRESSED')", (h,))
 
 
 def linked_hashes(con):
@@ -260,13 +270,8 @@ def listing(con, status="OPEN"):
 
 
 def sync_jql(con):
-    """Read-only JQL covering every FILED bug with a linked Jira key, or '' when none exist."""
-    keys = [
-        r[0]
-        for r in con.execute(
-            "SELECT DISTINCT jira_key FROM bugs WHERE status='FILED' AND jira_key IS NOT NULL AND jira_key!='' ORDER BY jira_key"
-        )
-    ]
+    """Read-only JQL covering every bug bug-sync reads (SYNCED) by its linked Jira key, or '' when none exist."""
+    keys = [r[0] for r in con.execute(SYNCED_KEYS)]
     return f"key in ({', '.join(keys)})" if keys else ""
 
 

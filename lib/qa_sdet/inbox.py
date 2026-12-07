@@ -683,7 +683,10 @@ def inbox_sync(con, project):
     elif synced[1]:
         tail = f"bug-sync: the Jira search failed ({synced[1]}); nothing changed"
     else:
-        tail = "bug-sync: " + memory.bug_sync(con, synced[0])
+        try:
+            tail = "bug-sync: " + memory.bug_sync(con, synced[0])
+        except core.BadInput as e:  # INBOX.md and the archive moves are done: the sync's failure is said beside them
+            tail = f"bug-sync: {str(e).removeprefix('bug-sync: ')}; nothing changed"
     footer = [
         *(archive_note.splitlines() if archive_note else []),
         tail,

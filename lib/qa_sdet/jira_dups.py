@@ -886,8 +886,6 @@ def _run_search_query(acli: str, query: SearchQuery, exclude_set: set[str]) -> t
         ["jira", "workitem", "search", "--jql", query.jql, "--limit", str(query.limit), "--json"],
         timeout=60,
     )
-    if err is None and (soft := jira.search_error(data)):
-        data, err = None, soft
     if err:
         kind = jira.classify_acli_error(err)
         rec: JsonObj = {

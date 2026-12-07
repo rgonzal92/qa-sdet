@@ -51,7 +51,7 @@ Shared
 - `digest`: `plugin-log export`, the anonymizer
 
 Memory DB
-- `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED), the reads several modules share (`bugs`, the sync JQL, the Jira-linked hashes `linked_hashes`, each bug's state `states`), DB path relocation (`move_paths`)
+- `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED and its FILED again for a reopened ticket, `refile`), the reads several modules share (`bugs`, the sync JQL, the Jira-linked hashes `linked_hashes`, each bug's state `states`), DB path relocation (`move_paths`)
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `locators`: everything about a locator: its text rules (canonical spelling, frame, whether it lasts, and the JSON data Playwright's own calls build it again from: `parse_locator`, `parse_locator_chain`), the run's auto-locator side file, saving a page's locators in memory, the freshness rule and every read of them, `locators`, and what a page card shows of them (`card_locators`: LOCATORS, FRAME, the SAME SCREEN locators)
 - `scan`: the source classifier, `codemap-scan`

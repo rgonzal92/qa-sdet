@@ -589,25 +589,32 @@ def set_build(con: sqlite3.Connection, build: str) -> None:
 
 def bug_sync(con, data):
     """Sync FILED bugs with read-only Jira search JSON: Done with a fixed resolution (or none, in a known done status)
-    -> FIXED; any other resolution, a rejected status, or a status of the team's own with no resolution -> triage."""
+    -> FIXED; any other resolution, a rejected status, or a status of the team's own with no resolution -> triage. A
+    FIXED or REGRESSED bug whose item is open again -> FILED (bug_memory.refile); while its item stays closed, it keeps
+    its status. Jira's error JSON (acli can exit 0 with it) is an error, even beside an empty list."""
+    if soft := jira.search_error(data):
+        raise core.BadInput(f"bug-sync: the Jira search returned an error ({soft})")
     if not jira.has_items(data):
         raise core.BadInput("bug-sync: expected a list of Jira items (or an object with issues / workItems / values)")
-    filed = {}
-    for r in bug_memory.filed(con):
-        filed.setdefault(r["jira_key"].upper(), []).append(r)
-    if not filed:
+    filed, back = {}, {}
+    for r in bug_memory.synced(con):
+        (filed if r["status"] == "FILED" else back).setdefault(r["jira_key"].upper(), []).append(r)
+    if not filed and not back:
         return "no FILED bugs with a Jira key to sync"
-    fixed, triage, unread, unchanged = [], [], [], 0
+    fixed, triage, unread, unchanged, reopened = [], [], [], 0, []
     done_items = []  # (key, status, whether the search gave a resolution, the resolution) in input order
     for it in jira.items(data):
         if not isinstance(it, dict):
             continue
         key = str(it.get("key") or "").strip().upper()
-        if key not in filed:
-            continue
         fields = f if isinstance(f := it.get("fields"), dict) else {}
         status = fields.get("status") if fields.get("status") is not None else it.get("status")
-        if jira.classify_jira_state(status)[0] == "open":
+        is_open = jira.classify_jira_state(status)[0] == "open"
+        if is_open and key in back:
+            reopened += back[key]
+        if key not in filed:
+            continue
+        if is_open:
             unchanged += len(filed[key])
             continue
         given = "resolution" in fields or "resolution" in it
@@ -623,6 +630,8 @@ def bug_sync(con, data):
         lifecycle, st_name, _, res_name = jira.classify_jira_state(status, res)
         closed.append((key, lifecycle, st_name, res_name))
     with con:
+        for b in reopened:
+            bug_memory.refile(con, b["hash"])
         for key, lifecycle, st_name, res_name in closed:
             # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
             if lifecycle == "resolved_rejected":
@@ -645,6 +654,11 @@ def bug_sync(con, data):
                 bug_memory.mark_fixed(con, b["hash"])
                 fixed.append(f"- {b['hash']} {key} -> FIXED ({b['page']}): {core.short(b['title'], 80)}")
     out = []
+    if reopened:
+        out += [f"Filed again ({len(reopened)}; open in Jira again):"] + [
+            f"- {b['hash']} {b['jira_key'].upper()} {b['status']} -> FILED ({b['page']}): {core.short(b['title'], 80)}"
+            for b in reopened
+        ]
     if fixed:
         out += [f"Marked FIXED ({len(fixed)}; ready for regression re-check):"] + fixed
     if triage:
@@ -653,7 +667,7 @@ def bug_sync(con, data):
         out.append(
             f"Left FILED, couldn't read the resolution of {', '.join(unread)} (check acli: `acli jira auth status`)"
         )
-    if not fixed and not triage:
+    if not fixed and not triage and not reopened:
         out.append(f"bug-sync: 0 changes ({unchanged} still open)")
     elif unchanged:
         out.append(f"{unchanged} filed bug(s) still open")

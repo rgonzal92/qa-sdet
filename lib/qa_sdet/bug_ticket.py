@@ -18,6 +18,7 @@ from . import (
     bug_draft,
     bug_memory,
     core,
+    jira,
     jira_dups,
     memory,
     plan_file,
@@ -577,17 +578,24 @@ def _keys_in(node, depth=0):
 
 
 def _created_key(out: str, project: str, sent: str) -> str:
-    """The new ticket's key: a `key` of the project in acli's --json answer, else the one key of the project its text
-    names that the ticket itself doesn't quote (a summary echoed back may name another ticket); "" when unsure."""
+    """The new ticket's key: a `key` of the project in acli's --json answer, else, for an answer that is no JSON, the
+    one key of the project its text names that the ticket itself doesn't quote (a summary echoed back may name another
+    ticket); "" when unsure. A JSON answer is never read as text: a message in it may name any ticket."""
     own = re.compile(rf"{re.escape(project)}-\d+")
     try:
-        found = [k for k in _keys_in(json.loads(out)) if own.fullmatch(k)]
+        return next((k for k in _keys_in(json.loads(out)) if own.fullmatch(k)), "")
     except ValueError:
-        found = []
-    if found:
-        return found[0]
+        pass
     named = {k for k in re.findall(rf"\b{re.escape(project)}-\d+\b", out) if not re.search(rf"\b{k}\b", sent)}
     return named.pop() if len(named) == 1 else ""
+
+
+def _soft_error(out: str) -> str:
+    """Jira's error in an answer acli gave with exit 0 (jira.search_error), or ''."""
+    try:
+        return jira.search_error(json.loads(out))
+    except (ValueError, RecursionError):
+        return ""
 
 
 def _acli(acli: str, argv: list[str]) -> subprocess.CompletedProcess:
@@ -605,10 +613,11 @@ def _after_create(acli: str, key: str, meta: JsonObj, cfg: JsonObj) -> tuple[str
         except (subprocess.TimeoutExpired, OSError) as e:  # the ticket exists: its key and memory still follow
             link = f"link to {link_to} not confirmed ({type(e).__name__}): check {key} in Jira"
         else:
+            soft = _soft_error(r.stdout or "") if r.returncode == 0 else ""
             link = (
                 f"linked to {link_to} ({link_type})"
-                if r.returncode == 0
-                else f"link to {link_to} failed: {core.short((r.stderr or r.stdout).strip(), 200)}"
+                if r.returncode == 0 and not soft
+                else f"link to {link_to} failed: {core.short(soft or (r.stderr or r.stdout).strip(), 200)}"
             )
     elif link_to:
         link = f"not linked to {link_to}: set jiraBugLinkType in the config"
@@ -675,6 +684,9 @@ def _submit(proj: Path, path: str | Path, confirm_hash: str) -> JsonObj:
     said = core.short(scrub.redact((r.stderr or r.stdout or "").strip()), 400)
     if r.returncode != 0:
         raise core.BadInput(f"Jira did not create the ticket (acli exited {r.returncode}): {said}")
+    if soft := _soft_error(r.stdout or ""):
+        unsure()  # acli said 0 and Jira an error: nothing names a new ticket, but only Jira can tell
+        raise core.BadInput(f"Jira answered with an error (acli exited 0): {scrub.redact(soft)}. Check Jira first")
     sent = json.dumps(env["acli_payload"], ensure_ascii=False)
     key = _created_key(r.stdout or "", str(env["acli_payload"].get("projectKey") or ""), sent)
     if not key:
