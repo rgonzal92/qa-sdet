@@ -7,7 +7,7 @@ import re
 import shlex
 import unittest
 
-from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, png
+from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, png, section
 
 from qa_sdet import report, run_folder, workspace
 
@@ -76,6 +76,22 @@ class AuditReports(Base):
         h = report.render_handoff(d)
         self.assertNotIn("--key FEATURE", h)
         self.assertNotIn("Post the Jira comment", h)
+
+    def test_an_executed_case_of_another_id_shape_has_its_image_linked(self):
+        """Found by the code audit: a passing case `TC-1.1` with its image `evidence/TC-1.1.png` counts as having its
+        evidence (no caveat; Confidence High "every case ran on a known build, with its evidence"), yet its Evidence cell
+        is `—` and REPORT.md links the image nowhere: `build_evidence` registered only ids results.CASE_ID_RE matches
+        (docs/GUIDE.md, Test cases: "evidence is each executed case's screenshot(s)")."""
+        plan = copy.deepcopy(PLAN1_ANSWERED)
+        plan["cases"][0]["id"] = "TC-1.1"
+        run = copy.deepcopy(RUN1)
+        run["cases"][0]["id"] = "TC-1.1"
+        d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", run)])
+        (d / "evidence/TC-1.1.png").write_bytes(png())
+        (d / "evidence/TC-2.png").write_bytes(png())
+        text = report.render_report(d)
+        self.assertIn("with its evidence", text)  # the caveat counts the image
+        self.assertIn("(evidence/TC-1.1.png)", section(text, "Test cases"))
 
     def test_a_leftover_note_that_names_nothing_is_a_delete_todo(self):
         """Found by the code audit: `_leftovers` reads `Left in the app: nothing left behind` (and `Old test data in the
