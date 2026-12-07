@@ -26,30 +26,29 @@ class UnapprovedChange(Rendering):
         run_folder.brief(d, "form").write_text(self.NOTHING)
         run_folder.browser_file(d, "form", "requests").write_text(log)
         self.config(allowedHosts=["qa.example"])
-        return report.render_report(d).split("\n")[2]
+        return report.render_report(d)
 
     def test_a_clean_exploration_that_wrote_without_approval_is_followed_up(self):
-        self.assertEqual(
-            self.explored(""), "**Passed** · Confidence: High (every run finished) · Recommended: no action required"
-        )
-        self.assertEqual(
-            self.explored(self.WROTE),
-            "**Passed** · Confidence: Medium (changes made in the app without approval) · "
-            "Recommended: further investigation",
+        clean, wrote = self.explored(""), self.explored(self.WROTE)
+        self.assertEqual([r.split("\n")[2] for r in (clean, wrote)], ["**Passed** · no bugs"] * 2)
+        self.assertNotIn("## What to do next", clean)
+        self.assertIn(
+            "1. The run on /form changed app data without approval (1 kind of call that can change data): check the "
+            "app's data.\n",
+            section(wrote, "What to do next"),
         )
 
 
 class FolderOutcome(unittest.TestCase):
-    def test_several_tickets_take_the_disposition_of_the_worst_status(self):
-        verdict = lambda status, disposition: SimpleNamespace(verdict=SimpleNamespace(qa_status=status,
-                                                                                      disposition=disposition))  # fmt: skip
+    def test_several_tickets_take_the_worst_status(self):
+        verdict = lambda status: SimpleNamespace(verdict=SimpleNamespace(qa_status=status))
         rep = SimpleNamespace(
             impact=SimpleNamespace(ran=True),
             kind="plan",
             tickets=[{"key": "S-1"}, {"key": "S-2"}],
-            info={"S-1": verdict("BLOCKED", "Retest"), "S-2": verdict("PASSED", "Further Investigation")},
+            info={"S-1": verdict("BLOCKED"), "S-2": verdict("PASSED")},
         )
-        self.assertEqual(report_sections.folder_outcome(rep), ("BLOCKED", "Retest"))
+        self.assertEqual(report_sections.folder_outcome(rep), "BLOCKED")
 
 
 class SignOff(Rendering):
@@ -58,7 +57,9 @@ class SignOff(Rendering):
         spot = {"run_id": "s1", "mode": "spot-check", "target": "/zones", "build": "1.42", "status": "COMPLETED",
                 "summary": "picker", "bugs": [bug]}  # fmt: skip
         _, r = self.render_run([("form", RUN1), ("zones", spot)], plan=PLAN1_ANSWERED)
-        self.assertNotIn("- Fix Zone list crashes", section(r, "Summary"))  # PROJ-1's cases ran on /form alone
+        self.assertNotIn(
+            "Fix Zone list crashes", section(r, "What to do next") or ""
+        )  # PROJ-1's cases ran on /form alone
 
 
 class PageScopedApprovals(unittest.TestCase):

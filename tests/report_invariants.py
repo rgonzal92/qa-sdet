@@ -19,8 +19,8 @@ BOILERPLATE_RE = re.compile(r"(?m)None identified|None confirmed|\bPending\b|\bU
 
 
 def _sections(rep, text):
-    """[(title, ticket key or None, body)] of REPORT.md's sections, and the problems with their order: Summary first,
-    then each ticket's own sections ticket by ticket, then the shared ones, in SECTIONS' order."""
+    """[(title, ticket key or None, body)] of REPORT.md's sections, and the problems with their order: What to do next
+    first, then each ticket's own sections ticket by ticket, then the shared ones, in SECTIONS' order."""
     heads = list(SECTION_RE.finditer(text))
     found = [
         (m.group(1), m.group(2), text[m.end() : heads[k + 1].start() if k + 1 < len(heads) else len(text)])
@@ -37,10 +37,6 @@ def _sections(rep, text):
     ]
     if place != sorted(place) or len(set(place)) != len(place):
         issues.append("REPORT.md's sections are not in the canonical order")
-    names = [t for t, _, _ in found]
-    issues += ["the mandatory section Summary is missing"] if "Summary" not in names else []
-    if names[:1] != ["Summary"]:
-        issues.append("Summary is not the first section")
     if rep.multi and any(k is None for t, k, _ in found if t in each):
         issues.append("a ticket's own section does not name its ticket")
     return found, issues
@@ -66,12 +62,14 @@ def _rows(body, head):
 
 
 def _check_cases(text, found):
-    body = _body(found, "Test cases")
-    rows = _rows(body, "Case")
-    ids = [r[0] for r in rows]
-    issues = [f"case {x} is listed twice in Test cases" for x in sorted({x for x in ids if ids.count(x) > 1})]
-    if any(len(r) != len(report_sections.RESULTS_HEAD) for r in rows):
-        issues.append(f"a Test cases row does not have its {len(report_sections.RESULTS_HEAD)} columns")
+    body = _body(found, "Tests")
+    rows = _rows(body, "Test")
+    ids = [r[0].split(" ")[0] for r in rows]
+    issues = [f"case {x} is listed twice in Tests" for x in sorted({x for x in ids if ids.count(x) > 1})]
+    if any(len(r) != len(report_sections.TESTS_HEAD) for r in rows):
+        issues.append(f"a Tests row does not have its {len(report_sections.TESTS_HEAD)} columns")
+    if rows and re.search(r"(?m)^### ", body):
+        issues.append("Tests shows a test's steps after a run")
     blocks = re.findall(r"(?m)^### (\S+) ", body)
     issues += [f"case {x} has two blocks" for x in sorted({x for x in blocks if blocks.count(x) > 1})]
     linked = report.EVIDENCE_LINK_RE.findall(text)
@@ -79,32 +77,24 @@ def _check_cases(text, found):
     return issues
 
 
-# an AC status (results.AC_STATUSES) as REPORT.md's Result cell and the Jira comment's AC line start it
-AC_SAID = {
+# an AC status (results.AC_STATUSES) as the Jira comment's AC line starts it
+AC_SAID_JIRA = {
     "Met": "Met",
     "Partially Met": "Partially met",
     "Not Met": "Not met",
     "Not Verified": "Not verified",
-    "Requires Clarification": "Requires clarification",
+    "Requires Clarification": "Needs answer",
 }
-AC_SAID_JIRA = {**AC_SAID, "Requires Clarification": "Needs answer"}
 
 
 def _check_acs(rep, found, drafts):
-    """Every AC of every ticket is one row of its ticket's table, its Result the AC status results decided, and after a
-    run its Jira comment's AC line says that status too."""
+    """After a run, each ticket's Jira comment's AC line says the AC status results decided."""
     issues = []
     for t in rep.tickets:
-        rows = _rows(_body(found, "The ticket", t["key"] if rep.multi else None), "AC")
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""
         for r in rep.fr.tickets[t["key"]].acs:
             if not r.id:
                 continue
-            mine = [x for x in rows if x[0] == md.one_line(report_sections.disp_id(r.id))]
-            if len(mine) != 1:
-                issues.append(f"{t['key']} {r.id} is {len(mine)} rows of The ticket, not one")
-            elif rep.ran and mine[0][-1].split(":")[0] != AC_SAID[r.status]:
-                issues.append(f"{t['key']} {r.id}'s Result is {mine[0][-1]!r}; results decided {r.status}")
             said = re.search(rf"(?m)^- \S+ {re.escape(r.id)} .* — ([^:\n]+)", draft)  # after its symbol
             if draft and (said is None or said.group(1) != AC_SAID_JIRA[r.status]):
                 issues.append(
@@ -138,28 +128,23 @@ def _check_questions(rep, found, drafts):
     return issues
 
 
-# each caveat (results.CAVEATS) as REPORT.md says it: in Not covered, one line per id (`{}`), else a part it adds
+# each caveat (results.CAVEATS) as REPORT.md says it: in Not checked, one line per id (`{}`), else a part it adds
 CAVEAT_SAID = {
-    "prior": ("Not covered", "- {} passed on build"),
-    "uncovered ac": ("Not covered", "- {} has no case."),
-    "no evidence": ("Not covered", "- {} has no screenshot."),
-    "unknown build": ("Not covered", "- The build under test is unknown"),
+    "prior": ("Not checked", "- {} passed on build"),
+    "uncovered ac": ("Not checked", "- {} has no case."),
+    "no evidence": ("Not checked", "- {} has no screenshot."),
+    "unknown build": ("Not checked", "- The build under test is unknown"),
     "partly unknown build": ("", ""),  # the handoff's check before posting; each Jira comment's build, below
-    "severe signal": ("Defects", "### Unexplained errors"),
-    "discovery gap": ("Affected locations", "Could not confirm:"),
+    "severe signal": ("Not checked", "- Browser errors no bug explains:\n"),
+    "discovery gap": ("Not checked", "- Could not confirm: "),
     "unexplained question": ("Questions", "What should {} "),
 }
 
 
 def _check_caveats(rep, text, found, drafts):
-    """Each caveat results decided is printed as decided: REPORT.md's Confidence is results.confidence of the folder's
-    reasons and outcome, each caveat of the folder is said where CAVEAT_SAID puts it, and each Jira comment counts its
-    ticket's kept passes, names its unknown build and says each AC no case covers."""
+    """Each caveat results decided is printed as decided: each caveat of the folder is said where CAVEAT_SAID puts it,
+    and each Jira comment counts its ticket's kept passes, names its unknown build and says each AC no case covers."""
     issues = []
-    outcome, level = _status(text)[0], re.search(r" · Confidence: (\w+) ", text)
-    want = results.confidence(rep.fr.reasons, outcome in ("Passed", "PASSED")).level
-    if level and level.group(1) != want:
-        issues.append(f"Confidence is {level.group(1)}; results decided {want}")
     for r in rep.fr.reasons if rep.ran else []:
         if r.kind not in results.CAVEATS:
             continue
@@ -193,9 +178,9 @@ RANK_SAID = ("Blocking", "High", "Low")  # a question's rank (results.question_r
 
 
 def _status(text):
-    """(outcome, disposition) of REPORT.md's status line."""
-    m = re.search(r"(?m)^\*\*(.+?)\*\*(?: · Confidence: \w+ \(.*\) · Recommended: (.+))?", text)
-    return (m.group(1), m.group(2) or "") if m else ("", "")
+    """The QA Status or Outcome REPORT.md's result line starts with."""
+    m = re.search(r"(?m)^\*\*(.+?)\*\*", text)
+    return m.group(1) if m else ""
 
 
 def _check_parity(rep, text, drafts):
@@ -209,7 +194,7 @@ def _check_parity(rep, text, drafts):
         if not rep.ran:
             if not drafts[name].startswith(f"**QA Status:** {report_sections.NOT_TESTED_YET} — test plan ready\n"):
                 issues.append(f"{name} is no plan-stage comment, yet nothing ran")
-            elif _status(text)[0] != report_sections.NOT_TESTED_YET:
+            elif _status(text) != report_sections.NOT_TESTED_YET:
                 issues.append(f"REPORT.md's status line is not {report_sections.NOT_TESTED_YET}, as {name} says")
             continue
         m = re.match(r"\*\*QA Status: (\w+)\*\* ", drafts[name])
@@ -222,50 +207,37 @@ def _check_parity(rep, text, drafts):
                 f"{name} says {m.group(1) if m else 'no QA Status'} ({counted[0]}/{counted[1]}); "
                 f"REPORT.md says {outcome} ({passed}/{total})"
             )
-        elif not rep.multi and _status(text)[0] != outcome:
+        elif not rep.multi and _status(text) != outcome:
             issues.append(f"REPORT.md's status line is not {outcome}, as {name} says")
-        elif rep.multi and f": **{outcome}**, " not in text:
+        elif rep.multi and f"\n**{outcome}** · " not in _body(_sections(rep, text)[0], "Tests", t["key"]):
             issues.append(f"REPORT.md does not state {t['key']}'s outcome {outcome}")
     return issues
 
 
-# an affected location's status (qa_sdet.impact_map) as REPORT.md's Result cell starts
-LOCATION_SAID = {
-    "verified": "Verified",
-    "failed": "Failed",
-    "blocked": "Blocked",
-    "not verified": "Not verified",
-    "excluded": "Excluded",
-    "uncovered": "Not covered",
-}
-
-
 def _check_locations(rep, found, drafts):
     """REPORT.md and the Jira comments print what the impact map decided, read again from the plan, the cases and the
-    saved walk: each affected location's row gives its covering cases on its route (else `left out` or `none`) and,
-    after a run, its status; each `n of m verified.` and each comment's count of verified locations (after a run) or
-    covered ones (before) is the map's."""
+    saved walk: after a run Not checked counts the places verified and names each one blocked or not verified; each
+    comment's count of verified locations (after a run) or covered ones (before) is the map's."""
     ran = rep.ran
     m = impact_map.read(rep.d.plan, rep.fr.cases if ran else None, rep.run_dir)
     decided, issues = {x.id: x for x in m.locations}, []
-    for t in rep.tickets or [None]:
-        key = t["key"] if t and rep.multi else None
-        shown = rep.fr.tickets[t["key"]].locations if t else rep.fr.impact.locations
-        items = [decided[x.id] for x in shown]
-        body = _body(found, "Affected locations", key)
-        rows = _rows(body, "Page")
-        want = [
-            [report_sections.id_list([c["id"] for c in x.cases]) or ("left out" if x.status == "excluded" else "none")]
-            + ([LOCATION_SAID[x.status]] if ran else [])
-            for x in items
-        ]
-        got = [[r[3]] + ([r[4].strip("*").split(":")[0]] if ran and len(r) > 4 else []) for r in rows]
-        if got != want:
-            issues.append(f"Affected locations{f' of {key}' if key else ''} shows {got}; the impact map says {want}")
+    body = _body(found, "Not checked")
+    if ran and m.locations:
+        verified = sum(x.status == "verified" for x in m.locations)
+        n = len(m.locations)
+        said = f"- Checked {verified} of {n} place{'s' * (n != 1)} the change touches.\n"
+        if said not in body:
+            issues.append(f"Not checked does not say {said.strip()!r}, as the impact map")
+        for x in m.locations:
+            if (
+                x.status in ("blocked", "not verified")
+                and f"- {report_sections.place(x.entry)}: not checked" not in body
+            ):
+                issues.append(f"Not checked does not name {x.id}, which the impact map left {x.status}")
+    for t in rep.tickets:
+        items = [decided[x.id] for x in rep.fr.tickets[t["key"]].locations]
         verified = sum(x.status == "verified" for x in items)
-        if ran and items and f"\n{verified} of {len(items)} verified.\n" not in body:
-            issues.append(f"Affected locations does not say {verified} of {len(items)} verified, as the impact map")
-        draft = drafts.get(rep.names[t["key"]], "") if t else ""
+        draft = drafts.get(rep.names[t["key"]], "")
         if not (draft and items):
             continue
         if ran:  # the count, then the verified places by name
@@ -280,32 +252,19 @@ def _check_locations(rep, found, drafts):
 
 
 def _check_outcome(rep, text, statuses):
-    """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed or Close; a run
-    gives both, a folder with nothing run neither."""
-    outcome, disposition = _status(text)
+    """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed; a run gives an
+    outcome, a folder with nothing run Not tested yet or Not planned yet."""
+    outcome = _status(text)
     ran = rep.fr.kind not in ("analysis", "plan") and (rep.d.runs or rep.d.unread)
-    issues = [] if outcome and (disposition or not ran) else ["the status line gives no Outcome or no Recommended"]
+    issues = [] if outcome else ["the result line gives no outcome"]
     if not ran and outcome not in (report_sections.NOT_TESTED_YET, report_sections.NOT_PLANNED_YET):
         issues.append(f"nothing ran, yet the status line says {outcome}")
     asked = results.testing_of(rep.d.plan, (), [])  # read from the plan again, not from the renderer's record
     blocking = any(results.open_blocking(t["key"], asked) for t in rep.tickets)
-    unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
-    if (blocking or unsure) and (outcome in ("Passed", "PASSED") or disposition == "close"):
+    unsure = {"Unclear", "Blocked", "Not run"} & set(statuses)
+    if (blocking or unsure) and outcome in ("Passed", "PASSED"):
         why = "an open blocking question" if blocking else f"a case {sorted(unsure)[0]}"
-        issues.append(f"the outcome is {outcome} ({disposition}) despite {why}")
-    return issues
-
-
-def _check_defects(body):
-    """A cause is never stated as fact: a draft's own hedge, else `Suspected:`."""
-    issues = []
-    for block in re.split(r"(?m)^### ", body)[1:]:
-        fid = block.split("\n", 1)[0]
-        cause = re.search(r"\*\*Cause:\*\* (.+)", block)
-        if cause and not re.match(
-            r"(Suspected|" + "|".join(report_sections.ROOT_CAUSE_WORDS) + ")", cause.group(1), re.I
-        ):
-            issues.append(f"{fid}'s cause is stated as fact")
+        issues.append(f"the outcome is {outcome} despite {why}")
     return issues
 
 
@@ -339,17 +298,16 @@ def _read(run_dir):
 
 def issues(run_dir, report_md, drafts):
     """The structure problems of the rendered REPORT.md of the run folder `run_dir` and its Jira comments; [] when all
-    hold: section order, Summary first, unique case rows and blocks, each evidence file linked once, every AC one row
-    with its AC status, each comment's QA Status and passed/total the verdict's and REPORT.md's and its AC lines the AC
-    statuses, each question's id, rank and tickets as decided in REPORT.md and the comments, each caveat printed as
-    decided, each affected location as the impact map decided it in REPORT.md and the comments, no Passed or Close over
-    an open blocking question or an unsure case and no outcome while nothing ran, no cause stated as fact, no High
-    Confidence over a discovery gap, an unapproved data change said in the Summary, and no boilerplate (#12 §9). Code
+    hold: section order, unique test rows and blocks, each evidence file linked once, each comment's QA Status and
+    passed/total the verdict's and REPORT.md's and its AC lines the AC statuses, each question's id, rank and tickets as
+    decided in REPORT.md and the comments, each caveat printed as decided, the affected locations as the impact map
+    decided them in REPORT.md and the comments, no Passed over an open blocking question or an unsure case and no
+    outcome while nothing ran, an unapproved data change said in What to do next, and no boilerplate (#12 §9). Code
     words depend on the plan's text: test_report_sample checks them (CODE_WORDS_RE) on reports from plans written as
     the planner is told to."""
     rep = _read(run_dir)
     found, problems = _sections(rep, report_md)
-    statuses = [r[3].split(" (")[0].strip("*") for r in _rows(_body(found, "Test cases"), "Case") if len(r) > 3]
+    statuses = [re.sub(r"^\W+", "", r[1].split(" (")[0]) for r in _rows(_body(found, "Tests"), "Test") if len(r) > 1]
     problems += _check_cases(report_md, found)
     problems += _check_acs(rep, found, drafts)
     problems += _check_questions(rep, found, drafts)
@@ -357,10 +315,7 @@ def issues(run_dir, report_md, drafts):
     problems += _check_parity(rep, report_md, drafts)
     problems += _check_locations(rep, found, drafts)
     problems += _check_outcome(rep, report_md, statuses)
-    problems += _check_defects(_body(found, "Defects"))
-    if "Could not confirm:" in report_md and "Confidence: High" in report_md:
-        problems.append("Affected locations lists discovery gaps, but Confidence is High")
-    if any(c and c["unapproved"] for _, c in rep.changed) and "without approval" not in _body(found, "Summary"):
-        problems.append("a run changed app data without approval, but the Summary does not say so")
+    if any(c and c["unapproved"] for _, c in rep.changed) and "without approval" not in _body(found, "What to do next"):
+        problems.append("a run changed app data without approval, but What to do next does not say so")
     problems += [f"REPORT.md has boilerplate {m.group(0)!r}" for m in BOILERPLATE_RE.finditer(report_md)]
     return problems

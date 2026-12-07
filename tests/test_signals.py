@@ -55,23 +55,21 @@ class Signals(Rendering):
     def test_unexplained_signals_are_listed_once_with_counts(self):
         r = self.signals_run()
         self.assertIn(
-            "### Unexplained errors\n\n"
-            "- /form: GET /api/closures.json → 404 (×2)\n"
-            "- /form: GET /api/x → FAILED net::ERR_UNSAFE_PORT\n"
-            "- /form: console: Zone save failed: 500\n"
-            "- /form: console: TypeError: rows is undefined\n",
+            "- Browser errors no bug explains:\n"
+            "  - /form: GET /api/closures.json → 404 (×2)\n"
+            "  - /form: GET /api/x → FAILED net::ERR_UNSAFE_PORT\n"
+            "  - /form: console: Zone save failed: 500\n"
+            "  - /form: console: TypeError: rows is undefined\n",
             r,
         )
         for gone in ("incidents.json", "Failed to load resource", "favicon", "at eval", "abc123secret"):
             self.assertNotIn(gone, r)  # 2xx, network lines the requests log carries, stack lines, a token
         self.assertIn("\n\n✅ PASS · ", self.h)  # signals never change a verdict
-        self.assertIn(
-            "\n**PASSED** · Confidence: Low (server errors no defect explains) · ", r
-        )  # a pass over a severe one
+        self.assertIn("\n**PASSED** · ", r)  # a pass over a severe one, listed under Not checked
         self.assertIn("1. Look into the 1 severe browser signal no bug explains", self.h)  # the failed request
         self.assertIn(
             "1 severe browser signal no bug explains (a 5xx, a failed request, an error body or a leak): see "
-            "Unexplained errors under Defects in REPORT.md.\n",
+            "Browser errors under Not checked in REPORT.md.\n",
             self.h,
         )
 
@@ -84,7 +82,7 @@ class Signals(Rendering):
         probe = {"method": "GET", "url": url, "status": "FAILED"}
         log = lambda *lines: "".join(f"{i}. {x}\n" for i, x in enumerate(lines, 1))
         r = self.signals_run(requests=log(ok, failed, ok), console=console, probes=[probe])
-        self.assertNotIn("### Unexplained errors", r)
+        self.assertNotIn("Browser errors no bug explains", r)
         self.assertNotIn("severe browser signal", r + self.h)
         r = self.signals_run(requests=log(ok, failed, ok), console=console, probes=[])  # the page's own failure
         self.assertIn("- /form: GET /lock/status → FAILED net::ERR_FAILED\n", r)
@@ -99,11 +97,11 @@ class Signals(Rendering):
             run={**RUN1, "notes": "The toast says zone save failed: 500, as the ticket expects."},
             drafts=["## Evidence\n- Network: `GET /api/closures.json` → 404"],
         )
-        sec = r[r.index("### Unexplained errors") :].split("\n## ")[0]
+        sec = r[r.index("- Browser errors no bug explains:") :].split("\n## ")[0]
         self.assertIn(
-            "### Unexplained errors\n\n"
-            "- /form: GET /api/x → FAILED net::ERR_UNSAFE_PORT\n"
-            "- /form: console: TypeError: rows is undefined\n",
+            "- Browser errors no bug explains:\n"
+            "  - /form: GET /api/x → FAILED net::ERR_UNSAFE_PORT\n"
+            "  - /form: console: TypeError: rows is undefined\n",
             sec,
         )
 
@@ -1291,16 +1289,18 @@ class Signals(Rendering):
         )
         self.assertIn(
             "   - 1 severe browser signal on its pages no bug explains (a 5xx, a failed request, an error body or a "
-            "leak): a pass over them may hide a bug. Read Unexplained errors under Defects in REPORT.md first.\n",
+            "leak): a pass over them may hide a bug. Read Browser errors under Not checked in REPORT.md first.\n",
             check,
         )
         self.assertIn(
-            "   - 2 other unexplained browser signals (4xx, console errors, request loops): see Unexplained errors "
-            "under Defects in REPORT.md.\n",
+            "   - 2 other unexplained browser signals (4xx, console errors, request loops): see Browser errors "
+            "under Not checked in REPORT.md.\n",
             check,
         )
         r = (d / "REPORT.md").read_text()
-        self.assertIn("- /form: POST /form → 500\n", r.split("### Unexplained errors")[1])  # named there, once
+        self.assertIn(
+            "- /form: POST /form → 500\n", r.split("- Browser errors no bug explains:\n")[1]
+        )  # named there, once
         self.assertNotIn("signal", txt)  # the comment stays clean
         self.assertTrue(r.split("\n\n")[1].startswith("**PASSED** · "), r)  # signals never change a verdict
         self.assertIn("\n\n✅ PASS · ", report.render_handoff(d))
@@ -1313,11 +1313,11 @@ class Signals(Rendering):
             log + "21. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n"
         )
         self.assertIn("1 severe browser signal on its pages no bug explains", check)
-        sec = (d / "REPORT.md").read_text().split("### Unexplained errors")[1].split("\n## ")[0]
+        sec = (d / "REPORT.md").read_text().split("- Browser errors no bug explains:\n")[1].split("\n## ")[0]
         self.assertIn("- /form: POST /api/zones → 500\n", sec)
         self.assertIn("- /form: GET /api/avatars/15.png → 404\n", sec)
         self.assertNotIn("avatars/16.png", sec)
-        self.assertIn("- +5 more in the runs' request and console logs", sec)
+        self.assertIn("  - \\+5 more in the runs' request and console logs", sec)
 
     def test_a_pass_draft_has_no_signal_warning_when_the_run_names_the_call_or_the_user_ignored_it(self):
         _, check, _ = self.pass_draft(
@@ -1352,7 +1352,7 @@ class Signals(Rendering):
             "3. [GET] https://tiles.example.org/1/2/3.png => [FAILED] net::ERR\n" + loop
         )
         report.write_report(d)
-        sec = (d / "REPORT.md").read_text().split("### Unexplained errors")[1].split("\n## ")[0]
+        sec = (d / "REPORT.md").read_text().split("- Browser errors no bug explains:\n")[1].split("\n## ")[0]
         self.assertIn("- /form: POST /form → 500", sec)
         self.assertIn("- /form: GET /api/zones/:id ×6 (the same call 6 times: a request loop?)", sec)
         self.assertNotIn("cdn.example.com", sec)
@@ -1368,7 +1368,7 @@ class Signals(Rendering):
             ("3. [GET] http://h/api/closures.json => [404] Not found\n", None, ["GET /api/closures.json → 404"]),
         ):
             r = self.signals_run(requests=requests, console=console, drafts=drafts)
-            self.assertNotIn("### Unexplained errors", r)
+            self.assertNotIn("Browser errors no bug explains", r)
             self.assertNotIn("signal", self.h.split("## What to do")[1].split("\n## ")[0])
             # a draft no run file lists is still shown (the signal it explains is not)
             self.assertEqual("Earlier bugs this run did not see" in self.h, bool(drafts))
@@ -1383,9 +1383,9 @@ class Signals(Rendering):
 
     def test_a_long_list_is_cut_and_says_where_the_rest_is(self):
         r = self.signals_run(requests=None, console="".join(f"[ERROR] row {i} failed @ :1\n" for i in range(30)))
-        self.assertIn("### Unexplained errors\n\n", r)
+        self.assertIn("- Browser errors no bug explains:\n", r)
         self.assertIn(
-            "- /form: console: row 14 failed\n- +15 more in the runs' request and console logs\n",
+            "  - /form: console: row 14 failed\n  - \\+15 more in the runs' request and console logs\n",
             r,
         )
         self.assertNotIn("row 15 failed", r)

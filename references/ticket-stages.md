@@ -52,7 +52,7 @@ Done when every chosen route was dispatched and torn down, or `abort` stopped th
 ## Discovery review (after the last teardown)
 What the explorers found beyond their cases, before Stage 4 reports. Read each run file's `leads`, `not_tested` and `questions` (`<run-folder>/.data/run-<slug>.json`):
 - **An in-scope lead on an affected page no case covered, that needs no data change beyond the approved `MAY CHANGE` lines:** add an `impact_map` entry (`evidence` `Runtime-verified`) and its case(s) with the next free TC numbers to `<run-folder>/.data/plan.json`, then one more pass of Stage 3 for that route alone (`--cases <the new ids>`). At most one such pass per newly found route, never a route already dispatched in this run, never past `MAY CHANGE`.
-- **A lead that needs an unapproved data change, a credential or an environment you don't have, or a product decision:** don't guess and don't change data; add the gap as an `impact_map` entry with its `exclusion_reason` and a `[HIGH]` (or `[BLOCKING]`) question to `plan.json`'s `questions`, so the report shows it under Affected locations, Questions and Not covered.
+- **A lead that needs an unapproved data change, a credential or an environment you don't have, or a product decision:** don't guess and don't change data; add the gap as an `impact_map` entry with its `exclusion_reason` and a `[HIGH]` (or `[BLOCKING]`) question to `plan.json`'s `questions`, so the report shows it under Questions and Not checked.
 - Everything else stays where the explorer put it: the report lists leads and `not_tested` lines as they are.
 
 ## Stage 4: Report and handoff

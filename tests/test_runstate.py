@@ -110,7 +110,7 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(prior)
         self.assertIn("\n- PROJ-1: ❌ FAIL — ", report.render_handoff(prior))
-        self.assertIn("\n- PROJ-1: **FAILED**, 4 of 5 cases passed and 1 failed.\n", (prior / "REPORT.md").read_text())
+        self.assertIn("\n## Tests: PROJ-1\n\n**FAILED** · 4 of 5 tests passed\n", (prior / "REPORT.md").read_text())
         lr = json.loads(cli("plan-find", str(self.proj), "--run", str(prior))[1])["latest_run"]
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-1", "TC-2", "TC-5"])
         self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-3", "TC-4", "TC-6"])
@@ -121,7 +121,7 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(d)
         self.assertIn("\n- PROJ-1: ⛔ BLOCKED — ", report.render_handoff(d))
-        self.assertIn("\n- PROJ-1: **BLOCKED**, ", (d / "REPORT.md").read_text())
+        self.assertIn("\n## Tests: PROJ-1\n\n**BLOCKED** · ", (d / "REPORT.md").read_text())
         self.assertIn("**QA Status: BLOCKED** ⚠️", (d / "jira-comment-PROJ-1.txt").read_text())
 
     def test_retest_trusts_a_pass_exactly_when_the_verdict_does(self):  # one rule for "a run that ended BLOCKED"
@@ -173,7 +173,7 @@ class PlanFindAndRetest(Rendering):
         self.assertEqual({k: re.search(rf"^- {k}: (.+?) — ", r, re.M).group(1) for k in want}, want)
         said = (d / "REPORT.md").read_text()  # each outcome as its Jira comment's QA Status says it
         self.assertEqual(
-            {k: re.search(rf"^- {k}: \*\*(.+?)\*\*", said, re.M).group(1) for k in want},
+            {k: re.search(rf"^## Tests: {k}\n\n\*\*(.+?)\*\*", said, re.M).group(1) for k in want},
             {"QA-1": "BLOCKED", "QA-2": "BLOCKED", "QA-3": "PASSED", "QA-4": "PASSED"},
         )  # QA-1: its open blocking question; QA-3: a pass from an earlier build only, said as such
         self.assertIn(", ".join(f"{k} {v}" for k, v in want.items()), (d.parent / "README.md").read_text())
@@ -222,8 +222,7 @@ class PlanFindAndRetest(Rendering):
             r,
         )
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
-        self.assertIn("| TC-1 | Save 130 | AC-1 | PASS (build 1.42) | — |", report_md)
-        self.assertIn("**Expected:** Saved. **Actual:** (verified on build 1.42, not re-run here).", report_md)
+        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed (build 1.42) |  |  |", report_md)
         self.assertIn(
             "   - TC-1 passed on build 1.42 and was not re-run here: the comment says so.\n",
             r,

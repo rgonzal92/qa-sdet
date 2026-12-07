@@ -72,7 +72,7 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 | Change | Also update |
 |---|---|
 | a `qa-mem` command or flag | `lib/qa_sdet/usage.py`, its handler, `docs/GUIDE.md` section 7, and every skill, agent and reference that calls it |
-| a verdict, AC status, caveat or Confidence rule | `lib/qa_sdet/results.py` and `docs/GUIDE.md`, "Reading REPORT.md" |
+| a verdict, AC status, QA Status or caveat rule | `lib/qa_sdet/results.py` and `docs/GUIDE.md`, "Reading REPORT.md" |
 | the allow rules `qa-mem setup-permissions` writes | `lib/qa_sdet/doctor.py` and `docs/GUIDE.md`, "Work laptop / auto mode" |
 | a memory cap | `lib/qa_sdet/core.py` and `docs/GUIDE.md`, "Memory DB" |
 | what the guard allows, refuses or asks | `hooks/`, `tests/test_guard_rules.py` (one class per rule), `tests/test_guard.py` (scope, invariants, known limits), `tests/test_properties.py` (generated and bash-differential inputs), `tests/explorer_corpus.json` (decided alike on Claude Code and Pi) and `docs/GUIDE.md`, "Safety" |

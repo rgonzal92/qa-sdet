@@ -72,8 +72,11 @@ class JiraDraft(Rendering):
                 report.write_report(d)
                 r = self.handoff(d)
                 self.assertIn("\n\n⛔ BLOCKED · ", r)
+                report_md = (d / "REPORT.md").read_text()
+                self.assertIn("\n**BLOCKED** · ", report_md)
                 self.assertIn(
-                    "\n**BLOCKED** · Confidence: Low (a run file could not be read) · ", (d / "REPORT.md").read_text()
+                    "Fix or remove run-form-resume.json: it could not be read, so its results are not counted.",
+                    section(report_md, "What to do next"),
                 )
                 self.assertIn("\n\nrun-form-resume.json unreadable: its results are not counted\n\n", r)
                 draft = (d / "jira-comment.txt").read_text()
@@ -102,7 +105,7 @@ class JiraDraft(Rendering):
         d, report_md = self.render_run([("form", {**RUN1, "status": "BLOCKED", "summary": "session expired"})])
         r = self.handoff(d)
         self.assertIn("\n\n⛔ BLOCKED · build 1.42 · ", r)
-        self.assertIn(" · Recommended: retest\n", report_md)
+        self.assertIn("Clear what stopped the run on /form, then run it again.", section(report_md, "What to do next"))
         self.assertIn("- The run on /form ended blocked: session expired.\n", report_md)
         self.assertIn("\n\nthe run on /form ended BLOCKED: session expired\n\n", r)
         draft = (d / "jira-comment.txt").read_text()
@@ -396,12 +399,12 @@ class JiraDraft(Rendering):
         }
         run_zero = {
             **RUN1,
-            "cases": [{"id": "TC-1", "status": "PASS", "actual": 0}, {"id": "TC-2", "status": "PASS", "actual": "ok"}],
+            "cases": [{"id": "TC-1", "status": "FAIL", "actual": 0}, {"id": "TC-2", "status": "PASS", "actual": "ok"}],
             "pages": [{"route": "/form", "coverage": [{"heuristic": "   ", "result": "pass"}]}],
         }
         d2 = self.rundir("2026-11-23-ODD", plan=plan_odd, runs=[("form", run_zero)])
         r2 = report.render_report(d2)
-        self.assertIn("**Expected:** Saved. **Actual:** 0.\n", r2)  # a 0 is shown
+        self.assertIn("| ❌ Failed | 0. |", r2)  # a 0 is shown
         self.assertNotIn("True", r2)
         self.assertNotIn("['x']", r2)
         self.assertNotIn("other:", r2)
@@ -473,8 +476,7 @@ class JiraDraft(Rendering):
         }
         run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "INCOMPLETE", "cases": [kept]}
         d, r = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
-        self.assertIn("| **FAIL (build 1.42)** | BUG-1 |", r)
-        self.assertIn("**Actual:** 131 saved (observed on build 1.42, not re-run here).", r)
+        self.assertIn("| ❌ Failed (build 1.42) | 131 saved. (BUG-1) |", r)
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn(
             "- ❌ TC-2 Reject 131 — Failed (BUG-1); see Failure details. (observed on build 1.42, not re-run on 1.43)\n",
@@ -483,6 +485,7 @@ class JiraDraft(Rendering):
         now = {**kept, "build": "1.43"}  # control: failed on the build run here
         d, r = self.render_run([("form", run_form), ("list", {**run_list, "cases": [now]})], plan=plan)
         self.assertNotIn("not re-run", r + (d / "jira-comment.txt").read_text())
+        self.assertIn("| ❌ Failed | 131 saved. (BUG-1) |", r)
 
     def test_passes_kept_from_two_builds_each_name_their_own(self):  # REPORT.md said "1.40, 1.41", the comment "1.40"
         """REPORT.md names each kept pass's build; the comment counts them, and its AC line says which passed earlier."""
@@ -490,12 +493,13 @@ class JiraDraft(Rendering):
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][1], {**old, "id": "TC-7"}, {**old, "id": "TC-8"}]}
         kept = [{"id": "TC-7", "status": "PASS", "build": "1.40"}, {"id": "TC-8", "status": "PASS", "build": "1.41"}]
         d, r = self.render_run([("form", {**RUN1, "cases": [{"id": "TC-2", "status": "PASS"}, *kept]})], plan=plan)
+        self.assertIn("| TC-7 (AC-1) | ✅ Passed (build 1.40) |  |  |", r)
+        self.assertIn("| TC-8 (AC-1) | ✅ Passed (build 1.41) |  |  |", r)
         self.assertIn(
-            "| AC-1 | Saves 0-130 | TC-7, TC-8 | Partially met: TC-7, TC-8 passed on an earlier build only |", r
+            "- TC-7 passed on build 1.40 and was not re-run on this build.\n"
+            "- TC-8 passed on build 1.41 and was not re-run on this build.\n",
+            section(r, "Not checked"),
         )
-        self.assertIn("| TC-7 | untitled | AC-1 | PASS (build 1.40) | — |", r)
-        self.assertIn("| TC-8 | untitled | AC-1 | PASS (build 1.41) | — |", r)
-        self.assertIn("### TC-7 · AC-1\n\n**Actual:** (verified on build 1.40, not re-run here).\n", r)
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn("\n- ⚠️ AC-1 Saves 0-130 — Partially met: TC-7, TC-8 passed on an earlier build only\n", draft)
         self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)
@@ -608,7 +612,6 @@ class JiraDraft(Rendering):
         d, r = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
         self.assertIn("TC-3 failed and names no plan ticket", self.handoff(d))
         self.assertIn("- TC-3 failed but belongs to no ticket of the plan, so no verdict counts it.\n", r)
-        self.assertIn(" · Recommended: further investigation\n", r)
         draft = (d / "jira-comment.txt").read_text()
         self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)  # its own cases all passed
         self.assertIn(
@@ -1079,8 +1082,8 @@ class JiraBundles(Rendering):
         (d / "bugs/BUG-1.md").write_text("no title line\n\n## Steps\n1. Open https://qa.example/form\n")
         report.write_report(d)
         rep, r = (d / "REPORT.md").read_text(), self.handoff(d)
-        self.assertIn("\n### BUG-1 BUG-1 · HIGH · confirmed\n", rep)
-        self.assertIn("- Fix BUG-1.\n", section(rep, "Summary"))
+        self.assertIn("\n### BUG-1 untitled · HIGH\n", rep)
+        self.assertIn("1. Fix BUG-1.\n", section(rep, "What to do next"))
         self.assertIn(
             "\n- BUG-1 (HIGH) untitled — not filed yet; its link to this change was not established\n",
             (d / "jira-comment.txt").read_text(),
@@ -1136,8 +1139,8 @@ class JiraBundles(Rendering):
         r = self.handoff(d)
         # one bug, one name: its draft's title (t1), never its run file's (Speed accepts 131) beside it
         rep = (d / "REPORT.md").read_text()
-        self.assertIn("\n### BUG-1 t1 · HIGH · confirmed\n\nOn /form, in Jira as PROJ-55 (REGRESSED).\n", rep)
-        self.assertIn("- Fix BUG-1 (t1).\n- Fix BUG-2 (t2).\n", section(rep, "Summary"))
+        self.assertIn("\n### BUG-1 t1 · HIGH\n\nOn /form, in Jira as PROJ-55 (REGRESSED).\n", rep)
+        self.assertIn("1. Fix BUG-1 (t1).\n2. Fix BUG-2 (t2).\n", section(rep, "What to do next"))
         self.assertNotIn("Speed accepts 131", rep)
         self.assertNotIn("Name accepts 300 chars", rep)
         self.assertIn("1. Comment on PROJ-55 (already in Jira, REGRESSED): [BUG-1](bugs/BUG-1.md) t1 (HIGH)\n", r)

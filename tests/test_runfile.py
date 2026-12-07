@@ -196,8 +196,8 @@ class Case(Closing):
         text = (self.d / "REPORT.md").read_text()
         self.assertEqual(report_invariants.written(self.d), [])
         self.assertEqual(text.count("](evidence/BUG-1.png)"), 1, text)
-        self.assertIn("| [screenshot](evidence/BUG-1.png), BUG-1 |", text)  # the case's row: its defect does not again
-        self.assertIn("Evidence: [bug draft](bugs/BUG-1.md)\n", text)
+        self.assertIn("| 131 saved. (BUG-1) | [screenshot](evidence/BUG-1.png) |", text)  # the case's row, not the bug
+        self.assertIn("Files: [bug draft](bugs/BUG-1.md)\n", text)
 
     def test_a_plain_screenshot_is_said_unannotated(self):
         """references/*-tips.md "Evidence image": when qa-mem evidence exits 1 the explorer takes a plain screenshot and

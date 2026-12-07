@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, fake_acli
+from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, fake_acli, section
 
 from qa_sdet import bug_memory, core, inbox, results, run_folder, runstate, workspace
 
@@ -1904,11 +1904,8 @@ class Traceability(Rendering):
             ],
         }
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        self.assertIn("| AC-2 | Rejects 131 | TC-2 | Not met: TC-2 failed (BUG-1) |", r)
-        self.assertIn("| TC-2 | Reject 131 | AC-2 | **FAIL** | BUG-1 |", r)  # its bug
-        self.assertIn(
-            "### BUG-1 Speed accepts 131 · HIGH · confirmed\n\nOn /form, found by TC-2 (AC-2).\n", r
-        )  # its case
+        self.assertRegex(r, r"\| TC-2 Reject 131 \(AC-2\) \| ❌ Failed \| .*\(BUG-1\) \|")  # its bug
+        self.assertIn("### BUG-1 Speed accepts 131 · HIGH\n\nOn /form, found by TC-2.\n", r)  # its case
         h = self.handoff(d)
         self.assertIn("### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n", h)
 
@@ -1923,11 +1920,15 @@ class Traceability(Rendering):
             "requirements changed: description changed in Jira since 2026-11-20\n\n",
             self.handoff(d),
         )
-        self.assertIn("\n**BLOCKED** · Confidence: Medium (the requirements changed after the plan) · ", r)
-        self.assertIn(
-            "- PROJ-1's requirements changed after the plan: description changed in Jira since 2026-11-20.\n", r
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · no bugs\n", r)
+        self.assertEqual(
+            section(r, "What to do next").strip(),
+            "1. Update the plan to PROJ-1's changed requirements, then retest it.",
         )
-        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially met: requirements changed |", r)
+        self.assertIn(
+            "- PROJ-1's requirements changed after the plan: description changed in Jira since 2026-11-20.\n",
+            section(r, "Not checked"),
+        )
 
 
 if __name__ == "__main__":

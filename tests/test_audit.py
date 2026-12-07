@@ -577,10 +577,7 @@ class AuditBugs(Rendering):
         want = "found on a page whose run sent calls that can change data though it was approved to change nothing"
         self.assertEqual(self.issues(d), [(False, want)])  # no reason to send the explorer back: not critical
         self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
-        self.assertIn(
-            " · Confidence: Medium (BUG-1 rests on a doubted check) · ", report.render_report(d)
-        )  # never a command
-        self.assertNotIn("acli", report.render_report(d))
+        self.assertNotIn("acli", report.render_report(d))  # the check is the handoff's, never a command in REPORT.md
         r = report.render_handoff(d)
         self.assertIn(
             f"- Check it first ({want}), then file it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.\n\n```sh\nacli ",
@@ -621,7 +618,6 @@ class AuditBugs(Rendering):
         self.assertEqual(self.issues(d), [(False, doubt)])
         r = report.render_handoff(d)
         self.assertIn(f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {doubt}\n", r)
-        self.assertIn(" · Confidence: Medium (BUG-1 rests on a doubted check) · ", report.render_report(d))
         for text in ("draft oracle x", "draft case TC-1 rests on open Q1", "found on a page whose run x"):
             self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
         self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
@@ -649,7 +645,7 @@ class AuditBugs(Rendering):
         self.assertIn("[network](evidence/BUG-1-network.txt)", row)
         self.assertIn("evidence/BUG-1-network.txt", r.split("- File it:")[1])  # attached to the Jira bug too
         self.assertNotIn("abcdefghijklmnopqrst", (d / "bugs/BUG-1.md").read_text())  # scrubbed before it was linked
-        defect = section((d / "REPORT.md").read_text(), "Defects")
+        defect = section((d / "REPORT.md").read_text(), "Bugs")
         for rel in ("bugs/BUG-1.md", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"):
             self.assertIn(f"]({rel})", defect)  # each linked where the defect cites it
 

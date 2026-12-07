@@ -35,14 +35,6 @@ if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj, LocationStatus
     from .impact_map import Location
 
-# a case result in REPORT.md and the Jira comment
-CASE_WORD = {
-    "PASS": "PASS",
-    "FAIL": "FAIL",
-    "BLOCKED": "BLOCKED",
-    "NOT_RUN": "NOT EXECUTED",
-    "QUESTION": "INCONCLUSIVE",
-}
 # a case result in a sentence (GLOSSARY, Case result), in the order a list of results names them
 RESULT_SAID = {
     "PASS": "passed",
@@ -81,7 +73,7 @@ COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 VIDEO_ATTACH_MB = 10  # a bug's video bigger than this is said in the handoff: Jira may refuse it as an attachment
 # a ticket's drift the plan gives no words for (results.drift_of), as the Jira comment and REPORT.md say it
 DRIFT_UNSAID = "the ticket changed in Jira after its test plan was made"
-# a run's not_tested category as REPORT.md's Not covered and the comment's Not tested say it (out_of_scope and safety
+# a run's not_tested category as REPORT.md's Not checked and the comment's Not tested say it (out_of_scope and safety
 # are said as their own lines; `other` in the comment as written, under its own heading)
 NOT_TESTED_SAID = {
     "not_reached": "Not reached",
@@ -611,12 +603,13 @@ def post_checks(t, i: TicketResult):
     if severe:
         out.append(
             f"{plural(len(severe), 'severe browser signal')} on its pages no bug explains (a 5xx, a failed request, an "
-            "error body or a leak): a pass over them may hide a bug. Read Unexplained errors under Defects in REPORT.md first."
+            "error body or a leak): a pass over them may hide a bug. Read Browser errors under Not checked in REPORT.md "
+            "first."
         )
     if len(i.signals) > len(severe):
         out.append(
             f"{plural(len(i.signals) - len(severe), 'other unexplained browser signal')} (4xx, console errors, request "
-            "loops): see Unexplained errors under Defects in REPORT.md."
+            "loops): see Browser errors under Not checked in REPORT.md."
         )
     return out
 
@@ -842,17 +835,43 @@ def kept_said(c, builds=()):
     return f"({verb} on build {ran_on}, not re-run " + (f"on {later})" if later else "here)")
 
 
+def _upper_first(s):
+    return s[:1].upper() + s[1:]
+
+
 def blocked_said(c):
     """Why a BLOCKED case could not finish, plain (GLOSSARY, Block reason): its reason's sentence (BLOCKED_SAID), the
     bug that stopped it, then the explorer's note; `No reason recorded.` for neither."""
     reason = core.block_reason(c.get("blocked_by"))
     note = sentence(plan_file.text(c.get("notes")) or plan_file.text(c.get("actual")))
     head = BLOCKED_SAID[reason]
+    note = note if head else _upper_first(note)  # a note that starts the sentence starts it in capitals
     if reason == "bug" and (bugs := ", ".join(sorted(results.case_bugs(c)))):
         head = f"{head} {bugs}."
     elif head and not note:
         head = head[:-1] + "."
     return " ".join(x for x in (head, note) if x) or "No reason recorded."
+
+
+def why_said(c, qid=""):
+    """Why a case did not pass, plain (REPORT.md's Why): a failure what was expected and seen, with its bugs; a blocked
+    case its reason (blocked_said); a case not run, that the run ended first; an unclear one, the question it waits on
+    (`qid`, the report's id for it) or its note. '' for a pass."""
+    st, note = c.get("status"), plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
+    if st == "FAIL":
+        bugs = ", ".join(sorted(results.case_bugs(c)))
+        return " ".join(x for x in (_upper_first(sentence(note)), f"({bugs})" if bugs else "") if x)
+    if st == "BLOCKED":
+        return blocked_said(c)
+    if st == "NOT_RUN":
+        return " ".join(x for x in ("The run ended before this test.", _upper_first(sentence(note))) if x)
+    if st == "QUESTION":
+        return (
+            f"Unclear what should happen: see {qid}."
+            if qid
+            else "Unclear what should happen" + (f": {sentence(note)}" if note else ".")
+        )
+    return ""
 
 
 def case_question(c):

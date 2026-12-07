@@ -5,9 +5,9 @@ import time
 import unittest
 from unittest import mock
 
-from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
+from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core, section
 
-from qa_sdet import impact_map, report, report_sections, results, run_folder, runstate
+from qa_sdet import impact_map, report, report_blocks, report_sections, results, run_folder, runstate
 
 
 def run_state(d):
@@ -217,8 +217,8 @@ class Verdict(unittest.TestCase):
             "TC-12", "NOT_RUN", actual="Not testable: faults are off", notes="The 0 seen comes from the 404"
         )
         self.assertEqual(results.verdict("T-1", [stuck], [])[1], "TC-12 not run")
-        said = report_sections._actual(mock.Mock(with_status=True), {**stuck, "title": "t"})  # its Results row
-        self.assertEqual(said, "Not testable: faults are off. Notes: The 0 seen comes from the 404")
+        said = report_blocks.why_said({**stuck, "title": "t"})  # its row's Why
+        self.assertEqual(said, "The run ended before this test. Not testable: faults are off.")
         nine = [self.case(f"TC-{i}", "FAIL") for i in range(1, 10)]
         self.assertEqual(
             results.verdict("T-1", nine, [])[1], "9 cases failed (TC-1, TC-2, TC-3, TC-4, TC-5, TC-6, +3) on AC-1"
@@ -410,42 +410,42 @@ class TicketOutcome(unittest.TestCase):
 
     def outcome(self, *a, **kw):
         x = self.got(*a, **kw)
-        return x.v, x.qa_status, x.disposition
+        return x.v, x.qa_status
 
-    def test_a_pass_closes_and_a_fail_reopens(self):
-        self.assertEqual(self.outcome(["PASS"]), ("PASS", "PASSED", "Close"))
-        self.assertEqual(self.outcome(["PASS", "FAIL"]), ("FAIL", "FAILED", "Reopen"))
+    def test_a_pass_passes_and_a_fail_fails(self):
+        self.assertEqual(self.outcome(["PASS"]), ("PASS", "PASSED"))
+        self.assertEqual(self.outcome(["PASS", "FAIL"]), ("FAIL", "FAILED"))
 
     def test_an_open_question_leaves_a_pass_with_notes_inconclusive(self):
         self.assertEqual(
             self.outcome(["PASS"], questions=["Q1 [BLOCKING] Is 0 valid?"]),
-            ("PASS WITH NOTES", "BLOCKED", "Further Investigation"),
+            ("PASS WITH NOTES", "BLOCKED"),
         )
-        self.assertEqual(self.outcome(["PASS", "QUESTION"]), ("PASS WITH NOTES", "BLOCKED", "Further Investigation"))
+        self.assertEqual(self.outcome(["PASS", "QUESTION"]), ("PASS WITH NOTES", "BLOCKED"))
 
     def test_an_unverified_requirement_blocks_and_a_minor_bug_still_passes(self):
         uncovered = {**self.T, "acs": [{"id": "AC-1"}, {"id": "AC-2"}]}
-        self.assertEqual(self.outcome(["PASS"], ticket=uncovered), ("PASS WITH NOTES", "BLOCKED", "Retest"))
+        self.assertEqual(self.outcome(["PASS"], ticket=uncovered), ("PASS WITH NOTES", "BLOCKED"))
         no_id = {**self.T, "acs": [{"id": "AC-1"}, {"text": "Saves"}]}
         self.assertEqual(self.outcome(["PASS"], ticket=no_id)[1], "BLOCKED")
         drifted = {**self.T, "drift": {"detail": "AC-1 changed"}}
         self.assertEqual(self.outcome(["PASS"], ticket=drifted)[1], "BLOCKED")
-        self.assertEqual(self.outcome(["PASS"], prior=["TC-3"])[:2], ("PASS WITH NOTES", "PASSED"))
+        self.assertEqual(self.outcome(["PASS"], prior=["TC-3"]), ("PASS WITH NOTES", "PASSED"))
         minor = {"id": "BUG-1", "ticket": "S-1", "classification": "confirmed", "severity": "low"}
-        self.assertEqual(self.outcome(["PASS"], bugs=[minor]), ("PASS WITH NOTES", "PASSED", "Further Investigation"))
+        self.assertEqual(self.outcome(["PASS"], bugs=[minor]), ("PASS WITH NOTES", "PASSED"))
 
-    def test_blocked_needs_investigation_only_when_nothing_about_it_is_known(self):
-        self.assertEqual(self.outcome(["PASS", "BLOCKED"]), ("BLOCKED", "BLOCKED", "Retest"))
-        self.assertEqual(self.outcome([]), ("BLOCKED", "BLOCKED", "Further Investigation"))  # no test cases
-        self.assertEqual(self.outcome(["PASS"], unread=["run-b.json"]), ("BLOCKED", "BLOCKED", "Further Investigation"))
+    def test_a_blocked_case_no_case_or_an_unread_run_blocks(self):
+        self.assertEqual(self.outcome(["PASS", "BLOCKED"]), ("BLOCKED", "BLOCKED"))
+        self.assertEqual(self.outcome([]), ("BLOCKED", "BLOCKED"))  # no test cases
+        self.assertEqual(self.outcome(["PASS"], unread=["run-b.json"]), ("BLOCKED", "BLOCKED"))
 
     def test_not_started_is_blocked_and_counts_its_planned_cases(self):
         x = results.ticket_verdict(
             self.T, [{"id": "TC-1", "ticket": "S-1", "ac": "AC-1"}], [], results.Testing(started=False)
         )
         self.assertEqual(
-            (x.v, x.qa_status, x.disposition, x.passed, x.total),
-            ("NOT STARTED", "BLOCKED", "Further Investigation", 0, 1),
+            (x.v, x.qa_status, x.passed, x.total),
+            ("NOT STARTED", "BLOCKED", 0, 1),
         )
 
     def test_kept_passes_count_as_passed(self):
@@ -621,7 +621,7 @@ class TicketJudgments(Base):
         }
         old = self.ran(("TC-1", "PASS"), build="1.0")
         new = self.ran(("TC-2", "FAIL"), ("TC-3", "QUESTION"), build="1.42")
-        checks = results.Checks(severe={"run-form.json": ["GET /api/zones → 500"]}, doubted={})
+        checks = results.Checks(severe={"run-form.json": ["GET /api/zones → 500"]})
         fr = self.read([("a", old), ("form", new)], plan=plan, checks=checks)
         want = [
             ("severe signal", ["GET /api/zones → 500"]),
@@ -640,35 +640,6 @@ class TicketJudgments(Base):
         clean = {**self.PLAN, "tickets": [{"key": "S-1", "acs": self.AC[:1]}], "cases": self.PLAN["cases"][:1]}
         fr = self.read([("form", self.ran(("TC-1", "PASS")))], plan=clean, files=["evidence/TC-1.png"])
         self.assertEqual((self.caveats(fr.tickets["S-1"]), fr.tickets["S-1"].v), ([], "PASS"))
-
-    def test_confidence_is_worked_out_from_the_folders_reasons_and_its_outcome(self):
-        def level(fr, passed=True):  # the folder's Confidence, the one REPORT.md prints
-            c = results.confidence(fr.reasons, passed)
-            return c.level, [r.kind for r in c.reasons]
-
-        clean = {**self.PLAN, "tickets": [{"key": "S-1", "acs": self.AC[:1]}], "cases": self.PLAN["cases"][:1]}
-        ok = self.ran(("TC-1", "PASS"))
-        fr = self.read([("form", ok)], plan=clean, files=["evidence/TC-1.png"])
-        self.assertEqual(level(fr), ("High", []))
-        severe = results.Checks(severe={"run-form.json": ["POST /api → 500"]}, doubted={})
-        fr = self.read([("form", ok)], plan=clean, checks=severe, files=["evidence/TC-1.png"])
-        self.assertEqual(level(fr), ("Low", ["severe signal"]))  # a pass over a server error
-        self.assertEqual(level(fr, passed=False), ("High", []))  # not a pass: no doubt on it
-        fr = self.read([("form", ok)], plan={**clean, "tickets": [{"key": "S-1", "acs": self.AC[:2]}]}, checks=severe,
-                       files=["evidence/TC-1.png"])  # fmt: skip
-        self.assertEqual(level(fr, passed=False), ("Medium", ["uncovered ac"]))  # a pass with notes
-        fr = self.read([("form", self.ran(("TC-1", "QUESTION")))], plan=clean)
-        self.assertEqual((level(fr, passed=False)[0], fr.reasons[0].ids), ("Low", ["TC-1"]))
-        # a side run that did not finish, testing none of the ticket's cases: still the folder's, so Low
-        side = {"target": "/help", "build": "1.42", "status": "INCOMPLETE", "cases": []}
-        fr = self.read([("form", ok), ("help", side)], plan=clean, files=["evidence/TC-1.png"])
-        self.assertEqual((fr.tickets["S-1"].v, level(fr)), ("PASS", ("Low", ["run unfinished"])))
-        # an open discovery gap caps a pass at Medium, and never raises a Low
-        traced = {**clean, "source_analysis": {"uncertain_areas": ["The cache"]}}
-        fr = self.read([("form", ok)], plan=traced, files=["evidence/TC-1.png"])
-        self.assertEqual(level(fr), ("Medium", ["discovery gap"]))
-        fr = self.read([("form", {**ok, "status": "BLOCKED"})], plan=traced, files=["evidence/TC-1.png"])
-        self.assertEqual(level(fr)[0], "Low")
 
     def test_why_a_ticket_is_blocked_and_its_drift_are_data(self):
         said = lambda x: [(r.kind, r.ids, r.detail, r.file) for r in x.blocked]
@@ -982,7 +953,7 @@ class MergedCases(Base):
         )
         report.write_report(d2)
         self.assertIn("- BB-1: ❌ FAIL — TC-4 failed (AC-1)\n", report.render_handoff(d2))
-        self.assertIn("- BB-1: **FAILED**, ", (d2 / "REPORT.md").read_text())
+        self.assertIn("\n## Tests: BB-1\n\n**FAILED** · ", (d2 / "REPORT.md").read_text())
 
     def test_numeric_id_zero_is_an_id(self):
         warnings = []
@@ -1408,10 +1379,9 @@ class CarryPrior(Rendering):
                 "1 case verified on prior build 1.42; not re-run here",
             ],
         )
-        self.assertIn("| TC-1 | Save 130 | AC-1 | PASS (build 1.42) |", r)
-        self.assertIn("**Expected:** Saved. **Actual:** Saved (verified on build 1.42, not re-run here).", r)
-        self.assertEqual(sum(ln.startswith("| TC-1 |") for ln in r.splitlines()), 1)  # not also a current pass
-        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially met: TC-1 passed on an earlier build only |", r)
+        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed (build 1.42) |", r)
+        self.assertEqual(sum(ln.startswith("| TC-1 ") for ln in r.splitlines()), 1)  # not also a current pass
+        self.assertIn("- TC-1 passed on build 1.42 and was not re-run on this build.\n", section(r, "Not checked"))
         # the comment counts it with the build it passed on, and its AC says so; a pass is never listed
         self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)  # its notes said, never against it
         self.assertIn("- Total: 2\n- Passed: 2\n", draft)
@@ -1524,14 +1494,13 @@ class CarryPrior(Rendering):
             draft = (d / "jira-comment.txt").read_text()
             r = report.render_handoff(d)
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
-            self.assertIn("| TC-2 | Reject 131 | AC-2 | BLOCKED | — |", report_md)
-            self.assertIn("**Expected:** Error shown. **Actual:** blocked: no zone to edit.", report_md)
+            self.assertIn("| TC-2 Reject 131 (AC-2) | ⛔ Blocked | No zone to edit. |", report_md)
             self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
             self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
             self.assertIn("- Total: 2\n- Passed: 1\n", draft)
-            self.assertIn("\n- ⚠️ TC-2 Reject 131 — no zone to edit.\n", draft)
+            self.assertIn("\n- ⚠️ TC-2 Reject 131 — No zone to edit.\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 

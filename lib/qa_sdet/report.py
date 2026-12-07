@@ -147,7 +147,7 @@ def _todo(rep: Report, open_qs):
             todo.append(
                 f"Approve or set up what the run on {md.one_line(r.get('target') or name)} lacked, then run it again "
                 f"(`--may-change '<what>'`): {md.one_line('; '.join(lacked[:5]))}"
-                + (f"; +{len(lacked) - 5} more under Not covered in REPORT.md" if len(lacked) > 5 else "")
+                + (f"; +{len(lacked) - 5} more under Not checked in REPORT.md" if len(lacked) > 5 else "")
             )
     todo += report_blocks.declined_todos(rep.folder.plan)
     todo += [
@@ -159,7 +159,7 @@ def _todo(rep: Report, open_qs):
     if severe := report_sections.reason_ids(rep, "severe signal"):
         todo.append(
             f"Look into the {report_blocks.plural(len(severe), 'severe browser signal')} no bug explains (a 5xx, a failed "
-            "request, an error body or a leak): see Unexplained errors under Defects in REPORT.md."
+            "request, an error body or a leak): see Browser errors under Not checked in REPORT.md."
         )
     posted = {c["id"] for t in _to_post(rep) for c in rep.info[t["key"]].mine}  # a comment's checks name its own
     todo += [
@@ -452,20 +452,13 @@ def _triage(run_dir, runs, cfg, baseline, known=None):
     return tri, triaged, changed
 
 
-def _checks(runs, triaged, audited, changed):
-    """What results reads beside the run files for the caveats and Confidence: each run file's severe signals no bug
-    explains, each bug draft the audit doubts (audit.DOUBTS), and each run that changed app data without approval."""
+def _checks(runs, triaged):
+    """What results reads beside the run files for the caveats: each run file's severe signals no bug explains."""
     return results.Checks(
         severe={
             name: [k for k, _ in sig if signals.signal_severity(k) == "severe"]
             for (name, _), (_, (sig, _)) in zip(runs, triaged, strict=True)
         },
-        doubted={
-            bid: doubt
-            for bid, issues in audited.items()
-            if (doubt := next((x for _, x in issues if x.startswith(audit.DOUBTS)), ""))
-        },
-        unapproved=tuple(name for (name, _), (_, c) in zip(runs, changed, strict=True) if c and c["unapproved"]),
     )
 
 
@@ -497,7 +490,7 @@ def judged_read(
     tri, triaged, changed = _triage(run_dir, d.runs, cfg, baseline, known)
     names = run_folder.evidence_names(run_dir)
     audited = audit.audit_bugs(run_dir, d, tri, names) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
-    fr = results.folder_results(run_dir, d, core.replace(_checks(d.runs, triaged, audited, changed), evidence=names))
+    fr = results.folder_results(run_dir, d, core.replace(_checks(d.runs, triaged), evidence=names))
     fr.warnings.extend(plan_lint.unknown_acs(plan_file.tickets(d.plan), fr.cases))  # such a case covers nothing
     return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr, evidence=names)
 
@@ -867,10 +860,11 @@ def _head_through(text: str, last: str) -> str:
 
 
 def report_digest(text: str) -> str:
-    """REPORT.md's head as the coordinator reads it after an explorer: the title, the status line and the Summary
-    (which every report has: what was tested, the result and what is needed before sign-off); the rest stays in the
-    file."""
-    return core.short(_head_through(text, "## Summary"), DIGEST_CHARS)
+    """REPORT.md's head as the coordinator reads it after an explorer: the title, the result line and What to do next,
+    its first section when it has one; the rest stays in the file."""
+    parts = re.split(r"(?m)^(?=## )", text)
+    keep = parts[:2] if len(parts) > 1 and parts[1].startswith("## What to do next") else parts[:1]
+    return core.short("".join(keep).strip(), DIGEST_CHARS)
 
 
 def handoff_digest(text: str) -> str:

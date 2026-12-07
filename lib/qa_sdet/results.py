@@ -852,7 +852,7 @@ def open_blocking(key, testing: Testing) -> list[JsonObj]:
     ]
 
 
-# ---------- decided with the verdict (ADR 0010): each AC's status, the questions, the caveats and Confidence.
+# ---------- decided with the verdict (ADR 0010): each AC's status, the questions and the caveats.
 # REPORT.md, the Jira comment and the handoff word them, each in its own words, and judge none of them.
 AC_STATUSES = ("Met", "Partially Met", "Not Met", "Not Verified", "Requires Clarification")  # GLOSSARY, AC status
 # what a result does not establish (GLOSSARY, Caveat), each decided once, by _reasons
@@ -866,30 +866,17 @@ CAVEATS = (
     "discovery gap",
     "unexplained question",
 )
-# what lowers Confidence to Low (a severe signal only under a pass), else to Medium, in the order a report names them
-LOW = ("nothing ran", "unread", "run blocked", "run unfinished", "blocking question", "inconclusive", "severe signal")
-MEDIUM = (
-    "prior",
-    "unknown build",
-    "uncovered ac",
-    "drift",
-    "suspected",
-    "doubted",
-    "no evidence",
-    "not run",
-    "discovery gap",
-    "unapproved change",
-)
-# what a report says without lowering Confidence: a run with no known status, a build some runs did not give
-UNCOUNTED = ("run unknown", "partly unknown build")
+# what a report says of a run beside the caveats: it could not be read, it ended blocked or unfinished, with no known
+# status, or ran on a build some runs did not give (REPORT.md's Not checked)
+RUN_NOTES = ("unread", "run blocked", "run unfinished", "run unknown", "partly unknown build")
 # a question's id and priority tags, in either order, as QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
 QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
 
 
 @core.record
 class Reason:
-    """One thing a result leaves unsure, as data: a caveat (CAVEATS), a reason Confidence is lower (LOW, MEDIUM) or not
-    (UNCOUNTED), why a ticket is BLOCKED (blocked_reasons) or its drift. Each report words it its own way."""
+    """One thing a result leaves unsure, as data: a caveat (CAVEATS), a run's note (RUN_NOTES), why a ticket is BLOCKED
+    (blocked_reasons) or its drift. Each report words it its own way."""
 
     kind: ReasonKind  # its kind (contracts.ReasonKind)
     ids: list[str]  # what it is about, in order: case, AC, question or bug ids, a run's page, run files, signals
@@ -928,26 +915,16 @@ class AcResult:
 
 
 @core.record
-class Confidence:
-    """How far an outcome can be trusted (GLOSSARY), worked out from the caveats and the verdict (confidence)."""
-
-    level: str  # Low, Medium or High
-    reasons: list[Reason]  # why it is not higher, the main one first; [] for High
-
-
-@core.record
 class Checks:
-    """What the report reads beside the run files that lowers Confidence or is a caveat: it never changes a verdict."""
+    """What the report reads beside the run files that is a caveat: it never changes a verdict."""
 
     severe: dict[str, list[str]]  # per run file name, the severe browser signals no bug explains
-    doubted: dict[str, str]  # per bug id, what the audit doubts about its draft (audit.DOUBTS)
     evidence: tuple[str, ...] | None = None  # the names in evidence/ (run_folder.evidence_names); None: listed here
-    unapproved: tuple[str, ...] = ()  # the run files whose run changed app data it was not approved to
 
 
 @core.record
 class Scope:
-    """What one ticket's caveats and Confidence, or its folder's, are read from (_reasons)."""
+    """What one ticket's caveats, or its folder's, are read from (_reasons)."""
 
     cases: list[JsonObj]  # its cases of this folder's runs, without the passes kept from an earlier build
     prior: list[JsonObj]  # its passes kept from an earlier build, not re-run here (kept())
@@ -1058,16 +1035,11 @@ def _run_reasons(runs: Sequence[tuple[str, JsonObj]]) -> list[Reason]:
 
 
 def _reasons(s: Scope, testing: Testing) -> list[Reason]:
-    """Everything that leaves a ticket's, or its folder's, result unsure, as data: what lowers its Confidence to Low,
-    then to Medium (LOW, MEDIUM: confidence), the caveats (CAVEATS) among them, each decided here once."""
-    checks = testing.checks or Checks({}, {})
-    out = [Reason("nothing ran", [])] if not testing.started else []
-    out += [Reason("unread", list(testing.unread))] if testing.unread else []
+    """Everything that leaves a ticket's, or its folder's, result unsure, as data: the runs' notes (RUN_NOTES) and the
+    caveats (CAVEATS), each decided here once."""
+    checks = testing.checks or Checks({})
+    out = [Reason("unread", list(testing.unread))] if testing.unread else []
     out += _run_reasons(s.runs)
-    if s.blocking:
-        out.append(Reason("blocking question", list(dict.fromkeys(q.id for q in s.blocking))))
-    if asked_cases := [str(c["id"]) for c in s.cases if c.get("status") == "QUESTION"]:
-        out.append(Reason("inconclusive", asked_cases))
     if severe := [k for name, _ in s.runs for k in checks.severe.get(name, [])]:
         out.append(Reason("severe signal", severe))
     if s.prior:
@@ -1079,31 +1051,12 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
     elif core.UNKNOWN in map(core.norm_build, s.builds):
         out.append(Reason("partly unknown build", [], ", ".join(known)))  # its detail: the builds that are known
     out += [Reason("uncovered ac", s.uncovered)] if s.uncovered else []
-    out += [Reason("drift", s.drift)] if s.drift else []
-    if suspected := [b for b in s.bugs if first_word(b.get("classification")) == "suspected"]:
-        out.append(Reason("suspected", [bug_in_line(suspected[0])]))
-    if doubted := [b for b in s.bugs if checks.doubted.get(str(b.get("id") or ""))]:
-        out.append(Reason("doubted", [bug_in_line(doubted[0])], checks.doubted[str(doubted[0]["id"])]))
     if gaps := [str(c["id"]) for c in s.cases if str(c["id"]) in testing.no_evidence]:
         out.append(Reason("no evidence", gaps))
-    if stuck := [str(c["id"]) for c in s.cases if c.get("status") in ("BLOCKED", "NOT_RUN")]:
-        out.append(Reason("not run", stuck))
     if testing.impact is not None and testing.impact.discovery_gaps:
         out.append(Reason("discovery gap", list(testing.impact.discovery_gaps)))
-    if wrote := [str(r.get("target") or name) for name, r in s.runs if name in checks.unapproved]:
-        out.append(Reason("unapproved change", wrote))  # found by audit: such a run read Passed, High
     out += [Reason("unexplained question", s.unexplained)] if s.unexplained else []
     return out
-
-
-def confidence(reasons: list[Reason], passed: bool) -> Confidence:
-    """Low for its LOW reasons (a severe signal only when the outcome `passed`), else Medium for its MEDIUM ones, else
-    High (docs/GUIDE.md, Confidence)."""
-    low = [r for r in reasons if r.kind in LOW and (r.kind != "severe signal" or passed)]
-    if low:
-        return Confidence("Low", low)
-    medium = [r for r in reasons if r.kind in MEDIUM]
-    return Confidence("Medium", medium) if medium else Confidence("High", [])
 
 
 def ac_label(t: JsonObj, a: JsonObj, multi: bool) -> str:
@@ -1183,7 +1136,6 @@ class TicketVerdict:
     v: Verdict  # FAIL, BLOCKED, PASS WITH NOTES, PASS, or NOT STARTED
     why: str  # the verdict's reason
     qa_status: str  # its QA Status (GLOSSARY), REPORT.md's and the Jira comment's: PASSED, FAILED or BLOCKED
-    disposition: str  # REPORT.md's Recommended Disposition: Reopen, Further Investigation, Retest, Close
     passed: int  # its cases that passed, the passes kept from an earlier build included
     total: int  # its cases, the passes kept from an earlier build included
     questions: list[Question]  # every question it counts for, as REPORT.md's Questions orders them
@@ -1230,8 +1182,7 @@ def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonOb
 def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
     """One ticket's TicketVerdict: verdict() and what follows from it. Its QA Status: FAIL is FAILED; PASS WITH NOTES
     is BLOCKED while a requirement is unverified (an open blocking question, an inconclusive case, an AC with no case
-    or no id, changed requirements), else PASSED with its notes; BLOCKED, and NOT STARTED, are BLOCKED. BLOCKED needs
-    investigation when nothing about it is known (no cases, unreadable run files), else a retest."""
+    or no id, changed requirements), else PASSED with its notes; BLOCKED, and NOT STARTED, are BLOCKED."""
     key = ticket["key"]
     scope = _ticket_scope(ticket, cases, bugs, testing)
     reasons = _reasons(scope, testing)
@@ -1240,23 +1191,12 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
     unsure = bool(blocking) or any(c.get("status") == "QUESTION" for c in mine)
     acs = ticket_acs(ticket)
     unverified = unsure or bool(scope.uncovered) or bool(scope.drift) or not all(map(ac_id, acs))
-    if v == "PASS WITH NOTES" and unsure:
-        disposition = "Further Investigation"
-    elif v == "PASS WITH NOTES":
-        fresh = [c for c in cases if not c.get("prior")]
-        disposition = "Further Investigation" if its_bugs or unowned(fresh, testing.known) else "Retest"
-    elif v == "BLOCKED":
-        unknown = testing.unread or not (mine or prior)  # blocked_reasons' first two reasons
-        disposition = "Further Investigation" if unknown else "Retest"
-    else:
-        disposition = {"PASS": "Close", "FAIL": "Reopen"}.get(v, "Further Investigation")
     passed = v == "PASS" or (v == "PASS WITH NOTES" and not unverified)
     qa_status = "FAILED" if v == "FAIL" else "PASSED" if passed else "BLOCKED"
     return TicketVerdict(
         v=v,
         why=why,
         qa_status=qa_status,
-        disposition=disposition,
         passed=sum(c.get("status") == "PASS" for c in mine) + len(prior),
         total=len(mine) + len(prior),
         questions=[q for q in testing.asked if key in q.tickets],
@@ -1276,9 +1216,7 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
 @core.record
 class FolderResults:
     """A run folder's results, worked out once from load_run's read of it: REPORT.md, the Jira comments, the handoff,
-    the run index, history and the inbox's Last QA only print them, so they can't disagree. Its Confidence is
-    confidence(reasons, its outcome is Passed): the outcome of a folder is REPORT.md's (report_sections.folder_outcome),
-    the one output that prints a Confidence."""
+    the run index, history and the inbox's Last QA only print them, so they can't disagree."""
 
     kind: str  # the plan's kind (plan_file.kind); with no plan, the first run's mode, else explore
     cases: list[JsonObj]  # its cases, merged: a pass kept from an earlier build is marked `prior`

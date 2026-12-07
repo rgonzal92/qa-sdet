@@ -231,7 +231,6 @@ class ListedText(Base):
         self.assertEqual(cli("report", str(d))[0], 0)
         comment = (d / "jira-comment.txt").read_text()
         self.assertIn("\n- Expected: Saved; toast shows.\n- Actual: Nothing.\n", comment)
-        self.assertIn("**Expected:** Saved; toast shows.", (d / "REPORT.md").read_text())  # as REPORT.md says it
         self.assertNotIn("['", comment + (d / "REPORT.md").read_text())
 
 

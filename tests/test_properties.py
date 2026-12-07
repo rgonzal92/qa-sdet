@@ -21,7 +21,7 @@ class ContractsMatchCode(unittest.TestCase):
         self.assertEqual(set(typing.get_args(contracts.LocationStatus)), set(report_blocks.LOCATION_WORD))
         self.assertEqual(typing.get_args(contracts.AcStatus), results.AC_STATUSES)
         blocked = {"no cases", "repeated id", "BLOCKED", "NOT_RUN"}  # results.blocked_reasons' own
-        lists = {*results.LOW, *results.MEDIUM, *results.CAVEATS, *results.UNCOUNTED}
+        lists = {*results.RUN_NOTES, *results.CAVEATS, "drift"}  # drift: results.drift_of
         self.assertEqual(set(typing.get_args(contracts.ReasonKind)), lists | blocked)
         self.assertEqual(set(typing.get_args(contracts.WalkState)), {"saved", "missing", "unreadable"})
         self.assertEqual(set(typing.get_args(contracts.BugRefKind)), {"draft", "hash", "jira", "none"})

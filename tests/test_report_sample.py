@@ -26,7 +26,7 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import core, md, report, report_blocks, results, run_folder
+from qa_sdet import core, md, report, report_blocks, report_sections, results, run_folder
 
 
 class Sample(Rendering):
@@ -64,47 +64,38 @@ class Sample(Rendering):
 
     def test_the_fixture_renders_what_a_reader_relies_on(self):
         (d1, r1), (d2, r2) = self.sample()
-        # the title, then the outcome with its confidence and next step, as the Jira comment's QA Status says it
+        # the title, then the result line (as the Jira comment's QA Status says it), then where it ran
         self.assertTrue(r1.startswith("# PROJ-1 — Speed limit form\n\n"), r1)
         self.assertIn(
-            "\n**FAILED** · Confidence: Medium (TC-1 has no screenshot) · Recommended: reopen\n\n"
-            "Build 1.42 · https://qa.example · Chrome · 2026-11-23\n",
-            r1,
+            "\n**FAILED** · 1 of 2 tests passed · 1 bug\n\nBuild 1.42 · https://qa.example · Chrome · 2026-11-23\n", r1
         )
+        self.assertIn("\n**BLOCKED** · 1 of 2 tests passed · 1 bug\n", r2)
+        self.assertEqual(section(r1, "What to do next").strip(), "1. Fix BUG-1 (Speed accepts 131), then retest TC-2.")
+        # one row per test: its result, why it did not pass and its screenshot; the legend over a failure
+        tests = section(r1, "Tests")
+        self.assertIn(f"\n{report_sections.LEGEND}\n", tests)
         self.assertIn(
-            "\n**BLOCKED** · Confidence: Low (TC-4 is inconclusive) · Recommended: further investigation\n", r2
+            "| TC-2 Reject 131 (AC-2) | ❌ Failed | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", tests
         )
-        summary = section(r1, "Summary")
+        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed |  |  |", tests)
+        self.assertNotIn("### ", tests)  # no steps after a run
+        self.assertIn("| TC-4 Ties (AC-1) | ❓ Unclear | Unclear what should happen: see Q1. |  |", r2)
+        # a bug by its draft's number and severity; where, expected against what happened, its files
+        bug = section(r1, "Bugs")
+        self.assertTrue(bug.startswith("\n### BUG-1 Speed accepts 131 · HIGH\n\nOn /form, found by TC-2.\n"), bug)
+        self.assertIn('**Expected:** An error — **Oracle:** AC-2: "Rejects 131". **Got:** Saved.\n', bug)
         self.assertIn(
-            "1 of 2 cases passed and 1 failed on build 1.42. 1 of 2 acceptance criteria met. Speed accepts 131"
-            " (BUG-1, HIGH), so AC-2 is not met.",
-            summary,
-        )  # the result in words
-        self.assertIn("Needed before sign-off:\n\n- Fix BUG-1 (Speed accepts 131), then retest TC-2.\n", summary)
-        # each AC one row with its cases and result; each case one row, then its block with expected and actual
-        self.assertIn("| AC-2 | Rejects 131 | TC-2 | Not met: TC-2 failed (BUG-1) |", section(r1, "The ticket"))
-        self.assertIn("| TC-2 | Reject 131 | AC-2 | **FAIL** | [screenshot](evidence/TC-2.png), BUG-1 |", r1)
-        self.assertIn(
-            "### TC-2 Reject 131 · AC-2\n\n1. Type 131\n\n**Expected:** Error shown. **Actual:** 131 saved.\n", r1
-        )
-        self.assertIn("**Expected:** Stable. **Actual:** inconclusive: Order of ties unspecified.", r2)
-        # a defect by its draft's number, severity and classification; where, expected against actual, its evidence
-        defect = section(r1, "Defects")
-        self.assertTrue(
-            defect.startswith("\n### BUG-1 Speed accepts 131 · HIGH · confirmed\n\nOn /form, found by TC-2 (AC-2).\n"),
-            defect,
-        )
-        self.assertIn('- **Expected:** An error — **Oracle:** AC-2: "Rejects 131"\n- **Actual:** Saved\n', defect)
-        self.assertIn(
-            "Evidence: [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png), [repro spec](repro/BUG-1.spec.ts)\n",
-            defect,
+            "Files: [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png), [repro spec](repro/BUG-1.spec.ts)\n",
+            bug,
         )
         self.assertIn("- **Q1 (Low)** Is 0 a valid speed? Raised on /form.\n", r1)
         self.assertIn("- **Q1** What should TC-4 (Ties) expect? It came out inconclusive.\n", r2)
         self.assertEqual(
-            section(r1, "Not covered"),
+            section(r1, "Not checked"),
             "\n- Out of scope: mobile\n- Not tested: Keyboard only: out of time\n- TC-1 has no screenshot.\n",
         )
+        for gone in ("Confidence", "Recommended", "Summary", "Cause", "Test data"):
+            self.assertNotIn(gone, r1 + r2)
         for gone in (
             "Methodology",
             "Results Summary",
@@ -127,7 +118,7 @@ class Sample(Rendering):
             "⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug",
         )
         for r in (r1, r2):
-            for absent in ("acli", "qa-mem", "## What to do", "possible duplicate", "## History"):
+            for absent in ("acli", "qa-mem", "## What to do\n", "possible duplicate", "## History"):
                 self.assertNotIn(absent, r)
         c1, c2 = ((d / "jira-comment.txt").read_text() for d in (d1, d2))
         self.assertEqual(  # Template B: a story that failed, its failure's details and what QA did not test
@@ -251,11 +242,8 @@ class Sample(Rendering):
             "bugs": [{**known, "hash": "61e2ff0fb387"}],
         }
         _, r = self.folder("PROJ-1", [("form", run)])
-        self.assertIn(
-            "\n### Speed accepts 131 · HIGH · confirmed\n\nOn /form, found by TC-2 (AC-2), known bug 61e2ff0fb387, seen again.\n",
-            r,
-        )
-        self.assertIn("| **FAIL** | Speed accepts 131 |", r)  # the case that found it names it
+        self.assertIn("\n### Speed accepts 131 · HIGH\n\nOn /form, found by TC-2, seen before.\n", r)
+        self.assertNotIn("61e2ff0fb387", section(r, "Bugs"))  # a hash is no name for a person
 
     def test_every_heading_table_fence_and_fold_has_blank_lines_around_it(self):
         for text in (t for pair in self.every_kind() for t in pair):
@@ -293,7 +281,7 @@ class Sample(Rendering):
         run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "actual": long}]}
         d, r = self.folder("PROJ-1", [("form", run)])
         comment = (d / "jira-comment.txt").read_text()
-        self.assertEqual((section(r, "Test cases").count(long), comment.count(long)), (1, 1))
+        self.assertEqual((section(r, "Tests").count(long), comment.count(long)), (1, 1))
         self.assertIn(f"\n- Actual: {long}\n", comment)  # never cut
         self.assertNotIn("…", r + comment)
 
@@ -314,9 +302,7 @@ class Sample(Rendering):
             "\n- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n- Defect: PROJ-55\n",
             (d / "jira-comment.txt").read_text(),
         )
-        self.assertIn(
-            "| **FAIL** | [screenshot](evidence/TC-2.png), BUG-1, PROJ-55 |", r
-        )  # its bug and the Jira key it names
+        self.assertIn("(BUG-1, PROJ-55) | [screenshot](evidence/TC-2.png) |", r)  # its bug and the Jira key it names
         # a Jira key as written: `proj-55` is none (the reports upper-cased it into one)
         lower = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, proj-55"}]}
         d, r = self.folder("PROJ-1", [("form", lower)])
@@ -324,15 +310,15 @@ class Sample(Rendering):
             "\n- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n- Evidence: ",
             (d / "jira-comment.txt").read_text(),
         )
-        self.assertIn("| **FAIL** | [screenshot](evidence/TC-2.png), BUG-1 |", r)
+        self.assertIn("| ❌ Failed | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", r)
 
     def test_a_case_names_its_draft_in_any_case(self):
         """`bug-1` in a case's `bug` names BUG-1 for every reader: the audit read it, results.case_bugs did not, so the
         bug had no case that found it."""
         run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "bug-1"}]}
         d, r = self.folder("PROJ-1", [("form", run)])
-        self.assertIn("On /form, found by TC-2 (AC-2).", r)
-        self.assertIn("| **FAIL** | BUG-1 |", r)  # was the text `bug-1`
+        self.assertIn("On /form, found by TC-2.", r)
+        self.assertIn("| ❌ Failed | 131 saved. (BUG-1) |", r)  # was the text `bug-1`
         self.assertIn("- Page /form · found by TC-2 (AC-2)", self.handoff(d))
 
     def test_a_bugs_hash_reads_alike_in_every_output(self):
@@ -353,10 +339,7 @@ class Sample(Rendering):
                     ref = f"{label}, " if label else ""
                     self.assertIn(f"\n- Speed accepts 131 (HIGH) — {ref}not filed yet\n", comment)
                     self.assertIn(
-                        f"On /form, {ref}seen again."
-                        if label
-                        else "### Speed accepts 131 · HIGH · confirmed\n\nOn /form.",
-                        r,
+                        "### Speed accepts 131 · HIGH\n\nOn /form" + (", seen before." if label else ".\n"), r
                     )
 
     def test_the_comment_names_a_known_bug_by_its_hash(self):
@@ -547,50 +530,46 @@ class Sample(Rendering):
         self.assertEqual(r.split("\n\n")[1], "**Not tested yet** · test plan ready, 9 cases")
         for word in ("Passed", "Failed", "PASS", "Confidence", "Recommended", "Met", "Verified"):
             self.assertNotRegex(r, rf"\b{word}\b")
-        self.assertIn("Nothing has run yet.", section(r, "Summary"))
-        self.assertTrue(section(r, "Not covered").startswith("\n- Nothing has run yet.\n"))
+        self.assertEqual(section(r, "What to do next").strip(), "1. Answer Q1 and Q2 (Questions, below).")
+        self.assertTrue(section(r, "Not checked").startswith("\n- Nothing has run yet.\n"))
+        self.assertEqual(section(r, "Tests").count("\n**Expected:** "), 9)  # the plan to review: each test's steps
         self.assertEqual(report_invariants.written(d), [])
 
-    def test_each_affected_location_is_its_own_row_with_its_own_result(self):
-        for d, r in (self.impact(), self.impact_run()):
-            rows = report_invariants._rows(section(r, "Affected locations"), "Page")
-            self.assertEqual(len(rows), len(self.IMPACT_PLAN["impact_map"]))
-            self.assertEqual(report_invariants.written(d), [])
-        results_of = [row[-1] for row in rows]
-        self.assertEqual(
-            results_of,
-            [
-                "Verified",
-                "**Failed: TC-4 failed**",
-                "**Failed: TC-4 failed**",
-                "**Failed: TC-4 failed**",
-                "**Failed: TC-4 failed**",
-                "Blocked: TC-5 blocked",
-                "Not verified: TC-6 not run",
-            ],
+    def test_the_places_the_change_touches_are_counted_and_the_unchecked_named(self):
+        d, r = self.impact()
+        self.assertNotIn("places the change touches", r)  # nothing checked any yet
+        self.assertEqual(report_invariants.written(d), [])
+        d, r = self.impact_run()
+        self.assertIn(
+            "\n- Checked 1 of 7 places the change touches.\n"
+            "- Schedule, Weekday schedule list: not checked (TC-5 blocked).\n"
+            "- Timing CSV export, Download timing CSV file header: not checked (TC-6 not run).\n",
+            section(r, "Not checked"),
         )
-        self.assertIn("1 of 7 verified.", section(r, "Affected locations"))
+        self.assertEqual(report_invariants.written(d), [])
 
-    def test_an_unsure_case_is_never_met_and_says_why(self):
+    def test_an_unsure_case_is_never_passed_and_says_why(self):
         _, r = self.impact_run()
-        acs = {row[0]: row[-1] for row in report_invariants._rows(section(r, "The ticket"), "AC")}
-        self.assertEqual(acs["AC-2"], "Not met: TC-4 failed")
-        self.assertEqual(acs["AC-3"], "Requires clarification: Q4 (TC-7 inconclusive)")
-        self.assertEqual(acs["AC-1"], "Met")
-        cases = section(r, "Test cases")
-        self.assertIn("**Actual:** blocked: The schedule page did not load.", cases)
-        self.assertIn("**Actual:** not run, no reason recorded.", cases)
-        self.assertIn("**Actual:** inconclusive: South starts at Plan: is that its own earlier choice?", cases)
-        self.assertIn("- TC-5 was blocked.\n- TC-6 was not run.\n", section(r, "Not covered"))
+        why = {row[0].split(" ")[0]: row[1:3] for row in report_invariants._rows(section(r, "Tests"), "Test")}
+        self.assertEqual(why["TC-4"], ["❌ Failed", "Badge reads Pattern 3."])
+        self.assertEqual(why["TC-5"], ["⛔ Blocked", "The schedule page did not load."])
+        self.assertEqual(why["TC-6"], ["Not run", "The run ended before this test."])
+        self.assertEqual(why["TC-7"], ["❓ Unclear", "Unclear what should happen: see Q4."])
+        self.assertEqual(
+            section(r, "What to do next").strip(),
+            "1. Find out why TC-4 failed (no bug names it), then retest TC-4.\n2. Answer Q4 (Questions, below).\n"
+            "3. Resolve what blocked TC-5, then retest TC-5.\n4. Run TC-6.",
+        )
 
     def test_each_criterion_expectation_and_question_is_said_once(self):
         for _, r in (self.impact(), self.impact_run()):
             plain = r.replace("\\", "")
             for ac in self.IMPACT_PLAN["tickets"][0]["acs"]:
-                self.assertEqual(plain.count(ac["text"]), 1, ac["text"])
+                self.assertLessEqual(plain.count(ac["text"]), 1, ac["text"])
             for c in self.IMPACT_PLAN["cases"]:
-                self.assertEqual(plain.count(f"**Expected:** {c['expected']}"), 1, c["id"])
-                self.assertEqual(plain.count(c["expected"]), 1, c["id"])
+                once = int("Not tested yet" in r)  # a plan's steps and expected result; after a run its Why
+                self.assertEqual(plain.count(f"**Expected:** {c['expected']}"), once, c["id"])
+                self.assertEqual(plain.count(c["expected"]), once, c["id"])
             for q in self.IMPACT_PLAN["questions"]:
                 text = q if isinstance(q, str) else q["text"]
                 self.assertLessEqual(plain.count(results.question_said({"text": text})), 1, text)

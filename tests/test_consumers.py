@@ -1585,27 +1585,27 @@ class CommitSeeds(Base):
 
 class SavedWalk(Rendering):
     """`--save` keeps the walk in the run folder, and REPORT.md counts its unresolved spots as discovery gaps (in plain
-    words: their text is code), which cap the report's Confidence at Medium."""
+    words: their text is code) under Not checked."""
 
-    RUN = {**RUN1, "cases": [{**c, "evidence_error": "no screenshot tool"} for c in RUN1["cases"]]}  # High alone
+    RUN = {**RUN1, "cases": [{**c, "evidence_error": "no screenshot tool"} for c in RUN1["cases"]]}
 
     def test_the_saved_walk_is_the_printed_one(self):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED)
         printed = walk(self, *SEEDS, "--repo", str(APP), "--save", str(d))
         self.assertEqual(json.loads(run_folder.consumers(d).read_text()), printed)
 
-    def test_the_report_lists_its_unresolved_spots_as_discovery_gaps_and_caps_confidence(self):
+    def test_the_report_lists_its_unresolved_spots_as_discovery_gaps(self):
         d, before = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
-        self.assertIn(" · Confidence: High (", before)
         self.assertNotIn("Could not confirm", before)
         walk(self, *SEEDS, "--repo", str(APP), "--save", str(d))
         report.write_report(d)
         after = (d / "REPORT.md").read_text()
-        gaps = section(after, "Affected locations").split("Could not confirm:")[1]
-        self.assertEqual(gaps, "\n\n- 2 places in the code the automatic dependency search could not follow.\n\n")
+        self.assertIn(
+            "\n- Could not confirm: 2 places in the code the automatic dependency search could not follow.\n",
+            section(after, "Not checked"),
+        )
         for code in ("ReportsPage.jsx", "summary.js", "terms.jsx"):
             self.assertNotIn(code, after)
-        self.assertIn(" · Confidence: Medium (the dependency trace could not confirm every place) · ", after)
         self.assertEqual(report_invariants.written(d), [])
 
     def test_a_walk_with_nothing_unresolved_adds_no_gap(self):

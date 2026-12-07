@@ -253,21 +253,15 @@ _Avoid_: outcome (for a ticket)
 The label for an exploration, which has no verdict: Passed, Partially Passed, Failed, Blocked or Inconclusive.
 _Avoid_: QA Status (for an exploration)
 
-**Disposition**:
-What the team does next, given the outcome: close, reopen, retest, investigate further, or nothing.
-
-**Confidence**:
-How far the outcome can be trusted: Low, Medium or High, lowered by anything unrun, blocked, unclear or unverified.
-
 **Caveat**:
-Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, an open discovery gap, or an inconclusive case no open question explains. Each is decided once, with the verdict. Caveats lower Confidence.
+Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, an open discovery gap, or an inconclusive case no open question explains. Each is decided once, with the verdict.
 _Avoid_: limit, limitation
 
 **AC status**:
 How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
 
 **Report**:
-The stakeholder document for one run folder: the outcome, what the ticket changes, its acceptance criteria and affected locations, the cases and their results, bugs, questions and what was not covered, in the app's own words. It holds no commands, source paths, revisions or code names: what a dependency trace found reaches it only as conclusions. A page outside the affected locations appears by its route. It and the Jira comment may use familiar industry words (defect, error, INCONCLUSIVE, NOT EXECUTED; the Jira comment also QA Status) that the glossary otherwise avoids.
+The stakeholder document for one run folder, problems first: the outcome, what to do next, each test and why it did not pass, bugs, questions and what was not checked, in the app's own words. It holds no commands, source paths, revisions or code names: what a dependency trace found reaches it only as conclusions. A page outside the affected locations appears by its route. It and the Jira comment may use familiar industry words (test for a case, defect, error, INCONCLUSIVE, NOT EXECUTED; the Jira comment also QA Status) that the glossary otherwise avoids.
 _Avoid_: summary
 
 **Jira comment**:

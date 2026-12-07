@@ -68,8 +68,7 @@ class AuditReports(Base):
 
     def test_an_executed_case_of_another_id_shape_has_its_image_linked(self):
         """Found by the code audit: a passing case `TC-1.1` with its image `evidence/TC-1.1.png` counts as having its
-        evidence (no caveat; Confidence High "every case ran on a known build, with its evidence"), yet its Evidence cell
-        is `—` and REPORT.md links the image nowhere: `build_evidence` registered only ids results.CASE_ID_RE matches
+        evidence (no caveat), yet its Evidence cell was `—` and REPORT.md linked the image nowhere: `build_evidence` registered only ids results.CASE_ID_RE matches
         (docs/GUIDE.md, Test cases: "evidence is each executed case's screenshot(s)")."""
         plan = copy.deepcopy(PLAN1_ANSWERED)
         plan["cases"][0]["id"] = "TC-1.1"
@@ -79,8 +78,8 @@ class AuditReports(Base):
         (d / "evidence/TC-1.1.png").write_bytes(png())
         (d / "evidence/TC-2.png").write_bytes(png())
         text = report.render_report(d)
-        self.assertIn("with its evidence", text)  # the caveat counts the image
-        self.assertIn("(evidence/TC-1.1.png)", section(text, "Test cases"))
+        self.assertNotIn("TC-1.1 has no screenshot", text)  # the caveat counts the image
+        self.assertIn("(evidence/TC-1.1.png)", section(text, "Tests"))
 
     def test_a_leftover_note_that_names_nothing_is_a_delete_todo(self):
         """Found by the code audit: `_leftovers` reads `Left in the app: nothing left behind` (and `Old test data in the

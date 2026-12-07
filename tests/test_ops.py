@@ -614,9 +614,9 @@ class Teardown(Closing):
         self.assertTrue((self.proj / "qa-out/README.md").is_file())
         self.assertFalse((self.d / "scratch").exists())  # pruned
         text = (self.d / "REPORT.md").read_text()
-        self.assertIn(report.report_digest(text), out)  # REPORT.md's title, status line and Summary
-        self.assertIn("## Summary", out)
-        self.assertNotIn("## Test cases", out)  # the digest, not the whole report
+        self.assertIn(report.report_digest(text), out)  # REPORT.md's title, result line and What to do next
+        self.assertIn("## What to do next", out)
+        self.assertNotIn("## Tests", out)  # the digest, not the whole report
         handoff = report.render_handoff(self.d)
         self.assertIn(handoff.split("\n\n")[1], out)  # the handoff's status line
         self.assertIn("## What to do", out)
@@ -715,11 +715,13 @@ class Teardown(Closing):
         self.assertEqual(Path(saved.call_args.args[0]).resolve(), self.d.resolve())
         self.assertTrue(self.f.with_name(self.f.name + ".ingested").exists())
 
-    def test_the_digest_is_the_reports_status_line_and_summary(self):
-        text = "# X\n\n**Failed** · Confidence: Low (y)\n\n## Summary\n\nA\n\nNeeded:\n\n- B\n\n## The ticket\n\nC\n"
+    def test_the_digest_is_the_reports_result_line_and_what_to_do_next(self):
+        text = "# X\n\n**FAILED** · 1 of 2 tests passed · 1 bug\n\n## What to do next\n\n1. B\n\n## Tests\n\nC\n"
         self.assertEqual(
-            report.report_digest(text), "# X\n\n**Failed** · Confidence: Low (y)\n\n## Summary\n\nA\n\nNeeded:\n\n- B"
+            report.report_digest(text), "# X\n\n**FAILED** · 1 of 2 tests passed · 1 bug\n\n## What to do next\n\n1. B"
         )
+        clean = "# X\n\n**PASSED** · 2 of 2 tests passed · no bugs\n\n## Tests\n\nC\n"
+        self.assertEqual(report.report_digest(clean), "# X\n\n**PASSED** · 2 of 2 tests passed · no bugs")
         self.assertEqual(
             report.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"
         )
