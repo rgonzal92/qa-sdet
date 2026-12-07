@@ -95,6 +95,20 @@ def tickets(plan: object) -> list[JsonObj]:
     return [t for t in entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"].strip()]
 
 
+DEFECT_TYPES = ("bug", "defect")  # a ticket's Jira issue_type that makes it a Defect fix (GLOSSARY)
+ORIGINAL_REPRO = "original-defect"  # the `category` of a Defect fix's case that repeats the reported steps
+
+
+def defect_fix(ticket: JsonObj) -> bool:
+    """The ticket is a Defect fix: its `issue_type` is a Bug or Defect (case and spaces ignored)."""
+    return text(ticket.get("issue_type")).strip().lower() in DEFECT_TYPES
+
+
+def original_repro(case: JsonObj) -> bool:
+    """The case is its Defect fix's original repro: its `category` says so (case and spaces ignored)."""
+    return text(case.get("category")).strip().lower() == ORIGINAL_REPRO
+
+
 def key(ticket: JsonObj) -> str:
     """A ticket's key spelled one way, to compare keys by: case and spaces ignored (tickets() has given it one)."""
     return str(ticket["key"]).strip().upper()

@@ -552,11 +552,14 @@ class Quality(Base):
             "the saved walk was made for PROJ-8, not PROJ-7",
             "TC-4 repeats TC-2 (the same route, steps and expected result)",
             "PROJ-7 is a Bug: add `defect_analysis`",
+            "PROJ-7 is a Bug: mark the case that repeats its reported steps",
         ):
             self.assertTrue(any(w.startswith(want) for w in said), (want, said))
-        self.assertEqual(len(said), 11, said)
+        self.assertEqual(len(said), 12, said)
         t["defect_analysis"] = {"root_cause": "rounding"}
         self.assertFalse([w for w in self.lint(plan) if "defect_analysis" in w])
+        plan["cases"][0]["category"] = "Original-Defect"
+        self.assertFalse([w for w in self.lint(plan) if "reported steps" in w])
         analysis = dict(plan, kind="analysis", cases=[])
         self.assertFalse([w for w in self.lint(analysis) if "no case covers" in w])  # an analysis has no cases yet
 

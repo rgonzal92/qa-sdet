@@ -230,7 +230,7 @@ class ListedText(Base):
         d = self.rundir("2026-11-23-PROJ-1", plan=self.plan(), runs=[("form", run)])
         self.assertEqual(cli("report", str(d))[0], 0)
         comment = (d / "jira-comment.txt").read_text()
-        self.assertIn("Expected Saved; toast shows, got Nothing.", comment)
+        self.assertIn("\n- Expected: Saved; toast shows.\n- Actual: Nothing.\n", comment)
         self.assertIn("**Expected:** Saved; toast shows.", (d / "REPORT.md").read_text())  # as REPORT.md says it
         self.assertNotIn("['", comment + (d / "REPORT.md").read_text())
 

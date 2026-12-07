@@ -594,27 +594,35 @@ def post_block(posts):
     return _sh([f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(f))}" for key, f in posts])
 
 
-def history_table(run_dir, key, now):
-    """The table of .data/history.jsonl's lines for one ticket, newest first; '' without one, or when its one line is
-    this run's (`now`: the (date, build) the report writes it with), which the status line says already."""
-    rows, stamps = [], []
+def history_rows(run_dir, key) -> list[JsonObj]:
+    """.data/history.jsonl's lines for one ticket, newest first (a line it can't read left out)."""
+    rows = []
     for line in reversed(results.read_text(run_folder.history(run_dir)).splitlines()):
         try:
             h = json.loads(line)
         except ValueError:
             continue
         if isinstance(h, dict) and h.get("ticket") == key:
-            n = h["cases"] if isinstance(h.get("cases"), dict) else {}
-            stamps.append((h.get("date"), h.get("build")))
-            rows.append(
-                md.row(
-                    h.get("date"),
-                    h.get("build"),
-                    results.VERDICT_ICON.get(str(h.get("verdict")), h.get("verdict")),
-                    f"{n.get('pass', 0)} passed, {n.get('fail', 0)} failed, {n.get('other', 0)} other",
-                    h.get("bugs"),
-                )
+            rows.append(h)
+    return rows
+
+
+def history_table(run_dir, key, now):
+    """The table of .data/history.jsonl's lines for one ticket, newest first; '' without one, or when its one line is
+    this run's (`now`: the (date, build) the report writes it with), which the status line says already."""
+    rows, stamps = [], []
+    for h in history_rows(run_dir, key):
+        n = h["cases"] if isinstance(h.get("cases"), dict) else {}
+        stamps.append((h.get("date"), h.get("build")))
+        rows.append(
+            md.row(
+                h.get("date"),
+                h.get("build"),
+                results.VERDICT_ICON.get(str(h.get("verdict")), h.get("verdict")),
+                f"{n.get('pass', 0)} passed, {n.get('fail', 0)} failed, {n.get('other', 0)} other",
+                h.get("bugs"),
             )
+        )
     if stamps in ([], [now]):
         return ""
     return "\n".join([md.row("Date", "Build", "Verdict", "Cases", "Bugs"), "|---|---|---|---|---|", *rows])

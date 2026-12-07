@@ -105,7 +105,7 @@ def _check_acs(rep, found, drafts):
                 issues.append(f"{t['key']} {r.id} is {len(mine)} rows of The ticket, not one")
             elif rep.ran and mine[0][-1].split(":")[0] != AC_SAID[r.status]:
                 issues.append(f"{t['key']} {r.id}'s Result is {mine[0][-1]!r}; results decided {r.status}")
-            said = re.search(rf"(?m)^- {re.escape(r.id)} .* — ([^:\n]+)", draft)
+            said = re.search(rf"(?m)^- \S+ {re.escape(r.id)} .* — ([^:\n]+)", draft)  # after its symbol
             if draft and (said is None or said.group(1) != AC_SAID_JIRA[r.status]):
                 issues.append(
                     f"{rep.names[t['key']]} says {r.id} is {said and said.group(1)}; results decided {r.status}"
@@ -157,7 +157,7 @@ def _check_caveats(rep, text, found, drafts):
     ticket's kept passes, names its unknown build and says each AC no case covers."""
     issues = []
     outcome, level = _status(text)[0], re.search(r" · Confidence: (\w+) ", text)
-    want = results.confidence(rep.fr.reasons, outcome == "Passed").level
+    want = results.confidence(rep.fr.reasons, outcome in ("Passed", "PASSED")).level
     if level and level.group(1) != want:
         issues.append(f"Confidence is {level.group(1)}; results decided {want}")
     for r in rep.fr.reasons if rep.ran else []:
@@ -170,19 +170,21 @@ def _check_caveats(rep, text, found, drafts):
     for t in rep.tickets:
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""
         caveat = {r.kind: r for r in rep.fr.tickets[t["key"]].caveats}
-        status = draft.split("\n", 1)[0]
+        build = next((x for x in draft.splitlines() if x.startswith("**Build:** ")), "")
         said = {
-            "prior": f"passed ({len(caveat['prior'].ids) if 'prior' in caveat else 0} on build",
-            "unknown build": " · build Unknown",
+            "unknown build": "**Build:** could not be determined",
             "partly unknown build": " (plus an unknown build)",
         }
         issues += [
-            f"{rep.names[t['key']]}'s QA Status does not say {said[k]!r}"
+            f"{rep.names[t['key']]}'s Build line does not say {said[k]!r}"
             for k in said
-            if draft and k in caveat and said[k] not in status
+            if draft and k in caveat and said[k] not in build
         ]
+        for x in caveat["prior"].ids if draft and "prior" in caveat else []:
+            if not re.search(rf"(?m)^- ✅ {re.escape(md.jira_text(x))} .*\(\w+ on build ", draft):
+                issues.append(f"{rep.names[t['key']]} does not say {x} is kept from an earlier build")
         for x in caveat["uncovered ac"].ids if draft and "uncovered ac" in caveat else []:
-            if not re.search(rf"(?m)^- {re.escape(x)} .* — Not verified: no case$", draft):
+            if not re.search(rf"(?m)^- ⏭️ {re.escape(x)} .* — Not verified: no case$", draft):
                 issues.append(f"{rep.names[t['key']]} does not say {x} is Not verified: no case")
     return issues
 
@@ -210,12 +212,15 @@ def _check_parity(rep, text, drafts):
             elif _status(text)[0] != report_sections.NOT_TESTED_YET:
                 issues.append(f"REPORT.md's status line is not {report_sections.NOT_TESTED_YET}, as {name} says")
             continue
-        m = re.match(r"\*\*QA Status:\*\* (.+?) — (\d+) of (\d+) cases? passed", drafts[name])
+        m = re.match(r"\*\*QA Status: (\w+)\*\* ", drafts[name])
+        n = re.search(r"\*\*Test Execution Summary\*\*\n\n- Total: (\d+)\n- Passed: (\d+)\n", drafts[name])
         got = rep.fr.tickets[t["key"]]
-        outcome, passed, total = got.outcome, got.passed, got.total
-        if m is None or (m.group(1), int(m.group(2)), int(m.group(3))) != (outcome, passed, total):
+        outcome, passed, total = got.qa_status, got.passed, got.total
+        counted = (int(n.group(2)), int(n.group(1))) if n else (0, 0)
+        if m is None or (m.group(1), *counted) != (outcome, passed, total):
             issues.append(
-                f"{name} says {m.group(0) if m else 'no QA Status'}; REPORT.md says {outcome} ({passed}/{total})"
+                f"{name} says {m.group(1) if m else 'no QA Status'} ({counted[0]}/{counted[1]}); "
+                f"REPORT.md says {outcome} ({passed}/{total})"
             )
         elif not rep.multi and _status(text)[0] != outcome:
             issues.append(f"REPORT.md's status line is not {outcome}, as {name} says")
@@ -285,7 +290,7 @@ def _check_outcome(rep, text, statuses):
     asked = results.testing_of(rep.d.plan, (), [])  # read from the plan again, not from the renderer's record
     blocking = any(results.open_blocking(t["key"], asked) for t in rep.tickets)
     unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
-    if (blocking or unsure) and (outcome == "Passed" or disposition == "close"):
+    if (blocking or unsure) and (outcome in ("Passed", "PASSED") or disposition == "close"):
         why = "an open blocking question" if blocking else f"a case {sorted(unsure)[0]}"
         issues.append(f"the outcome is {outcome} ({disposition}) despite {why}")
     return issues

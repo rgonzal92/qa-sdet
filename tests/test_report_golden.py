@@ -1,5 +1,6 @@
 """REPORT.md, the handoff and jira-comment.txt ignore the plan's internal planning fields: a plan rendered with them is
-byte-identical to the same plan without them (ADR 0010: the renderer decides; these fields only steer planning)."""
+byte-identical to the same plan without them (ADR 0010: the renderer decides; these fields only steer planning). A
+ticket's `issue_type` is no such field: it words its Jira comment (test_report_jira)."""
 
 import copy
 import json
@@ -18,8 +19,7 @@ IMPACT_PLAN["source_analysis"]["memory_corrections"] = ["Memory said the label s
 def enriched(plan):
     """`plan` with every optional internal field the planning stages may write, none of which a reader sees."""
     p = copy.deepcopy(plan)
-    for i, t in enumerate(p.get("tickets") or []):
-        t["issue_type"] = "Bug" if i == 0 else "Story"
+    for t in p.get("tickets") or []:
         t["defect_analysis"] = {"root_cause": "rounding", "trigger_conditions": ["131"], "sibling_paths": ["/list"]}
         t.setdefault("plan", {})["risks"] = [
             {"id": "R-1", "text": "Wrong limit saved", "severity": "High", "covering_cases": ["TC-1"]}

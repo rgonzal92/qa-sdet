@@ -71,7 +71,7 @@ class Report(Base):
         code, out, _ = cli("report", str(d))
         self.assertEqual((code, out.strip()), (0, str(d / "REPORT.md")))
         r = (d / "REPORT.md").read_text()
-        self.assertTrue(r.startswith("# PROJ-1, PROJ-2\n\n**Failed** · "), r)  # the worst ticket's
+        self.assertTrue(r.startswith("# PROJ-1, PROJ-2\n\n**FAILED** · "), r)  # the worst ticket's
         self.assertEqual(
             sections(r),
             [
@@ -87,8 +87,8 @@ class Report(Base):
         )
         summary = section(r, "Summary")
         self.assertIn(  # one line per ticket: its outcome and its counts
-            "- PROJ-1 Speed limit form: **Failed**, 1 of 2 cases passed and 1 failed.\n"
-            "- PROJ-2 Incident list: **Inconclusive**, 1 of 2 cases passed and 1 inconclusive.\n",
+            "- PROJ-1 Speed limit form: **FAILED**, 1 of 2 cases passed and 1 failed.\n"
+            "- PROJ-2 Incident list: **BLOCKED**, 1 of 2 cases passed and 1 inconclusive.\n",
             summary,
         )
         self.assertIn("- Fix BUG-1 (Speed accepts 131), then retest TC-2.\n", summary)
@@ -211,7 +211,7 @@ class Report(Base):
             name="2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "run_id": "r-1", "bugs": [resight]})]
         )
         r = report.render_report(d)
-        self.assertIn("\n**Failed** · ", r)
+        self.assertIn("\n**FAILED** · ", r)
         self.assertIn(f"### Speed accepts 131 · HIGH · confirmed\n\nOn /form, known bug {h}, seen again.\n", r)
         handoff = report.render_handoff(d)
         self.assertIn("\n\n❌ FAIL · build 1.42 · ", handoff)
@@ -654,7 +654,7 @@ class Report(Base):
         }
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)])
         r = report.render_report(d)
-        self.assertIn("\n**Passed** · ", r)
+        self.assertIn("\n**PASSED** · ", r)
         self.assertNotIn("has no case", r)
         self.assertEqual(row(section(r, "Test cases"), "TC-2")[2], "AC-2, AC-9")
         self.assertIn("TC-2 names AC-9, which PROJ-1 doesn't have", section(r, "Not covered"))
@@ -822,7 +822,7 @@ class Layout(Rendering):
         self.assertEqual(
             r.split("\n\n")[1:3],
             [
-                "**Passed** · Confidence: High (every case ran on a known build, with its evidence) · Recommended: close",
+                "**PASSED** · Confidence: High (every case ran on a known build, with its evidence) · Recommended: close",
                 "Build 1.42 (Release-A-3.5.0, Release-B-3.5.0) · https://qa.example · Chrome · 2026-11-23",
             ],
         )
@@ -839,14 +839,24 @@ class Layout(Rendering):
         self.assertNotIn("| Ticket", h)  # one ticket: no table
         self.assertEqual(
             (d / "jira-comment.txt").read_text(),
-            "**QA Status:** Passed — 2 of 2 cases passed · build 1.42 (Release-A-3.5.0, Release-B-3.5.0) · Chrome · 2026-11-23\n\n"
+            "**QA Status: PASSED** ✅\n\n"  # Template A: a story that passed
+            "**Environment:** qa.example\n\n"
+            "**Build:** 1.42 (Release-A-3.5.0, Release-B-3.5.0)\n\n"
+            "**Browser:** Chrome\n\n"
+            "**Date:** 2026-11-23\n\n"
+            "**Test Summary**\n\n"
             "Ran 2 cases on /form, covering 2 of 2 acceptance criteria. Fixed: Speed no longer accepts 131.\n\n"
+            "**Test Execution Summary**\n\n"
+            "- Total: 2\n- Passed: 2\n- Failed: 0\n- Blocked: 0\n- Not Executed: 0\n\n"
             "**Acceptance criteria**\n\n"
-            "- AC-1 Saves 0-130 — Met\n"
-            "- AC-2 Rejects 131 — Met\n\n"
-            "**Tested**\n\n"
-            "- TC-1 [PASS] Save 130 — Saved.\n"
-            "- TC-2 [PASS] Reject 131 — Error shown.\n",
+            "- ✅ AC-1 Saves 0-130 — Met\n"
+            "- ✅ AC-2 Rejects 131 — Met\n\n"
+            "**Test Results**\n\n"
+            "- ✅ TC-1 Save 130 — Saved.\n"
+            "- ✅ TC-2 Reject 131 — Error shown.\n\n"
+            "**Evidence:** available locally for manual attachment (not attached): TC-1.png, TC-2.png.\n\n"
+            "**Conclusion:** Every acceptance criterion was met and every case passed. No defect preventing acceptance "
+            "was found within the tested scope; the ticket can move on.\n",
         )
 
     def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):
@@ -1140,7 +1150,7 @@ class Layout(Rendering):
         )
         self.assertIn("### Broken (HIGH, CONFIRMED)\n\n- Page /form\n", h)  # PROJ-1's bug, as the verdict counts it
         self.assertNotIn("none", h.split("## Bugs")[1])
-        self.assertIn("\n**Inconclusive** · ", r)  # the open blocking question
+        self.assertIn("\n**BLOCKED** · ", r)  # the open blocking question
         self.assertIn("### Broken · HIGH · confirmed\n\nOn /form.\n", r)
 
     def test_a_folder_named_like_a_case_image_is_not_one(self):
@@ -2121,7 +2131,7 @@ class Sections(Rendering):
         r = path.read_text()
         self.assertEqual(sections(r), ["Summary", "Test cases"])  # no AC, defect, question or gap: nothing else
         self.assertIn(
-            "\n**Passed** · Confidence: High (every case ran on a known build, with its evidence) · Recommended: close\n",
+            "\n**PASSED** · Confidence: High (every case ran on a known build, with its evidence) · Recommended: close\n",
             r,
         )
         self.assertEqual(section(r, "Summary"), "\n3 of 3 cases passed on build 2.0.\n\n")
@@ -2249,7 +2259,7 @@ class Traceability(Rendering):
                 "Requires clarification: Q1 open",
             ],
         )
-        self.assertIn("\n**Failed** · Confidence: Low (Q1 is open and blocking) · ", r)
+        self.assertIn("\n**FAILED** · Confidence: Low (Q1 is open and blocking) · ", r)
         self.assertEqual(row(acs_sec, "AC-3")[2], "TC-3, TC-4")
         self.assertEqual(row(acs_sec, "AC-4")[2], "—")
         self.assertIn("- AC-4 has no case.\n", section(r, "Not covered"))
@@ -2262,7 +2272,7 @@ class Traceability(Rendering):
         self.assertEqual(row(section(r, "Test cases"), "TC-1")[3], "PASS (build 1.40)")
         self.assertIn("**Actual:** (verified on build 1.40, not re-run here).", r)
         self.assertIn(
-            "\n**Partially Passed** · Confidence: Medium (TC-1 passed on an earlier build only) · Recommended: retest\n",
+            "\n**PASSED** · Confidence: Medium (TC-1 passed on an earlier build only) · Recommended: retest\n",
             r,
         )
         self.assertIn("- TC-1 passed on build 1.40 and was not re-run on this build.\n", section(r, "Not covered"))
@@ -2364,10 +2374,12 @@ class ResultsColumns(Rendering):
         self.assertEqual([row(res, f"TC-{n}")[3].strip("*") for n in range(1, 8)], words)
         self.assertIn("1 of 7 cases passed, 1 failed, 1 blocked, 2 inconclusive and 2 not run on build 1.42", r)
         comment = (d / "jira-comment.txt").read_text()
-        for n, word in enumerate(words, 1):  # every one, the pass too
-            self.assertIn(f"- TC-{n} [{word}] t{n} — ", comment)
-        self.assertIn("**QA Status:** Failed — 1 of 7 cases passed", comment)
-        self.assertIn("\n**Failed** · ", r)
+        symbols = ["✅", "❌", "⚠️", "⏭️", "⚠️", "⚠️", "⏭️"]
+        for n, symbol in enumerate(symbols, 1):  # every one, the pass too
+            self.assertIn(f"- {symbol} TC-{n} t{n} — ", comment)
+        self.assertIn("**QA Status: FAILED** ❌", comment)
+        self.assertIn("- Total: 7\n- Passed: 1\n- Failed: 1\n- Blocked: 3\n- Not Executed: 2\n", comment)
+        self.assertIn("\n**FAILED** · ", r)
 
 
 class FindingsSection(Rendering):
@@ -2465,7 +2477,7 @@ class QuestionsSection(Rendering):
             "\n- **Q1 (Blocking)** Is 0 a valid speed?\n  *Why it matters:* TC-1.\n  *Until answered:* 0 is valid.\n"
             "- **Q2 (resolved)** Units?\n  *Answer:* km/h; TC-1 stands.\n\n",
         )  # no empty label: an unanswered question has no Answer line
-        self.assertIn("\n**Inconclusive** · Confidence: Low (Q1 is open and blocking) · ", r)
+        self.assertIn("\n**BLOCKED** · Confidence: Low (Q1 is open and blocking) · ", r)
         self.assertIn("- Answer Q1 (Questions, below).\n", section(r, "Summary"))
 
     def test_no_question_and_no_inconclusive_case_leaves_the_section_out(self):
@@ -2561,7 +2573,7 @@ class Validation(Rendering):
         structure = {
             "linked twice": (r + "\n[screenshot](evidence/TC-2.png)\n", "evidence/TC-2.png is linked twice"),
             "row twice": (r.replace(tc2, f"{tc2}\n{tc2}"), "case TC-2 is listed twice in Test cases"),
-            "outcome": (r.replace("\n**Failed** · ", "\n**Passed** · "), "status line is not Failed"),
+            "outcome": (r.replace("\n**FAILED** · ", "\n**PASSED** · "), "status line is not FAILED"),
             "disposition": (
                 r.replace(" · Recommended: reopen", ""),
                 "the status line gives no Outcome or no Recommended",
@@ -2577,9 +2589,9 @@ class Validation(Rendering):
         for name, (text, said) in structure.items():
             with self.subTest(name):
                 self.assertTrue(any(said in x for x in check(text)), check(text))
-        comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("Failed — 1 of 2", "Passed — 2 of 2")}
+        comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("QA Status: FAILED", "QA Status: PASSED")}
         self.assertTrue(
-            any("jira-comment.txt says **QA Status:** Passed — 2 of 2 cases passed" in x for x in check(r, comment)),
+            any("jira-comment.txt says PASSED (1/2); REPORT.md says FAILED (1/2)" in x for x in check(r, comment)),
             check(r, comment),
         )
         self.assertEqual(runtime(r.replace(tc2, f"{tc2}\n{tc2}")), [])  # structure: not checked at runtime
@@ -2647,9 +2659,9 @@ class Validation(Rendering):
         d, _, r = self.rendered()
         plan = json.loads(run_folder.plan(d).read_text())
         run_folder.plan(d).write_text(json.dumps({**plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}))
-        text = r.replace("\n**Failed** · ", "\n**Passed** · ")
+        text = r.replace("\n**FAILED** · ", "\n**PASSED** · ")
         issues = report_invariants.issues(d, text, {})
-        self.assertIn("the outcome is Passed (reopen) despite an open blocking question", issues)
+        self.assertIn("the outcome is PASSED (reopen) despite an open blocking question", issues)
 
     def lock_free_at_each_notice(self, run_dir):
         """write_report_with_handoff on run_dir, noting at each plugin-log notice whether qa-out's lock was free (the
@@ -3035,7 +3047,7 @@ class ImpactMap(Rendering):
         note = "Pre-existing rounding bug in /billing widget (outside this ticket)"
         plan = {**PLAN1_ANSWERED, "source_analysis": {"out_of_scope_findings": [note]}}
         _, r = self.render_run([("form", RUN1)], plan=plan)
-        self.assertIn("\n**Passed** · ", r)
+        self.assertIn("\n**PASSED** · ", r)
         self.assertNotIn(note, r)  # the planner's note on other work: plan.json's, not this ticket's report
 
 
@@ -3066,7 +3078,7 @@ class DiscoveryGaps(Rendering):
 
     def test_an_open_gap_is_said_as_confidences_reason(self):  # the rule: test_results.TicketJudgments
         r = self.render({"uncertain_areas": ["the cache's time to live"]})
-        self.assertIn("\n**Passed** · Confidence: Medium (the dependency trace could not confirm every place) · ", r)
+        self.assertIn("\n**PASSED** · Confidence: Medium (the dependency trace could not confirm every place) · ", r)
 
     def test_a_plan_with_no_gap_keeps_its_confidence_and_lists_none(self):
         notes = {

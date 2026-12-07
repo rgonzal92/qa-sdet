@@ -1130,7 +1130,7 @@ class TicketVerdict:
 
     v: Verdict  # FAIL, BLOCKED, PASS WITH NOTES, PASS, or NOT STARTED
     why: str  # the verdict's reason
-    outcome: str  # REPORT.md's Outcome and the Jira comment's QA Status: Failed, Blocked, Inconclusive, ...
+    qa_status: str  # its QA Status (GLOSSARY), REPORT.md's and the Jira comment's: PASSED, FAILED or BLOCKED
     disposition: str  # REPORT.md's Recommended Disposition: Reopen, Further Investigation, Retest, Close
     passed: int  # its cases that passed, the passes kept from an earlier build included
     total: int  # its cases, the passes kept from an earlier build included
@@ -1176,31 +1176,34 @@ def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonOb
 
 
 def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
-    """One ticket's TicketVerdict: verdict() and what follows from it. PASS WITH NOTES is Inconclusive while a question
-    is open, else Partially Passed; BLOCKED needs investigation when nothing about it is known (no cases, unreadable
-    run files), else a retest."""
+    """One ticket's TicketVerdict: verdict() and what follows from it. Its QA Status: FAIL is FAILED; PASS WITH NOTES
+    is BLOCKED while a requirement is unverified (an open blocking question, an inconclusive case, an AC with no case
+    or no id, changed requirements), else PASSED with its notes; BLOCKED, and NOT STARTED, are BLOCKED. BLOCKED needs
+    investigation when nothing about it is known (no cases, unreadable run files), else a retest."""
     key = ticket["key"]
     scope = _ticket_scope(ticket, cases, bugs, testing)
     reasons = _reasons(scope, testing)
     v, why = verdict(ticket, cases, bugs, testing, reasons)
     mine, prior, blocking, its_bugs = scope.cases, scope.prior, scope.blocking, scope.bugs
-    if v == "PASS WITH NOTES" and (blocking or any(c.get("status") == "QUESTION" for c in mine)):
-        outcome, disposition = "Inconclusive", "Further Investigation"
+    unsure = bool(blocking) or any(c.get("status") == "QUESTION" for c in mine)
+    acs = ticket_acs(ticket)
+    unverified = unsure or bool(scope.uncovered) or bool(scope.drift) or not all(map(ac_id, acs))
+    if v == "PASS WITH NOTES" and unsure:
+        disposition = "Further Investigation"
     elif v == "PASS WITH NOTES":
         fresh = [c for c in cases if not c.get("prior")]
-        loose = its_bugs or unowned(fresh, testing.known)
-        outcome, disposition = "Partially Passed", "Further Investigation" if loose else "Retest"
+        disposition = "Further Investigation" if its_bugs or unowned(fresh, testing.known) else "Retest"
     elif v == "BLOCKED":
         unknown = testing.unread or not (mine or prior)  # blocked_reasons' first two reasons
-        outcome, disposition = "Blocked", "Further Investigation" if unknown else "Retest"
+        disposition = "Further Investigation" if unknown else "Retest"
     else:
-        outcome, disposition = {"PASS": ("Passed", "Close"), "FAIL": ("Failed", "Reopen")}.get(
-            v, ("Inconclusive", "Further Investigation")
-        )
+        disposition = {"PASS": "Close", "FAIL": "Reopen"}.get(v, "Further Investigation")
+    passed = v == "PASS" or (v == "PASS WITH NOTES" and not unverified)
+    qa_status = "FAILED" if v == "FAIL" else "PASSED" if passed else "BLOCKED"
     return TicketVerdict(
         v=v,
         why=why,
-        outcome=outcome,
+        qa_status=qa_status,
         disposition=disposition,
         passed=sum(c.get("status") == "PASS" for c in mine) + len(prior),
         total=len(mine) + len(prior),
@@ -1208,7 +1211,7 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
         blocked=blocked_reasons(key, cases, testing) if v == "BLOCKED" else [],
         bugs=its_bugs,
         prior=prior,
-        acs=[_ac_result(ac, scope, bugs, testing) for ac in ticket_acs(ticket)] if testing.impact is not None else [],
+        acs=[_ac_result(ac, scope, bugs, testing) for ac in acs] if testing.impact is not None else [],
         caveats=[r for r in reasons if r.kind in CAVEATS],
         locations=_locations_of(key, testing, cases),
         gaps=list(testing.impact.discovery_gaps) if testing.impact is not None else [],

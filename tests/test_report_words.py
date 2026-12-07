@@ -52,7 +52,9 @@ class EscapedOnce(Rendering):
         d, _ = self.render_run([("form", run)], plan={**PLAN1, "tickets": [t], "cases": cases})
         draft = (d / "jira-comment.txt").read_text()
         said = r"a\_b \*c\* \`d\` [e]\(f) \~g\~"
-        self.assertIn(f"- TC-2 [FAIL] Reject 131 {said} — Expected Error shown, got {said}.\n", draft)
+        self.assertIn(f"\n- ❌ TC-2 Reject 131 {said} — Failed; see Failure details.\n", draft)
+        self.assertIn(f"\n**Failure: TC-2 Reject 131 {said}**\n\n", draft)
+        self.assertIn(f"\n- Actual: {said}.\n", draft)
         for raw in ("a_b", "*c*", "`d`", "](", "~g~", "\\\\"):
             self.assertNotIn(raw, draft.replace(said, ""), raw)
 
@@ -65,12 +67,10 @@ class EscapedOnce(Rendering):
         one, two = ((d / f"jira-comment-PROJ-{n}.txt").read_text() for n in (1, 2))
         rel = " (Release-A-3.5.0, Release-B-3.5.0)"  # each ticket's own fix version
         self.assertTrue(
-            one.startswith(f"**QA Status:** Passed — 2 of 2 cases passed · build 1.42{rel} · Chrome · 2026-11-23\n"),
+            one.startswith("**QA Status: PASSED** ✅\n") and f"\n**Build:** 1.42{rel}\n" in one,
             one,
         )
-        self.assertTrue(
-            two.startswith(f"**QA Status:** Failed — 0 of 1 case passed · build 1.42{rel} · Chrome · 2026-11-23\n"), two
-        )
+        self.assertTrue(two.startswith("**QA Status: FAILED** ❌\n") and f"\n**Build:** 1.42{rel}\n" in two, two)
         self.assertIn("\nRan 1 case on /form.\n", two)  # its own cases only
         self.assertIn("\nRan 2 cases on /form, covering 2 of 2 acceptance criteria. Fixed: Speed no longer ", one)
         self.assertNotIn("TC-3", one)

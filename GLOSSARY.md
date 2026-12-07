@@ -230,9 +230,13 @@ A case's FAIL or QUESTION from an earlier build that this build's run never reac
 The decision on one ticket after its tests: PASS, PASS WITH NOTES, FAIL, BLOCKED or NOT STARTED. A ticket fails only for its own bugs.
 _Avoid_: result, status
 
+**QA Status**:
+The label stakeholders read for a ticket's verdict, in the report and the Jira comment alike: PASSED, FAILED or BLOCKED. PASSED only when every acceptance criterion was verified and nothing is left open; a failure of the ticket's own makes it FAILED, even beside blocked cases; an unclear or changed requirement, an acceptance criterion no case covers, or a case that could not run makes it BLOCKED. A defect found beside the ticket's change is listed, never counted against it. A folder where nothing has run yet has no QA Status: it reads Not tested yet (a plan) or Not planned yet (an analysis).
+_Avoid_: outcome (for a ticket)
+
 **Outcome**:
-The label stakeholders read for a ticket's verdict, or for an exploration, which has no verdict: Passed, Partially Passed, Failed, Blocked or Inconclusive. A folder where nothing has run yet has no verdict and no outcome: it reads Not tested yet (a plan) or Not planned yet (an analysis). The Jira comment, written for stakeholders, labels it QA Status.
-_Avoid_: QA Status (outside the Jira comment)
+The label for an exploration, which has no verdict: Passed, Partially Passed, Failed, Blocked or Inconclusive.
+_Avoid_: QA Status (for an exploration)
 
 **Disposition**:
 What the team does next, given the outcome: close, reopen, retest, investigate further, or nothing.
@@ -304,7 +308,7 @@ _Avoid_: console screenshot
 A Jira issue made from a bug draft, a report or a description, created only after the user approves it word for word.
 
 **Defect fix**:
-An inbound ticket that fixes a bug (a Jira Bug or Defect): its plan reproduces the intended behavior, varies the trigger and checks the sibling paths of its root cause. Not a **Bug ticket**, which qa-sdet files outbound.
+An inbound ticket that fixes a bug (a Jira Bug or Defect): its plan reproduces the intended behavior, varies the trigger and checks the sibling paths of its root cause. Its **original repro** is the case that repeats the reported steps: whether the defect still reproduces. Not a **Bug ticket**, which qa-sdet files outbound.
 
 **Duplicate**:
 A Jira issue that already describes the same underlying behavior as a new bug. A resolved one seen again is a regression instead.

@@ -1887,7 +1887,7 @@ class Traceability(Rendering):
             "requirements changed: description changed in Jira since 2026-11-20\n\n",
             self.handoff(d),
         )
-        self.assertIn("\n**Partially Passed** · Confidence: Medium (the requirements changed after the plan) · ", r)
+        self.assertIn("\n**BLOCKED** · Confidence: Medium (the requirements changed after the plan) · ", r)
         self.assertIn(
             "- PROJ-1's requirements changed after the plan: description changed in Jira since 2026-11-20.\n", r
         )

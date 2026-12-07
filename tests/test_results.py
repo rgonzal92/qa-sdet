@@ -410,41 +410,42 @@ class TicketOutcome(unittest.TestCase):
 
     def outcome(self, *a, **kw):
         x = self.got(*a, **kw)
-        return x.v, x.outcome, x.disposition
+        return x.v, x.qa_status, x.disposition
 
     def test_a_pass_closes_and_a_fail_reopens(self):
-        self.assertEqual(self.outcome(["PASS"]), ("PASS", "Passed", "Close"))
-        self.assertEqual(self.outcome(["PASS", "FAIL"]), ("FAIL", "Failed", "Reopen"))
+        self.assertEqual(self.outcome(["PASS"]), ("PASS", "PASSED", "Close"))
+        self.assertEqual(self.outcome(["PASS", "FAIL"]), ("FAIL", "FAILED", "Reopen"))
 
     def test_an_open_question_leaves_a_pass_with_notes_inconclusive(self):
         self.assertEqual(
             self.outcome(["PASS"], questions=["Q1 [BLOCKING] Is 0 valid?"]),
-            ("PASS WITH NOTES", "Inconclusive", "Further Investigation"),
+            ("PASS WITH NOTES", "BLOCKED", "Further Investigation"),
         )
-        self.assertEqual(
-            self.outcome(["PASS", "QUESTION"]), ("PASS WITH NOTES", "Inconclusive", "Further Investigation")
-        )
+        self.assertEqual(self.outcome(["PASS", "QUESTION"]), ("PASS WITH NOTES", "BLOCKED", "Further Investigation"))
 
-    def test_a_pass_with_notes_is_partly_passed_and_a_bug_asks_for_investigation(self):
+    def test_an_unverified_requirement_blocks_and_a_minor_bug_still_passes(self):
         uncovered = {**self.T, "acs": [{"id": "AC-1"}, {"id": "AC-2"}]}
-        self.assertEqual(self.outcome(["PASS"], ticket=uncovered), ("PASS WITH NOTES", "Partially Passed", "Retest"))
+        self.assertEqual(self.outcome(["PASS"], ticket=uncovered), ("PASS WITH NOTES", "BLOCKED", "Retest"))
+        no_id = {**self.T, "acs": [{"id": "AC-1"}, {"text": "Saves"}]}
+        self.assertEqual(self.outcome(["PASS"], ticket=no_id)[1], "BLOCKED")
+        drifted = {**self.T, "drift": {"detail": "AC-1 changed"}}
+        self.assertEqual(self.outcome(["PASS"], ticket=drifted)[1], "BLOCKED")
+        self.assertEqual(self.outcome(["PASS"], prior=["TC-3"])[:2], ("PASS WITH NOTES", "PASSED"))
         minor = {"id": "BUG-1", "ticket": "S-1", "classification": "confirmed", "severity": "low"}
-        self.assertEqual(
-            self.outcome(["PASS"], bugs=[minor]), ("PASS WITH NOTES", "Partially Passed", "Further Investigation")
-        )
+        self.assertEqual(self.outcome(["PASS"], bugs=[minor]), ("PASS WITH NOTES", "PASSED", "Further Investigation"))
 
     def test_blocked_needs_investigation_only_when_nothing_about_it_is_known(self):
-        self.assertEqual(self.outcome(["PASS", "BLOCKED"]), ("BLOCKED", "Blocked", "Retest"))
-        self.assertEqual(self.outcome([]), ("BLOCKED", "Blocked", "Further Investigation"))  # no test cases
-        self.assertEqual(self.outcome(["PASS"], unread=["run-b.json"]), ("BLOCKED", "Blocked", "Further Investigation"))
+        self.assertEqual(self.outcome(["PASS", "BLOCKED"]), ("BLOCKED", "BLOCKED", "Retest"))
+        self.assertEqual(self.outcome([]), ("BLOCKED", "BLOCKED", "Further Investigation"))  # no test cases
+        self.assertEqual(self.outcome(["PASS"], unread=["run-b.json"]), ("BLOCKED", "BLOCKED", "Further Investigation"))
 
-    def test_not_started_is_inconclusive_and_counts_its_planned_cases(self):
+    def test_not_started_is_blocked_and_counts_its_planned_cases(self):
         x = results.ticket_verdict(
             self.T, [{"id": "TC-1", "ticket": "S-1", "ac": "AC-1"}], [], results.Testing(started=False)
         )
         self.assertEqual(
-            (x.v, x.outcome, x.disposition, x.passed, x.total),
-            ("NOT STARTED", "Inconclusive", "Further Investigation", 0, 1),
+            (x.v, x.qa_status, x.disposition, x.passed, x.total),
+            ("NOT STARTED", "BLOCKED", "Further Investigation", 0, 1),
         )
 
     def test_kept_passes_count_as_passed(self):
@@ -965,7 +966,7 @@ class MergedCases(Base):
         self.assertIn(f"- AA-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn(f"- BB-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn("- CC-1: ✅ PASS — ", r)  # a ticket with ids of its own is untouched
-        passes = sorted(p.name for p in d.glob("jira-comment-*.txt") if "**QA Status:** Passed " in p.read_text())
+        passes = sorted(p.name for p in d.glob("jira-comment-*.txt") if "**QA Status: PASSED** " in p.read_text())
         self.assertEqual(passes, ["jira-comment-CC-1.txt"])  # the others get a BLOCKED comment, never a pass
         self.assertIn(
             "AA-1 ⛔ BLOCKED, BB-1 ⛔ BLOCKED, CC-1 ✅ PASS", (d.parent / "README.md").read_text()
@@ -978,7 +979,7 @@ class MergedCases(Base):
         )
         report.write_report(d2)
         self.assertIn("- BB-1: ❌ FAIL — TC-4 failed (AC-1)\n", report.render_handoff(d2))
-        self.assertIn("- BB-1: **Failed**, ", (d2 / "REPORT.md").read_text())
+        self.assertIn("- BB-1: **FAILED**, ", (d2 / "REPORT.md").read_text())
 
     def test_numeric_id_zero_is_an_id(self):
         warnings = []
@@ -1409,8 +1410,10 @@ class CarryPrior(Rendering):
         self.assertEqual(sum(ln.startswith("| TC-1 |") for ln in r.splitlines()), 1)  # not also a current pass
         self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially met: TC-1 passed on an earlier build only |", r)
         # the comment counts it with the build it passed on, and its AC says so; a pass is never listed
-        self.assertTrue(draft.startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (1 on build 1.42) · "))
-        self.assertIn("\n- AC-1 Saves 0-130 — Partially met: TC-1 passed on an earlier build only\n", draft)
+        self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)  # its notes said, never against it
+        self.assertIn("- Total: 2\n- Passed: 2\n", draft)
+        self.assertIn("\n- ⚠️ AC-1 Saves 0-130 — Partially met: TC-1 passed on an earlier build only\n", draft)
+        self.assertIn("\n- ✅ TC-1 Save 130 — Saved. (verified on build 1.42, not re-run on 1.43)\n", draft)
 
     def stopped_before_list(self, build="1.42", **list_run):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""
@@ -1430,9 +1433,10 @@ class CarryPrior(Rendering):
         )
         draft = (d / "jira-comment.txt").read_text()
         self.assertTrue(  # which build it is from
-            draft.startswith("**QA Status:** Blocked — 2 of 2 cases passed (1 on build 1.42) · build 1.43 ("), draft
+            draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft
         )
-        self.assertIn("\n- Why blocked: the run on /list ended BLOCKED: session expired.\n", draft)
+        self.assertIn("\n**Build:** 1.43 (", draft)
+        self.assertIn("\n**Blocker**\n\n- The run on /list ended BLOCKED: session expired.\n", draft)
 
     def test_a_pass_of_an_attempt_that_ended_blocked_does_not_stand_for_a_case_not_run_again(self):  # a false PASS
         # after a BLOCKED run dispatch gives every case again: its passes aren't trusted
@@ -1489,10 +1493,10 @@ class CarryPrior(Rendering):
         )
         draft = (d / "jira-comment.txt").read_text()
         self.assertTrue(
-            draft.startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (1 on build 1.42) · build 1.43 ("),
+            draft.startswith("**QA Status: PASSED** ✅\n") and "\n**Build:** 1.43 (" in draft,
             draft,
         )
-        self.assertIn("\n- AC-2 Rejects 131 — Partially met: TC-2 passed on an earlier build only\n", draft)
+        self.assertIn("\n- ⚠️ AC-2 Rejects 131 — Partially met: TC-2 passed on an earlier build only\n", draft)
         _, r = self.stopped_before_list("unknown")
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
 
@@ -1522,8 +1526,9 @@ class CarryPrior(Rendering):
             self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
-            self.assertTrue(draft.startswith("**QA Status:** Blocked — 1 of 2 cases passed · build "), draft)
-            self.assertIn("\n- TC-2 [BLOCKED] Reject 131 — no zone to edit.\n", draft)
+            self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
+            self.assertIn("- Total: 2\n- Passed: 1\n", draft)
+            self.assertIn("\n- ⚠️ TC-2 Reject 131 — no zone to edit.\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 
@@ -1613,7 +1618,9 @@ class ReSightedDraft(Rendering):
         self.assertIn("### known bug abc123def456 Older crash", r)
         self.assertIn(" · 2 bugs", r)
         comment = (d / "jira-comment.txt").read_text()
-        self.assertEqual(comment.count("- Speed accepts 131 (HIGH) — "), 1, comment)
+        # once under each failure that names it, never again under Defects
+        self.assertEqual(comment.count("- Defect: Speed accepts 131 (HIGH) — known bug 61e2ff0fb387"), 2, comment)
+        self.assertNotIn("**Defects**", comment)
         bugs = results.run_bugs(
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
         )

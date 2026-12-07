@@ -341,7 +341,6 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
 
 EVIDENCE = ("Intended", "Source-verified", "Runtime-verified")  # an impact_map entry's labels (feature-trace.md)
 CASE_FIELDS = ("steps", "expected", "priority", "route")  # what an explorer needs of a gated plan's case
-DEFECT_TYPE = ("bug", "defect")  # a ticket's issue_type that makes it a Defect fix
 
 
 def _filled(v: object) -> bool:
@@ -362,7 +361,7 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     doesn't use what it checks: a gated plan's case with no steps, expected, priority or route; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
     case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
     correction; a page named by its module route where the saved walk gives its shell route; the saved walk of another
-    ticket or of an older HEAD; two cases alike; a Defect fix with no defect_analysis."""
+    ticket or of an older HEAD; two cases alike; a Defect fix with no defect_analysis or no original repro case."""
     cases = [c for c in raw if isinstance(c, dict)] if isinstance(raw := plan.get("cases"), list) else []
     tickets = plan_file.tickets(plan)
     return (
@@ -375,9 +374,24 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
             "sibling_paths) and cases for its exact repro, its trigger variations and its sibling paths "
             "(references/planning.md, Defect fix)"
             for t in tickets
-            if core.as_text(t.get("issue_type")).strip().lower() in DEFECT_TYPE and not t.get("defect_analysis")
+            if plan_file.defect_fix(t) and not t.get("defect_analysis")
+        ]
+        + [
+            f"{t['key']} is a {t.get('issue_type')}: mark the case that repeats its reported steps "
+            f'`"category": "{plan_file.ORIGINAL_REPRO}"`: its Jira comment says whether the defect still reproduces '
+            "(references/planning.md, Defect fix)"
+            for t in tickets
+            if plan_file.defect_fix(t)
+            and cases
+            and not any(plan_file.original_repro(c) and _owned(c, t, tickets) for c in cases)
         ]
     )
+
+
+def _owned(c: JsonObj, t: JsonObj, tickets: list[JsonObj]) -> bool:
+    """Case `c` is ticket `t`'s: it names it, or names none in a one-ticket plan."""
+    named = plan_file.text(c.get("ticket")).strip().upper()
+    return named == plan_file.key(t) or (not named and len(tickets) == 1)
 
 
 def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:

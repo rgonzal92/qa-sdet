@@ -530,7 +530,7 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
             "created": core.now(),
             **approvals.skeleton(),  # planning records needed approvals; the run decides
             "env": {"url": cfg.get("qaBaseUrl"), "browser": cfg.get("browser")},
-            "tickets": [  # issue_type steers the plan's Defect fix analysis; no report reads it
+            "tickets": [  # issue_type steers the Defect fix analysis and words the Jira comment
                 {
                     "key": t["key"],
                     **(

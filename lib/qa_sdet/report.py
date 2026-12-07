@@ -747,6 +747,10 @@ def _write_history(run_dir, d, notices):
                 "ticket": t["key"],
                 "verdict": fr.tickets[t["key"]].v,
                 "cases": {"pass": n["PASS"], "fail": n["FAIL"], "other": len(mine) - n["PASS"] - n["FAIL"]},
+                "qa_status": fr.tickets[t["key"]].qa_status,
+                # which cases did not pass, so a retest's Jira comment can say which pass now
+                "failed": [c["id"] for c in mine if c["status"] == "FAIL"],
+                "blocked": [c["id"] for c in mine if c["status"] not in ("PASS", "FAIL")],
                 "bugs": len(fr.tickets[t["key"]].bugs),
             }
             last = next((i for i in reversed(range(len(lines))) if parsed(lines[i]).get("ticket") == t["key"]), -1)

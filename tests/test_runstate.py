@@ -110,7 +110,7 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(prior)
         self.assertIn("\n- PROJ-1: ❌ FAIL — ", report.render_handoff(prior))
-        self.assertIn("\n- PROJ-1: **Failed**, 4 of 5 cases passed and 1 failed.\n", (prior / "REPORT.md").read_text())
+        self.assertIn("\n- PROJ-1: **FAILED**, 4 of 5 cases passed and 1 failed.\n", (prior / "REPORT.md").read_text())
         lr = json.loads(cli("plan-find", str(self.proj), "--run", str(prior))[1])["latest_run"]
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-1", "TC-2", "TC-5"])
         self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-3", "TC-4", "TC-6"])
@@ -121,8 +121,8 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(d)
         self.assertIn("\n- PROJ-1: ⛔ BLOCKED — ", report.render_handoff(d))
-        self.assertIn("\n- PROJ-1: **Blocked**, ", (d / "REPORT.md").read_text())
-        self.assertIn("**QA Status:** Blocked", (d / "jira-comment-PROJ-1.txt").read_text())
+        self.assertIn("\n- PROJ-1: **BLOCKED**, ", (d / "REPORT.md").read_text())
+        self.assertIn("**QA Status: BLOCKED** ⚠️", (d / "jira-comment-PROJ-1.txt").read_text())
 
     def test_retest_trusts_a_pass_exactly_when_the_verdict_does(self):  # one rule for "a run that ended BLOCKED"
         blocked = lambda **kw: {"status": "BLOCKED", "summary": "session expired", "cases": [], **kw}
@@ -174,8 +174,8 @@ class PlanFindAndRetest(Rendering):
         said = (d / "REPORT.md").read_text()  # each outcome as its Jira comment's QA Status says it
         self.assertEqual(
             {k: re.search(rf"^- {k}: \*\*(.+?)\*\*", said, re.M).group(1) for k in want},
-            {"QA-1": "Inconclusive", "QA-2": "Blocked", "QA-3": "Partially Passed", "QA-4": "Passed"},
-        )  # QA-1: its open blocking question; QA-3: a pass from an earlier build only
+            {"QA-1": "BLOCKED", "QA-2": "BLOCKED", "QA-3": "PASSED", "QA-4": "PASSED"},
+        )  # QA-1: its open blocking question; QA-3: a pass from an earlier build only, said as such
         self.assertIn(", ".join(f"{k} {v}" for k, v in want.items()), (d.parent / "README.md").read_text())
         con = core.connect()
         try:
@@ -208,7 +208,7 @@ class PlanFindAndRetest(Rendering):
         self.assertTrue(
             (d / "jira-comment-PROJ-2.txt")
             .read_text()
-            .startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (2 on build 1.42) · build 1.42, 1.43 · ")
+            .startswith("**QA Status: PASSED** ✅\n\n**Environment:** qa.example\n\n**Build:** 1.42, 1.43\n")
         )
 
     def test_partial_retest_verdict_is_pass_with_notes_and_honest_draft(self):
@@ -229,17 +229,17 @@ class PlanFindAndRetest(Rendering):
             r,
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn(" — 2 of 2 cases passed (1 on build 1.42) · build 1.43 ", draft)
+        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)  # its open blocking question
+        self.assertIn("\n- Total: 2\n- Passed: 2\n", draft)
+        self.assertIn("\n- ✅ TC-1 Save 130 — (verified on build 1.42, not re-run on 1.43)\n", draft)
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
         d2, r2 = self.render_run([old, ("form", run_fail)], plan=plan)
         self.assertIn("\n\n❌ FAIL · ", report.render_handoff(d2))
-        self.assertIn("\n**Failed** · ", r2)
-        self.assertTrue(
-            (d2 / "jira-comment.txt")
-            .read_text()
-            .startswith("**QA Status:** Failed — 1 of 2 cases passed (1 on build 1.42) · build 1.43")
-        )
+        self.assertIn("\n**FAILED** · ", r2)
+        draft = (d2 / "jira-comment.txt").read_text()
+        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
+        self.assertIn("\n- Total: 2\n- Passed: 1\n- Failed: 1\n", draft)
 
 
 class NewestRun(Rendering):
@@ -507,7 +507,7 @@ class TicketFolder(Rendering):
         report.write_report(d)
         self.assertIn("PROJ-1 ❌ FAIL", report.run_summary(d)[2])
         self.assertTrue((d / "jira-comment.txt").is_file())
-        self.assertIn("\n**Failed** · ", (d / "REPORT.md").read_text())
+        self.assertIn("\n**FAILED** · ", (d / "REPORT.md").read_text())
         self.assertIn("❌ FAIL", report.render_handoff(d).splitlines()[2])
         self.assertIn("kind `plan`", (d / "REPORT.md").read_text())  # said, not hidden: in Not covered
         self.assertEqual(len(self.history(d)), 1)
@@ -540,12 +540,14 @@ class TicketFolder(Rendering):
         day = time.strftime("%Y-%m-%d", time.localtime(run_folder.run_file(d, "form").stat().st_mtime))
         report.write_report(d)
         line = {"date": day, "build": "1.42", "ticket": "PROJ-1", "verdict": "PASS"}
-        self.assertEqual(self.history(d), [{**line, "cases": {"pass": 2, "fail": 0, "other": 0}, "bugs": 0}])
+        passed = {"qa_status": "PASSED", "failed": [], "blocked": []}
+        self.assertEqual(self.history(d), [{**line, "cases": {"pass": 2, "fail": 0, "other": 0}, **passed, "bugs": 0}])
         report.write_report(d)  # rendered again (the stop hook, then the skill): still one line
         self.assertEqual(len(self.history(d)), 1)
         run_folder.run_file(d, "form").write_text(json.dumps(self.ran(("TC-1", "PASS"), ("TC-2", "FAIL"))))
         report.write_report(d)  # the same day and build, re-run: the line is updated, not added
-        failed = {**line, "verdict": "FAIL", "cases": {"pass": 1, "fail": 1, "other": 0}, "bugs": 0}
+        failed = {**line, "verdict": "FAIL", "cases": {"pass": 1, "fail": 1, "other": 0}, "qa_status": "FAILED"}
+        failed.update(failed=["TC-2"], blocked=[], bugs=0)
         self.assertEqual(self.history(d), [failed])
         run_folder.run_file(d, "form").write_text(
             json.dumps(self.ran(("TC-1", "PASS"), ("TC-2", "BLOCKED"), build="1.43"))
@@ -555,7 +557,21 @@ class TicketFolder(Rendering):
         self.assertEqual(h[0], failed)
         self.assertEqual(
             h[1],
-            {**line, "build": "1.43", "verdict": "BLOCKED", "cases": {"pass": 1, "fail": 0, "other": 1}, "bugs": 0},
+            {
+                **line,
+                "build": "1.43",
+                "verdict": "BLOCKED",
+                "cases": {"pass": 1, "fail": 0, "other": 1},
+                "qa_status": "BLOCKED",
+                "failed": [],
+                "blocked": ["TC-2"],
+                "bugs": 0,
+            },
+        )
+        # a retest's comment says what QA said on the earlier build, and what became of the case that failed there
+        self.assertIn(
+            f"\n**Retest:** QA was FAILED on build 1.42 ({day}); TC-2 failed then, blocked now.\n",
+            (d / "jira-comment.txt").read_text(),
         )
 
     def test_history_only_for_a_ticket_run_and_never_through_a_link(self):

@@ -103,9 +103,10 @@ class Scenarios(MemBase):
         self.assertTrue({"/zones", "/form"} <= {x["route"] for x in data["context"]["candidate_routes"]})
         plan = {"kind": "plan", "tickets": [ticket(("AC-1", "/form"), issue_type="Bug")],
                 "cases": [case("TC-1", "/form", ac="AC-1"), case("TC-2", "/zones", ac="AC-1")]}  # fmt: skip
-        self.assertEqual(len(self.quiet(plan)), 1)  # the Defect fix asks for its analysis
+        self.assertEqual(len(self.quiet(plan)), 2)  # the Defect fix asks for its analysis and its original repro
         plan["tickets"][0]["defect_analysis"] = {"root_cause": "rounding", "trigger_conditions": ["130", "130.5"],
                                                  "sibling_paths": ["/zones"]}  # fmt: skip
+        plan["cases"][0]["category"] = "original-defect"
         self.assertEqual(self.quiet(plan), [])
 
     def test_6_a_bug_in_shared_code_reaches_its_consumers_never_the_decoy(self):

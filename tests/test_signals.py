@@ -66,7 +66,7 @@ class Signals(Rendering):
             self.assertNotIn(gone, r)  # 2xx, network lines the requests log carries, stack lines, a token
         self.assertIn("\n\n✅ PASS · ", self.h)  # signals never change a verdict
         self.assertIn(
-            "\n**Passed** · Confidence: Low (server errors no defect explains) · ", r
+            "\n**PASSED** · Confidence: Low (server errors no defect explains) · ", r
         )  # a pass over a severe one
         self.assertIn("1. Look into the 1 severe browser signal no bug explains", self.h)  # the failed request
         self.assertIn(
@@ -1302,7 +1302,7 @@ class Signals(Rendering):
         r = (d / "REPORT.md").read_text()
         self.assertIn("- /form: POST /form → 500\n", r.split("### Unexplained errors")[1])  # named there, once
         self.assertNotIn("signal", txt)  # the comment stays clean
-        self.assertTrue(r.split("\n\n")[1].startswith("**Passed** · "), r)  # signals never change a verdict
+        self.assertTrue(r.split("\n\n")[1].startswith("**PASSED** · "), r)  # signals never change a verdict
         self.assertIn("\n\n✅ PASS · ", report.render_handoff(d))
 
     def test_a_severe_signal_past_the_shown_ones_is_still_listed(self):  # the warning sends the reader there

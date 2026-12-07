@@ -54,7 +54,8 @@ if TYPE_CHECKING:  # NOSONAR
 
 # ---------- records, display ids, evidence, outcome; then the head and one builder per section.
 # A builder returns the section's blocks, [] when it has nothing to say; `report` gives each that has a heading.
-OUTCOMES = ("Failed", "Blocked", "Inconclusive", "Partially Passed", "Passed")  # worst first
+OUTCOMES = ("Failed", "Blocked", "Inconclusive", "Partially Passed", "Passed")  # an exploration's, worst first
+QA_STATUSES = ("FAILED", "BLOCKED", "PASSED")  # a ticket's (results.TicketVerdict.qa_status), worst first
 DISPOSITIONS = ("Reopen", "Further Investigation", "Retest", "Close", "No Action Required")  # the most to do first
 NOT_TESTED_YET = "Not tested yet"  # a plan, or a folder no run reported to yet: no verdict, no outcome (GLOSSARY)
 NOT_PLANNED_YET = "Not planned yet"  # an analysis
@@ -266,13 +267,13 @@ def explore_outcome(rep: Report):
 
 
 def folder_outcome(rep: Report):
-    """(Outcome, Recommended Disposition) of the folder: its one ticket's, the worst of several tickets', an
-    exploration's; while nothing has run, `Not planned yet` (an analysis) or `Not tested yet`, with no disposition."""
+    """(QA Status or Outcome, Recommended Disposition) of the folder: its one ticket's QA Status, the worst of several
+    tickets', an exploration's Outcome; while nothing has run, `Not planned yet` (an analysis) or `Not tested yet`, with no disposition."""
     if unrun(rep):
         return (NOT_PLANNED_YET if rep.kind == "analysis" else NOT_TESTED_YET), ""
     if rep.tickets:
         each = [rep.info[t["key"]].verdict for t in rep.tickets]
-        return min((x.outcome for x in each), key=OUTCOMES.index), min(
+        return min((x.qa_status for x in each), key=QA_STATUSES.index), min(
             (x.disposition for x in each), key=DISPOSITIONS.index
         )
     o = explore_outcome(rep)
@@ -322,7 +323,7 @@ def _reason_said(r: results.Reason):
 def confidence(rep: Report, outcome):
     """(Low, Medium or High, its main reason in one clause), as results.confidence decides it from the folder's
     reasons and its outcome."""
-    c = results.confidence(rep.reasons, outcome == "Passed")
+    c = results.confidence(rep.reasons, outcome in ("Passed", "PASSED"))
     if c.reasons:
         return c.level, _reason_said(c.reasons[0])
     return "High", "every case ran on a known build, with its evidence" if rep.folder.cases else "every run finished"
@@ -447,7 +448,7 @@ def _ticket_lines(rep: Report):
     return [
         f"- {ticket_link(t['key'], rep.folder.cfg)}"
         + (f" {md.one_line(t['summary'])}" if t.get("summary") else "")
-        + f": **{rep.info[t['key']].verdict.outcome}**, {md.one_line(_counts(_ticket_cases(rep, t)))}."
+        + f": **{rep.info[t['key']].verdict.qa_status}**, {md.one_line(_counts(_ticket_cases(rep, t)))}."
         for t in rep.tickets
     ]
 
