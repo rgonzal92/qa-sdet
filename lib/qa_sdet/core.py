@@ -587,7 +587,9 @@ def norm_route(r: object) -> str:
     rest = f[len(bang) :] if f[len(bang) :].startswith("/") else ""
     segs = _segments(rest)
     if not bang and segs[:1] == [SECTION_SEGMENT] and path in section_hosts():  # tree titles, never record ids
-        frag = "/" + "/".join(map(section_title, segs))
+        # the whole fragment: a `?` there is a title's own, never a query (found by the code audit: `Faults? Active`
+        # and `Faults? History` were one key)
+        frag = "/" + "/".join(map(section_title, _segments(parts.fragment)))
     else:
         frag = mask_ids(rest)
     return path + (f"#{bang}{frag}" if frag else "")
@@ -604,20 +606,22 @@ class Section:
 
 
 def section_title(title: str) -> str:
-    """A tree title as a section route spells it: lower case, a space as `-`, and its own slash as `%2f`
-    (`Entry/Exit` -> `entry%2fexit`), so a title is one segment of the title path and never two."""
-    return "-".join(title.lower().split()).replace("/", "%2f")
+    """A tree title as a section route spells it: lower case, a space as `-`, its own slash as `%2f`
+    (`Entry/Exit` -> `entry%2fexit`), so a title is one segment of the title path and never two, and its own `?` as
+    `%3f`, so no reader takes the rest of it for a query."""
+    return "-".join(title.lower().split()).replace("/", "%2f").replace("?", "%3f")
 
 
 def section_of(route: object) -> Section | None:
     """The section a route names, when its host route is one sectionHosts lists
     ('/workspace#/section/group-a/settings/general' -> host /workspace, group group-a, titles settings, general); a
-    title's own slash, written `%2F`, comes back as the slash the tree shows (`entry%2fexit` -> `entry/exit`)."""
+    title's own slash, written `%2F`, comes back as the slash the tree shows (`entry%2fexit` -> `entry/exit`), and
+    its `%3F` as the `?`."""
     r = norm_route(route)
     host, mark, rest = r.partition(f"#/{SECTION_SEGMENT}/")
     if not mark or host not in section_hosts():
         return None
-    group, *titles = (x.replace("%2f", "/") for x in rest.split("/"))
+    group, *titles = (x.replace("%2f", "/").replace("%3f", "?") for x in rest.split("/"))
     return Section(route=r, host=host, group=group, titles=titles)
 
 
@@ -629,14 +633,18 @@ def route_hash(fragment: str) -> str:
 
 def route_key(r: object) -> tuple[str, str]:
     """(norm_route, query): /list?a=1 and /list?a=2 are two routes of one card (two explorers, two run files); so are
-    /#/list?a=1 and /#/list?a=2, an SPA hash route's query."""
+    /#/list?a=1 and /#/list?a=2, an SPA hash route's query. A section route has none in its fragment: a `?` there is
+    a tree title's own (norm_route keeps it)."""
     r = str(r or "").strip()
+    page = norm_route(r)
     try:
         parts = urlsplit(r if "://" in r else "http://x" + ("" if r.startswith(("/", "#")) else "/") + r)
     except ValueError:
-        return norm_route(r), ""
-    fq = parts.fragment.partition("?")[2] if route_hash(parts.fragment) else ""
-    return norm_route(r), "&".join(x for x in (parts.query, fq) if x)
+        return page, ""
+    host, _, frag = page.partition("#")
+    section = _segments(frag)[:1] == [SECTION_SEGMENT] and host in section_hosts()
+    fq = parts.fragment.partition("?")[2] if route_hash(parts.fragment) and not section else ""
+    return page, "&".join(x for x in (parts.query, fq) if x)
 
 
 def keyed_route(r: object) -> str:
@@ -880,7 +888,8 @@ def coverage_result(r: object) -> str:
         return "pass"
     if w[0] in ("fail", "failed", "failure", "bug"):
         return "fail"
-    if w[0] in ("blocked", "skipped", "skip", "untested", "na", "not", "notrun", "none", "pending", "question"):
+    not_done = ("blocked", "skipped", "skip", "untested", "na", "not", "notrun", "none", "pending", "question")
+    if w[0] in not_done or w[:2] == ["n", "a"]:  # `N/A` reads as two words
         return "blocked"
     return cap(r)[:20]
 

@@ -48,6 +48,8 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         lambda m: "[REDACTED-API-KEY]" if re.search(r"\d", m.group(0)) else m.group(0),
     ),
     (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"), "[REDACTED-GITLAB-TOKEN]"),
+    # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`)
+    (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),
     (
         re.compile(
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"
@@ -226,12 +228,22 @@ def _scrub_file(f: Path) -> None:
     same = lambda a: (a.st_ino, a.st_size, a.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
     suf = f.suffix.lower()
     if suf in JSON_SUFFIXES:
+        repeated: list[bool] = []  # a key written twice: the parsed object holds only its last value
+
+        def pairs(ps: list[tuple[str, Any]]) -> dict[str, Any]:
+            d = dict(ps)
+            if len(d) != len(ps):
+                repeated.append(True)
+            return d
+
         try:
-            obj = json.loads(text)
+            obj = json.loads(text, object_pairs_hook=pairs)
         except (ValueError, RecursionError):
             return  # leave unparseable JSON as is rather than corrupt it (ingest parks it with a message)
         clean_obj = redact_json(obj)
-        clean = text if clean_obj == obj else json.dumps(clean_obj, indent=2, ensure_ascii=False) + "\n"
+        # a repeated key's earlier value is in the text alone, unseen by the scrub: the file as every reader parses it
+        same_text = clean_obj == obj and not repeated
+        clean = text if same_text else json.dumps(clean_obj, indent=2, ensure_ascii=False) + "\n"
     elif suf in CODE_SUFFIXES:
         clean = redact_literals(text)  # repro specs must stay runnable
     else:

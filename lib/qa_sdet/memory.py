@@ -327,7 +327,10 @@ def bug_match(con, route, symptom, endpoint=None, limit=3, run_dir=None):
     nothing more to draft one (found by the perf review: a video, a `qa-mem hash` and a list of bugs/ each)."""
 
     scored = bug_matches(con, route, symptom, endpoint)
-    new = f"NEW BUG (no match above is the same): hash {core.bug_hash(route, symptom)}"
+    # the hash `qa-mem hash` and ingest give: the route normalised, the symptom scrubbed and capped (found by the code
+    # audit: a record page's draft carried a hash memory never stored)
+    new_hash = core.bug_hash(core.norm_route(route), core.cap(scrub.redact(symptom)))
+    new = f"NEW BUG (no match above is the same): hash {new_hash}"
     if run_dir:
         n = workspace.next_bug(run_dir)
         new += f"; its draft is {n} ({os.path.join(run_dir, 'bugs', n)}.md)"

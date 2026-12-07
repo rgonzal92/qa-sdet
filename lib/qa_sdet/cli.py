@@ -350,6 +350,9 @@ def _main(argv: list[str]) -> int:
     cmd, args = argv[0], argv[1:]
     if cmd not in usage.COMMANDS:
         print(f"qa-mem: unknown command {cmd!r}\n{usage.USAGE}", file=sys.stderr)
+        # the failed-call hook leaves a bare qa-mem call to qa-mem's own log (found by the code audit: this one was
+        # in neither)
+        usage.log_cli_error(core.short(cmd, 40), 2, "unknown command")
         return 2
     if (why := usage.check_options(cmd, args)) is not None:
         return usage.error(cmd, why)

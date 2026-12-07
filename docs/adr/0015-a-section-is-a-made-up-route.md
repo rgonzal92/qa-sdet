@@ -12,6 +12,8 @@ The reason (decided by the maintainer, 2026-12-04, after an investigation of a r
 
 Amended 2026-12-05: a tree title may hold a slash of its own (`Entry/Exit`, `I/O`), and the title path split it into two titles to click. A title's own slash is now written `%2F` in the route (`entry%2fexit`): the key keeps it as one segment, and the click path gives the slash back. A route written without the escape reads as before, two titles.
 
+Amended 2026-12-07 (the code audit): a tree title may hold a `?` of its own (`Faults? Active`), and route normalization cut the route there, so two titles that differ after it shared one key. A title's own `?` is now kept, written `%3F` in the route (`faults%3f-active`), and a section route's fragment has no query.
+
 ## Considered Options
 
 - A section column on about 7 tables (among them pages, facts, locators, coverage, page_states and transitions): a schema change and a new argument on every read and write, for the same result.
