@@ -511,6 +511,22 @@ class JiraDraft(Rendering):
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn("\n\nRan 1 case on /form and kept 1 result from an earlier build, covering 2 of 2 ", draft)
 
+    def test_a_long_ticket_stays_under_jiras_comment_limit_and_a_failure_stays_whole(self):
+        """Found by the audit of the new comment: 80 passing cases, each with a 400-character actual, made a 34,429-
+        character comment, over Jira Cloud's 32,767. A pass's actual is cut to PASS_SAID characters; a failure, block
+        or question keeps its whole text."""
+        long = "The page saved the record and showed the banner with the new values in every field. " * 5
+        cases = [{**PLAN1["cases"][0], "id": f"TC-{n}", "title": f"Check {n} of the form"} for n in range(1, 81)]
+        ran = [{"id": f"TC-{n}", "status": "PASS", "actual": long} for n in range(1, 80)]
+        ran.append({"id": "TC-80", "status": "FAIL", "actual": long})
+        d, _ = self.render_run([("form", {**RUN1, "cases": ran})], plan={**PLAN1, "questions": [], "cases": cases})
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertLess(len(draft), 32_767)
+        (one,) = re.findall(r"(?m)^- TC-1 .*", draft)
+        self.assertLessEqual(len(one.split(" — ", 1)[1]), report_jira.PASS_SAID)
+        self.assertTrue(one.endswith("…"), one)
+        self.assertIn(md.jira_text(long.strip()), draft)  # the failure, whole
+
     def test_a_comment_says_what_was_not_tested(self):
         """Not tested: the ticket's out of scope, the runs' checks left out (for safety, or not reached) and each AC no
         case covers, the comment's last part; a run problem stays under Why blocked, a left-out place under Affected

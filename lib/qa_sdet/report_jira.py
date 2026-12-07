@@ -12,6 +12,10 @@ from __future__ import annotations
 from . import bug_draft, core, md, plan_file, report_blocks, results, scrub
 from .report_blocks import sentence
 
+# the most of a pass's actual result its Tested line says: Jira Cloud refuses a comment over 32,767 characters, and 80
+# passes said whole passed it (a failure, a block or a question is said whole: what a reader acts on)
+PASS_SAID = 150
+
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj
@@ -143,7 +147,7 @@ def _case_line(c, builds, more=""):
     title, said = plan_file.text(c.get("title")), plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
     st = c["status"]
     if st == "PASS":
-        body = sentence(plan_file.text(c.get("actual")))
+        body = core.short(sentence(plan_file.text(c.get("actual"))), PASS_SAID)
     elif st == "FAIL":
         expected = plan_file.text(c.get("expected")).rstrip(".")
         body = (
