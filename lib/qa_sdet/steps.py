@@ -673,20 +673,18 @@ def _shot_locs(step: dict) -> list[str]:
     return [] if raw is None else [raw] if isinstance(raw, str) else list(raw)
 
 
-def _capture(cr: CaseRun, st: CaseState, step: dict, png: Path | None, res: dict, url: str) -> None:
+def _capture(cr: CaseRun, st: CaseState, step: dict, shot: evidence.Shot | None, res: dict, url: str) -> None:
     """An inline {"capture": ...} step's image as its batch took it (`res`, _shoot's answer), checked and annotated by
     evidence.finish; a failed one prints image_error:, fails nothing and leaves the case its own image. The targets its
     lookup found are saved as they ran (in a framed app's frame, or found outside them)."""
-    if png is None:
+    if shot is None:
         st.lines.append("  image_error: invalid capture path")
         return
-    taken = evidence.finish(evidence.Shot(png=png, label=_clean(step["label"])), res)
-    if taken.error:  # as before the pipeline: no earlier image left under its name
-        png.unlink(missing_ok=True)
-    else:
+    taken = evidence.finish(shot, res)
+    if not taken.error:
         st.has_capture = True
-    _image(st, png, taken)
-    if taken.found:
+    _image(st, shot.png, taken)
+    if taken.targets_found:
         _learned_capture(cr, url or taken.href or "", step, taken)
 
 
@@ -860,27 +858,30 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     a pass in the case's last batch (`last`, _end_image)."""
     st.href, st.end = None, None
     budget = max(0, round((cr.deadline - time.monotonic()) * 1000))
-    items, cap_pngs = [], {}
-    for k, _, item in seg:
+    items, cap_shots = [], {}
+    for k, step, item in seg:
         entry = dict(item)
         if "capture" in entry:
             try:
-                p = run_folder.new_image(cr.run, cr.case_id, entry["capture"])
+                png = run_folder.new_image(cr.run, cr.case_id, entry["capture"])
+                shot = evidence.Shot(png=png, label=_clean(step["label"]))
             except core.BadInput:
-                p = None
-            cap_pngs[k] = p
-            if p is not None:
-                entry["png"] = str(run_folder.staged(p))  # evidence.finish names it once checked
+                shot = None
+            cap_shots[k] = shot
+            if shot is not None:
+                entry["png"] = str(shot.staged)  # evidence.finish names it once checked
         items.append(entry)
     data: dict = {"steps": items, "budget": budget, "settle": SETTLE_MS, "flush": FLUSH_MS}
     if cr.frames:  # a framed app: a locator that names no frame is looked for in its frame first
         data["frames"] = [list(f) for f in cr.frames]
     if mark := _mark():
         data["mark"] = mark
-    try:  # the case's image, at its staged name (evidence.finish names it once checked); none once a NO MATCH took it
-        case_png = None if st.loc else str(run_folder.staged(run_folder.new_image(cr.run, cr.case_id)))
+    try:  # the case's image, at its staged name (evidence.finish names it once checked); none once a NO MATCH took it.
+        # Its label is the case end's (_case_end): here only its staged name is read
+        case_shot = None if st.loc else evidence.Shot(png=run_folder.new_image(cr.run, cr.case_id), label="")
     except core.BadInput:
-        case_png = None
+        case_shot = None
+    case_png = str(case_shot.staged) if case_shot else None
     if case_png:
         data["miss"] = {"png": case_png, "plain": UNBOXED_FAIL}
     if last:
@@ -888,8 +889,8 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
     res = a.obj
     if res is None:  # the browser tool failed, or gave no answer: the batch, not one of its steps
-        caps = [f for p in cap_pngs.values() if p is not None for f in (p, run_folder.staged(p))]
-        _torn(st, seg, _error(a.why()), [*caps, *([Path(case_png)] if case_png else [])])
+        planned = [shot for shot in (*cap_shots.values(), case_shot) if shot is not None]
+        _torn(st, seg, _error(a.why()), planned)
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
     st.end = res["end"] if isinstance(res.get("end"), dict) else None
@@ -920,7 +921,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         if isinstance(step, dict):
             if "capture" in step:
                 cap = r.get("capture")
-                _capture(cr, st, step, cap_pngs.get(k), cap if isinstance(cap, dict) else {}, url)
+                _capture(cr, st, step, cap_shots.get(k), cap if isinstance(cap, dict) else {}, url)
                 continue
             # as it ran: the case's image boxes it in its frame
             _checked(
@@ -935,13 +936,13 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         _learned(cr, url, _worked(item, r))
 
 
-def _torn(st: CaseState, seg: list, why: str, planned: list[Path]) -> None:
+def _torn(st: CaseState, seg: list, why: str, planned: list[evidence.Shot]) -> None:
     """A batch whose call failed (the browser tool failed, was cut by its time limit or gave no answer): it stopped the
-    case, and no one step of it is named. The images it planned go (`planned`: each capture step's file and its staged
-    one, the case image's staged one when it could take it): one it wrote before it was cut was never checked or
-    annotated."""
-    for f in planned:
-        f.unlink(missing_ok=True)
+    case, and no one step of it is named. The images it planned (`planned`: each capture step's, the case image's when
+    it could take it) are finished as the call that gave no answer (evidence.finish): one it wrote before it was cut
+    was never checked or annotated, and goes."""
+    for shot in planned:
+        evidence.finish(shot, None, why)
     first, last = seg[0][0], seg[-1][0]
     st.where = f"steps {first}-{last}" if last != first else f"step {first}"
     st.failed = f"{st.where}: the batch failed: {why}"
@@ -1001,7 +1002,7 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
         return lines
     shot = evidence.Shot(png=png, label=label, fallback_plain=not passing)
     if st.miss is not None and st.failed:  # a step failed after the NO MATCH: the page as it stopped instead
-        run_folder.staged(png).unlink(missing_ok=True)
+        evidence.finish(shot, None, "a step failed after the NO MATCH: the page as it stopped instead")
     if st.miss is not None and not st.failed:  # a batch took it at the NO MATCH
         taken = evidence.finish(shot, st.miss)
     elif st.end is not None:  # the last batch took it

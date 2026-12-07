@@ -819,24 +819,9 @@ class Evidence(Base):
         ):
             self.assertIn(snippet, evidence.EVIDENCE_RC, snippet)
 
-    def test_hidden_missing_offscreen_and_occluded_save_nothing_and_say_why(self):
-        cases = (
-            (rc_res(status="missing", target=".err"), "no element matches"),
-            (rc_res(status="hidden", target=".err"), "has no size on the page"),
-            (rc_res(status="offscreen", target="#far"), "not on screen"),
-            (rc_res(status="occluded", target="#far", occluded='header#sticky "Nav"'), "occluded"),
-        )
-        for res, want in cases:
-            with self.subTest(want=want):
-                self.png.unlink(missing_ok=True)
-                code, out, calls, _, err = self.run_evidence("--selector", ".err", "--label", LABEL, outputs=[res])
-                self.assertEqual((code, out, len(calls)), (1, None, 1), err)
-                self.assertIn(want, err)
-                self.assertFalse(self.png.exists())
-
     def test_a_failed_evidence_leaves_no_earlier_image_under_its_name(self):
         """#68 C4: exit 1 saves nothing, and an image an earlier call saved under the name goes too (the explorer
-        would cite it), as run-cases removes its own."""
+        would cite it): evidence.finish's one failure rule (#77)."""
         self.png.write_bytes(sample_png(1280, 720))
         missing = {"status": "missing", "target": "#msg"}
         with (
@@ -846,30 +831,6 @@ class Evidence(Base):
             code, _, _ = cli("evidence", str(self.png), "--selector", "#msg", "--label", LABEL)
         self.assertEqual(code, 1)
         self.assertFalse(self.png.exists(), "the earlier image is still there after exit 1")
-
-    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    def test_blank_single_color_and_viewport_mismatch_are_rejected_and_unlinked(self):
-        def capture(raw_png, vw=1280, vh=720, boxes=None):
-            boxes = [[10, 20, 30, 40]] if boxes is None else boxes
-
-            def fake(cmd, **kw):
-                shot_file(cmd).write_bytes(raw_png)
-                return rc_res(boxes=boxes, shot=True, vw=vw, vh=vh)
-
-            with FakeBrowser(fake):
-                return cli("evidence", str(self.png), "--selector", "#msg", "--label", LABEL)
-
-        # Single-color blank capture
-        code, out, err = capture(white_png(1280, 720))
-        self.assertEqual((code, out), (1, ""), err)
-        self.assertIn("blank", err.lower())
-        self.assertFalse(self.png.exists())
-        self.assertFalse((run_folder.raw(self.png.parent.parent) / "TC-1.png").exists())
-        # Viewport size mismatch (2x HiDPI image vs 1x CSS viewport)
-        code, out, err = capture(sample_png(640, 360), vw=1280, vh=720)
-        self.assertEqual((code, out), (1, ""), err)
-        self.assertIn("viewport", err.lower())
-        self.assertFalse(self.png.exists())
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_raw_original_saved_automatically_for_bug_and_with_keep_raw_for_case(self):
@@ -1127,22 +1088,75 @@ class Pipeline(Base):
             return evidence.finish(evidence.Shot(png=self.png, label=LABEL, **shot), res), drawn
 
     def test_only_a_lookup_that_finished_found_its_targets(self):
-        """Found in review: a lookup that threw ({error}) counted as found, and its locators were saved."""
+        """Found in review: a lookup that threw ({error}) counted as found, and its locators were saved. One that
+        finished found its targets even when the image is refused after (#77: a locator that worked is still learned)."""
         res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "shot": True}
-        self.assertIs(self.finish(res | {"found": True})[0].found, True)
-        self.assertIs(self.finish(res)[0].found, False)  # no word that it finished
-        self.assertIs(
-            self.finish({"boxes": [], "error": "Execution context was destroyed", "found": True})[0].found, False
-        )
-        self.assertIs(self.finish({"status": "missing", "target": "#msg"})[0].found, False)
+        self.assertIs(self.finish(res | {"found": True})[0].targets_found, True)
+        self.assertIs(self.finish(res)[0].targets_found, False)  # no word that it finished
+        threw = {"boxes": [], "error": "Execution context was destroyed", "found": True}
+        self.assertIs(self.finish(threw)[0].targets_found, False)
+        self.assertIs(self.finish({"status": "missing", "target": "#msg"})[0].targets_found, False)
+        refused, _ = self.finish(res | {"found": True, "vw": 640, "vh": 360})  # the size check refuses the image
+        self.assertEqual((bool(refused.error), refused.targets_found), (True, True))
 
-    def test_a_failed_lookup_leaves_an_earlier_image_alone(self):
-        """finish removes only an image it refused: a lookup that took none leaves the file as it was (the
-        capture step that wants a stale one gone removes it itself)."""
-        self.png.write_bytes(b"earlier")
-        taken, _ = self.finish({"status": "occluded", "target": "#msg", "occluded": "header#top"})
-        self.assertTrue(taken.error)
-        self.assertEqual(self.png.read_bytes(), b"earlier")
+    def test_hidden_missing_offscreen_and_occluded_save_nothing_and_say_why(self):
+        for res, want in (
+            ({"status": "missing", "target": ".err"}, "no element matches"),
+            ({"status": "hidden", "target": ".err"}, "has no size on the page"),
+            ({"status": "offscreen", "target": "#far"}, "not on screen"),
+            ({"status": "occluded", "target": "#far", "occluded": 'header#sticky "Nav"'}, "occluded"),
+        ):
+            with self.subTest(want=want):
+                taken, drawn = self.finish(res)
+                self.assertIn(want, taken.error)
+                drawn.assert_not_called()
+                self.assertFalse(self.png.exists())
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_blank_single_color_and_viewport_mismatch_are_rejected_and_unlinked(self):
+        shot = evidence.Shot(png=self.png.with_name("BUG-1.png"), label=LABEL)
+        res = {"boxes": [[10, 20, 30, 40]], "vw": 1280, "vh": 720, "shot": True, "found": True}
+        for image, want in ((white_png(1280, 720), "single solid color"),  # blank capture
+                            (sample_png(640, 360), "viewport size mismatch")):  # fmt: skip  # a 2x image, 1x viewport
+            with self.subTest(want):
+                shot.staged.write_bytes(image)
+                taken = evidence.finish(shot, res)
+                self.assertIn(want, taken.error)
+                self.assertFalse(shot.png.exists() or shot.staged.exists())
+                self.assertFalse((run_folder.raw(self.png.parent.parent) / "BUG-1.png").exists())  # nor its raw copy
+
+    def test_a_call_that_gave_no_answer_says_why_and_leaves_nothing(self):
+        """#77, decision 4 of #74: finish(shot, None) is a call that gave no answer (a lookup cut, a screenshot command
+        that failed): its dot-temp file goes, the caller's words are the error."""
+        shot = evidence.Shot(png=self.png, label=LABEL)
+        shot.staged.write_bytes(sample_png(1280, 720))  # a late write of the cut call
+        taken = evidence.finish(shot, None, "the element lookup failed: boom")
+        self.assertEqual(
+            (taken.error, taken.targets_found, taken.href), ("the element lookup failed: boom", False, None)
+        )
+        self.assertFalse(shot.staged.exists())
+        self.assertEqual(evidence.finish(shot, None).error, "the call gave no answer")
+
+    def test_a_failed_image_leaves_nothing_under_its_evidence_name(self):
+        """#77, decision 5 of #74: one failure rule, finish's, for every caller: whatever failed (the lookup, the
+        screenshot, the page's answer, the checks, or no answer at all), an earlier image under the name goes with its
+        dot-temp file (a case's end image kept it; `qa-mem evidence` and a capture step removed it themselves)."""
+        staged = evidence.Shot(png=self.png, label=LABEL).staged
+        for res in (
+            {"status": "occluded", "target": "#msg", "occluded": "header#top"},  # the lookup refused it
+            {"boxes": [], "error": "Target closed", "found": True},  # the screenshot threw
+            {"boxes": [], "vw": 1280, "vh": 720},  # the page wrote no image
+            {"boxes": [[1, 2, 3]], "vw": 1280, "vh": 720, "shot": True},  # a malformed box
+            {"boxes": [[1, 2, 3, 4]], "vw": 640, "vh": 360, "shot": True},  # the checks refused it
+            None,  # the call gave no answer
+        ):
+            with self.subTest(res=res):
+                self.png.write_bytes(b"earlier")
+                staged.write_bytes(sample_png(1280, 720))
+                with mock.patch.object(evidence, "annotate", return_value=True):
+                    taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res, "the call failed")
+                self.assertTrue(taken.error)
+                self.assertFalse(self.png.exists() or staged.exists())
 
     def lookup(self, answer, *targets, pillow=True, box="100,40,50,20,1280,720", covered="", **kw):
         """capture's Taken, the browser calls, the lookups' data and their time limits, for EVIDENCE_RC answering
@@ -1226,10 +1240,10 @@ class Pipeline(Base):
         # says it is invalid
 
     def test_an_image_gets_its_evidence_name_only_once_checked_and_annotated(self):
-        """#68 C14: the page writes its screenshot under a dot-temp name beside the evidence name (run_folder.staged),
-        which no reader of evidence/ lists; finish renames it once checked and annotated. A refused one goes, and the
-        evidence name keeps what it had: a late write of a killed call never lands under it."""
-        staged = run_folder.staged(self.png)
+        """#68 C14: the page writes its screenshot under a dot-temp name beside the evidence name (Shot.staged), which
+        no reader of evidence/ lists; finish renames it once checked and annotated. A refused one goes: a late write of
+        a killed call never lands under the evidence name."""
+        staged = evidence.Shot(png=self.png, label=LABEL).staged
         self.assertEqual(staged.parent, self.png.parent)
         self.assertTrue(staged.name.startswith(".") and not staged.name.endswith(".png"), staged.name)
         seen = []
@@ -1250,8 +1264,7 @@ class Pipeline(Base):
         with mock.patch.object(evidence, "annotate", side_effect=core.BadInput("evidence: can't read it")):
             taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL), res)
         self.assertEqual(taken.error, "can't read it")
-        self.assertFalse(staged.exists())
-        self.assertEqual(self.png.read_bytes(), b"earlier")
+        self.assertFalse(staged.exists() or self.png.exists())  # nor an earlier one (#77)
 
     def test_the_page_writes_its_screenshot_to_the_temp_name_within_a_shorter_time_than_the_call(self):
         """#68 C14: the lookup's data names the temp file, never the evidence name; page.screenshot has its own
@@ -1270,10 +1283,10 @@ class Pipeline(Base):
         self.png.write_bytes(b"stale")
         taken, drawn = self.finish({"status": "occluded", "target": "#msg", "occluded": "header#top", "href": "h"})
         self.assertEqual(taken.error, "the element '#msg' is occluded by header#top: nothing saved")
-        self.assertEqual((taken.found, taken.href), (False, "h"))
+        self.assertEqual((taken.targets_found, taken.href), (False, "h"))
         drawn.assert_not_called()
         taken, _ = self.finish({"boxes": [], "error": "Target closed", "found": True})
-        self.assertEqual((taken.error, taken.found), ("screenshot failed: Target closed", False))
+        self.assertEqual((taken.error, taken.targets_found), ("screenshot failed: Target closed", False))
         taken, _ = self.finish({"boxes": [], "vw": 1280, "vh": 720})  # the page said no shot
         self.assertEqual(taken.error, "screenshot failed: no image was written")
 
@@ -1282,7 +1295,7 @@ class Pipeline(Base):
         res["found"] = True
         taken, drawn = self.finish(res)
         self.assertEqual((taken.error, taken.method, taken.boxes, taken.label_drawn), ("", "pillow", 1, True))
-        self.assertEqual((taken.href, taken.found_in, taken.found), ("http://h/x", ("f.",), True))
+        self.assertEqual((taken.href, taken.found_in, taken.targets_found), ("http://h/x", ("f.",), True))
         self.assertEqual(drawn.call_args.args[1:], ([(1, 2, 3, 4)], LABEL))
 
     def test_without_pillow_an_image_the_browser_marked_is_stamped_annotated(self):
@@ -1344,7 +1357,7 @@ class Pipeline(Base):
             mock.patch.object(evidence, "annotate", return_value=False),
         ):
             taken = evidence.capture(shot(), msg, 15, frames=frames, mark=True)
-            self.assertEqual((taken.method, taken.found_in, taken.found), ("highlight", (frame,), True))
+            self.assertEqual((taken.method, taken.found_in, taken.targets_found), ("highlight", (frame,), True))
             taken = evidence.capture(shot(), msg, 15, plain=["missing"], mark=True)
         self.assertEqual((data[0]["frames"], data[1]["plain"]), (frames, ["missing"]))
         self.assertEqual([c[:2] for c in calls], [["--raw", "run-code"]] * 2)  # the browser outlines it in its frame

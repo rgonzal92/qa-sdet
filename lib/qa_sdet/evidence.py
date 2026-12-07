@@ -191,7 +191,7 @@ LOCATOR_BUILD_JS = r"""const _by = (r, s) => s[0] === 'testid' ? r.getByTestId(s
 # elementFromPoint occlusion verification (with 1 sticky-header/footer nudge retry), and _shoot, the evidence image
 # itself: EVIDENCE_RC's whole call, and run-cases' images inside its batch (steps.BATCH_JS), one script text. Every
 # callback passed to .evaluate() is self-contained so it works across main frames, same-origin iframes, and
-# cross-origin iframes. Its screenshot goes to the temp name `png` (run_folder.staged), within SHOT_MS.
+# cross-origin iframes. Its screenshot goes to the temp name `png` (Shot.staged), within SHOT_MS.
 TARGET_HELPERS_JS = r"""const _visInfo = el => {
     // shown as Playwright reads it: an element with a size, opacity 0 too (a component library's native checkbox
     // under the box it draws)
@@ -649,7 +649,8 @@ def _parse_targets(req: CaptureRequest) -> list[dict[str, Any]]:
 
 
 def status_error(res: dict[str, Any]) -> str | None:
-    """Why the page script made no image (_shoot's {status} or {error}), in words; None when it made one."""
+    """Why the page script made no image (_shoot's {status} or {error}), in words; None when it made one (_answer's
+    read of it)."""
     if res.get("error"):
         return f"screenshot failed: {core.short(str(res['error']), 200)}"
     st = res.get("status")
@@ -687,20 +688,49 @@ def status_error(res: dict[str, Any]) -> str | None:
     return f"element lookup failed ({st})"
 
 
-def _boxes_of(res: dict[str, Any]) -> list[tuple[int, int, int, int]]:
-    """The page's boxes as whole pixels; BadInput for one in another shape (an image is never kept without it)."""
-    out: list[tuple[int, int, int, int]] = []
+@core.record
+class ShotAnswer:
+    """_shoot's answer (EVIDENCE_RC's, a run-cases batch's, or the boxes a screenshot of the page alone was given), read
+    once at finish's interface (_answer)."""
+
+    no_image: str = ""  # why the page made no image, in words (status_error); "" when it says it made one
+    shot: bool = False  # the page says it wrote its screenshot to the staged name
+    boxes: tuple = ()  # each box in whole pixels, (x, y, w, h)
+    malformed: str = ""  # why its boxes can't be read (a box in another shape): the image is refused, not kept boxless
+    vw: int | None = None  # the viewport the page read, its width (verify_capture checks the image against it)
+    vh: int | None = None  # and its height
+    marked: bool = False  # the browser drew its boxes into the screenshot (no Pillow to draw them)
+    href: str | None = None  # the page's URL as the lookup read it
+    frames: tuple = ()  # each target's frame prefix as the lookup found it ('' outside the frames), on a framed app
+    targets_found: bool = False  # the lookup finished and found every target (a screenshot that threw: not finished)
+
+
+def _answer(res: dict[str, Any]) -> ShotAnswer:
+    """_shoot's answer `res` read once: each field checked for its type, a box in another shape said in `malformed`."""
+    boxes: list[tuple[int, int, int, int]] = []
+    malformed = ""
     for b in res.get("boxes") or ():
         try:
             if not isinstance(b, list):
                 raise TypeError
             x, y, w, h = (round(float(v)) for v in b)
         except (TypeError, ValueError, OverflowError):
-            raise core.BadInput(
-                f"evidence: the page gave a malformed box {core.short(json.dumps(b), 80)}: nothing saved"
-            ) from None
-        out.append((x, y, w, h))
-    return out
+            malformed = f"the page gave a malformed box {core.short(json.dumps(b), 80)}: nothing saved"
+            break
+        boxes.append((x, y, w, h))
+    vw, vh, href, frames = res.get("vw"), res.get("vh"), res.get("href"), res.get("frames")
+    return ShotAnswer(
+        no_image=status_error(res) or "",
+        shot=res.get("shot") is True,
+        boxes=tuple(boxes),
+        malformed=malformed,
+        vw=vw if isinstance(vw, int) else None,
+        vh=vh if isinstance(vh, int) else None,
+        marked=bool(res.get("marked")),
+        href=href if isinstance(href, str) else None,
+        frames=tuple(str(f or "") for f in frames) if isinstance(frames, list) else (),
+        targets_found=res.get("found") is True and not res.get("error"),
+    )
 
 
 def _learned(png: Path, href: object, locs: list[str]) -> None:
@@ -728,6 +758,12 @@ class Shot:
     keep_raw: bool = False  # the unmodified image kept in <run-folder>/.data/raw/ too (a BUG-* image always is)
     fallback_plain: bool = False  # a box the image refuses (verify_capture, annotate): the image again without it
 
+    @property
+    def staged(self) -> Path:
+        """Where the screenshot is written until finish has checked it, its dot-temp name: the one place a caller
+        reads it (finish removes it whatever becomes of the image)."""
+        return run_folder.staged(self.png)
+
 
 @core.record
 class Taken:
@@ -740,7 +776,8 @@ class Taken:
     raw_path: Path | None = None  # the unmodified image kept, if any
     raw_skipped: bool = False  # one was asked for, but the browser drew the boxes into the only image (no Pillow)
     href: str | None = None  # the page's URL as the lookup read it (None: no lookup answered)
-    found: bool = False  # evidence's lookup finished and found every target, whatever became of the image
+    targets_found: bool = False  # the lookup finished and found every target, even when the image was refused (a
+    # locator that worked is still learned)
     found_in: tuple = ()  # each target's frame prefix as the lookup found it ('' outside the frames), on a framed app
     blank: bool = False  # the image is one colour and has no box: a page that went blank, kept (verify_capture)
 
@@ -763,50 +800,50 @@ def _written(png: Path) -> bool:
     return png.is_file() and png.stat().st_size > 0
 
 
-def _gone(png: Path, e: core.BadInput, raw_path: Path | None = None) -> Taken:
-    """An image the checks or annotate refused: removed with its raw copy, and why."""
-    png.unlink(missing_ok=True)
+def _gone(e: core.BadInput, raw_path: Path | None = None) -> Taken:
+    """An image the checks or annotate refused (finish removes it): its raw copy removed, and why."""
     if raw_path is not None:
         raw_path.unlink(missing_ok=True)
     return Taken(error=str(e).removeprefix("evidence: "))
 
 
-def finish(shot: Shot, res: dict[str, Any]) -> Taken:
+def finish(shot: Shot, res: dict[str, Any] | None, why: str = "") -> Taken:
     """A screenshot the page took (_shoot's answer `res`: EVIDENCE_RC's, run-cases' batch's, or the plain one
-    screenshot's) at its staged name, checked and annotated, then renamed to its evidence name: a lookup that failed
-    says why; the image checked (verify_capture), its unmodified copy kept for a BUG-* image or keep_raw, then its
-    boxes and label drawn with Pillow. Without Pillow, an image the browser marked its boxes on (`marked`) is stamped
-    annotated (a stamp that fails leaves it plain), and keeps no unmodified copy: it has none. fallback_plain: a box
-    the checks refuse is dropped and the image checked again without it. Whatever becomes of it, the staged file is
-    gone after, and a failure leaves the evidence name as it was."""
+    screenshot's, read once by _answer) at its staged name, checked and annotated, then renamed to its evidence name:
+    a lookup that failed says why; the image checked (verify_capture), its unmodified copy kept for a BUG-* image or
+    keep_raw, then its boxes and label drawn with Pillow. Without Pillow, an image the browser marked its boxes on
+    (`marked`) is stamped annotated (a stamp that fails leaves it plain), and keeps no unmodified copy: it has none.
+    fallback_plain: a box the checks refuse is dropped and the image checked again without it. `res` None: the call
+    gave no answer, and `why` is the error. Whatever becomes of it, the staged file is gone after, and a failed image
+    leaves nothing under its evidence name (an earlier one there goes: the report would cite it as this one)."""
     try:
-        taken = _finished(shot, res)
-        if not taken.error:
-            os.replace(run_folder.staged(shot.png), shot.png)
+        if res is None:
+            taken = Taken(error=why or "the call gave no answer")
+        else:
+            answer = _answer(res)
+            taken = core.replace(
+                _checked(shot, answer), href=answer.href, found_in=answer.frames, targets_found=answer.targets_found
+            )
+        if taken.error:
+            shot.png.unlink(missing_ok=True)
+        else:
+            os.replace(shot.staged, shot.png)
     finally:
-        run_folder.staged(shot.png).unlink(missing_ok=True)
+        shot.staged.unlink(missing_ok=True)
     return taken
 
 
-def _finished(shot: Shot, res: dict[str, Any]) -> Taken:
-    """finish's checks and drawing, on the staged image; what the lookup said (its URL, frames, found) kept either
-    way."""
-    taken = _checked(shot, res, run_folder.staged(shot.png))
-    taken.href = res.get("href") if isinstance(res.get("href"), str) else None
-    taken.found_in = tuple(str(f or "") for f in res["frames"]) if isinstance(res.get("frames"), list) else ()
-    taken.found = res.get("found") is True and not res.get("error")
-    return taken
-
-
-def _checked(shot: Shot, res: dict[str, Any], png: Path) -> Taken:
-    """The staged image `png` checked, its raw copy kept and its boxes and label drawn, or why not (removed then)."""
-    if err := status_error(res):
-        return Taken(error=err)
-    if res.get("shot") is not True or not _written(png):
+def _checked(shot: Shot, answer: ShotAnswer) -> Taken:
+    """The staged image checked, its raw copy kept and its boxes and label drawn, or why not."""
+    if answer.no_image:
+        return Taken(error=answer.no_image)
+    png = shot.staged
+    if not answer.shot or not _written(png):
         return Taken(error="screenshot failed: no image was written")
-    raw_path, vw, vh = None, res.get("vw"), res.get("vh")
+    if answer.malformed:
+        return Taken(error=answer.malformed)
+    raw_path, vw, vh, boxes = None, answer.vw, answer.vh, list(answer.boxes)
     try:
-        boxes = _boxes_of(res)
         try:
             blank = verify_capture(png, boxes, vw, vh)
         except core.BadInput:
@@ -814,14 +851,14 @@ def _checked(shot: Shot, res: dict[str, Any], png: Path) -> Taken:
                 raise
             boxes = []
             blank = verify_capture(png, boxes, vw, vh)
-        marked = bool(res.get("marked") and boxes)  # the browser's box is in the image: there is no unmodified one
+        marked = answer.marked and bool(boxes)  # the browser's box is in the image: there is no unmodified one
         if _should_keep_raw(shot.png, shot.keep_raw) and not marked:
             raw_path = _save_raw(png, shot.png)
         drawn = annotate(png, boxes, shot.label)
     except core.BadInput as e:
-        return _gone(png, e, raw_path)
+        return _gone(e, raw_path)
     except OSError as e:  # annotate's own write
-        return _gone(png, core.BadInput(f"can't write the image ({e}): nothing saved"), raw_path)
+        return _gone(core.BadInput(f"can't write the image ({e}): nothing saved"), raw_path)
     raw_skipped = marked and _should_keep_raw(shot.png, shot.keep_raw)
     if drawn:
         return Taken(method="pillow", boxes=len(boxes), label_drawn=True, raw_path=raw_path, blank=blank)
@@ -838,10 +875,9 @@ def screenshot(shot: Shot, timeout: float, env=None, res: dict[str, Any] | None 
     """The page as it is (playwright-cli screenshot, no lookup of evidence's own), checked and annotated as finish
     does; `res`: the boxes (and URL) a read through the tool's own locator gave it (_tool_boxed)."""
     shot.png.parent.mkdir(parents=True, exist_ok=True)
-    r = session.pw_raw(["screenshot", f"--filename={run_folder.staged(shot.png)}"], timeout, env)
+    r = session.pw_raw(["screenshot", f"--filename={shot.staged}"], timeout, env)
     if r.returncode:
-        run_folder.staged(shot.png).unlink(missing_ok=True)
-        return Taken(error=_said("screenshot failed", r))
+        return finish(shot, None, _said("screenshot failed", r))
     return finish(shot, (res or {"boxes": []}) | {"shot": True})
 
 
@@ -950,9 +986,9 @@ def _tool_boxed(shot: Shot, targets: list, timeout: float, env, plain: list | No
         got = _tool_box(t, timeout, env)
         href = got.get("href") or href
         if "failed" in got:
-            return Taken(error=got["failed"], href=href)
+            return core.replace(finish(shot, None, got["failed"]), href=href)
         if "status" in got and got["status"] not in (plain or ()):
-            return Taken(error=status_error(got) or "", href=href)
+            return finish(shot, got | ({"href": href} if href else {}))
         if "status" in got:
             boxes, size = [], {}
             break
@@ -978,7 +1014,7 @@ def capture(
     if any(t["kind"] == "locator" and t["value"] is None for t in targets):
         return _tool_boxed(shot, targets, timeout, env, plain)
     shot.png.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {"targets": targets, "png": str(run_folder.staged(shot.png))}
+    data: dict[str, Any] = {"targets": targets, "png": str(shot.staged)}
     if mark and not pillow:
         data["mark"] = HIGHLIGHT_STYLE
     if frames:
@@ -987,8 +1023,7 @@ def capture(
         data["plain"] = plain
     a = session.page_script(EVIDENCE_RC, data, timeout=timeout, env=env)
     if a.obj is None:  # a call cut after its screenshot was written leaves it unchecked: it goes
-        run_folder.staged(shot.png).unlink(missing_ok=True)
-        return Taken(error=_lookup_failed(a))
+        return finish(shot, None, _lookup_failed(a))
     return finish(shot, a.obj)
 
 
@@ -1003,10 +1038,9 @@ def evidence(path, label, req: CaptureRequest | None = None):
     targets = _parse_targets(req)
     png = run_folder.evidence_png(path, must_exist=False)
     taken = capture(Shot(png=png, label=label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), mark=True)
-    if taken.found:
+    if taken.targets_found:
         _learned(png, taken.href, [t["raw"] for t in targets if t["kind"] == "locator"])
-    if taken.error:  # nothing saved, and no earlier image left under the name for the explorer to cite
-        png.unlink(missing_ok=True)
+    if taken.error:  # nothing saved, and no earlier image left under the name for the explorer to cite (finish)
         print(f"evidence: {taken.error}", file=sys.stderr)
         return 1
     out = {"path": str(png), "annotated": taken.method != "screenshot", "method": taken.method, "boxes": taken.boxes}

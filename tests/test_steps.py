@@ -598,8 +598,9 @@ class Runs(RunCasesBase):
         self.assertEqual([c[:2] for c in after], [["--raw", "run-code"]])
         self.assertEqual(page.shots[0]["mark"], evidence.HIGHLIGHT_STYLE)
 
-    def test_a_case_image_the_lookup_refused_leaves_an_earlier_file_alone(self):
-        """As before the pipeline: only a capture step's failure removes its file."""
+    def test_a_case_image_the_lookup_refused_leaves_no_earlier_file(self):
+        """#77, decision 5 of #74: a failed image leaves nothing under its evidence name, the case's end image too
+        (it kept an earlier TC-1.png, which the report would cite as this attempt's)."""
         (self.d / "evidence").mkdir(exist_ok=True)
         (self.d / "evidence/TC-1.png").write_bytes(b"earlier")
         page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
@@ -607,7 +608,7 @@ class Runs(RunCasesBase):
         check = {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}
         code, out, page = self.run_cases({"TC-1": [check]}, page)
         self.assertIn("image_error: the element \"getByRole('status')\" is occluded by header#top", out)
-        self.assertEqual((self.d / "evidence/TC-1.png").read_bytes(), b"earlier")
+        self.assertFalse((self.d / "evidence/TC-1.png").exists())
 
     def test_the_end_url_comes_with_the_box_of_the_mismatched_element(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saving"]})
@@ -1208,6 +1209,23 @@ class Batched(RunCasesBase):
         self.assertFalse((self.d / "evidence/TC-1.png").exists())
         self.assertIn("image_error: the element '#toast' is occluded by header#top", out)
         self.assertFalse((self.d / "evidence/TC-2.png").exists())
+
+    def test_an_end_image_that_failed_leaves_no_earlier_image_under_its_name(self):
+        """#77, decision 5 of #74: the case's end image the last batch took, refused, removes an earlier TC-1.png as a
+        capture step's failure removes its own file."""
+        (self.d / "evidence").mkdir(exist_ok=True)
+        png = self.d / "evidence/TC-1.png"
+        for end in ({"status": "occluded", "target": STATUS, "occluded": "header#top"},  # the lookup refused it
+                    END | {"boxes": [[1, 2, 3]]}):  # fmt: skip  # the page's answer is refused
+            with self.subTest(end=end):
+                png.write_bytes(b"earlier")
+                answer = {"out": [{"k": 1, "v": "Saved"}], "href": self.URL, "end": end}
+                script = {"TC-1": [{"check": STATUS, "read": "text", "expect": "Saved"}]}
+                code, out, _ = self.run_cases(script, BatchPage(self.clock, [answer]))
+                self.assertEqual(code, 0, out)
+                self.assertIn("image_error:", out)
+                self.assertFalse(png.exists(), out)
+                self.assertEqual(sorted(p.name for p in png.parent.iterdir()), [], out)  # nor its dot-temp file
 
     def test_a_no_match_keeps_the_image_its_batch_took_at_the_mismatch(self):
         """#71 B2: the case's image was taken at its end, after the steps that followed a NO MATCH: a dialog a later step
