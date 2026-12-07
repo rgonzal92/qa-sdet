@@ -1616,3 +1616,218 @@ class SavedWalk(Rendering):
         walk(self, "src/ui/Table.tsx", "--repo", str(web), "--save", str(d))
         report.write_report(d)
         self.assertEqual((d / "REPORT.md").read_text(), before)
+
+
+# ---------- `--route`: the walk from a page down to its components, then up to the other pages sharing them ----------
+LAZY_BACKTICK = {  # brain #102: a lazy page imported through a backtick literal, a const's and a route object's
+    "src/main.tsx": "import { AppRoutes } from './AppRoutes';\nrender(<AppRoutes />);\n",
+    "src/AppRoutes.tsx": (
+        "import { Route, Routes } from 'react-router-dom';\n"
+        "import React from 'react';\n"
+        "const ZonesPage = React.lazy(() => import(`./pages/Zones`));\n"
+        "export const more = [{ path: '/sites', lazy: () => import(`./pages/Sites`) }];\n"
+        "export const AppRoutes = () => (\n  <Routes>\n"
+        '    <Route path="/zones" element={<ZonesPage />} />\n'
+        "  </Routes>\n);\n"
+    ),
+    "src/pages/Zones.tsx": "import { max } from '../lib/limits';\nexport default function Zones() { return max; }\n",
+    "src/pages/Sites.tsx": "import { max } from '../lib/limits';\nexport default () => max;\n",
+    "src/lib/limits.ts": "export const max = 130;\n",
+}
+PAGES = ("Zones", "Sites", "Alerts", "Reports", "Users", "Roles", "Maps", "Logs", "Devices", "Plans")
+DEPS = '{"dependencies": {"react": "18", "react-router-dom": "6", "@apollo/client": "3"}}'
+EXPORT_CALL = "const exportZones = () => fetch('/api/zones/export');\n"  # a REST call two pages make
+SHELL = "import { AppRoutes } from './AppRoutes';\nrender(<AppRoutes />);\n"
+
+
+def router(pages, paths=None):
+    """An app's router file: one <Route> per page at /<page> (or `paths`' path), each imported from ./pages/<Page>."""
+    paths = paths or {}
+    imports = "".join(f"import {{ {p} }} from './pages/{p}';\n" for p in pages)
+    tags = "".join(f'    <Route path="{paths.get(p, "/" + p.lower())}" element={{<{p} />}} />\n' for p in pages)
+    return (
+        "import { Route, Routes } from 'react-router-dom';\n"
+        + imports
+        + f"export const AppRoutes = () => (\n  <Routes>\n{tags}  </Routes>\n);\n"
+    )
+
+
+def hub_page(name, extra=""):
+    """A page of the hub app: the monolithic root store, the primitive barrel's Button and the app-wide CurrentUser
+    query, as every page has them."""
+    return (
+        "import { gql } from '@apollo/client';\n"
+        "import { rootStore } from '../store/root';\n"
+        "import { Button } from '../ui';\n"
+        + extra
+        + "const me = gql`query CurrentUser { me { id } }`;\n"
+        + f"export const {name} = () => <Button onClick={{() => rootStore.load(me)}} />;\n"
+    )
+
+
+ROUTE_EXTRA = {
+    "Zones": "import { ZoneCard } from '../domain/ZoneCard';\nimport { useGetZonesQuery } from '../gql/zones';\n"
+    + EXPORT_CALL,
+    "Maps": "import { ZoneCard } from '../domain/ZoneCard';\n",
+    "Logs": EXPORT_CALL,
+}
+HUB_WEB = {  # ten pages: every one imports the root store, the primitive barrel's Button and the CurrentUser query
+    "package.json": DEPS,
+    "src/main.tsx": SHELL,
+    "src/AppRoutes.tsx": router(PAGES),
+    "src/store/root.ts": "import { gql } from '@apollo/client';\nexport const rootStore = { load: (q) => q };\n",
+    "src/ui/index.ts": "export { Button } from './Button';\nexport { Table } from './Table';\n",
+    "src/ui/Button.tsx": "export const Button = (p) => <button {...p} />;\n",
+    "src/ui/Table.tsx": "export const Table = () => <table />;\n",
+    "src/domain/ZoneCard.tsx": "import { Table } from '../ui';\nexport const ZoneCard = () => <Table />;\n",
+    "src/gql/zones.ts": "import { gql } from '@apollo/client';\n"
+    "export const GetZonesDocument = gql`\n  query GetZones {\n    zones { id }\n  }\n`;\n"
+    "export function useGetZonesQuery() { return GetZonesDocument; }\n",
+    **{f"src/pages/{p}.tsx": hub_page(p, ROUTE_EXTRA.get(p, "")) for p in PAGES},
+}
+HUB_ADMIN = {  # a second app (its own iframe in the shell) that runs the same GetZones query
+    "package.json": DEPS,
+    "src/main.tsx": SHELL,
+    "src/AppRoutes.tsx": router(("ZoneReport", "Audit"), {"ZoneReport": "/zone-report"}),
+    "src/pages/ZoneReport.tsx": "import { gql } from '@apollo/client';\n"
+    "const q = gql`query GetZones { zones { id name } }`;\nexport const ZoneReport = () => q;\n",
+    "src/pages/Audit.tsx": "export const Audit = () => null;\n",
+}
+
+
+class RouteWalk(Base):
+    """`--route` (roadmap phase 4, ADR 0014 as amended 2026-12-06): from a page's route file down to the components,
+    queries and calls it uses, then up to every other page that shares a component or runs the same query or call,
+    stopping at structural hubs (a module more than half the app's routes reach, at least 8) and naming them."""
+
+    repo = SmallRepos.repo
+
+    def route(self, *args):
+        return walk(self, "--route", *args)
+
+    def hub_apps(self):
+        return self.repo(HUB_WEB, name="web"), self.repo(HUB_ADMIN, name="admin")
+
+    def test_a_backtick_quoted_lazy_import_names_its_page(self):  # (a)
+        found = walk(self, "src/lib/limits.ts", "--repo", str(self.repo(LAZY_BACKTICK)))
+        self.assertEqual(
+            {r["route"]: (r["component"], r["file"]) for r in found["routes"]},
+            {"/sites": ("Sites", "src/pages/Sites.tsx"), "/zones": ("ZonesPage", "src/pages/Zones.tsx")},
+        )
+        self.assertEqual(found["unresolved"], [])
+
+    def test_the_walk_stops_at_hubs_and_reaches_only_the_pages_sharing_a_component_or_an_operation(self):  # (b)
+        web, admin = self.hub_apps()
+        found = self.route("/zones", "--repo", str(web), "--repo", str(admin))
+        self.assertEqual((found["mode"], found["route"]), ("route", "/zones"))
+        self.assertEqual(found["entry_files"], ["web/src/pages/Zones.tsx"])
+        self.assertEqual(
+            {c["file"]: c["chain"] for c in found["components"]},
+            {
+                "web/src/domain/ZoneCard.tsx": ["web/src/pages/Zones.tsx", "web/src/domain/ZoneCard.tsx"],
+                "web/src/gql/zones.ts": ["web/src/pages/Zones.tsx", "web/src/gql/zones.ts"],
+                "web/src/ui/Table.tsx": [
+                    "web/src/pages/Zones.tsx", "web/src/domain/ZoneCard.tsx", "web/src/ui/Table.tsx",
+                ],
+            },
+        )  # fmt: skip
+        # not every page of the app, as an unpruned walk through the store or the Button would reach
+        self.assertEqual(
+            {r["route"]: (r["chain"], r.get("operations")) for r in found["routes"]},
+            {
+                "/maps": (["web/src/domain/ZoneCard.tsx", "web/src/pages/Maps.tsx"], None),
+                "/logs": (["web/src/pages/Logs.tsx"], ["GET /api/zones/export"]),
+                "/zone-report": (["admin/src/pages/ZoneReport.tsx"], ["POST /graphql#GetZones"]),
+            },
+        )
+        self.assertEqual(
+            found["pruned_hubs"],
+            [
+                {"file": "POST /graphql#CurrentUser", "routes_reached": 10, "kind": "operation"},
+                {"file": "web/src/store/root.ts", "routes_reached": 10, "kind": "module"},
+                {"file": "web/src/ui/Button.tsx", "routes_reached": 10, "kind": "module"},
+                {"file": "web/src/ui/index.ts", "routes_reached": 10, "kind": "barrel"},
+            ],
+        )
+        self.assertEqual(
+            found["shared_operations"],
+            [
+                {
+                    "operation": "GET /api/zones/export", "kind": "rest", "files": ["web/src/pages/Zones.tsx"],
+                    "callers": ["web/src/pages/Logs.tsx"], "routes": ["/logs"],
+                },
+                {
+                    "operation": "POST /graphql#GetZones", "kind": "graphql", "files": ["web/src/pages/Zones.tsx"],
+                    "callers": ["admin/src/pages/ZoneReport.tsx"], "routes": ["/zone-report"],
+                },
+            ],
+        )  # fmt: skip
+        self.assertEqual(found["unresolved"], [])
+        self.assertEqual(sorted(found["repo_heads"]), sorted(os.path.realpath(r) for r in (web, admin)))
+
+    def test_a_small_app_below_the_floor_of_8_routes_prunes_nothing(self):
+        web = self.repo({**HUB_WEB, "src/AppRoutes.tsx": router(("Zones", "Maps", "Logs"))})
+        found = self.route("/zones", "--repo", str(web))
+        self.assertEqual(found["pruned_hubs"], [])
+        self.assertIn("src/store/root.ts", [c["file"] for c in found["components"]])
+        self.assertEqual(sorted(r["route"] for r in found["routes"]), ["/logs", "/maps"])
+
+    def test_a_section_route_is_a_section_host_spot_and_an_unknown_route_a_route_entry_spot(self):  # (c)
+        self.config(sectionHosts=["/workspace"])
+        web = self.repo(GraphqlAndSections.SECTIONS)
+        found = self.route("/workspace#/section/rec/settings/entry%2fexit", "--repo", str(web))
+        self.assertEqual(found["entry_files"], ["src/Workspace.tsx"])
+        self.assertEqual(
+            [(u["kind"], u["file"], u["host"]) for u in found["unresolved"]],
+            [("section-host", "/workspace#/section/rec/settings/entry%2fexit", "/workspace")],
+        )
+        self.assertIn("section tree", found["unresolved"][0]["text"])
+        self.assertIn("src/EntryExit.tsx", [c["file"] for c in found["components"]])
+        nowhere = self.route("/nowhere", "--repo", str(web))
+        self.assertEqual((nowhere["entry_files"], nowhere["components"], nowhere["routes"]), ([], [], []))
+        self.assertEqual([(u["kind"], u["file"]) for u in nowhere["unresolved"]], [("route-entry", "/nowhere")])
+
+    def test_a_shell_route_starts_from_its_module_page_and_the_repos_come_from_the_code_map(self):
+        web = self.repo(MODULE)
+        map_rows(web, MENU_ROW)
+        found = self.route("/traffic/zones")  # no --repo: the code map's folder
+        self.assertEqual(found["repos"], [os.path.realpath(web)])
+        self.assertEqual(found["entry_files"], ["src/pages/Zones.tsx"])
+        self.assertEqual(
+            [(r["route"], r["chain"]) for r in found["routes"]],
+            [("/m/stats", ["src/lib/limits.ts", "src/pages/Stats.tsx"])],
+        )
+
+    def test_the_repos_come_from_config_source_paths_and_the_walk_is_saved(self):
+        web, _ = self.hub_apps()
+        self.config(sourcePaths=[str(web)])
+        d = self.rundir()
+        found = self.route("/maps", "--save", str(d))
+        self.assertEqual(found["repos"], [os.path.realpath(web)])
+        self.assertEqual([r["route"] for r in found["routes"]], ["/zones"])
+        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), found)
+
+    def test_route_takes_no_seeds_ticket_or_dirty_and_needs_a_source_folder(self):
+        web = str(self.repo(MODULE))
+        for args in (
+            ("--route", "/m/zones", "src/lib/limits.ts", "--repo", web),
+            ("--route", "/m/zones", "--ticket", "PROJ-1", "--repo", web),
+            ("--route", "/m/zones", "--dirty", "--repo", web),
+            ("--route", "/m/zones"),  # no --repo, no sourcePaths, no code map
+        ):
+            with self.subTest(args):
+                code, out, err = cli("consumers", *args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("--route", err)
+
+    def test_a_ticket_walk_still_reaches_every_page_through_a_hub(self):  # (d): conservative, its output unchanged
+        web = self.repo(HUB_WEB, name="web")
+        (web / "src/store/root.ts").write_text("export const rootStore = { load: (q) => q, again: 1 };\n")
+        git(web, "commit", "-qam", "PROJ-7: the store loads twice")
+        with mock.patch("shutil.which", return_value=None):
+            found = walk(self, "--ticket", "PROJ-7", "--repo", str(web))
+        self.assertEqual(sorted(r["route"] for r in found["routes"]), sorted(f"/{p.lower()}" for p in PAGES))
+        self.assertEqual(
+            set(found),
+            {"repos", "repo_heads", "seeds", "routers", "routes", "shells", "endpoints", "unresolved", "ticket"},
+        )

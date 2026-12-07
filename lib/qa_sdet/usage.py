@@ -136,9 +136,10 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "plan-find": "<project> (--keys K1,K2 | --run DIR)",
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]... [--workspace <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
-    "consumers": "[<file|identifier>...] --repo <dir>... [--ticket <KEY> [--workspace <dir>]...] [--dirty] [--save <run-folder>]   (read-only: the routes "
-    "a change reaches through its importers or a handler's endpoints, and what the walk could not follow; --ticket: its "
-    "commits seed it too)",
+    "consumers": "[<file|identifier>...] --repo <dir>... [--ticket <KEY> [--workspace <dir>]...] [--dirty] [--route <route>] [--save <run-folder>]   "
+    "(read-only: the routes a change reaches through its importers or a handler's endpoints, and what the walk could not "
+    "follow; --ticket: its commits seed it too; --route alone: the other pages sharing a page's components, GraphQL "
+    "operations or REST calls, hubs pruned, --repo optional)",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
     "trace-save": "<project> (--stdin | '<json>')",
     "traces": "[route] [--json]",

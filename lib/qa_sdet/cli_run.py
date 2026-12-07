@@ -392,11 +392,29 @@ def cmd_trace_context(args: list[str]) -> int | None:
 
 def cmd_consumers(args: list[str]) -> int | None:
     """The consumer finder (ADR 0014): here, not in cli_memory, so no memory DB is made; it reads the code map's route
-    and endpoint rows when there is one. `--ticket` seeds it from the commits naming the key too. `--save` writes the JSON it prints
-    to <run-folder>/.data/consumers.json."""
+    and endpoint rows when there is one. `--ticket` seeds it from the commits naming the key too. `--route` walks from a
+    page instead, alone, over the --repo folders, config's sourcePaths and the code map's folders. `--save` writes the
+    JSON it prints to <run-folder>/.data/consumers.json."""
     from . import consumers, ticket_bundle, ticket_change, workspace
 
     o = usage.parse("consumers", args)
+    if "--route" in o:
+        if o["_"] or {"--ticket", "--workspace", "--dirty"} & set(o):
+            raise core.BadInput(
+                "--route walks from one route alone: no seeds, --ticket, --workspace or --dirty with it"
+            )
+        if not o["--route"].strip():
+            raise core.BadInput("--route needs a route: /zones, a shell route, or a section route")
+        if "--save" in o:
+            consumers.save_target(o["--save"])  # a wrong folder fails before the walk
+        repos = consumers.route_repos(ticket_bundle.explicit_repos(o.get("--repo", [])))
+        if not repos:
+            raise core.BadInput("--route: no source folder: give --repo <dir>, or set sourcePaths in the config")
+        found = consumers.find_route(o["--route"], repos)
+        if "--save" in o:
+            consumers.save(o["--save"], found)
+        print(json.dumps(found, indent=1, ensure_ascii=False))
+        return 0
     if not (o["_"] or "--ticket" in o or "--dirty" in o) or not o.get("--repo"):
         raise core.BadInput(f"usage: qa-mem consumers {usage.COMMANDS['consumers']}")
     ticket = workspace.ticket_key(o["--ticket"]) if "--ticket" in o else ""

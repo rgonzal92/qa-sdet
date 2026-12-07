@@ -5,10 +5,13 @@ aliases, index barrels) to the route files, each reached route with its chain, a
 the router names, and at the app shell (an entry file whose imports lead to the router). Backend source crosses to the
 frontend files that call it (`cross`, the one crossing): a handler, a seed or one the climb reaches (a service's
 importer), by its endpoints; a resolver by its GraphQL operations; a changed .graphql document by its operations'
-callers. The climb goes on from them; what a handler calls downward is not followed. Read-only: it reads the
---repo folders and the code map's route and endpoint rows, and with `--ticket` the ticket's change as `ticket_change`
-reads it from git and Jira (changed files outside the folders are named but never read), nothing else; `--save` writes
-the result to `<run-folder>/.data/consumers.json`."""
+callers. The climb goes on from them; what a handler calls downward is not followed. `--route` walks the other way
+first (`find_route`): from a page down to the modules it imports, then up to the other pages that share one or run
+the same GraphQL operation or REST call, never through a hub (a module more than half the app's routes reach, and more
+than 8). Read-only: it reads the --repo folders (with `--route`, config's sourcePaths and the code map's folders too)
+and the code map's route and endpoint rows, and with `--ticket` the ticket's change as `ticket_change` reads it from git
+and Jira (changed files outside the folders are named but never read), nothing else; `--save` writes the result to
+`<run-folder>/.data/consumers.json`."""
 
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ from . import codemap, core, run_folder, source_files, ticket_change
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from .contracts import JsonObj
 
@@ -65,8 +68,10 @@ _RETURNS_IMPORT = (
     r"(?:(?:async\s*)?\(\s*\)\s*=>\s*(?:\{\s*return\s+)?|(?:async\s+)?function\s*\(\s*\)\s*\{\s*return\s+)"
     r"import\s*\(\s*"
 )
+# the module a lazy import names: a quoted literal, or a backtick one with no `${` in it (brain #102)
+_LAZY_SPEC = r"(?:(['\"])([^'\"\n]+)\{q}|`([^`$\n]+)`)"
 _LAZY_CONST = re.compile(
-    _NOT_AFTER + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)*" + _RETURNS_IMPORT + r"(['\"])([^'\"\n]+)\2"
+    _NOT_AFTER + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)*" + _RETURNS_IMPORT + _LAZY_SPEC.format(q=2)
 )
 # a router: a file named for routes, or one that builds a router; its entries, an object's or a <Route>'s
 _ROUTER_NAME = re.compile(r"(?i)rout")
@@ -78,7 +83,7 @@ _OBJ_PATH = re.compile(r"\bpath\s*:\s*(['\"`])([^'\"`\n]*)\1")
 _OBJ_LAZY = re.compile(
     r"\b(?:component|Component|loadComponent|lazy|element)\s*:\s*(?:[\w$.]+\s*\(\s*)?"
     + _RETURNS_IMPORT
-    + r"(['\"])([^'\"\n]+)\1"
+    + _LAZY_SPEC.format(q=1)
 )
 _OBJ_INDEX = re.compile(r"\bindex\s*:\s*true\b")  # an index route: its parent's path
 _OBJ_CHILDREN = re.compile(r"\bchildren\s*:\s*\[")
@@ -268,7 +273,7 @@ def parse(path: str, raw: str) -> Mod:
         else:
             dynamic.append((at(m.start()), shown))
     for m in _LAZY_CONST.finditer(text):
-        binds[m.group(1)] = (m.group(3), LAZY)
+        binds[m.group(1)] = (m.group(3) or m.group(4), LAZY)
     exports, defines = set(), set()
     for m in _EXPORT_DECL.finditer(text):
         exports.add("default" if m.group(1) else m.group(2))
@@ -311,6 +316,7 @@ class Index:
         self._names: dict[str, set[str] | None] = {}  # file -> what it exports (exported), once known
         self._open: set[str] = set()  # the files whose exports are being worked out: a cycle's files
         self._deps_at: dict[tuple[str, str], set[str]] = {}  # (folder, its repo) -> the packages declared from there up
+        self._origins_at: dict[tuple[str, str], list[tuple[str, str, tuple[str, ...]]]] = {}  # (file, name) -> origins
         for repo in self.repos:
             self._read(repo)
         for mod in self.mods.values():
@@ -484,6 +490,35 @@ class Index:
                 elif e.target and (src, dst) == (ALL, ALL) and name != "default":
                     out += self.origin(e.target, name, seen)
         return sorted(set(out))
+
+    def origins(self, path: str, name: str, seen: set[str] | None = None) -> list[tuple[str, str, tuple[str, ...]]]:
+        """[(a file that defines what `path` exports as `name`, its name there (ALL: an `export * as` namespace, the
+        whole file), the barrels it passed through)]: origin's files with the name each defines and the way to it."""
+        top = seen is None
+        if top and (kept := self._origins_at.get((path, name))) is not None:
+            return kept
+        seen = set() if seen is None else seen
+        if path in seen or path not in self.mods:
+            return []
+        seen.add(path)
+        mod = self.mods[path]
+        out: list[tuple[str, str, tuple[str, ...]]] = [(path, name, ())] if name in mod.exports else []
+        for e in mod.edges if not out else ():
+            for src, dst in e.pairs:
+                if not e.target or (dst != name and (src, dst) != (ALL, ALL)):
+                    continue
+                more: list[tuple[str, str, tuple[str, ...]]]
+                if src == ALL and dst == name:  # export * as name: the namespace is the whole file
+                    more = [(e.target, ALL, ())]
+                elif src == ALL:  # export *: the name, when that file exports it (never its default)
+                    more = self.origins(e.target, name, seen) if name != "default" else []
+                else:
+                    more = self.origins(e.target, src, seen)
+                out += [(f, n, (path, *way)) for f, n, way in more]
+        out = sorted(set(out))
+        if top:
+            self._origins_at[(path, name)] = out
+        return out
 
     def show(self, path: str) -> str:
         """A file as the output names it: relative to its --repo folder, after that folder's name with several."""
@@ -671,7 +706,7 @@ def _entries(mod: Mod) -> list[tuple[str, str]]:
 
     def pick(window: str) -> str | None:
         if c := _OBJ_LAZY.search(window):
-            return c.group(2)
+            return c.group(2) or c.group(3)
         if _OBJ_ELEMENT.search(window):
             return _page(window, mod.bindings)
         for regex, group in ((_OBJ_STRING, 2), (_OBJ_NAME, 1)):
@@ -837,13 +872,23 @@ def _chain(taint: dict, path: str) -> list[str]:
     return out[::-1]
 
 
+def _own(idx: Index, path: str, keys: Iterable[str]) -> bool:
+    """A file's taint reaches its own code: every export, or one it defines itself (not one it only re-exports)."""
+    return any(k == ALL or k in idx.mods[path].exports for k in keys)
+
+
 def walk(
-    idx: Index, seeds: dict[str, set[str]], stops: set[str], via: dict[str, str] | None = None
+    idx: Index,
+    seeds: dict[str, set[str]],
+    stops: set[str],
+    via: dict[str, str] | None = None,
+    hubs: Collection[str] = (),
 ) -> tuple[dict, set[str], dict[str, list[str]]]:
     """({file: {key: (the file and key it came from) or None for a seed}} of every file reached, the files an importer
     went on from, {stop file: each file that led into it, at most CHAINS, in the order reached}). The climb stops at `stops`: route files and the app shell. `via`: {frontend file: the backend handler
     whose endpoint it calls} (the crossing): the climb starts there too, its chain back through the handler,
-    which is never climbed from (its importers are the backend's)."""
+    which is never climbed from (its importers are the backend's). `hubs` (a --route walk's): it stops at one its taint
+    reaches the own code of; a barrel passes a name on as ever."""
     importers: dict[str, list[Edge]] = {}
     for mod in idx.mods.values():
         for e in mod.edges:
@@ -862,7 +907,7 @@ def walk(
     while queue:
         g = queue.popleft()
         queued.discard(g)
-        if g in stops:
+        if g in stops or (g in hubs and _own(idx, g, taint[g])):
             continue
         for e in importers.get(g, ()):
             got = _passes(idx, e, g, taint[g])
@@ -1609,6 +1654,58 @@ def _uncommitted_backend(idx: Index, files: Sequence[str], after: Crossing) -> t
     return crossed, [Spot("change-not-read", "--dirty", None, text, {"files": names})]
 
 
+def _route_entries(
+    idx: Index,
+    route_files: dict[str, list[tuple[str, str]]],
+    files: Iterable[str],
+    climb: tuple[dict, dict[str, list[str]]],
+    hosts: Collection[str],
+    sections: Sequence[str],
+) -> list[JsonObj]:
+    """The output entry of each route the climb (its taint and the files that led into each stop) reached in the route
+    `files`: its route, component, file and chain, each other chain into it (`chains`), and on a sectionHosts host the
+    section a chain passes a dispatcher for (`section_key`)."""
+    taint, into = climb
+    out: list[JsonObj] = []
+    for f in sorted(files):
+        ways = _chains(taint, into, f)
+        chains = [[idx.show(x) for x in c] for c in ways]
+        extra = {"chains": chains} if len(chains) > 1 else {}
+        for r, c in route_files[f]:
+            entry = {"route": r, "component": c, "file": idx.show(f), "chain": chains[0]}
+            picked = _sections(idx, r, ways, sections) if r in hosts else []
+            out += [entry | {"route": route, "section_key": key} | extra for route, key in picked]
+            out += [] if picked else [entry | extra]
+    return out
+
+
+def _shown_spots(idx: Index, spots: Iterable[Spot]) -> list[JsonObj]:
+    """The discovery gaps as the output lists them, each file as idx.show names it, in order."""
+    shown = lambda f: idx.show(f) if f in idx.mods or (os.path.isabs(f) and idx.inside(f)) else f
+    out = [
+        {"kind": s.kind, "file": shown(s.file)}
+        | ({"line": s.line} if s.line else {})
+        | {k: [idx.show(x) for x in v] if k == "may_load" else v for k, v in s.extra.items()}
+        | {"text": s.text}
+        for s in spots
+    ]
+    return sorted(out, key=lambda u: (u["file"], u.get("line") or 0, u["kind"], u["text"]))
+
+
+def _heads(repos: Sequence[str]) -> dict[str, str]:
+    """{repo: its HEAD} of the folders read, from .git on disk."""
+    from . import trace_memory
+
+    return {r: m["head"] for r, m in trace_memory.live_repo_meta(repos).items() if m.get("head")}
+
+
+def _add_shown_at(entries: Iterable[JsonObj], shown_at: dict[str, list[str]]) -> None:
+    """Each route entry's `shown_at`: the shell routes the app shows it at (_shown_at), when it has any."""
+    for entry in entries:
+        if shells_of := shown_at.get(core.norm_route(entry["route"])):
+            entry["shown_at"] = list(shells_of)
+
+
 def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool = False) -> JsonObj:
     """`consumers`: the walk from the seeds (files and identifiers, the files a ticket's commits changed, and with
     `dirty` the uncommitted ones) over the change's folders (real paths: the --repo folders, then the sibling repos that
@@ -1679,17 +1776,8 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
     spots = [s for s in spots if s.kind != "custom-router" or s.file in reached]  # only a chooser the change reaches
     apps = {_app_of(idx, f) for f in reached}  # a route another app of a monorepo names is no gap of this change
     spots = [s for s in spots if s.kind != "route-component" or _app_of(idx, s.file) in apps]
-    out_routes: list[JsonObj] = []
     hosts, sections = core.section_hosts(), _section_routes()
-    for f in sorted(reached & set(route_files)):
-        ways = _chains(taint, into, f)
-        chains = [[idx.show(x) for x in c] for c in ways]
-        extra = {"chains": chains} if len(chains) > 1 else {}
-        for r, c in route_files[f]:
-            entry = {"route": r, "component": c, "file": idx.show(f), "chain": chains[0]}
-            picked = _sections(idx, r, ways, sections) if r in hosts else []
-            out_routes += [entry | {"route": route, "section_key": key} | extra for route, key in picked]
-            out_routes += [] if picked else [entry | extra]
+    out_routes = _route_entries(idx, route_files, reached & set(route_files), (taint, into), hosts, sections)
     for f in sorted(reached - set(route_files) - shells - climbed - handlers):
         chain = _chain(taint, f)
         titles = _dispatched(idx, f, chain[-2]) if len(hosts) == 1 and len(chain) > 1 else []
@@ -1708,23 +1796,10 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
             else f"{idx.show(f)}: no route file imports it"
         )
         spots.append(Spot("no-route", f, None, text, {"chain": [idx.show(x) for x in chain]}))
-    shown = lambda f: idx.show(f) if f in idx.mods or (os.path.isabs(f) and idx.inside(f)) else f
-    unresolved = [
-        {"kind": s.kind, "file": shown(s.file)}
-        | ({"line": s.line} if s.line else {})
-        | {k: [idx.show(x) for x in v] if k == "may_load" else v for k, v in s.extra.items()}
-        | {"text": s.text}
-        for s in spots
-    ]
-    unresolved.sort(key=lambda u: (u["file"], u.get("line") or 0, u["kind"], u["text"]))
-    from . import trace_memory
-
-    heads = {r: m["head"] for r, m in trace_memory.live_repo_meta(change.folders).items() if m.get("head")}
+    unresolved = _shown_spots(idx, spots)
+    heads = _heads(change.folders)
     sib = change.siblings
-    shown_at = _shown_at()
-    for reached_route in out_routes:
-        if shells_of := shown_at.get(core.norm_route(reached_route["route"])):
-            reached_route["shown_at"] = list(shells_of)
+    _add_shown_at(out_routes, _shown_at())
     return (
         {
             "repos": list(change.folders),
@@ -1747,6 +1822,358 @@ def find(given: Sequence[str], change: ticket_change.TicketChange, dirty: bool =
         | ({"ticket": origin} if ticket else {})
         | ({"siblings": ticket_change.sibling_block(sib)} if sib and (sib.repos or sib.more) else {})
     )
+
+
+# ---------- the route walk (`--route`) ----------
+# From one page down to the modules it imports, then up to every other page that imports one of them or runs one of
+# its GraphQL operations or REST calls (ADR 0014, amended 2026-12-06). A module more of the app's routes reach than
+# the hub threshold (a root store, a primitive library: brain #96, #97) is a hub: neither walk goes through it, and
+# the output names it. Structural only: no store, library or folder name is known to it.
+HUB_FLOOR = 8  # a hub reaches more routes than this, whatever the app's size
+HUB_SHARE = 0.5  # ... and more than this share of the routes of the apps that reach it
+_GRAPHQL_PATH = re.compile(r"(?:^|/)graphql(?:#|$)")  # the one GraphQL endpoint: its operations are matched instead
+
+
+@core.record
+class Descent:
+    """What a walk down from some files reached."""
+
+    used: dict[str, set[str]]  # each module reached -> the names of it used (ALL: every one)
+    parent: dict[str, str | None]  # each module reached -> the module whose import reached it first (None: a start)
+    barrels: set[str]  # the barrels a name passed through on its way to the module that defines it
+    hubs: set[str]  # the hubs met: a module not gone into, a barrel a name passed through
+
+
+@core.record
+class RouteGraph:
+    """Which routes reach each module, and the hubs among them."""
+
+    route_files: dict[str, list[tuple[str, str]]]  # route file -> [(route, component)] (routes())
+    reach: dict[str, set[str]]  # module -> the route files whose walk down reaches it
+    app_routes: dict[str, set[str]]  # app folder (_app_of) -> the routes its route files name
+    hubs: dict[str, int]  # hub module -> the routes it reaches
+
+
+@core.record
+class Sharing:
+    """The GraphQL operations and REST calls a page runs that other pages run too, and the ones too widely run."""
+
+    shared: list[JsonObj]  # shared_operations: each operation, the page's files and the other pages' callers
+    callers: set[str]  # the other pages' files that run one: the climb starts there too
+    by_route: dict[str, list[str]]  # other route file -> the shared operations it runs
+    runs: dict[str, list[str]]  # each of the page's files -> every operation and call it runs
+    hubs: list[JsonObj]  # the operations and calls over the hub threshold, as pruned_hubs lists them
+
+
+def _resolved(idx: Index, target: str, names: tuple[str, ...] | None) -> list[tuple[str, set[str], tuple[str, ...]]]:
+    """(file, the names of it used, the barrels passed) of what an import of `names` from `target` uses: the files that
+    define each name (Index.origins), or the whole target for a namespace, dynamic or side-effect import, or a name it
+    can't trace."""
+    if not names:
+        return [(target, {ALL}, ())]
+    out: list[tuple[str, set[str], tuple[str, ...]]] = []
+    for n in names:
+        out += [(f, {m}, way) for f, m, way in idx.origins(target, n)] or [(target, {ALL}, ())]
+    return out
+
+
+def _hops(idx: Index, path: str, keys: set[str]) -> list[tuple[str, set[str], tuple[str, ...]]]:
+    """What a module's code imports, each `_resolved` (every import: which code uses which is not read), and when every
+    export of it is used (`keys` holds ALL), what it re-exports."""
+    out: list[tuple[str, set[str], tuple[str, ...]]] = []
+    for e in idx.mods[path].edges:
+        if not e.target or e.target == path or e.target not in idx.mods:
+            continue  # a package, an asset or an import it can't resolve: the walk down ends there
+        if not e.pairs:
+            out += _resolved(idx, e.target, e.names)
+        elif ALL in keys:
+            for src, _ in e.pairs:
+                out += _resolved(idx, e.target, None if src == ALL else (src,))
+    return out
+
+
+def _descend(idx: Index, starts: Iterable[str], stops: Collection[str], hubs: Collection[str] = ()) -> Descent:
+    """The walk down from `starts` along each module's imports, never into `stops` (other route files, the app shell)
+    nor a hub; a barrel is passed through by the names imported from it."""
+    down = Descent({s: {ALL} for s in starts}, dict.fromkeys(starts), set(), set())
+    queue = deque(sorted(down.used, key=idx.show))
+    queued = set(queue)
+    while queue:
+        f = queue.popleft()
+        queued.discard(f)
+        for g, names, way in _hops(idx, f, down.used[f]):
+            down.barrels.update(way)
+            down.hubs.update(b for b in way if b in hubs)
+            if g in hubs:
+                down.hubs.add(g)
+            if g in stops or g in hubs:
+                continue
+            first, have = g not in down.used, down.used.setdefault(g, set())
+            if names <= have:
+                continue
+            news_all = ALL in names and ALL not in have  # its re-exports are used now too
+            have |= names
+            down.parent.setdefault(g, f)
+            if (first or news_all) and g not in queued:
+                queue.append(g)
+                queued.add(g)
+    return down
+
+
+def _graph(idx: Index, route_files: dict[str, list[tuple[str, str]]], shells: set[str]) -> RouteGraph:
+    """The routes each module is reached from, by the walk down from every route file (stopping at the other route
+    files and the app shell, where the climb stops), and the hubs: the modules over the threshold (_hub_size)."""
+    reach: dict[str, set[str]] = {}
+    stops = set(route_files) | shells
+    for rf in sorted(route_files):
+        down = _descend(idx, [rf], stops - {rf})
+        for f in {*down.used, *down.barrels}:
+            reach.setdefault(f, set()).add(rf)
+    apps: dict[str, set[str]] = {}
+    for rf, entries in route_files.items():
+        apps.setdefault(_app_of(idx, rf), set()).update(r for r, _ in entries)
+    graph = RouteGraph(route_files, reach, apps, {})
+    graph.hubs = {f: n for f, rfs in reach.items() if f not in route_files and (n := _hub_size(idx, graph, rfs))}
+    return graph
+
+
+def _hub_size(idx: Index, graph: RouteGraph, rfs: Iterable[str]) -> int:
+    """How many routes the route files `rfs` name when that is more than the hub threshold (HUB_FLOOR, or HUB_SHARE of
+    the routes of the apps they belong to: a library two apps use counts both apps' routes), else 0."""
+    rfs = set(rfs)
+    named = {r for f in rfs for r, _ in graph.route_files.get(f, ())}
+    total = sum(len(graph.app_routes.get(a, ())) for a in {_app_of(idx, f) for f in rfs})
+    return len(named) if len(named) > max(HUB_FLOOR, int(HUB_SHARE * total)) else 0
+
+
+def _same_route(a: str, b: str) -> bool:
+    """Two routes name one page: the same segments, a `:param` (or a masked id) matching any one."""
+    sa, sb = a.strip("/").split("/"), b.strip("/").split("/")
+    return len(sa) == len(sb) and all(
+        x == y or x.startswith(":") or y.startswith(":") for x, y in zip(sa, sb, strict=True)
+    )
+
+
+def _route_entry(
+    idx: Index, route: str, route_files: dict[str, list[tuple[str, str]]], shown_at: dict[str, list[str]]
+) -> tuple[list[str], list[Spot]]:
+    """(the route files of `route`, its spots): a module route's own, a shell route's module page's (shown_at
+    inverted), a section's host page's with a `section-host` spot (its section tree is the app's config, which the
+    walk does not read), and a `route-entry` spot when no route file names it."""
+    target, spots = core.norm_route(route), []
+    wanted = {target}
+    if section := core.section_of(route):
+        wanted = {section.host}
+        text = (
+            f"{target} is a section of the sectionHosts page {section.host}: the walk starts from the host's page; which "
+            "component the section shows is in the app's own section tree, which it does not read: read the host's "
+            "section tree and its dispatcher"
+        )
+        spots.append(Spot("section-host", target, None, text, {"route": target, "host": section.host}))
+    module_of = {shell: module for module, shells in shown_at.items() for shell in shells}
+    wanted |= {module_of[w] for w in wanted if w in module_of}
+    files = sorted(
+        (f for f, es in route_files.items() if any(_same_route(core.norm_route(r), w) for r, _ in es for w in wanted)),
+        key=idx.show,
+    )
+    if not files:
+        text = (
+            f"{target}: no route file in the source folders names it, nor the module page of a shell route: the walk "
+            "has no page to start from"
+        )
+        spots.append(Spot("route-entry", target, None, text, {"route": target}))
+    return files, spots
+
+
+def _op_users(idx: Index, ops: Operations) -> dict[str, set[str]]:
+    """{GraphQL operation: the frontend files that run it}: _operations' callers, with a file that exports its codegen
+    hook or document (`use<Op>Query`, `<Op>Document`: a codegen file exports every operation, no page's use of one)
+    replaced by the files that import that export; kept when nothing does."""
+    codegen: dict[str, str] = {}  # an exported hook or document -> its operation
+    exporters: dict[str, set[str]] = {}
+    for path, mod in idx.mods.items():
+        for m in _CODEGEN.finditer(mod.text):
+            op = m.group(1) or m.group(2)
+            codegen[re.findall(r"[\w$]+", m.group())[-1]] = op
+            exporters.setdefault(op, set()).add(path)
+    users = {op: set(callers) - exporters.get(op, set()) for op, (_, callers) in ops.items()}
+    for mod in idx.mods.values():
+        for e in mod.edges:
+            for n in e.names or ():
+                if (op := codegen.get(n)) and e.target and {f for f, _, _ in idx.origins(e.target, n)} & exporters[op]:
+                    users.setdefault(op, set()).add(e.importer)
+    return {op: files or set(ops[op][1]) for op, files in users.items() if op in ops}
+
+
+def _rest_calls(idx: Index) -> list[tuple[str, tuple[str, str]]]:
+    """(file, (METHOD or '', path)) of each REST call a frontend file makes: a string a call takes first (_string_calls:
+    a router's path is no call) and the code map's frontend calls; the GraphQL endpoint is left to its operations."""
+    out = [(f, ref) for f, ref, call in _string_calls(idx) if call]
+    for value, label, file, repo in _read_codemap(
+        "SELECT coalesce(value, ''), coalesce(label, ''), coalesce(file, ''), repo FROM codemap "
+        "WHERE kind='api' AND page!='*'"
+    ):
+        place = _row_file(repo, file, idx.repos)
+        ref = codemap.api_ref(value) if codemap.api_ref(value)[1] else codemap.api_ref(label)
+        if place and place[0] in idx.mods and ref[1]:
+            out.append((place[0], ref))
+    return [(f, ref) for f, ref in out if not _GRAPHQL_PATH.search(ref[1])]
+
+
+def _sharing(idx: Index, graph: RouteGraph, mine: set[str], entries: set[str]) -> Sharing:
+    """The operations and calls the page's files (`mine`: its route files and the modules below them, hubs aside) run,
+    matched against every other page of the indexed apps that runs one: a GraphQL operation by its name, a REST call by
+    its endpoint (codemap.same_call). One over the hub threshold is listed as a hub, not matched."""
+    named = [(f"POST /graphql#{op}", "graphql", users) for op, users in _op_users(idx, _operations(idx)).items()]
+    calls = _rest_calls(idx)
+    for ref in sorted({ref for f, ref in calls if f in mine}):
+        named.append((f"{ref[0]} /{ref[1]}".strip(), "rest", {f for f, r in calls if codemap.same_call(ref, r)}))
+    out = Sharing([], set(), {}, {}, [])
+    for shown, kind, users in sorted(named, key=lambda x: (x[0], x[1])):
+        if not (here := users & mine):
+            continue
+        for f in here:
+            out.runs.setdefault(f, []).append(shown)
+        if n := _hub_size(idx, graph, {rf for f in users for rf in graph.reach.get(f, ())}):
+            out.hubs.append(
+                {"file": shown, "routes_reached": n, "kind": "operation" if kind == "graphql" else "endpoint"}
+            )
+            continue
+        others = {f for f in users - mine if graph.reach.get(f, set()) - entries}
+        theirs = {rf for f in others for rf in graph.reach[f]} - entries
+        if not theirs:
+            continue
+        out.shared.append(
+            {
+                "operation": shown,
+                "kind": kind,
+                "files": sorted(idx.show(f) for f in here),
+                "callers": sorted(idx.show(f) for f in others),
+                "routes": sorted({r for rf in theirs for r, _ in graph.route_files[rf]}),
+            }
+        )
+        out.callers |= others
+        for rf in theirs:
+            out.by_route.setdefault(rf, []).append(shown)
+    return out
+
+
+def _hub_entry(idx: Index, graph: RouteGraph, path: str) -> JsonObj:
+    """A hub module as pruned_hubs lists it: `barrel` for one that only re-exports, else `module`."""
+    mod = idx.mods[path]
+    barrel = not mod.exports and any(e.pairs for e in mod.edges)
+    return {"file": idx.show(path), "routes_reached": graph.hubs[path], "kind": "barrel" if barrel else "module"}
+
+
+def _down_gaps(idx: Index, files: Iterable[str], found: Iterable[Spot]) -> list[Spot]:
+    """Where the walk down from the page's files could not follow: a dynamic import whose name is built at run time,
+    an import through an alias it can't resolve; one `found` (_gaps: it may load a reached file) names is not again."""
+    told = {(s.kind, s.file, s.line) for s in found}
+    spots = []
+    for f in sorted(files, key=idx.show):
+        mod = idx.mods[f]
+        for line, shown in mod.dynamic:
+            text = (
+                f"{idx.show(f)}:{line} loads a module whose name is built at run time ({shown}): the walk down can't "
+                "tell which"
+            )
+            spots.append(Spot("dynamic-import", f, line, text, {"spec": shown}))
+        for e in mod.edges:
+            if e.status == "alias":
+                text = (
+                    f"{idx.show(f)}:{e.line} imports '{e.spec}' through an alias the walk can't resolve: not followed"
+                )
+                spots.append(Spot("alias", f, e.line, text, {"spec": e.spec}))
+    return [s for s in spots if (s.kind, s.file, s.line) not in told]
+
+
+def find_route(route: str, repos: Sequence[str]) -> JsonObj:
+    """`consumers --route`: the page's route files (`entry_files`), the modules below them (`components`, each with its
+    chain down and the operations it runs), the other pages sharing a component (`routes`, each with its chain up from
+    it) or a GraphQL operation or REST call (`shared_operations`; such a page is in `routes` too, with its
+    `operations`), the hubs neither walk went through (`pruned_hubs`) and the discovery gaps (`unresolved`), as JSON.
+    Same route, same source: same output."""
+    idx = Index(repos)
+    route_files, routers, spots = routes(idx)
+    shells = _shells(idx, set(routers), set(route_files))
+    shown_at = _shown_at()
+    entry_files, entry_spots = _route_entry(idx, route, route_files, shown_at)
+    entries = set(entry_files)
+    graph = _graph(idx, route_files, shells)
+    down = _descend(idx, entry_files, (set(route_files) - entries) | shells, graph.hubs)
+    mine = set(down.used)
+    sharing = _sharing(idx, graph, mine, entries)
+    seeds = {f: set(keys) for f, keys in down.used.items() if f not in entries}
+    for f in sharing.callers:
+        seeds.setdefault(f, set()).add(ALL)
+    taint, _, into = walk(idx, seeds, set(route_files) | shells, hubs=graph.hubs)
+    reached = (set(taint) & set(route_files)) - entries
+    hosts, sections = core.section_hosts(), _section_routes()
+    out_routes = _route_entries(idx, route_files, reached, (taint, into), hosts, sections)
+    for rf in sorted(set(sharing.by_route) - reached):  # a caller the climb could not take up past a hub
+        out_routes += [{"route": r, "component": c, "file": idx.show(rf), "chain": []} for r, c in route_files[rf]]
+    by_file = {idx.show(rf): ops for rf, ops in sharing.by_route.items()}
+    for entry in out_routes:
+        if ops := by_file.get(entry["file"]):
+            entry["operations"] = sorted(ops)
+    _add_shown_at(out_routes, shown_at)
+    stopped = {f for f in taint if f in graph.hubs and _own(idx, f, taint[f])}
+    apps = {_app_of(idx, f) for f in {*taint, *mine}}
+    spots = [s for s in spots if s.kind != "custom-router" or s.file in mine or s.file in taint]
+    spots = [s for s in spots if s.kind != "route-component" or _app_of(idx, s.file) in apps]
+    gaps = _gaps(idx, set(taint) | mine)  # a dynamic import or an alias elsewhere that may load one of them
+    spots += entry_spots + gaps + _down_gaps(idx, mine, gaps)
+    return {
+        "mode": "route",
+        "route": core.norm_route(route),
+        "repos": list(repos),
+        "repo_heads": _heads(repos),
+        "entry_files": [idx.show(f) for f in entry_files],
+        "components": [_component(idx, down, f, sharing.runs) for f in sorted(mine - entries, key=idx.show)],
+        "shared_operations": sharing.shared,
+        "routes": sorted(out_routes, key=lambda r: (r["route"], r["file"], r["component"])),
+        "pruned_hubs": sorted(
+            [*(_hub_entry(idx, graph, f) for f in down.hubs | stopped), *sharing.hubs], key=lambda h: h["file"]
+        ),
+        "unresolved": _shown_spots(idx, spots),
+    }
+
+
+def _component(idx: Index, down: Descent, path: str, runs: dict[str, list[str]]) -> JsonObj:
+    """A module below the page as `components` lists it: its file, its chain down from the page's route file and the
+    operations and calls it runs."""
+    chain: list[str] = []
+    at: str | None = path
+    while at is not None:
+        chain.append(idx.show(at))
+        at = down.parent[at]
+    return {"file": idx.show(path), "chain": chain[::-1]} | ({"operations": runs[path]} if path in runs else {})
+
+
+def route_repos(given: Sequence[str]) -> list[str]:
+    """The source folders a --route walk reads, each once by real path: the --repo folders (`given`, real and checked:
+    ticket_bundle.explicit_repos), config's sourcePaths and the code map's folders (ticket_bundle.discover_repos'
+    sources, no project named), a folder that is gone or never read as source (source_files.repo_forbidden) left out.
+    The code map is read read-only: no memory DB is made."""
+    mapped: list[str] = []
+    try:
+        con = core.connect_ro()
+    except (sqlite3.Error, OSError):
+        con = None
+    if con is not None:
+        try:
+            mapped = [repo for repo, _, _ in codemap.codemap_repos(con)]
+        except sqlite3.Error:
+            mapped = []
+        finally:
+            con.close()
+    roots = source_files.forbidden_roots()
+    out = list(dict.fromkeys(given))
+    for p in [*core.strs(core.config(), "sourcePaths"), *mapped]:
+        real = os.path.realpath(os.path.expanduser(p))
+        if real not in out and os.path.isdir(real) and not source_files.repo_forbidden(real, roots):
+            out.append(real)
+    return out
 
 
 # ---------- the run folder ----------
