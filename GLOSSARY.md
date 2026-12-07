@@ -66,7 +66,7 @@ _Avoid_: bridge, hop
 
 **Saved walk**:
 The consumer finder's result for one ticket, or for an exploration's target routes together, kept in its run folder: the routes it reached and the places it could not follow.
-_Avoid_: consumers.json, finder output
+_Avoid_: consumers.json, consumers-routes.json, finder output
 
 **Ruled-out route**:
 A route the consumer finder reached that the plan places outside the change's effect, with the reason why.

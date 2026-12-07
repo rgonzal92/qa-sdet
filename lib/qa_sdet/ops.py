@@ -440,8 +440,12 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     # the plan is read scrubbed (`?session_id=[REDACTED]`): the route asked is matched as the scrub spells it
     said = [scrub.redact(r) for r in (page, asked)]
-    mode = order.mode or plan_lint.mode_of(plan, _target_spellings(con, page, said, order.open_record))
-    keys = {core.route_key(r) for r in said}
+    spellings = _target_spellings(con, page, said, order.open_record)
+    mode = order.mode or plan_lint.mode_of(plan, spellings)
+    # every spelling of the page the plan may name it by (a shell route's module route too): its cases, approvals and
+    # impact entries (found by audit: dispatched at /ops/zones, a plan's /zones got none of them)
+    aliases = tuple(dict.fromkeys([*said, *spellings]))
+    keys = {core.route_key(r) for r in aliases}
     cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
     run_mode = run_folder.mode(mode)
     if run_mode and not run_mode.open_ended and not run_mode.ticketed and not cases:  # it has no charter but its cases
@@ -465,7 +469,7 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
             f"({', '.join(held)}): give the ones to run again with --cases, or every one with --all"
         )
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
-    plan_lint.gate(plan, run, mode, [_flat(c.get("id")) for c in given], (page, asked))
+    plan_lint.gate(plan, run, mode, [_flat(c.get("id")) for c in given], aliases)
     brief = run_folder.brief(run, slug)
     said = _read_text(brief)  # the earlier dispatch's: its head names the run id it used, its card's text none
     used = [x for x in (brief_format.head(said).run_id, _flat((earlier or {}).get("run_id"))) if x]
@@ -477,7 +481,7 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
         order=order,
         mode=mode,
         page=page,
-        routes=(page, asked),
+        routes=aliases,
         target=target,
         slug=slug,
         used=used,

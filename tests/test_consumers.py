@@ -1805,7 +1805,7 @@ class RouteWalk(Base):
         found = self.route("/maps", "--save", str(d))
         self.assertEqual(found["repos"], [os.path.realpath(web)])
         self.assertEqual([r["route"] for r in found["routes"]], ["/zones"])
-        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), found)
+        self.assertEqual(json.loads(run_folder.consumers_routes(d).read_text()), found)
 
     def test_a_second_routes_walk_joins_the_first_in_the_saved_walk(self):
         """Found by the architecture review (v0.84.0): an exploration of two pages saved each target's walk over the
@@ -1817,14 +1817,14 @@ class RouteWalk(Base):
         d = self.rundir()
         maps = self.route("/maps", "--save", str(d))
         zones = self.route("/zones", "--save", str(d))
-        saved = json.loads(run_folder.consumers(d).read_text())
+        saved = json.loads(run_folder.consumers_routes(d).read_text())
         self.assertEqual((saved["mode"], saved["targets"]), ("route", [maps, zones]))  # each walk whole, oldest first
         walk = saved_walk.read(d)  # the readers' one read: what both walks reached
         self.assertEqual(
             (walk.state, sorted({r["route"] for r in walk.routes})), ("saved", ["/logs", "/maps", "/zones"])
         )
         again = self.route("/maps", "--save", str(d))  # the same route again replaces its own walk
-        saved = json.loads(run_folder.consumers(d).read_text())
+        saved = json.loads(run_folder.consumers_routes(d).read_text())
         self.assertEqual(saved["targets"], [zones, again])
         keys = [json.dumps(r, sort_keys=True) for r in saved["routes"]]
         self.assertEqual(len(keys), len(set(keys)))
@@ -1839,20 +1839,20 @@ class RouteWalk(Base):
              "unresolved": [spot("one")]}  # fmt: skip
         b = {**a, "route": "/b", "repo_heads": {"/r": "h2"}, "unresolved": [spot("one"), spot("two")]}
         saved_walk.save(d, a)
-        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), a)  # one route: the walk as it is
+        self.assertEqual(json.loads(run_folder.consumers_routes(d).read_text()), a)  # one route: the walk as it is
         saved_walk.save(d, b)
-        saved = json.loads(run_folder.consumers(d).read_text())
+        saved = json.loads(run_folder.consumers_routes(d).read_text())
         self.assertEqual([u["text"] for u in saved["unresolved"]], ["one", "two"])
         self.assertEqual((saved["routes"], saved["repos"]), ([reached], ["/r"]))
         self.assertEqual(saved["repo_heads"], {"/r": "h1"})  # /a's walk is older than HEAD: the lint still says so
         walk = saved_walk.read(d)
         self.assertEqual((walk.unresolved, walk.repo_heads, walk.ticket), (["one", "two"], {"/r": "h1"}, ""))
         change = {"ticket": {"key": "PROJ-1"}, "routes": [], "unresolved": []}
-        saved_walk.save(d, change)  # a change's walk is no route's: it replaces what was saved
+        saved_walk.save(d, change)  # a change's walk is no route's: it is kept in its own file
         self.assertEqual(json.loads(run_folder.consumers(d).read_text()), change)
         self.assertEqual(saved_walk.read(d).ticket, "PROJ-1")
-        saved_walk.save(d, a)  # and a route's walk replaces a change's
-        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), a)
+        saved_walk.save(d, a)  # and a route's walk leaves it there (found by audit: it replaced the ticket's)
+        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), change)
 
     def test_a_walk_of_no_target_is_left_out_of_the_read(self):
         """Found by audit: a walk of a mistyped or wrong route stayed joined for good, its `route-entry` spot a
@@ -1872,7 +1872,7 @@ class RouteWalk(Base):
             (walk.unresolved, walk.routes, walk.walks), ([], [{"route": "/maps"}], {"/zones": {"/r": "h1"}})
         )
         saved_walk.save(d, a | {"route": "/elsewhere"})
-        self.assertEqual(saved_walk.read(d, ["/nothing"]).routes, [])  # the plan's targets have no walk yet
+        self.assertEqual(saved_walk.read(d, ["/nothing"]).state, "missing")  # the plan's targets have no walk yet
 
     def test_route_walks_saved_at_once_all_join(self):
         """Found by audit: the read, join and write took no lock, so walks of several routes saved at once (the
@@ -1897,7 +1897,7 @@ class RouteWalk(Base):
                 t.start()
             for t in threads:
                 t.join()
-        saved = json.loads(run_folder.consumers(d).read_text())
+        saved = json.loads(run_folder.consumers_routes(d).read_text())
         self.assertEqual(sorted(w["route"] for w in saved["targets"]), [w["route"] for w in walks])
 
     def test_route_takes_no_seeds_ticket_or_dirty_and_needs_a_source_folder(self):

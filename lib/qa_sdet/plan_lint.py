@@ -210,11 +210,37 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     return warnings
 
 
+def _shown_at() -> dict[str, str]:
+    """{module route: the shell route it is shown at} from the code map, read-only: one page's two spellings are one
+    brief (dispatch's aliases); {} without a memory DB."""
+    import sqlite3
+
+    from . import codemap
+
+    try:
+        con = core.connect_ro()
+    except (OSError, sqlite3.Error):
+        return {}
+    if con is None:
+        return {}
+    try:
+        out: dict[str, str] = {}
+        for shell, (_, module) in sorted(codemap.module_bindings(con).items()):
+            if module:
+                out.setdefault(module, shell)
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
 def _may_change_cut(plan: JsonObj) -> list[str]:
     """What of plan.json's `may_change` no brief passes on to the explorer, as warnings. Found by audit: lines past the
     limit never reached the brief's MAY CHANGE block, and the cases that needed them ended BLOCKED with no word why."""
-    extra, long = approvals.may_change_cut(plan)
     n, chars = approvals.MAY_CHANGE_LINES, workspace.LINE_CHARS
+    many = len(approvals.may_change_lines(plan)) + len(approvals.read(plan).items) > n  # else no page can be cut
+    extra, long = approvals.may_change_cut(plan, _shown_at() if many else None)
     out = []
     if extra:
         out.append(

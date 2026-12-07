@@ -29,17 +29,32 @@ class SavedWalk:
     walks: dict[str, dict[str, str]]  # each route's walk read, by its route: its own repo_heads; {} for a change's walk
 
 
-def target(run_dir: str | Path) -> Path:
-    """Where `consumers --save` writes in a run folder; BadInput for a folder that is no run folder."""
+def target(run_dir: str | Path, route: bool = False) -> Path:
+    """Where `consumers --save` writes in a run folder: a route's walk (`route`) apart from a change's; BadInput for a
+    folder that is no run folder."""
     run_folder.require_dir(run_dir, "--save", need_data=False)
-    return run_folder.consumers(Path(run_dir))
+    return (run_folder.consumers_routes if route else run_folder.consumers)(Path(run_dir))
+
+
+def _file(run_dir: str | Path | None, targets: list[str] | None) -> tuple[object, str]:
+    """(the saved walk's JSON, why it can't be read): with an exploration's targets its routes' walks, else the change's
+    walk; either one, when the other is missing, and a route's walk saved before the two were apart."""
+    if run_dir is None:
+        return None, "missing"
+    first, then = (
+        (run_folder.consumers_routes, run_folder.consumers)
+        if targets
+        else (run_folder.consumers, run_folder.consumers_routes)
+    )
+    data, why = run_folder.read(first(run_dir))
+    return run_folder.read(then(run_dir)) if why == "missing" else (data, why)
 
 
 def read(run_dir: str | Path | None, targets: list[str] | None = None) -> SavedWalk:
     """The run folder's saved walk, read without raising (None: no folder, so missing). With an exploration's target
     pages, only the walks of those routes (found by audit: a mistyped or wrong route's walk stayed joined for good, its
-    spot a discovery gap); a change's walk is read whole."""
-    data, why = run_folder.read(run_folder.consumers(run_dir)) if run_dir is not None else (None, "missing")
+    spot a discovery gap), missing when none is walked; a change's walk is read whole."""
+    data, why = _file(run_dir, targets)
     if why == "missing":
         return SavedWalk("missing", [], [], "", {}, {})
     routes, unresolved = (data.get("routes", []), data.get("unresolved", [])) if isinstance(data, dict) else (0, 0)
@@ -49,7 +64,9 @@ def read(run_dir: str | Path | None, targets: list[str] | None = None) -> SavedW
     if targets and walks:
         keys = {workspace.page_key(t) for t in targets}
         walks = [w for w in walks if workspace.page_key(w.get("route")) in keys]
-        data = _combined(walks) if walks else {"routes": [], "unresolved": []}
+        if not walks:  # found by audit: a target no walk reached read as saved, with nothing to check
+            return SavedWalk("missing", [], [], "", {}, {})
+        data = _combined(walks)
         routes, unresolved = data["routes"], data["unresolved"]
     ticket = t if isinstance(t := data.get("ticket"), dict) else {}
     heads = h if isinstance(h := data.get("repo_heads"), dict) else {}
@@ -79,10 +96,12 @@ def _heads(walk: JsonObj) -> dict[str, str]:
 def save(run_dir: str | Path, found: JsonObj) -> Path:
     """Keeps the walk `found` as the run folder's saved walk: a route's walk beside the saved walks of other routes
     (_joined), any other in place of what was saved."""
-    path = target(run_dir)
+    path = target(run_dir, found.get("mode") == "route")
     path.parent.mkdir(exist_ok=True)
     with run_folder.walk_locked(run_dir):
-        core.write(path, json.dumps(_joined(path, found), indent=1, ensure_ascii=False) + "\n")
+        # a folder's route walks saved before they were kept apart join the new one there
+        was = run_folder.consumers(run_dir) if not path.exists() and found.get("mode") == "route" else path
+        core.write(path, json.dumps(_joined(was, found), indent=1, ensure_ascii=False) + "\n")
     return path
 
 

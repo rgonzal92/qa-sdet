@@ -63,7 +63,8 @@ class Job:
     order: Order  # what the command asked for
     mode: str  # "ticket", "explore" or "spot-check": the order's, else what the plan's kind says
     page: str  # the page the explorer tests: the route, or the detail page it leads to
-    routes: tuple[str, ...]  # the page and the route dispatch was asked for: a run approval's `routes` name either
+    routes: tuple[str, ...]  # the page, the route dispatch was asked for and a shell route's module route: a run
+    # approval's `routes` or an impact entry's route names any
     target: str  # the route's URL
     slug: str  # names the brief and the run file
     used: list[str]  # the run ids this slug's brief and earlier run file already hold
@@ -309,11 +310,12 @@ def _brief_impact(job: Job):
     """A brief's Impact focus, in every mode (an exploration's trace has an impact map too): the impact map's affected
     locations on this page or covered by a given case (an entry with no route), at most IMPACT_LINES, each one short
     line (no page graph: tests/test_graph.py NoGraph)."""
-    given, page = {str(c.get("id")) for c in job.given}, core.norm_route(job.page)
+    given = {str(c.get("id")) for c in job.given}
+    on_page = lambda route: any(core.same_page(route, r) for r in (job.page, *job.routes))  # as impact_map._on_route
     lines = [
         _impact_line(x.entry)
         for x in impact_map.read(job.plan).locations
-        if x.route == page or given & {str(c.get("id")) for c in x.cases}
+        if (x.route and on_page(x.route)) or given & {str(c.get("id")) for c in x.cases}
     ]
     return ["", "## Impact focus (route dependencies to watch)", *lines[:IMPACT_LINES]] if lines else []
 

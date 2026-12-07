@@ -415,7 +415,7 @@ def cmd_consumers(args: list[str]) -> int | None:
         if not o["--route"].strip():
             raise core.BadInput("--route needs a route: /zones, a shell route, or a section route")
         if "--save" in o:
-            saved_walk.target(o["--save"])  # a wrong folder fails before the walk
+            saved_walk.target(o["--save"], route=True)  # a wrong folder fails before the walk
         repos = consumers.route_repos(ticket_bundle.explicit_repos(o.get("--repo", [])))
         if not repos:
             raise core.BadInput("--route: no source folder: give --repo <dir>, or set sourcePaths in the config")

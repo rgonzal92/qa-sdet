@@ -334,7 +334,8 @@ class LibMirrorsGuard(unittest.TestCase):
         from qa_sdet import plugin_log, run_folder
 
         owned = [run_folder.run_file("r", "form"), run_folder.plan("r"), run_folder.brief("r", "form")]
-        owned += [run_folder.prior("r", "form"), run_folder.consumers("r"), run_folder.jira_dups("r")]
+        owned += [run_folder.prior("r", "form"), run_folder.consumers("r"), run_folder.consumers_routes("r")]
+        owned += [run_folder.jira_dups("r")]
         owned += [run_folder.history("r"), run_folder.next_action("r"), run_folder.browser_file("r", "form", "bodies")]
         names = [p.name for p in owned] + ["REPORT.md", "jira-comment.txt", "jira-comment-PROJ-1.txt", ".active"]
         for name in [*names, plugin_log.LOG_NAME]:

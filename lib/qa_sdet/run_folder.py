@@ -98,8 +98,14 @@ def plan(run: str | Path) -> Path:
 
 
 def consumers(run: str | Path) -> Path:
-    """The consumer finder's saved walk (`qa-mem consumers --save`): impact_map reads it."""
+    """The consumer finder's saved walk of a change (`qa-mem consumers --save`): impact_map reads it."""
     return data(run) / "consumers.json"
+
+
+def consumers_routes(run: str | Path) -> Path:
+    """The consumer finder's saved walks of routes (`qa-mem consumers --route --save`), kept apart from a change's
+    (found by audit: a route's walk replaced the ticket's): an exploration's impact map reads it."""
+    return data(run) / "consumers-routes.json"
 
 
 def next_action(run: str | Path) -> Path:
