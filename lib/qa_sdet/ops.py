@@ -66,8 +66,8 @@ def make_rundir(project, label, day=None, plan=False):
 def init_explore_plan(run, route, title, objective=None):
     """The plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`, the
     charter as its `objective` when given, `created` now, env (the route's URL: a full URL as it is, else qaBaseUrl +
-    the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no `may_change` yet (run-setup's
-    Run approvals fills it)."""
+    the route, or qaBaseUrl; the config's browser), no ticket, case or question, and an empty `may_change` (the
+    older form: an exploration's approved changes are `approvals` items naming their routes, run-setup's Run approvals)."""
     f = run_folder.plan(run)
     if f.exists() or f.is_symlink():
         return

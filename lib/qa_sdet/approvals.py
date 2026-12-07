@@ -166,7 +166,7 @@ def _changes(plan: JsonObj, mine: list[ApprovalItem]) -> list[str]:
     """The legacy `may_change` lines, then the approved data-change and operational items of `mine`, each once and
     before the MAY_CHANGE_LINES cap."""
     writes = [line(i) for i in mine if i.status == "approved" and i.kind in WRITE_KINDS]
-    return list(dict.fromkeys(workspace.plain_lines(_may_change_items(plan)) + writes))
+    return list(dict.fromkeys(may_change_lines(plan) + writes))
 
 
 def _refusals(a: PlanApprovals, mine: list[ApprovalItem]) -> list[str]:
@@ -187,6 +187,12 @@ def _refusals(a: PlanApprovals, mine: list[ApprovalItem]) -> list[str]:
         elif i.status == "approved" and i.missing_params:
             out.append(f"{name} is approved with no value for {', '.join(i.missing_params)}: ask the user for it")
     return out
+
+
+def may_change_lines(plan: JsonObj) -> list[str]:
+    """The plan's legacy `may_change` lines as a brief reads them: they name no case and no route, so every brief of
+    the folder gets them (for_cases)."""
+    return workspace.plain_lines(_may_change_items(plan))
 
 
 def may_change_unreadable(plan: JsonObj) -> bool:

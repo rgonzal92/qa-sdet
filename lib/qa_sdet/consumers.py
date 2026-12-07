@@ -2184,7 +2184,45 @@ def save_target(run_dir: str | Path) -> Path:
 
 
 def save(run_dir: str | Path, found: JsonObj) -> Path:
+    """Keeps the walk `found` as the run folder's saved walk: a route's walk beside the saved walks of other routes
+    (_joined), any other in place of what was saved."""
     path = save_target(run_dir)
     path.parent.mkdir(exist_ok=True)
-    core.write(path, json.dumps(found, indent=1, ensure_ascii=False) + "\n")
+    core.write(path, json.dumps(_joined(path, found), indent=1, ensure_ascii=False) + "\n")
     return path
+
+
+def _joined(path: Path, found: JsonObj) -> JsonObj:
+    """`found` as the saved walk holds it. A route's walk joins the walks of other routes already saved (found by
+    review: an exploration of several pages walks each, and each walk was saved over the last, so only the last page's
+    routes and discovery gaps reached the lint and the report): `targets`, every route's walk whole, oldest first (the
+    same route again replaces its own), with what the saved walk's readers take from any walk: each `routes` entry and
+    `unresolved` spot once, the `repos`, and each repo's HEAD as its oldest walk read it, so a walk made before HEAD
+    moved still reads as older than HEAD. One route alone, or a change's walk, is saved as it is."""
+    old, why = run_folder.read(path)
+    if found.get("mode") != "route" or why or not isinstance(old, dict) or old.get("mode") != "route":
+        return found
+    earlier = old["targets"] if isinstance(old.get("targets"), list) else [old]
+    walks = [w for w in earlier if isinstance(w, dict) and w.get("route") != found.get("route")] + [found]
+    if len(walks) == 1:
+        return found
+
+    def once(key: str) -> list[object]:
+        seen: dict[str, object] = {}
+        for w in walks:
+            for x in v if isinstance(v := w.get(key), list) else []:
+                seen.setdefault(json.dumps(x, sort_keys=True), x)
+        return list(seen.values())
+
+    heads: dict[str, object] = {}
+    for w in walks:
+        for repo, head in h.items() if isinstance(h := w.get("repo_heads"), dict) else []:
+            heads.setdefault(repo, head)
+    return {
+        "mode": "route",
+        "targets": walks,
+        "repos": once("repos"),
+        "repo_heads": heads,
+        "routes": once("routes"),
+        "unresolved": once("unresolved"),
+    }

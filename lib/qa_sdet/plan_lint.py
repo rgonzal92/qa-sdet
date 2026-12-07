@@ -168,6 +168,14 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
             "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
         )
     warnings += _may_change_cut(doc)
+    # found by review: route scoping (ADR 0007) covers `approvals` items only, and an untraced exploration of several
+    # pages still wrote its approved changes as lines, so one page's approval hid an unapproved write on the others
+    if plan_file.kind(doc) == "explore" and approvals.may_change_lines(doc):
+        warnings.append(
+            "`may_change` names no page, so each line reaches every page's brief of this exploration and a change "
+            "approved for one page hides an unapproved write on another: write each as an approved `approvals` item "
+            f"naming its `routes` ({approvals.DOC})."
+        )
     warnings += [w + "." for w in approval_warnings(doc)]
     impact = impact_map.read(doc, None, run_dir)
     warnings += [w + "." for w in impact.warnings]

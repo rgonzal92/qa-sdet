@@ -1807,6 +1807,48 @@ class RouteWalk(Base):
         self.assertEqual([r["route"] for r in found["routes"]], ["/zones"])
         self.assertEqual(json.loads(run_folder.consumers(d).read_text()), found)
 
+    def test_a_second_routes_walk_joins_the_first_in_the_saved_walk(self):
+        """Found by the architecture review (v0.84.0): an exploration of two pages saved each target's walk over the
+        last one, so only the last target's routes and discovery gaps reached the lint and the report."""
+        from qa_sdet import impact_map
+
+        web, _ = self.hub_apps()
+        self.config(sourcePaths=[str(web)])
+        d = self.rundir()
+        maps = self.route("/maps", "--save", str(d))
+        zones = self.route("/zones", "--save", str(d))
+        saved = json.loads(run_folder.consumers(d).read_text())
+        self.assertEqual((saved["mode"], saved["targets"]), ("route", [maps, zones]))  # each walk whole, oldest first
+        state, routes, _ = impact_map._saved_walk(d)  # the readers' one read: what both walks reached
+        self.assertEqual((state, sorted({r["route"] for r in routes})), ("saved", ["/logs", "/maps", "/zones"]))
+        again = self.route("/maps", "--save", str(d))  # the same route again replaces its own walk
+        saved = json.loads(run_folder.consumers(d).read_text())
+        self.assertEqual(saved["targets"], [zones, again])
+        keys = [json.dumps(r, sort_keys=True) for r in saved["routes"]]
+        self.assertEqual(len(keys), len(set(keys)))
+
+    def test_the_saved_walk_keeps_each_spot_once_and_each_repos_oldest_head(self):
+        from qa_sdet import consumers
+
+        d = self.rundir()
+        spot = lambda text: {"kind": "alias", "file": "src/a.ts", "line": 1, "text": text}
+        reached = {"route": "/x", "component": "X", "file": "src/X.tsx", "chain": ["src/Card.tsx", "src/X.tsx"]}
+        a = {"mode": "route", "route": "/a", "repos": ["/r"], "repo_heads": {"/r": "h1"}, "routes": [reached],
+             "unresolved": [spot("one")]}  # fmt: skip
+        b = {**a, "route": "/b", "repo_heads": {"/r": "h2"}, "unresolved": [spot("one"), spot("two")]}
+        consumers.save(d, a)
+        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), a)  # one route: the walk as it is
+        consumers.save(d, b)
+        saved = json.loads(run_folder.consumers(d).read_text())
+        self.assertEqual([u["text"] for u in saved["unresolved"]], ["one", "two"])
+        self.assertEqual((saved["routes"], saved["repos"]), ([reached], ["/r"]))
+        self.assertEqual(saved["repo_heads"], {"/r": "h1"})  # /a's walk is older than HEAD: the lint still says so
+        change = {"ticket": {"key": "PROJ-1"}, "routes": [], "unresolved": []}
+        consumers.save(d, change)  # a change's walk is no route's: it replaces what was saved
+        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), change)
+        consumers.save(d, a)  # and a route's walk replaces a change's
+        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), a)
+
     def test_route_takes_no_seeds_ticket_or_dirty_and_needs_a_source_folder(self):
         web = str(self.repo(MODULE))
         for args in (

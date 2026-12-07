@@ -184,6 +184,19 @@ class Approvals(Base):
         self.assertTrue(any(w.startswith("TC-2 has no steps, expected, priority") for w in written), written)
         self.assertFalse([w for w in written if "names no AC" in w], written)
 
+    def test_an_explore_plans_may_change_line_is_named(self):
+        """Found by the architecture review (v0.84.0): a `may_change` line names no page, so in an exploration of
+        several pages one page's approved change printed as MAY CHANGE on every brief and hid an unapproved write on
+        the others. Route scoping (ADR 0007) covers `approvals` items only: the lint sends the line there."""
+        explore = {"kind": "explore", "tickets": [], "cases": [], "may_change": ["Create zone qa-sdet-zone-1"]}
+        said = [w for w in plan_lint.write_warnings(explore, self.run_dir) if "`may_change`" in w]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("every page's brief", said[0])
+        self.assertIn("`routes`", said[0])
+        for quiet in ({**explore, "may_change": []}, {**self.plan, "may_change": ["Create zone qa-sdet-zone-1"]}):
+            written = plan_lint.write_warnings(quiet, self.run_dir)  # none to scope; a ticket's is its own run's
+            self.assertFalse([w for w in written if "every page's brief" in w], written)
+
     def test_what_planning_misses_is_named(self):
         cases = [
             {**self.plan["cases"][0], "steps": ["Open form", "Click Delete on qa-sdet-zone-1"]},  # no item names it

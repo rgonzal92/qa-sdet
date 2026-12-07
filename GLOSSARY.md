@@ -65,7 +65,7 @@ The consumer finder's step from backend source to the frontend files that call i
 _Avoid_: bridge, hop
 
 **Saved walk**:
-The consumer finder's result for one ticket, kept in its run folder: the routes it reached and the places it could not follow.
+The consumer finder's result for one ticket, or for an exploration's target routes together, kept in its run folder: the routes it reached and the places it could not follow.
 _Avoid_: consumers.json, finder output
 
 **Ruled-out route**:
