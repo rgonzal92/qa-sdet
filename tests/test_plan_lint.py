@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PLAN, PLAN1, ROOT, Base, core, git, git_repo
+from support import PLAN, PLAN1, ROOT, Base, cli, core, git, git_repo
 
 from qa_sdet import impact_map, md, plan_file, plan_lint, results, run_folder
 
@@ -144,6 +144,11 @@ class GateAndLintAgree(Base):
             None,
         )
         yield "a blank parameter", {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"parameters": {"cleanup": "TBD"}}]}}, None  # fmt: skip
+        yield (
+            "an approved placeholder target",
+            {**self.plan, "approvals": {"reviewed": True, "items": [apr | {"target": "TBD"}]}},
+            None,
+        )
 
     def test_each_refusal_is_a_warning_at_write(self):
         for what, plan, walk in self.plans():
@@ -296,6 +301,248 @@ class Approvals(Base):
         ]
         plan = self.with_items(self.item(status="pending"), reviewed=False, kind="plan") | {"cases": cases}
         self.assertFalse([w for w in self.approval_warnings(plan) if "TC-1's steps" in w])
+
+
+RULES = """# QA rules
+- Use the shortest schedule window possible.
+- Never export data.
+- Deactivating a receiver, sending an email or SMS, a sync or a live command requires explicit approval.
+- Only the dedicated QA receiver may be used.
+"""
+
+
+class ApprovalScope(Base):
+    """The patterns that passed the plan lint and the dispatch gate and then ended BLOCKED in the explorer (2026-12-07):
+    each is named, and what only looks like one stays silent."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_dir = self.rundir("2026-12-07-PROJ-1")
+
+    @staticmethod
+    def plan(*cases, items=(), test_data=None):
+        ticket = {"key": "PROJ-1", "summary": "x", "acs": [{"id": "AC-1", "text": "x"}]}
+        if test_data:
+            ticket["plan"] = {"test_data": test_data}
+        base = {"ticket": "PROJ-1", "ac": "AC-1", "title": "t", "route": "/a", "priority": "P1", "expected": "x"}
+        return {
+            "kind": "ticket",
+            "approvals": {"reviewed": True, "items": list(items)},
+            "tickets": [ticket],
+            "cases": [{"id": f"TC-{n}", **base, **c} for n, c in enumerate(cases, 1)],
+        }
+
+    @staticmethod
+    def item(**kw):
+        return {"id": "APR-1", "kind": "data_change", "summary": "x", "target": "zone qa-sdet-zone-1", "cases": ["TC-1"],
+                "parameters": {}, "status": "approved"} | kw  # fmt: skip
+
+    def warned(self, plan, rules=None):
+        f = self.proj / "qa-rules.md"
+        f.unlink(missing_ok=True)
+        if rules is not None:
+            f.write_text(rules)
+        return plan_lint.approval_warnings(plan, self.run_dir)
+
+    def steps(self, *steps, rules=None, **plan):
+        return self.warned(self.plan({"steps": list(steps)}, **plan), rules)
+
+    def test_what_only_opens_reads_or_cancels_is_no_change(self):
+        for step in (
+            "Open 'Create Notification Schedule' modal",
+            "Click 'Create Schedule' button to open dialog",
+            "Toggle quick filter",
+            "Toggle dark mode",
+            "Open edit form, enter values, click Cancel",
+            "Verify Save button is disabled",
+            "Confirm Delete is not shown",
+            "Observe Export button stays hidden",
+            "Check the sync status reads OK",
+        ):
+            with self.subTest(step):
+                self.assertEqual(self.steps(step), [])
+        for prereq in ("Role: editor", "Feature flag enabled", "Record exists", "Setup: zone qa-sdet-zone-1 exists"):
+            with self.subTest(prereq):
+                self.assertEqual(self.warned(self.plan({"steps": ["Open the list"], "prerequisites": prereq})), [])
+
+    def test_each_change_is_named_until_an_approval_names_its_case(self):
+        for step, cue in (
+            ("Deactivate receiver qa-sdet-r1", "deactivate"),
+            ("Disable the rule", "disable"),
+            ("Set Enabled to off", "set enabled to off"),
+            ("Export CSV", "export"),
+            ("Send email to the dispatcher", "send email"),
+            ("Send SMS", "send sms"),
+            ("Sync the device", "sync"),
+            ("Trigger the alarm", "trigger"),
+            ("Clear alarm A1", "clear alarm"),
+            ("Assign the incident to a unit", "assign"),
+            ("Add schedule and save", "add schedule and save"),
+            ("Issue live command", "issue live command"),
+            ("Open 'Create Schedule' modal and click Save", "save"),
+            ("Verify the list, then delete row 2", "delete"),
+        ):
+            with self.subTest(step):
+                said = self.steps(step)
+                self.assertIn(f"TC-1's steps change data ({cue})", " ".join(said))
+                self.assertEqual(self.steps(step, items=[self.item()]), [])
+        prereq = {"steps": ["Open the list"], "prerequisites": "Role: editor; Setup: create record qa-sdet-1"}
+        said = self.warned(self.plan(prereq))
+        self.assertTrue(any(w.startswith("TC-1's prerequisites change data (setup: create)") for w in said), said)
+        self.assertEqual(self.warned(self.plan(prereq, items=[self.item()])), [])
+
+    def test_a_conditional_step_is_named_even_under_an_approval_and_a_passive_wait_until_covered(self):
+        for step in ("If the Reload button becomes enabled, click Reload", "Click Reload, otherwise skip the step"):
+            for items in ((), [self.item()]):
+                with self.subTest(step, items=items):
+                    self.assertTrue(any("conditional step" in w for w in self.steps(step, items=items)))
+        wait = "Wait for live background subscription update"
+        said = self.steps(wait)
+        self.assertEqual(len(said), 1, said)  # its `update` is not a change
+        self.assertIn("waits for something nothing in the run makes happen", said[0])
+        self.assertEqual(self.steps(wait, items=[self.item()]), [])
+        self.assertFalse([w for w in self.steps("Setup: trigger a test alarm", wait) if "waits for" in w])
+
+    def test_a_second_record_its_test_data_does_not_name_is_named(self):
+        for step in ("Open a second variant in the compare view", "Pick another device", "Open the other receiver"):
+            with self.subTest(step):
+                self.assertTrue(any("which its ticket's `test_data` doesn't name" in w for w in self.steps(step)))
+                self.assertEqual(self.steps(step, test_data="device D-1 and its second variant; receivers R1, R2"), [])
+                self.assertEqual(self.steps(step, items=[self.item(kind="target_scope")]), [])
+        for step in ("Type a word, then pick another word", "Choose another value", "Compare its time with UTC"):
+            with self.subTest(step):
+                self.assertEqual(self.steps(step), [])
+
+    def test_a_vague_target_is_a_warning_never_a_refusal(self):
+        vague = self.item(target="One approved QA receiver")
+        plan = self.plan({"steps": ["Open the list"]}, items=[vague])
+        self.assertTrue(any(w.startswith("APR-1 has a vague `target` (One approved QA receiver)") for w in
+                            self.warned(plan)))  # fmt: skip
+        self.assertEqual(plan_lint.refusals(plan, self.run_dir), [])
+        for quiet in (
+            vague | {"parameters": {"Fallback": "the first receiver named qa-sdet-*"}},
+            vague | {"status": "declined"},
+        ):
+            with self.subTest(quiet=quiet):
+                said = self.warned(self.plan({"steps": ["Open the list"]}, items=[quiet]))
+                self.assertFalse([w for w in said if "vague" in w], said)
+        placeholder = self.item(target="TBD", status="pending")
+        self.assertTrue(any("APR-1 has placeholder `target` (TBD)" in w for w in
+                            self.warned(self.plan({"steps": ["Open the list"]}, items=[placeholder]))))  # fmt: skip
+
+    def test_an_unverified_precondition_is_named_until_a_fallback_is_decided(self):
+        for case in (
+            {"title": "List shows group North (precondition unverified)", "steps": ["Open the list"]},
+            {"steps": ["Open the list"], "prerequisites": "Group North; if missing, use another group"},
+            {"steps": ["Open the list", "Read group North (unverified precondition)"]},
+        ):
+            with self.subTest(case=case):
+                said = lambda *items, c=case: [w for w in self.warned(self.plan(c, items=items)) if "unverified" in w]
+                self.assertEqual(len(said()), 1)
+                self.assertEqual(said(self.item(kind="target_scope")), [])
+                self.assertEqual(said(self.item()), [])
+                self.assertEqual(
+                    said(self.item(kind="operational", parameters={"fallback": "any group of tenant A"})), []
+                )
+                self.assertEqual(len(said(self.item(kind="operational"))), 1)
+
+    def test_the_project_rules_turn_on_their_own_checks_by_kind(self):
+        window = self.steps("Set 08:00 to 12:00", "Set 13:00 to 17:00 in the unsaved preview", rules=RULES)
+        self.assertEqual([w for w in window if "clock window (08:00 to 12:00)" in w], window)
+        named = self.steps("Type 08:00 to 17:00", rules=RULES, items=[self.item()])
+        self.assertTrue(any("clock window" in w for w in named), named)  # a window is checked even when approved
+        self.assertEqual(self.steps("Type 08:00 to 17:00", rules="- Never export data."), [])  # no window rule
+        for step in ("Deactivate receiver qa-sdet-r1", "Send email to ops", "Send SMS", "Sync the device",
+                     "Issue live command"):  # fmt: skip
+            with self.subTest(step):
+                said = self.steps(step, rules=RULES)
+                self.assertEqual(len(said), 1, said)  # the rule's warning, not the generic one too
+                self.assertIn("allows only with approval", said[0])
+                self.assertEqual(self.steps(step, rules=RULES, items=[self.item()]), [])
+        for items in ((), [self.item()]):
+            said = self.steps("Export CSV", rules=RULES, items=items)
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("bans (export): no approval allows it", said[0])
+        picked = self.steps("Select an existing receiver", rules=RULES)
+        self.assertEqual(len(picked), 1, picked)
+        self.assertIn("picks an existing receiver", picked[0])
+        self.assertEqual(self.steps("Select an existing receiver", rules=RULES, test_data="receiver R1"), [])
+        self.assertEqual(self.steps("Select an existing receiver", rules=RULES, items=[self.item()]), [])
+        for step in ("Type 08:00 to 17:00", "Select an existing receiver"):
+            self.assertEqual(self.steps(step), [])  # no qa-rules.md: no rule check
+        everything = " ".join(
+            self.steps(
+                "Set 08:00 to 17:00", "Export CSV", "Deactivate receiver R", "Select an existing receiver", rules=RULES
+            )
+        )
+        for words in ("shortest", "dedicated", "Never export", "requires explicit"):
+            self.assertNotIn(words, everything)  # a kind's label, never the rule's words (they reach the plugin log)
+
+    def test_given_cases_scope_the_warnings(self):
+        plan = self.plan({"steps": ["Delete row 1"]}, {"steps": ["If it shows, click it"]})
+        self.assertEqual(len(plan_lint.approval_warnings(plan, self.run_dir)), 2)
+        (said,) = plan_lint.approval_warnings(plan, self.run_dir, ["TC-2"])
+        self.assertTrue(said.startswith("TC-2 has a conditional step"), said)
+
+
+class PlanLintCommand(Base):
+    """`qa-mem plan-lint`: the plan lint before run approvals, read only, with no memory DB."""
+
+    def setUp(self):
+        super().setUp()
+        ticket = {"key": "PROJ-1", "summary": "Speed form", "overview": "The form now rejects speeds over 130.",
+                  "acs": [{"id": "AC-1", "text": "Rejects 131"}], "plan": {"test_data": "role editor"}}  # fmt: skip
+        case = {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "Reject 131", "route": "/form",
+                "priority": "P1", "steps": ["Open the form", "Type 131 in Speed limit"], "expected": "Error shown"}  # fmt: skip
+        self.clean = {
+            "kind": "ticket",
+            "approvals": {"reviewed": True, "items": []},
+            "tickets": [ticket],
+            "cases": [case],
+        }
+        two = {**case, "id": "TC-2", "steps": ["Open the form", "Delete zone qa-sdet-zone-1"]}
+        pending = {"id": "APR-1", "kind": "data_change", "summary": "Delete it", "target": "TBD", "cases": ["TC-2"],
+                   "parameters": {"cleanup": ""}, "status": "pending"}  # fmt: skip
+        self.messy = {**self.clean, "cases": [case, two], "approvals": {"reviewed": False, "items": [pending]}}
+
+    def test_it_prints_the_review_and_refusals_and_reads_given_cases(self):
+        d = self.rundir("2026-12-07-PROJ-1", plan=self.messy)
+        code, out, err = cli("plan-lint", str(d))
+        self.assertEqual((code, err), (0, ""))
+        for want in ("PLAN LINT (", "TEST DATA:\n- PROJ-1: role editor", "APPROVALS (reviewed: false):",
+                     "- APR-1 data_change pending: target TBD; cases TC-2; cleanup: (blank) [placeholder target; no "
+                     "value for cleanup]", "DISPATCH GATE REFUSALS:", "APPROVAL & RULE WARNINGS:",
+                     "APR-1 has placeholder `target` (TBD)"):  # fmt: skip
+            self.assertIn(want, out)
+        code, out, _ = cli("plan-lint", str(d), "--json")
+        summary = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual((summary["case_count"], summary["rules_loaded"]), (2, False))
+        self.assertTrue(summary["run_approvals"]["items"][0]["missing_target"])
+        self.assertTrue(summary["gate_refusals"])
+        self.assertFalse([w for w in summary["approval_warnings"] if "dispatch refuses" in w])
+        _, out, _ = cli("plan-lint", str(d), "--cases", "TC-1", "--json")
+        one = json.loads(out)
+        self.assertEqual((one["case_count"], one["run_approvals"]["items"]), (1, []))  # APR-1 names TC-2 only
+        self.assertFalse(core.DATA_DIR.exists())  # no memory DB made
+
+    def test_a_clean_plan_says_so(self):
+        d = self.rundir("2026-12-07-PROJ-1", plan=self.clean)
+        code, out, _ = cli("plan-lint", str(d))
+        self.assertEqual(code, 0)
+        self.assertTrue(out.rstrip().endswith("plan-lint: clean (no refusals or warnings)"), out)
+
+    def test_bad_input_exits_2(self):
+        d = self.rundir("2026-12-07-PROJ-1")
+        code, _, err = cli("plan-lint", str(d))
+        self.assertEqual(code, 2)
+        self.assertIn("plan.json is missing", err)
+        run_folder.plan(d).write_text(json.dumps(self.clean))
+        for args in (("--cases", " , "), ()):
+            with self.subTest(args=args):
+                code, _, err = cli("plan-lint", *((str(d),) if args else ()), *args)
+                self.assertEqual(code, 2, err)
+                self.assertIn("usage: qa-mem plan-lint", err)
 
 
 class Shape(unittest.TestCase):

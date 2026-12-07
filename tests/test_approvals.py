@@ -134,6 +134,62 @@ class Read(unittest.TestCase):
         self.assertEqual(i.id, "APR-2")
 
 
+class Targets(unittest.TestCase):
+    """approvals.is_placeholder and is_vague_target. Found live: approved items with the target `TBD` or `One approved
+    QA receiver` passed the dispatch gate, and their runs ended BLOCKED."""
+
+    BLANK = ("", "TBD", "?", "<device>", "none", "N/A", "na", "to be confirmed", "unknown", " Fill in ")
+
+    def test_a_blank_or_placeholder_value_is_missing_as_a_target_or_a_parameter(self):
+        for v in self.BLANK:
+            with self.subTest(v=v):
+                self.assertTrue(approvals.is_placeholder(v))
+                (i,) = approvals.read(plan(item("A1", parameters={"window": v}))).items
+                self.assertEqual(i.missing_params, ["window"])
+        for v in ("zone 10", "t", "reload", "nonexistent", "nab", "none needed after a reload"):
+            with self.subTest(v=v):
+                self.assertFalse(approvals.is_placeholder(v))
+
+    def test_an_approved_placeholder_target_is_refused_and_a_declined_one_is_not(self):
+        for v in self.BLANK[1:]:
+            with self.subTest(v=v):
+                (said,) = approvals.for_cases(plan(item("A1", cases=["TC-1"], target=v)), ["TC-1"]).refusals
+                self.assertTrue(said.startswith("A1 (A1 act) is approved with placeholder `target`"), said)
+        (said,) = approvals.for_cases(plan(item("A1", cases=["TC-1"], target="")), ["TC-1"]).refusals
+        self.assertEqual(said, "A1 (A1 act) is approved with no `target`: name what it acts on")  # as before
+        declined = plan(item("A1", status="declined", cases=["TC-1"], target="TBD"))
+        self.assertEqual(approvals.for_cases(declined, ["TC-1"]).refusals, [])
+
+    def test_a_target_that_picks_a_record_by_kind_alone_is_vague(self):
+        for t in (
+            "One approved QA receiver",
+            "Any enabled alarm definition",
+            "One existing ungrouped/standalone signal",
+            "An existing device",
+            "First available schedule",
+            "Any receiver",
+            "One receiver",
+        ):
+            with self.subTest(t=t):
+                self.assertTrue(approvals.is_vague_target(t))
+        for t in (
+            "zone qa-sdet-zone-10",
+            "device D-2",
+            "Zone 7",
+            "receiver 'North Primary'",
+            "/receivers",
+            "t",
+            "y",
+            "",
+            "TBD",
+            "a device",  # an article alone is how a planner names one record
+            "another device",
+        ):
+            with self.subTest(t=t):
+                self.assertFalse(approvals.is_vague_target(t))
+        self.assertEqual(approvals.for_cases(plan(item("A1", target="One receiver")), None).refusals, [])  # a warning
+
+
 class OneReader(unittest.TestCase):
     def test_only_approvals_spells_the_plans_approvals_key(self):
         """#64: plan.json's `approvals` is read in one module, so the gate and the brief can't scope it two ways."""
