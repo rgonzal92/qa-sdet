@@ -58,13 +58,15 @@ _TECH_PREFIXES = {
 # the credential of a URL is masked before this runs (`[REDACTED]@`, the guard's `[masked]@`): it stays in the host part,
 # which _replace_url cuts at its last `@`
 _URL_RE = re.compile(r"(https?://)((?:\[[A-Za-z-]+\]@)?[^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
-_JIRA_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,14})-(\d+)\b")
+# not `\b`: `_` joins a key to a word (`PROJ-124_notes`), and the key is still the ticket's
+_JIRA_KEY_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d+)(?![A-Za-z0-9])")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
 # a route or a file path, with the label text() put in front of it; its words are the app's (found live: 82 of a
 # digest's 202 lines held real route words), so each becomes an alias: Anonymizer._path
 _PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!-]+)+)"
+    r"(?<![A-Za-z0-9_:.<%+~-])((?:<(?:project|plugin|home|src-\d+)>)?)"
+    r"((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!%+~-]+)+)"  # `%+~`: a route's escaped space (`/zones/North%20Depot`)
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {
@@ -97,9 +99,13 @@ _DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-(.+)")  # a run folder: its date st
 _TICKET_DIR_RE = re.compile(r"(TICKET-\d+)-(.+)")
 # a host no config names (found live: the source host, with the company's name): any name ending in a common suffix
 _HOST_RE = re.compile(
-    r"(?<![A-Za-z0-9_.@/<-])((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|cloud|internal|local|corp|lan|intranet|co|ai"
+    r"(?i)(?<![A-Za-z0-9_.@/<-])((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|cloud|internal|local|corp|lan|intranet|co|ai"
     r"|us|uk|de|eu|gov|edu|info|biz|tech))(?![A-Za-z0-9_-])"
 )
+# an IP address outside a URL (an error's `ECONNREFUSED 10.20.30.40:5432`, a command's): a host; each part at most 255,
+# so a browser's version (131.0.6778.86) is none
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+_IP_RE = re.compile(rf"(?<![\w.])(?:{_OCTET}\.){{3}}{_OCTET}(?![\w]|\.\d)")
 # a source file named alone (`ZoneDialog.tsx`): a component's name; the plugin's own files stay (Anonymizer._file)
 _SRC_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_./<-])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\.(tsx|jsx|ts|js|vue|py|java|cs|go|rb|php|kt|html|css|scss)"
@@ -308,9 +314,9 @@ class Anonymizer:
         return self._hosts[h]
 
     def _alias_ticket(self, match):
-        prefix, full = match.group(1), match.group(0)
+        prefix, full = match.group(1).upper(), match.group(0).upper()  # `proj-123` is PROJ-123's alias
         if prefix in _TECH_PREFIXES and prefix not in self._keys:
-            return full
+            return match.group(0)
         if full not in self._tickets:
             self._ticket_n += 1
             self._tickets[full] = f"TICKET-{self._ticket_n}"
@@ -349,8 +355,8 @@ class Anonymizer:
             return f"{m.group(1)}-{self._word(m.group(2))}"
         if m := _RUN_FILE_RE.fullmatch(seg):
             return f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}"
-        stem, _, ext = seg.rpartition(".")
-        return f"{self._word(stem)}.{ext}" if stem and re.fullmatch(r"[A-Za-z0-9]{1,5}", ext) else self._word(seg)
+        stem, _, ext = seg.rpartition(".")  # a file type stays; any other last part is a word (`john.smith`)
+        return f"{self._word(stem)}.{ext}" if stem and ext.lower() in _FILE_TYPES else self._word(seg)
 
     def _path(self, path, label=""):
         """A route or a file path with its ids masked and its words aliased; the plugin's and the machine's kept."""
@@ -425,17 +431,20 @@ class Anonymizer:
             return ""
         out = _URL_RE.sub(self._replace_url, out)
         out = _EMAIL_RE.sub("<email>", out)
-        for raw_p, label in self._paths:
+        for raw_p, label in self._paths:  # the folder itself, never the start of a sibling's name (`traffic-ui-admin`)
             if raw_p in out:
-                out = out.replace(raw_p, label)
+                out = re.sub(rf"{re.escape(raw_p)}(?![A-Za-z0-9_.-])", label, out)  # a label holds no `\`
         out = _HOME_RE.sub("<home>", out)
         # Known bare hosts (longest first so api.acme.internal replaces before acme.internal)
         for host, alias in sorted(self._hosts.items(), key=lambda kv: len(kv[0]), reverse=True):
             out = re.sub(rf"(?i)(?<![A-Za-z0-9_.-]){re.escape(host)}(?![A-Za-z0-9_.-])", alias, out)
         out = _JIRA_KEY_RE.sub(self._alias_ticket, out)
+        for key in self._keys:  # the user's own project's key as a branch or a note spells it: `proj-123`
+            out = re.sub(rf"(?i)(?<![A-Za-z0-9])({re.escape(key)})-(\d+)(?![A-Za-z0-9])", self._alias_ticket, out)
         if self._app:
             out = re.sub(rf"(?i)\b{re.escape(self._app)}\b", "<app>", out)
         out = _HOST_RE.sub(lambda m: self._alias_host(m.group(1)), out)
+        out = _IP_RE.sub(lambda m: self._alias_host(m.group(0)), out)
         out = _LOCATOR_RE.sub(self._locator, out)
         slugs = {m.group(2) for m in _SLUG_NAMED_RE.finditer(out)}
         out = _SLUG_NAMED_RE.sub(lambda m: m.group(1) + self._word(m.group(2)), out)

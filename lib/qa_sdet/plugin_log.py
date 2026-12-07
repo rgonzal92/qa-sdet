@@ -66,6 +66,15 @@ _CLI_MASKS = (
         r"\1[REDACTED]",
     ),
     (re.compile(r"(?i)\b(basic)(\s+)(?!\[REDACTED)(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{8,}=*"), r"\1\2[REDACTED]"),
+    # a letters-only credential, which the mask above and scrub's Bearer leave as a word of prose ("basic search"): one
+    # of mixed case past its first letter (base64), or of 20 letters and more
+    (
+        re.compile(
+            r"\b((?i:bearer|basic))(\s+)(?:(?=[A-Za-z]{20})|(?=[A-Za-z]+[A-Z])(?=[A-Za-z]*[a-z]))[A-Za-z]{8,}"
+            r"(?![A-Za-z0-9+/._~-])"
+        ),
+        r"\1\2[REDACTED]",
+    ),
     (
         re.compile(
             r"(?i)(token|password|passwd|pwd|secret|(?:api|secret|access|private)[_-]?key)"
@@ -130,6 +139,21 @@ def _scrub_fields(obj, long_keys=("text",)):
     if isinstance(obj, list):
         return [_scrub_fields(x, long_keys) for x in obj[:20]]
     return obj
+
+
+_COUNTS = ("turns", "duration_s", "bugs_found", "audit_issues")  # the counts a reader adds up or compares
+
+
+def _as_written(doc):
+    """An event with its fields in the types its writer gives them, for a line edited by hand (found by the code
+    audit: a notice's `items` an object, a run's `turns` a word ended show, analyze and export in a traceback):
+    `items` a list of texts, a count a number; one of another type goes."""
+    if "items" in doc:
+        doc["items"] = [str(x) for x in doc["items"]] if isinstance(doc["items"], list) else []
+    for k in _COUNTS:
+        if k in doc and (isinstance(doc[k], bool) or not isinstance(doc[k], (int, float))):
+            del doc[k]
+    return doc
 
 
 def _read_tail(fh):
@@ -443,7 +467,7 @@ def read_events(where):
         try:
             doc = json.loads(line)
             if isinstance(doc, dict) and doc.get("type"):
-                items.append((_line_hash(line), doc))
+                items.append((_line_hash(line), _as_written(doc)))
             else:
                 bad += 1
         except ValueError:
@@ -568,6 +592,8 @@ def clear_log(project: Path) -> str:
     with _locked(home):  # a trim in flight would put the cleared log back
         for name in (LOG_NAME, CURSOR_NAME):
             p = home / name
+            if p.is_dir() and not p.is_symlink():
+                continue  # a folder of that name is no log: every reader passes over it, and so does this
             if p.exists() or p.is_symlink():
                 p.unlink(missing_ok=True)
                 removed.append(name)

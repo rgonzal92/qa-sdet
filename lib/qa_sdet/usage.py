@@ -33,7 +33,7 @@ def _opts(
                 out[name] = v
         elif a in flags:
             out[a] = True
-        elif a.startswith("--"):
+        elif a.startswith("--") and not any(c.isspace() for c in name):  # words in one argument: text, no option
             raise core.BadOption(f"unknown option {a}")
         else:
             out["_"].append(a)
@@ -181,7 +181,8 @@ def check_options(cmd: str, args: Sequence[str]) -> str | None:
             continue
         if a == "--help" or (a == "-h" and (cmd not in FREE_TEXT or k == 0)):
             return ""
-        if cmd not in FREE_TEXT and re.match(r"--[A-Za-z]", a) and a.split("=")[0] not in known:
+        name = a.split("=")[0]  # words in one argument are text (`plugin-log note '--retest ran ...'`), no option
+        if cmd not in FREE_TEXT and re.match(r"--[A-Za-z]", a) and name not in known and not re.search(r"\s", name):
             return f"unknown option {a}"
         skip = a in valued
     return f"{cmd} takes no arguments" if args and not line else None

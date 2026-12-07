@@ -226,25 +226,22 @@ def _profile(e: JsonObj) -> RunProfile:
 
 def correlate_runs(events: list[JsonObj]) -> list[RunProfile]:
     """The runs of the window, one per run_summary, with what was logged in each: an event joins its run by run_id,
-    else by run and slug, else by run alone when one run has that name. Token use counts each agent's last line (a
+    else (with no run id, or a summary that has none) by run and slug, else by run alone when one run has that name. Token use counts each agent's last line (a
     bounced explorer logs again with its totals so far)."""
     runs = [_profile(e) for e in events if e.get("type") == "run_summary"]
-    by_id, by_page, by_name = (
-        {r.run_id: r for r in runs if r.run_id},
-        {(r.run, r.slug): r for r in runs},
-        defaultdict(list),
-    )
+    by_id, by_name = {r.run_id: r for r in runs if r.run_id}, defaultdict(list)
     for r in runs:
         by_name[r.run].append(r)
 
     def run_of(e: JsonObj) -> RunProfile | None:
-        name = str(e.get("run") or "")
-        named = by_name.get(name, [])
-        return (
-            by_id.get(str(e.get("run_id") or ""))
-            or by_page.get((name, str(e.get("slug") or "")))
-            or (named[0] if len(named) == 1 else None)
-        )
+        name, rid = str(e.get("run") or ""), str(e.get("run_id") or "")
+        if rid in by_id:
+            return by_id[rid]
+        # an event with a run id of its own is no other attempt's (found by the code audit: a page's later attempt, with
+        # no summary yet, put its friction on the finished one); a summary from before run ids has none to compare
+        named = [r for r in by_name.get(name, []) if not (rid and r.run_id)]
+        page = [r for r in named if r.slug == str(e.get("slug") or "")]
+        return page[-1] if page else named[0] if len(named) == 1 else None
 
     usage: dict[tuple[str, str], tuple[RunProfile, JsonObj]] = {}
     for e in (x for x in events if x.get("type") != "run_summary"):
