@@ -396,8 +396,8 @@ def _locator_notes(frag: JsonObj, doc: JsonObj, route: str) -> list[str]:
 def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     """`qa-mem finish <run-folder> --slug S [--close]`: save the browser's signals (signals.save_signals), merge the earlier attempt's
     results back as the stop hook does (results.carry_prior), then print what the run still owes (audit.owed, as it
-    would be closed): what needs judgement (audit.judgement: the app signals no bug or note explains, the 200s still
-    suspect, a missing stop_reason or summary) and its stop check. Nothing left, or --close: the run is COMPLETED (a
+    would be closed, audit.at_finish): what needs judgement (the app signals no bug or note explains, the 200s still
+    suspect) and its stop check (a missing summary, and stop_reason when its mode owes one, among it). Nothing left, or --close: the run is COMPLETED (a
     BLOCKED one stays BLOCKED, audit.close_blocked) when the stop check is clean, else it stays INCOMPLETE with what is left printed; the
     browser stays open."""
     from . import signals
@@ -413,35 +413,29 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
             audit.close_blocked(run, slug, doc)
         run_folder.save(run, slug, doc)
     # the run as it would be closed: a check of a completed run fires here, not in the stop hook after (found in review)
-    owed = audit.owed(run, slug, as_closed=True)  # the sweep's triage is not taken: the bodies it read changed since
-    judged, left = audit.judgement(run, slug, owed), owed.todo
-    if judged.severe and not blocked:  # found by audit: `--close` closed a run COMPLETED over a 500 nobody explained
-        left = [
-            *left,
-            "explain each severe app signal: a real failure is a bug, a known or harmless one a `notes` line by "
-            "method and path: " + "; ".join(core.short(k, 80) for k in judged.severe[:5]),
-        ]
-    if not close and (judged.lines or said or left):
+    end = audit.at_finish(run, slug)
+    left = end.todo
+    if not close and (end.judge or said or left):
         print(
             "\n".join(
                 ["FINISH: judge each below (a bug gets a draft, a known or harmless one a `notes` line, by method and "
                  "path), record it with `qa-mem record`, undo your changes, then run `qa-mem finish "
-                 f"'{run}' --slug {slug} --close`:", *judged.lines, *said, *(f"- {x}" for x in left), *owed.writes]
+                 f"'{run}' --slug {slug} --close`:", *end.judge, *said, *(f"- {x}" for x in left), *end.writes]
             )
         )  # fmt: skip
         return 0
     with run_folder.locked(run, slug):
         doc = load_or_start(run, slug, fields)
-        if judged.coverage:
-            doc = merged(doc, {"coverage": judged.coverage}, fields.route or "/")
+        if end.coverage:
+            doc = merged(doc, {"coverage": end.coverage}, fields.route or "/")
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
         run_folder.save(run, slug, doc)
     status = doc["status"]  # the browser stays open: the next page-start reuses it, the last page's teardown closes it
     print(f"finish: {run_folder.run_file(run, slug).name} is {status}; the browser stays open for the next page")
-    if judged.unexplained:
-        print(f"{judged.unexplained} app signal(s) no bug or note explains: the report lists them")
+    if end.unexplained:
+        print(f"{end.unexplained} app signal(s) no bug or note explains: the report lists them")
     if left:
         print("The stop check still lists (record each, then `qa-mem finish … --close` again):")
-        print("\n".join([*(f"- {x}" for x in left), *owed.writes]))
+        print("\n".join([*(f"- {x}" for x in left), *end.writes]))
     return 0

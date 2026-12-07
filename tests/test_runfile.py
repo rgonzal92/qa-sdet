@@ -858,14 +858,18 @@ class Finish(Closing):
         self.assertEqual(self.doc()["status"], "COMPLETED")
         self.assertNotIn(self.DUPLICATE, self.doc()["not_tested"])
 
-    def test_missing_stop_reason_and_summary_need_judgement(self):
+    def test_a_missing_field_is_asked_once_and_only_of_a_run_that_owes_it(self):
+        """Found by the 2026-12-06 review: finish asked for a missing summary and stop_reason twice, as a judge line and
+        in the stop check, and asked a ticket run for a stop_reason it never owes (it stops after its cases)."""
         for n, said in ((1, "Saved"), (2, "Error shown")):
             self.qa("case", f"TC-{n}", "PASS", "--note", said)
         b = Browser()
         code, out = self.qa("finish", browser=b)
-        self.assertIn("stop_reason", out)
-        self.assertIn("summary", out)
+        self.assertEqual((out.count("`summary`"), out.count("stop_reason")), (1, 0), out)
         self.assertFalse(b.closed())
+        brief(self.d, mode="explore", rid="explore-form-2")
+        code, out = self.qa("finish", browser=Browser())
+        self.assertEqual((out.count("`summary`"), out.count("`stop_reason`")), (1, 1), out)
 
     def test_close_with_stop_check_items_left_keeps_the_run_incomplete(self):  # Q20
         self.qa("case", "TC-1", "PASS", "--note", "Saved")

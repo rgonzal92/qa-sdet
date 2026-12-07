@@ -1,7 +1,7 @@
 """What a run still owes before it ends, and checks of what an explorer wrote. `owed` is the one answer to what this
 attempt's run owes: the cases it never judged, its missing fields (stop_reason, summary), the changes it never listed,
-its unsaved signals, the bug drafts it never listed. `qa-mem finish` (with `judgement`, what it asks the explorer to
-judge), the SubagentStop hook (`at_stop`: the earlier attempt merged back, memory, owed, the explorer asked once) and
+its unsaved signals, the bug drafts it never listed. `qa-mem finish` (`at_finish`: with what it asks the explorer to
+judge, and the severe signals no run closes over), the SubagentStop hook (`at_stop`: the earlier attempt merged back, memory, owed, the explorer asked once) and
 teardown (`at_teardown`: the files scrubbed, an unfinished run's rescue) each ask it, on one clock (the time this
 attempt's brief was written: run_folder.dispatched) and with one triage of the request log, passed down and on (Known).
 Also `audit-bugs`: the bug drafts and repro specs."""
@@ -231,13 +231,14 @@ class Owed:
 
 
 @core.record
-class Judgement:
-    """What `finish` asks the explorer to judge before it closes the run, from owed's triage (judgement)."""
+class Finish:
+    """What `finish` asks before it closes the run (at_finish): what to judge, then what the run still owes."""
 
-    lines: list[str]  # the app signals no bug or note explains, the 200s still suspect, a missing field
-    coverage: list[JsonObj]  # an explore run's console-errors and network-failures checks ([]: none to record)
+    judge: list[str]  # the app signals no bug or note explains and the 200s still suspect, as triage lines
+    todo: list[str]  # owed's stop check of the run as finish would close it, then each severe signal left to explain
+    writes: list[str]  # owed's: the calls that can change data, when `todo` asks for them in `changes`
+    coverage: list[JsonObj]  # an open-ended run's console-errors and network-failures checks ([]: none to record)
     unexplained: int  # the app signals no bug or note explains, those the user ignored left out
-    severe: list[str]  # of those, the severe ones (5xx, failed calls, an error body, a leak): no run closes over one
 
 
 def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known | None = None) -> Owed:
@@ -269,20 +270,32 @@ def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known |
     )
 
 
-def judgement(run_dir: str | Path, slug: str, said: Owed) -> Judgement:
-    """What the explorer judges before `finish` closes its run, from `said`'s triage: the memory DB is read (the
-    signals the user ignored) only here, and only when the run has app signals."""
+def at_finish(run_dir: str | Path, slug: str) -> Finish:
+    """What `finish` asks of the page's run before it closes it: owed of the run as it would be closed (its triage is
+    finish's own: the sweep's read bodies that changed since), then what to judge from that triage. The memory DB is
+    read (the signals the user ignored) only here, and only when the run has app signals. A severe signal no bug or
+    note explains keeps a run that is not BLOCKED from closing COMPLETED (found by audit: `--close` closed one over a
+    500 nobody explained); it is finish's rule alone, so teardown's owed never opens the DB for it."""
+    said = owed(run_dir, slug, as_closed=True)
     if not said.known:
-        return Judgement(lines=[], coverage=[], unexplained=0, severe=[])
+        return Finish(judge=[], todo=said.todo, writes=said.writes, coverage=[], unexplained=0)
     ((run, t),) = said.known.values()
     seen = signals.drop_ignored(t, run) if t.app else t
     mode = run_folder.mode(run_folder.brief_fields(run_dir, slug).mode)
     blocked = results.first_word(run.get("status")) == "blocked"
-    return Judgement(
-        lines=signals.triage_lines(seen, run_dir, slug, quiet=True) + _unfilled(run),
+    severe = [key for key, _, _ in seen.app if signals.signal_severity(key) == "severe"]
+    left = (
+        ["explain each severe app signal: a real failure is a bug, a known or harmless one a `notes` line by method and "
+         "path: " + "; ".join(core.short(k, 80) for k in severe[:5])]
+        if severe and not blocked
+        else []
+    )  # fmt: skip
+    return Finish(
+        judge=signals.triage_lines(seen, run_dir, slug, quiet=True),
+        todo=[*said.todo, *left],
+        writes=said.writes,
         coverage=_signal_coverage(seen) if mode and mode.open_ended and not blocked else [],
         unexplained=len(seen.app),
-        severe=[key for key, _, _ in seen.app if signals.signal_severity(key) == "severe"],
     )
 
 
@@ -303,18 +316,6 @@ def _no_run(run_dir, slug, why):
     if why == "not an object":
         return f"{rf} is not one JSON object: the next `qa-mem case` or `qa-mem record` starts it again; {_tools(run_dir, slug)}"
     return f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {_tools(run_dir, slug)}"
-
-
-def _unfilled(run):
-    """The judge lines of the run's fields still empty: why the loop ended and what it found."""
-    lines = []
-    if not run.get("stop_reason"):
-        lines.append(
-            "- no `stop_reason` yet: record why the loop ended (saturated, charter_complete, diminishing_returns)"
-        )
-    if not str(run.get("summary") or "").strip():
-        lines.append("- no `summary` yet: record one line on what this run found")
-    return lines
 
 
 def _signal_coverage(t):
