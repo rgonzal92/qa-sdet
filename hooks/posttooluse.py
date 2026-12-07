@@ -73,7 +73,7 @@ def code_map_feedback(data):
 
     from qa_sdet import codemap
 
-    p = Path(str(data.get("cwd") or os.getcwd()), f)
+    p = Path(str(data.get("cwd") or os.getcwd()), os.path.expanduser(f))  # Pi sends `~/…` as written
     try:  # this file alone, in memory: no DB, no lock, no sibling's map (SubagentStop saves it)
         cm = json.loads(p.read_text(encoding="utf-8-sig"))
         codemap.validate_codemap(cm, codemap.load_scan(cm, p))
@@ -157,7 +157,7 @@ def file_lint(data):
         return None
     from pathlib import Path
 
-    p = Path(str(data.get("cwd") or os.getcwd()), f)
+    p = Path(str(data.get("cwd") or os.getcwd()), os.path.expanduser(f))  # Pi sends `~/…` as written
     where, name = p.parent.name, p.name
     kind = (
         "draft"

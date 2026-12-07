@@ -186,12 +186,14 @@ def _append_line(folder, line):
 
 
 def _call_fields(data):
-    """Who made a call and what it was, masked: a denial's and a hold's fields but their own."""
+    """Who made a call and what it was, masked: a denial's and a hold's fields but their own. A file tool's input is
+    masked text by text, each whole and on one line, before it is dumped and cut: a private key cut short has no END
+    line, and a dump's escaped line breaks keep its lines apart, so the mask hid its first line only."""
     tin = data.get("tool_input")
     what = (
         str(tin.get("command"))
         if data.get("tool_name") == "Bash" and isinstance(tin, dict) and "command" in tin
-        else f"{data.get('tool_name')} {json.dumps(tin, ensure_ascii=False, default=str)[:600]}"
+        else f"{data.get('tool_name')} {json.dumps(_clean_fields(tin), ensure_ascii=False, default=str)}"
     )
     return {
         "agent": guard_paths.agent_role(data) or "main",

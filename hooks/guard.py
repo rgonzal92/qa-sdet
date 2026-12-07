@@ -576,6 +576,16 @@ def prog_name(word):
     return "playwright-cli" if word.startswith("@playwright/cli") else re.sub(r"@[^/]*$", "", os.path.basename(word))
 
 
+def blocker_of(seg, word):
+    """What a segment with no program name is called in the call trace: a fixed word or its program's file name, never
+    its raw first word, which holds a typed value (`NAME=value` alone) or a path (a qa-mem that is not the plugin's)."""
+    if not seg.words:
+        return "a redirection"
+    if seg.i is None and "=" in seg.words[0]:
+        return "an assignment"
+    return prog_name(word or seg.words[0].translate(PLAIN)) or "a path"
+
+
 def strip_continuations(cmd):
     """cmd without its line continuations (a backslash and a newline, outside single quotes and comments): bash removes
     them before it reads a word, so `$\\<newline>X` is $X. A comment (a # where a word starts) runs to its newline,
@@ -1173,7 +1183,7 @@ def check_bash(call, cmd):
         if r:
             return r
         if not approvable(call, seg):
-            call.block(name or (seg.words[0] if seg.words else "a redirection"))
+            call.block(name or blocker_of(seg, word))
         if name == "cd":
             target, _ = _cd_target(call, seg.plain)
             later = [s.after for s in segs[k + 1 :]]
