@@ -399,7 +399,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
-    plan_lint.gate(plan, run, mode, given_ids=[_flat(c.get("id")) for c in given])
+    plan_lint.gate(plan, run, mode, [_flat(c.get("id")) for c in given], (page, asked))
     brief = run_folder.brief(run, slug)
     said = _read_text(brief)  # the earlier dispatch's: its head names the run id it used, its card's text none
     used = [x for x in (brief_format.head(said).run_id, _flat((earlier or {}).get("run_id"))) if x]
@@ -411,6 +411,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         order=order,
         mode=mode,
         page=page,
+        routes=(page, asked),
         target=target,
         slug=slug,
         used=used,

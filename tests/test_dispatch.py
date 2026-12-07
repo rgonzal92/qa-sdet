@@ -12,7 +12,7 @@ from unittest import mock
 from support import ROOT, Base, FakeBrowser, cli, core
 
 from qa_sdet import brief as briefs
-from qa_sdet import run_folder
+from qa_sdet import brief_format, run_folder
 
 
 class Dispatch(Base):
@@ -1247,6 +1247,23 @@ class DispatchGate(Base):
         self.assertFalse((self.home / ".active").exists())
         return err
 
+    def test_an_explore_batchs_write_approval_reaches_its_own_page_only(self):
+        """Found by audit: a batch's flat may_change reached every page, so an unapproved write on page 2 was never
+        flagged (signals.run_changes reads the brief's MAY CHANGE). An item scoped by `routes` reaches its page alone."""
+        item = {"id": "APR-1", "kind": "data_change", "summary": "Rename zone qa-sdet-1", "target": "zone qa-sdet-1",
+                "cases": [], "routes": ["/a"], "parameters": {}, "status": "approved"}  # fmt: skip
+        plan = {"kind": "explore", "title": "/a, /b", "tickets": [], "cases": [], "questions": [],
+                "approvals": {"reviewed": True, "items": [item]}}  # fmt: skip
+        self.write(plan)
+        code, out, err = self.dispatch("/a")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(brief_format.may_change(Path(json.loads(out)["brief"]).read_text()), [
+            "Rename zone qa-sdet-1 (target: zone qa-sdet-1)"])  # fmt: skip
+        (self.home / ".active").unlink()
+        code, out, err = self.dispatch("/b")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(brief_format.may_change(Path(json.loads(out)["brief"]).read_text()), [])
+
     def test_an_ac_with_no_case_is_refused_and_named(self):
         self.write({**self.plan, "cases": [c for c in self.plan["cases"] if c["id"] != "TC-2"]})
         err = self.refused()
@@ -1415,6 +1432,7 @@ class BriefLines(Base):
                 order=briefs.Order(focus="the save button"),
                 mode="ticket",
                 page="/form",
+                routes=("/form",),
                 target="https://qa.example.com/form",
                 slug="form",
                 used=[],

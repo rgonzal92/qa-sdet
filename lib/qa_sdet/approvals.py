@@ -1,8 +1,8 @@
 """Run approvals (ADR 0007), the one reader of plan.json's `approvals` and its legacy `may_change`: the needed
 approvals planning recorded and the user's decision on each (`read`, an `ApprovalItem` each), and what they say for one
 dispatch (`for_cases`, a `Scoped`): the gate's refusals (ADR 0013), the brief's MAY CHANGE, APPROVED SCOPE and DECLINED
-APPROVALS lines. One rule scopes all four: an item covers a dispatch when it names one of its given cases or names
-none. Imports core and workspace only."""
+APPROVALS lines. One rule scopes all four: an item covers a dispatch when it names one of its given cases, or names no
+case and one of its routes (an exploration's write on its page), or names neither. Imports core and workspace only."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ class ApprovalItem:
     summary: str  # the action, in the user's words
     target: str  # the record, device, tenant or page it acts on
     cases: list[str]  # the case ids that need it
+    routes: list[str]  # with no cases, the pages it is for (an exploration's), each as core.norm_route spells it
     parameters: dict[str, str]  # what its safety rule asks for (window, baseline, cleanup...), each value on one line
     rule: str  # the safety rule that gates it, '' for none
     status: str  # one of STATUSES as written, else what was written
@@ -64,6 +65,11 @@ class Scoped:
 def skeleton() -> JsonObj:
     """A new plan's approvals block (prep's plan skeleton): planning records needed approvals; the run decides."""
     return {"approvals": {"reviewed": False, "items": []}}
+
+
+def present(plan: JsonObj) -> bool:
+    """Whether the plan has run approvals at all: an explore plan is gated on them only once it has (ADR 0007)."""
+    return "approvals" in plan
 
 
 def read(plan: JsonObj) -> PlanApprovals:
@@ -98,9 +104,11 @@ def _item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
         said.append(f"`kind` must be one of {', '.join(KINDS)}")
     if status not in STATUSES:
         said.append(f"`status` must be one of {', '.join(STATUSES)}")
-    cases = x.get("cases", [])
+    cases, routes = x.get("cases", []), x.get("routes", [])
     if not isinstance(cases, list):
         said.append("`cases` must be a list of case ids")
+    if not isinstance(routes, list):
+        said.append("`routes` must be a list of routes")
     params = x.get("parameters", {})
     if not isinstance(params, dict):
         said.append("`parameters` must be an object")
@@ -111,6 +119,7 @@ def _item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
         summary=flat(x.get("summary")),
         target=flat(x.get("target")),
         cases=[c for c in map(flat, cases if isinstance(cases, list) else []) if c],
+        routes=[r for r in map(core.norm_route, routes if isinstance(routes, list) else []) if r],
         parameters=values,
         rule=flat(x.get("rule")),
         status=status,
@@ -130,14 +139,21 @@ def line(item: ApprovalItem) -> str:
     return f"{head} ({'; '.join(parts)})" if parts else head
 
 
-def for_cases(plan: JsonObj, given_ids: Iterable[str] | None) -> Scoped:
-    """What the plan's run approvals say for a dispatch of the cases `given_ids` (None: the whole plan, as the plan
-    lint and the handoff read it). An item covers the dispatch when it names one of those cases or names none; the
-    legacy `may_change` lines name none, so they reach every brief. Found by the fact check: an approval TC-2's
-    dispatch would refuse reached TC-1's brief as MAY CHANGE, the gate and the brief scoping it two ways."""
+def for_cases(plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[str] = ()) -> Scoped:
+    """What the plan's run approvals say for a dispatch of the cases `given_ids` on the page `routes` names (None: the
+    whole plan, as the plan lint and the handoff read it). An item covers the dispatch when it names one of those
+    cases, or names no case and one of `routes`, or names neither; the legacy `may_change` lines name neither, so they
+    reach every brief. Found by the fact check: an approval TC-2's dispatch would refuse reached TC-1's brief as MAY
+    CHANGE, the gate and the brief scoping it two ways; found by audit: an exploration's write approval for one page
+    reached every page of the batch, so an unapproved write on the others was never flagged."""
     a = read(plan)
     ids = None if given_ids is None else set(given_ids)
-    mine = [i for i in a.items if ids is None or not i.cases or ids & set(i.cases)]
+    here = {core.norm_route(r) for r in routes}
+    mine = [
+        i
+        for i in a.items
+        if ids is None or (ids & set(i.cases) if i.cases else not i.routes or bool(here & set(i.routes)))
+    ]
     return Scoped(
         refusals=_refusals(a, mine),
         may_change=_changes(plan, mine)[:MAY_CHANGE_LINES],

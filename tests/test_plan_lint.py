@@ -146,8 +146,43 @@ class Approvals(Base):
         plan = {k: v for k, v in self.plan.items() if k != "approvals"} | {"kind": "plan"}
         self.assertTrue(any(w.startswith("`approvals` is missing") for w in self.approval_warnings(plan)))
 
-    def test_an_explore_run_is_never_gated(self):
-        plan_lint.gate(self.with_items(self.item(status="pending"), reviewed=False), self.run_dir, "explore")
+    def test_an_explore_run_is_gated_on_its_approvals_alone(self):
+        """ADR 0007/0013 (2026-12-06): explore and spot-check runs are gated on run approvals when the plan has them,
+        never on ACs or the saved walk; an item scoped to another route or case refuses nothing here."""
+        for mode in ("explore", "spot-check"):
+            with self.assertRaisesRegex(core.BadInput, "reviewed"):
+                plan_lint.gate(self.with_items(reviewed=False, kind="explore"), self.run_dir, mode, [], ["/a"])
+        elsewhere = [self.item(status="pending", cases=[], routes=["/b"]), self.item(id="APR-2", status="pending")]
+        plan_lint.gate(self.with_items(*elsewhere, kind="explore"), self.run_dir, "explore", [], ["/a"])
+        with self.assertRaisesRegex(core.BadInput, "APR-1"):
+            plan_lint.gate(self.with_items(*elsewhere, kind="explore"), self.run_dir, "explore", [], ["/b"])
+        no_block = {k: v for k, v in self.plan.items() if k != "approvals"} | {"kind": "explore"}
+        plan_lint.gate(no_block, self.run_dir, "explore", [], ["/a"])  # an explore plan before the review: ungated
+
+    def test_an_approval_scoped_to_a_route_reaches_that_route_only(self):
+        from qa_sdet import approvals
+
+        plan = self.with_items(self.item(cases=[], routes=["/a/"]), self.item(id="APR-2", cases=[], summary="Any"))
+        self.assertIn("Save speed 130", " ".join(approvals.for_cases(plan, [], ["/a"]).may_change))
+        self.assertEqual(
+            [x.split(" (")[0] for x in approvals.for_cases(plan, [], ["/b"]).may_change], ["Any"]
+        )  # no cases and no routes: every brief
+        self.assertEqual(len(approvals.for_cases(plan, None).may_change), 2)  # the whole plan
+
+    def test_an_explore_plans_approvals_are_linted(self):
+        cases = [
+            {"id": "TC-1", "route": "/a", "steps": ["Open /a", "Save the name qa-sdet-1"], "expected": "x",
+             "priority": "P1"},
+            {"id": "TC-2", "route": "/b"},
+        ]  # fmt: skip
+        plan = self.with_items(self.item(cases=[], status="pending"), reviewed=False, kind="explore")
+        plan |= {"cases": cases}
+        said = self.approval_warnings(plan)
+        for want in ("APR-1 names no case or route", "TC-1's steps change data", "`approvals.reviewed` is not true"):
+            self.assertTrue(any(want in w for w in said), (want, said))
+        written = plan_lint.write_warnings(plan, self.run_dir)
+        self.assertTrue(any(w.startswith("TC-2 has no steps, expected, priority") for w in written), written)
+        self.assertFalse([w for w in written if "names no AC" in w], written)
 
     def test_what_planning_misses_is_named(self):
         cases = [

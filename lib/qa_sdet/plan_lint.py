@@ -33,13 +33,14 @@ def refusals(
     run_dir: str | Path | None,
     impact: impact_map.ImpactMap | None = None,
     given_ids: Iterable[str] | None = None,
+    routes: Iterable[str] = (),
 ) -> list[str]:
     """What the gate refuses a gated plan for: each AC no case of its ticket covers, then the impact map's refusals
     (an uncovered affected location, a saved-walk route the plan leaves unaccounted, a saved walk that can't be
     read), then its run approvals not yet decided for the cases given (approvals.for_cases, the answer the brief's
     MAY CHANGE reads too)."""
     impact = impact or impact_map.read(plan, None, run_dir)
-    approved = approvals.for_cases(plan, given_ids)
+    approved = approvals.for_cases(plan, given_ids, routes)
     return uncovered_said(plan, results.merged_cases(plan, [], [])) + impact.refusals + approved.refusals
 
 
@@ -48,19 +49,23 @@ FIXTURE_RE = re.compile(r"qa-sdet-[\w-]*\w")
 
 
 def approval_warnings(plan: JsonObj) -> list[str]:
-    """The plan lint's run-approval warnings for a plan or ticket plan with cases: on a ticket plan, what the gate will
-    refuse some dispatch for (approvals.for_cases of the whole plan); on a plan, a missing block or a decision planning
-    made for the user; on both, what the block can't be read as, an item naming an unknown case or none, a pending item
+    """The plan lint's run-approval warnings for a plan or ticket plan with cases, or an explore plan with `approvals`:
+    on a ticket or explore plan, what the gate will refuse some dispatch for (approvals.for_cases of the whole plan);
+    on a plan, a missing block or a decision planning made for the user; on all, what the block can't be read as, an
+    item naming an unknown case or none (on an explore plan of several pages: no case and no route), a pending item
     with no target, a case whose steps change data with no item naming it, and a `qa-sdet-` record a case lists as a
     prerequisite and creates itself."""
     kind = plan_file.kind(plan)
-    if kind not in ("plan", "ticket") or not impact_map.has_cases(plan):
+    explore = kind == "explore" and approvals.present(plan)
+    if not explore and (kind not in ("plan", "ticket") or not impact_map.has_cases(plan)):
         return []
     a = approvals.read(plan)
-    if kind == "ticket":
+    if explore:
+        out = [f"{r}: dispatch refuses its run until the user's decision is recorded" for r in _whole(plan)]
+    elif kind == "ticket":
         out = [
             f"{r}: dispatch refuses the plan until the run records the user's decision (qa-plan never sets it)"
-            for r in approvals.for_cases(plan, None).refusals
+            for r in _whole(plan)
         ]
     elif not a.present:
         out = ['`approvals` is missing: record each needed approval of the cases, `"reviewed": false` and every item '
@@ -74,9 +79,15 @@ def approval_warnings(plan: JsonObj) -> list[str]:
     out += [f"`approvals`: {m}" if m.startswith("`") else m for m in a.malformed]
     cases = plan_file.entries(plan, "cases")
     have = {workspace.flat(c.get("id")) for c in cases}
+    pages = {
+        core.norm_route(x.get("route")) for x in [*cases, *plan_file.entries(plan, "impact_map")] if x.get("route")
+    }
     for i in a.items:
         out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
-        out += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
+        if not explore:
+            out += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
+        elif not i.cases and not i.routes and len(pages) > 1:
+            out.append(f"{i.id} names no case or route: on a plan of several pages it reaches every page's brief")
         out += (
             [f"{i.id} has no `target`: name the record, device, tenant or page"]
             if not i.target and i.status != "approved"
@@ -99,18 +110,33 @@ def approval_warnings(plan: JsonObj) -> list[str]:
     return out
 
 
-def gate(plan: JsonObj, run: Path, mode: str, given_ids: Iterable[str] | None = None) -> None:
-    """The dispatch gate (ADR 0013), for `dispatch` in `mode` of the cases `given_ids` (None: every case): BadInput
-    for an analysis run as a ticket run (no cases yet), else naming each refusal that keeps a gated plan's cases from
-    running. A plan made before the finder (no saved walk) is gated on its ACs and entries only, and told so."""
+def _whole(plan: JsonObj) -> list[str]:
+    """What the gate refuses some dispatch of the plan for, on its run approvals (approvals.for_cases of it all)."""
+    return approvals.for_cases(plan, None).refusals
+
+
+def gate(
+    plan: JsonObj, run: Path, mode: str, given_ids: Iterable[str] | None = None, routes: Iterable[str] = ()
+) -> None:
+    """The dispatch gate (ADR 0013), for `dispatch` in `mode` of the cases `given_ids` (None: every case) on the page
+    `routes` names: BadInput for an analysis run as a ticket run (no cases yet), else naming each refusal that keeps a
+    gated plan's cases from running. A plan made before the finder (no saved walk) is gated on its ACs and entries
+    only, and told so. An explore or spot-check run is gated on the plan's run approvals alone, when it has them."""
     if mode == "ticket" and not impact_map.has_cases(plan):
         raise core.BadInput(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
         )
+    if mode in ("explore", "spot-check") and approvals.present(plan):
+        if said := approvals.for_cases(plan, given_ids, routes).refusals:
+            raise core.BadInput(
+                f"dispatch: {run_folder.plan(run)} is not reconciled: record the user's decision on each needed "
+                f"approval of this page ({approvals.DOC}), then dispatch again:\n" + "\n".join(f"- {g}" for g in said)
+            )
+        return
     if not is_gated(plan, mode):
         return
     m = impact_map.read(plan, None, run)
-    gaps = refusals(plan, run, m, given_ids)
+    gaps = refusals(plan, run, m, given_ids, routes)
     if gaps:
         raise core.BadInput(
             f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
@@ -329,7 +355,8 @@ def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
     held against its cases: an AC's route is often where a setting is chosen, and its cases rightly check where the
     setting shows (3 of the 16 fixture-impact plans)."""
     out = []
-    gated = is_gated(plan)
+    explore = plan_file.kind(plan) == "explore"  # its cases are hypotheses from the trace: tied to no AC
+    gated = is_gated(plan) or explore
     for c in cases:
         cid = core.as_text(c.get("id")) or "a case"
         if gated and (missing := [f for f in CASE_FIELDS if not _filled(c.get(f))]):
@@ -339,7 +366,7 @@ def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
         tied = (
             results.case_acs(c) or _ids(c.get("impact_ids")) or _ids(c.get("risk_ids")) or _filled(c.get("rationale"))
         )
-        if not tied:
+        if not tied and not explore:
             out.append(
                 f"{cid} names no AC, impact entry or risk and has no rationale: tie it to one, or say why it is in scope"
             )

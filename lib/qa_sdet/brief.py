@@ -63,6 +63,7 @@ class Job:
     order: Order  # what the command asked for
     mode: str  # "ticket" or "explore": the order's, else what the plan's kind says
     page: str  # the page the explorer tests: the route, or the detail page it leads to
+    routes: tuple[str, ...]  # the page and the route dispatch was asked for: a run approval's `routes` name either
     target: str  # the route's URL
     slug: str  # names the brief and the run file
     used: list[str]  # the run ids this slug's brief and earlier run file already hold
@@ -74,8 +75,9 @@ class Job:
 
 
 def _approved(job: Job) -> approvals.Scoped:
-    """What the plan's run approvals say for the given cases: the gate read the same answer (approvals.for_cases)."""
-    return approvals.for_cases(job.plan, [_flat(c.get("id")) for c in job.given])
+    """What the plan's run approvals say for the given cases on this page: the gate read the same answer
+    (approvals.for_cases)."""
+    return approvals.for_cases(job.plan, [_flat(c.get("id")) for c in job.given], job.routes)
 
 
 def _approval_blocks(job: Job) -> list[str]:
