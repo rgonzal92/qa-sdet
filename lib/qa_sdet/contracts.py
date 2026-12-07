@@ -47,7 +47,9 @@ ReasonKind = Literal[
     "NOT_RUN",
 ]
 BugRefKind = Literal["draft", "hash", "jira", "none"]  # what a bug reference names (core.BugRef)
-WalkState = Literal["saved", "missing", "unreadable"]  # the consumer finder's saved walk (impact_map.ImpactMap.walk)
+WalkState = Literal[
+    "saved", "missing", "unreadable"
+]  # a saved walk's state (saved_walk.SavedWalk, impact_map.ImpactMap.walk)
 
 
 class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_start, read by hooks/guard.py

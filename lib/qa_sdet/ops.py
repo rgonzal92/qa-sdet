@@ -63,10 +63,11 @@ def make_rundir(project, label, day=None, plan=False):
     return run
 
 
-def init_explore_plan(run, route, title, objective=None):
+def init_explore_plan(run, route, title, objective=None, targets=()):
     """The plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`, the
     charter as its `objective` when given, `created` now, env (the route's URL: a full URL as it is, else qaBaseUrl +
-    the route, or qaBaseUrl; the config's browser), no ticket, case or question, and run approvals reviewed with
+    the route, or qaBaseUrl; the config's browser), no ticket, case or question, its `targets` (the pages it explores:
+    dispatch runs any other route of it as a spot-check, plan_lint.mode_of), and run approvals reviewed with
     nothing to approve (ADR 0007): its briefs say MAY CHANGE nothing, and an item the run adds for a page gates that
     page's dispatch until the user decides it (run-setup's Run approvals). No `may_change`: its lines name no page."""
     from . import approvals
@@ -88,6 +89,7 @@ def init_explore_plan(run, route, title, objective=None):
         "tickets": [],
         "cases": [],
         "questions": [],
+        "targets": list(targets),
         **approvals.skeleton(reviewed=True),  # nothing to decide: no change is asked yet
     }
     core.write(f, json.dumps(plan, indent=1) + "\n")
@@ -394,10 +396,18 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
-    mode = order.mode or plan_lint.mode_of(plan)
     # the plan is read scrubbed (`?session_id=[REDACTED]`): the route asked is matched as the scrub spells it
-    keys = {core.route_key(scrub.redact(r)) for r in (page, asked)}
+    said = [scrub.redact(r) for r in (page, asked)]
+    mode = order.mode or plan_lint.mode_of(plan, said)
+    keys = {core.route_key(r) for r in said}
     cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
+    run_mode = run_folder.mode(mode)
+    if run_mode and not run_mode.open_ended and not run_mode.ticketed and not cases:  # it has no charter but its cases
+        why = "" if order.mode else f" (it is not a target of this exploration: {', '.join(plan_file.targets(plan))})"
+        raise core.BadInput(
+            f"dispatch: {asked} runs as a spot-check{why}, which runs only the plan's cases on its route, and "
+            "plan.json has none there: add one for the traced component it checks, or dispatch it with --mode explore"
+        )
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)

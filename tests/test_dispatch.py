@@ -1286,6 +1286,31 @@ class DispatchGate(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(brief_format.may_change(Path(json.loads(out)["brief"]).read_text()), [])
 
+    def test_an_explorations_other_pages_run_as_spot_checks_unless_told(self):
+        """ADR 0021: a page an exploration only spot-checks must not be explored whole and stamped as visited. Found by
+        the 2026-12-06 review: dispatch ran every route of an explore plan in explore mode unless told, so a spot-check
+        dispatched without --mode explored the secondary page. The plan's `targets` decide; --mode still wins."""
+        case = {"id": "TC-1", "route": "/b", "steps": ["Open"], "expected": "x", "priority": "P1"}
+        plan = {"kind": "explore", "title": "/a", "tickets": [], "cases": [case], "questions": [], "targets": ["/a"],
+                "approvals": {"reviewed": True, "items": []}}  # fmt: skip
+        self.write(plan)
+
+        def mode(route, *extra):
+            (self.home / ".active").unlink(missing_ok=True)
+            code, out, err = self.dispatch(route, *extra)
+            self.assertEqual(code, 0, err)
+            return brief_format.head(Path(json.loads(out)["brief"]).read_text()).mode
+
+        self.assertEqual((mode("/a"), mode("/a?tab=1"), mode("/b")), ("explore", "explore", "spot-check"))
+        self.assertEqual(mode("/b", "--mode", "explore"), "explore")
+        (self.home / ".active").unlink(missing_ok=True)
+        code, out, err = self.dispatch("/c")  # no target, no case: nothing to spot-check
+        self.assertEqual(code, 2, out)
+        self.assertIn("/c runs as a spot-check (it is not a target of this exploration: /a)", err)
+        self.assertEqual(self.dispatch("/a", "--mode", "spot-check")[0], 2)  # a spot-check runs its cases alone
+        self.write({k: v for k, v in plan.items() if k != "targets"})  # an older plan: every route explored
+        self.assertEqual(mode("/b"), "explore")
+
     def test_an_ac_with_no_case_is_refused_and_named(self):
         self.write({**self.plan, "cases": [c for c in self.plan["cases"] if c["id"] != "TC-2"]})
         err = self.refused()

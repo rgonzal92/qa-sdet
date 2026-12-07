@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import approvals, core, impact_map, md, plan_file, results, run_folder, workspace
+from . import approvals, core, impact_map, md, plan_file, results, run_folder, saved_walk, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -17,9 +17,18 @@ if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj
 
 
-def mode_of(plan: JsonObj) -> str:
-    """The mode `dispatch` runs a plan in when not told: explore for an explore plan (plan_file.kind), else ticket."""
-    return "explore" if plan_file.kind(plan) == "explore" else "ticket"
+def mode_of(plan: JsonObj, routes: Iterable[str] | None = None) -> str:
+    """The mode `dispatch` runs a plan in when not told: ticket for a ticket's plan; for an explore plan (plan_file.kind)
+    explore, but a spot-check for a page (`routes`, the page and the route asked) that is none of its `targets`
+    (plan_file.targets; ADR 0021: a page an exploration only spot-checks is never explored whole). Found by the
+    2026-12-06 review: a secondary page dispatched without --mode spot-check was explored and stamped as visited. A
+    plan that names no targets, or no `routes` (the plan as a whole), is explore."""
+    if plan_file.kind(plan) != "explore":
+        return "ticket"
+    targets = {core.norm_route(t) for t in plan_file.targets(plan)}
+    if routes is None or not targets or targets & {core.norm_route(r) for r in routes}:
+        return "explore"
+    return "spot-check"
 
 
 def is_gated(plan: JsonObj, mode: str | None = None) -> bool:
@@ -435,18 +444,16 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
             out.append(
                 f"memory correction {n} names code ({', '.join(names)}): the report shows it; write it in the app's own words"
             )
-    data, why = run_folder.read(run_folder.consumers(run_dir))
-    if why or not isinstance(data, dict):
+    walk = saved_walk.read(run_dir)
+    if walk.state != "saved":  # the impact map says an unreadable one is refused
         return out
-    out += _module_routes(plan, data.get("routes"), tickets)
-    ticket = t if isinstance(t := data.get("ticket"), dict) else {}
+    out += _module_routes(plan, walk.routes, tickets)
     keys = [t["key"] for t in tickets]
-    if ticket.get("key") and keys and ticket["key"] not in keys:
+    if walk.ticket and keys and walk.ticket not in keys:
         out.append(
-            f"the saved walk was made for {ticket['key']}, not {', '.join(keys)}: run qa-mem consumers again with --save"
+            f"the saved walk was made for {walk.ticket}, not {', '.join(keys)}: run qa-mem consumers again with --save"
         )
-    heads = h if isinstance(h := data.get("repo_heads"), dict) else {}
-    if heads:
+    if heads := walk.repo_heads:
         from . import trace_memory
 
         live = trace_memory.live_repo_meta([str(r) for r in heads])
@@ -458,13 +465,13 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
     return out
 
 
-def _module_routes(plan: JsonObj, walked: object, tickets: list[JsonObj]) -> list[str]:
+def _module_routes(plan: JsonObj, walked: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
     """Each module route of a page the saved walk reached (one with `shown_at`) that an AC, case, impact entry or
     ruled-out line of the plan names it by: a plan names a page by the route the app shows it at, its shell route (the
     one dispatch opens and run files name). Only a warning: the impact map counts either route as the page's."""
     shells = {}
-    for r in walked if isinstance(walked, list) else []:
-        if isinstance(r, dict) and (at := impact_map.shown_at(r)):
+    for r in walked:
+        if at := impact_map.shown_at(r):
             shells.setdefault(core.norm_route(r.get("route")), at)
     if not shells:
         return []

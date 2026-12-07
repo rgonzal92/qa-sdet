@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import core, md, plan_file, run_folder
+from . import core, md, plan_file, run_folder, saved_walk
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -107,24 +107,6 @@ def _ruled(x: object) -> bool:
 def _ruled_out_said(plan: JsonObj) -> object:
     sa = plan.get("source_analysis")
     return sa.get("ruled_out") if isinstance(sa, dict) else None
-
-
-def _saved_walk(run_dir: str | Path | None) -> tuple[WalkState, list[JsonObj], list[str]]:
-    """(state, routes, unresolved texts) of the consumer finder's saved walk (run_folder.consumers): missing (no folder,
-    no file), unreadable (no JSON object, or its routes or unresolved no list) or saved."""
-    data, why = run_folder.read(run_folder.consumers(run_dir)) if run_dir is not None else (None, "missing")
-    if why == "missing":
-        return "missing", [], []
-    if why:
-        return "unreadable", [], []
-    routes, unresolved = (data.get("routes", []), data.get("unresolved", [])) if isinstance(data, dict) else (0, 0)
-    if not isinstance(routes, list) or not isinstance(unresolved, list):
-        return "unreadable", [], []
-    return (
-        "saved",
-        [r for r in routes if isinstance(r, dict) and isinstance(r.get("route"), str)],
-        [u["text"] for u in unresolved if isinstance(u, dict) and isinstance(u.get("text"), str)],
-    )
 
 
 # ---------- each finding's one wording: the lint and the gate say it alike
@@ -353,7 +335,8 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     plan = plan if isinstance(plan, dict) else {}
     locations = _locations(plan, cases)
     ruled = _ruled_out(plan)
-    walk, routes, unresolved = _saved_walk(run_dir)
+    saved = saved_walk.read(run_dir)
+    walk, routes, unresolved = saved.state, saved.routes, saved.unresolved
     unaccounted = _unaccounted(plan, locations, ruled, routes)
     traced = isinstance(plan.get("impact_map"), list) and plan_file.kind(plan) != "explore"
     tickets = plan_file.tickets(plan)

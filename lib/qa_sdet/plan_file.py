@@ -51,6 +51,13 @@ def load(run: str | Path) -> JsonObj:
 
 
 # ---------- its shape
+def targets(plan: object) -> list[str]:
+    """An exploration's target pages (GLOSSARY: Target page), each route as written; [] for a plan that names none (an
+    older plan, or one of no page): dispatch then explores every route of it."""
+    v = plan.get("targets") if isinstance(plan, dict) else None
+    return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+
+
 def entries(obj: object, key: str) -> list[JsonObj]:
     """The objects of the list under `key` of `obj`; [] when it holds no list (one object written alone too)."""
     v = obj.get(key) if isinstance(obj, dict) else None

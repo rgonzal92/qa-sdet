@@ -14,7 +14,7 @@ The review proposed deeper modules: more behaviour behind a smaller interface. T
 
 - **C# and Java REST controllers in the crossing.** Backend crossings beyond GraphQL wait, as decided before.
 - **Cuts to the ticket bundle.** They wait for measured block sizes; #60 adds the measurement.
-- **Candidate 17 of the review**, one reader of the saved walk: skipped.
+- **Candidate 17 of the review**, one reader of the saved walk: skipped. Reopened 2026-12-07 (ADR 0022): an exploration's route walks now join in one saved walk, a second shape of the file, so `saved_walk` reads and writes it for every reader.
 - **The guard** (ADRs 0001–0003): no slice touches `hooks/guard.py` or its `guard_*.py` modules.
 
 ## Consequences

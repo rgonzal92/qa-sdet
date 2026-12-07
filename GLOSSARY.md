@@ -181,12 +181,20 @@ The folder that holds everything for one ticket or one exploration: its plan, it
 _Avoid_: run, run dir
 
 **Exploration**:
-A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict. Its primary runs are in explore mode, and it may verify affected components on secondary pages with spot-checks.
+A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict. It explores its target pages in explore mode, and it may verify affected components on secondary pages with spot-checks.
 _Avoid_: exploration run
 
 **Spot-check**:
 A narrow, component-only verification pass on a secondary page during an exploration, checking specific affected locations without exploring the rest of that page or marking that page freshly explored in memory.
 _Avoid_: secondary explore, mini-explore, component check
+
+**Target page**:
+A page an exploration was asked to explore: the user named it, or `--changed` or `--top` chose it. Its plan lists them as `targets`, and each gets a run in explore mode.
+_Avoid_: primary page, main page
+
+**Secondary page**:
+A page an exploration did not ask to explore but reaches through a traced component it shares with a target page. It gets a spot-check, never a run in explore mode.
+_Avoid_: other page, affected page
 
 **Heuristic**:
 A named kind of check an explorer can try on a page, such as boundary values or keyboard-only use.

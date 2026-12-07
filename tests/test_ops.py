@@ -69,6 +69,7 @@ class RunDir(Base):
                 "tickets": [],
                 "cases": [],
                 "questions": [],
+                "targets": ["/form"],
                 "approvals": {"reviewed": True, "items": []},
             },
         )
@@ -77,13 +78,19 @@ class RunDir(Base):
         plan_file.write_text(json.dumps({**plan, "may_change": ["x"]}))  # one there already is never replaced
         ops.init_explore_plan(plan_file.parent.parent, "/form", "/form")
         self.assertEqual(json.loads(plan_file.read_text())["may_change"], ["x"])
+        # found by the 2026-12-06 review: an exploration's pages were only its title, comma-separated
         code, out, _ = cli(
-            "rundir", str(self.proj), "--label", "explore-2pages", "--init-explore", "--title", "/a, /b, focus: dates"
+            "rundir", str(self.proj), "--label", "explore-2pages", "--init-explore", "--target", "/a", "--target", "/b"
         )
         plan = json.loads(run_folder.plan(out.strip()).read_text())
-        self.assertEqual((plan["title"], plan["env"]["url"]), ("/a, /b, focus: dates", "https://qa.example/app"))
+        self.assertEqual(
+            (plan["title"], plan["targets"], plan["env"]["url"]), ("/a, /b", ["/a", "/b"], "https://qa.example/app")
+        )
+        code, out, _ = cli("rundir", str(self.proj), "--label", "explore-dates", "--init-explore", "--title", "Dates")
+        self.assertEqual(json.loads(run_folder.plan(out.strip()).read_text())["targets"], [])  # no page named
         for bad in (("--keys", "PROJ-1", "--init-explore"), ("--route", "/x", "--prefix", "plan-", "--init-explore"),
-                    ("--route", "/x", "--title", "t")):  # fmt: skip
+                    ("--route", "/x", "--title", "t"), ("--route", "/x", "--init-explore", "--target", "/y"),
+                    ("--label", "x", "--target", "/y")):  # fmt: skip
             self.assertEqual(cli("rundir", str(self.proj), *bad)[0], 2, bad)
 
     def test_init_explore_keeps_a_full_url_and_the_charter(self):  # found by audit: base + full URL, --focus lost

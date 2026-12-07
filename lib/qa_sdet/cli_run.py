@@ -29,6 +29,10 @@ def cmd_rundir(args: list[str]) -> int | None:
             "rundir: --title names a ticket's folder (--keys) or an explore run's plan (--init-explore, for --route "
             "or --label)"
         )
+    if "--target" in o and not (o.get("--init-explore") and "--label" in o):
+        raise core.BadInput(
+            "rundir: --target names an exploration's pages, for --init-explore with --label (--route is its one page)"
+        )
     if o.get("--rename") and not ("--keys" in o and "--title" in o):
         raise core.BadInput(
             "rundir: --rename moves a ticket's folder to the name its --title gives (--keys KEY --title)"
@@ -46,8 +50,9 @@ def cmd_rundir(args: list[str]) -> int | None:
         label = workspace.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or "")
         run = ops.make_rundir(o["_"][0], label, plan=o.get("--prefix") == "plan-")  # a plan in qa-out, else qa-out/runs
         if o.get("--init-explore"):
-            title = o.get("--title") or o.get("--route") or o["--label"]
-            ops.init_explore_plan(run, o.get("--route"), title, o.get("--objective"))
+            targets = [o["--route"]] if "--route" in o else o.get("--target", [])
+            title = o.get("--title") or ", ".join(targets) or o["--label"]
+            ops.init_explore_plan(run, o.get("--route"), title, o.get("--objective"), targets)
         print(run)
     return 0
 
@@ -395,7 +400,7 @@ def cmd_consumers(args: list[str]) -> int | None:
     and endpoint rows when there is one. `--ticket` seeds it from the commits naming the key too. `--route` walks from a
     page instead, alone, over the --repo folders, config's sourcePaths and the code map's folders. `--save` writes the
     JSON it prints to <run-folder>/.data/consumers.json."""
-    from . import consumers, ticket_bundle, ticket_change, workspace
+    from . import consumers, saved_walk, ticket_bundle, ticket_change, workspace
 
     o = usage.parse("consumers", args)
     if "--route" in o:
@@ -406,13 +411,13 @@ def cmd_consumers(args: list[str]) -> int | None:
         if not o["--route"].strip():
             raise core.BadInput("--route needs a route: /zones, a shell route, or a section route")
         if "--save" in o:
-            consumers.save_target(o["--save"])  # a wrong folder fails before the walk
+            saved_walk.target(o["--save"])  # a wrong folder fails before the walk
         repos = consumers.route_repos(ticket_bundle.explicit_repos(o.get("--repo", [])))
         if not repos:
             raise core.BadInput("--route: no source folder: give --repo <dir>, or set sourcePaths in the config")
         found = consumers.find_route(o["--route"], repos)
         if "--save" in o:
-            consumers.save(o["--save"], found)
+            saved_walk.save(o["--save"], found)
         print(json.dumps(found, indent=1, ensure_ascii=False))
         return 0
     if not (o["_"] or "--ticket" in o or "--dirty" in o) or not o.get("--repo"):
@@ -421,13 +426,13 @@ def cmd_consumers(args: list[str]) -> int | None:
     if "--workspace" in o and not ticket:
         raise core.BadInput("--workspace needs --ticket: its siblings are the repos whose commits name it")
     if "--save" in o:
-        consumers.save_target(o["--save"])  # a wrong folder fails before the walk
+        saved_walk.target(o["--save"])  # a wrong folder fails before the walk
     repos = ticket_bundle.explicit_repos(o["--repo"])
     roots = [*core.strs(core.config(), "sourceRoots"), *o.get("--workspace", [])] if ticket else []
     change = ticket_change.read(repos, ticket, roots, dirty="--dirty" in o)
     found = consumers.find(o["_"], change, "--dirty" in o)
     if "--save" in o:
-        consumers.save(o["--save"], found)
+        saved_walk.save(o["--save"], found)
     print(json.dumps(found, indent=1, ensure_ascii=False))
     return 0
 
