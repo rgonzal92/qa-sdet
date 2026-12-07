@@ -1,4 +1,4 @@
-"""The console card (qa_sdet.evidence): `qa-mem console-card`, a bug's console errors drawn as an evidence image."""
+"""The console card (qa_sdet.console_card): `qa-mem console-card`, a bug's console errors drawn as an evidence image."""
 
 import builtins
 import importlib.util
@@ -8,7 +8,7 @@ from unittest import mock
 
 from support import Base, FakeBrowser, cli, done
 
-from qa_sdet import evidence
+from qa_sdet import console_card, evidence
 
 HAVE_PIL = importlib.util.find_spec("PIL") is not None
 SECRET = "abc123secret"  # planted: the card must show it redacted
@@ -43,14 +43,14 @@ class CardText(unittest.TestCase):
 
     def test_the_same_message_from_one_source_is_one_group_with_its_count_in_the_order_first_seen(self):
         seen = [("a", "s1"), ("b", "s2"), ("a", "s1"), ("a", "s3"), ("a", "s1")]
-        self.assertEqual(evidence.console_groups(seen), [("a", "s1", 3), ("b", "s2", 1), ("a", "s3", 1)])
-        self.assertEqual(evidence.console_groups(seen, "A"), [("a", "s1", 3), ("a", "s3", 1)])  # any case
-        self.assertEqual(evidence.console_groups([("Zone 5 failed", "")], "zone 5"), [("Zone 5 failed", "", 1)])
-        self.assertEqual(evidence.console_groups(seen, "c"), [])
-        self.assertEqual(evidence.console_groups([]), [])
+        self.assertEqual(console_card.console_groups(seen), [("a", "s1", 3), ("b", "s2", 1), ("a", "s3", 1)])
+        self.assertEqual(console_card.console_groups(seen, "A"), [("a", "s1", 3), ("a", "s3", 1)])  # any case
+        self.assertEqual(console_card.console_groups([("Zone 5 failed", "")], "zone 5"), [("Zone 5 failed", "", 1)])
+        self.assertEqual(console_card.console_groups(seen, "c"), [])
+        self.assertEqual(console_card.console_groups([]), [])
 
     def test_the_card_shows_each_message_its_source_and_count_with_secrets_redacted(self):
-        lines = evidence.console_card_lines(CONSOLE_LOG)
+        lines = console_card.console_card_lines(CONSOLE_LOG)
         self.assertEqual(
             lines,
             [
@@ -63,13 +63,13 @@ class CardText(unittest.TestCase):
         )
         self.assertNotIn(SECRET, json.dumps(lines))
         # the card's own words are ASCII (and "…"): Pillow's bundled font draws a box for a multiplication sign, a dash or an umlaut
-        log = "[ERROR] " + "e" * (evidence.CONSOLE_CHARS + 1) + "\n" + "".join(f"[ERROR] {i}\n" for i in range(20))
-        own = "".join(t for _, t in evidence.console_card_lines(log))
+        log = "[ERROR] " + "e" * (console_card.CONSOLE_CHARS + 1) + "\n" + "".join(f"[ERROR] {i}\n" for i in range(20))
+        own = "".join(t for _, t in console_card.console_card_lines(log))
         self.assertTrue(all(c.isascii() or c == "…" for c in own), own)
 
     def test_match_keeps_the_bugs_own_error(self):
         self.assertEqual(
-            evidence.console_card_lines(CONSOLE_LOG, "typeerror: ROWS"),
+            console_card.console_card_lines(CONSOLE_LOG, "typeerror: ROWS"),
             [
                 ("head", "3 console errors"),
                 ("msg", "3x  TypeError: rows is undefined"),
@@ -77,22 +77,22 @@ class CardText(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            evidence.console_card_lines("[ERROR] one @ :1\n"),
+            console_card.console_card_lines("[ERROR] one @ :1\n"),
             [("head", "1 console error"), *[("msg", "1x  one"), ("src", "source: :1")]],
         )
-        self.assertEqual(evidence.console_card_lines(CONSOLE_LOG, "no such text"), [])
+        self.assertEqual(console_card.console_card_lines(CONSOLE_LOG, "no such text"), [])
         # #73 A3: --match was compared with the redacted message, so the message as the console showed it, a token
         # in it, never matched: it is redacted the same way first
         self.assertEqual(
-            evidence.console_card_lines(CONSOLE_LOG, f"zones?token={SECRET}")[1],
+            console_card.console_card_lines(CONSOLE_LOG, f"zones?token={SECRET}")[1],
             ("msg", "1x  Zone sync failed for https://api.qa.example/zones?token=[REDACTED]"),
         )
-        self.assertEqual(evidence.console_card_lines("### Result\nTotal messages: 0\n"), [])
-        self.assertEqual(evidence.console_card_lines(""), [])
+        self.assertEqual(console_card.console_card_lines("### Result\nTotal messages: 0\n"), [])
+        self.assertEqual(console_card.console_card_lines(""), [])
 
     def test_a_secret_split_over_lines_or_in_the_source_is_redacted_too(self):
         log = f"[ERROR] call failed @ https://api.qa.example/x?token={SECRET}:1\nTypeError: x\n    at f (https://h.example/a.js?api_key={SECRET}:1:2)\n"
-        lines = evidence.console_card_lines(log)
+        lines = console_card.console_card_lines(log)
         self.assertNotIn(SECRET, json.dumps(lines))
         self.assertIn(("src", "source: https://api.qa.example/x?token=[REDACTED]"), lines)
 
@@ -100,80 +100,82 @@ class CardText(unittest.TestCase):
         # the card is an image: nothing scrubs it afterwards (scrub_tree reads text), so it needs the same redaction
         # the console log and the draft get (scrub.redact_json_text on top of scrub.redact)
         body = json.dumps({"email": "a@b.example", "password": SECRET})
-        lines = evidence.console_card_lines(f"[ERROR] Login failed {body} @ http://localhost:8765/src/login.js:9\n")
+        lines = console_card.console_card_lines(f"[ERROR] Login failed {body} @ http://localhost:8765/src/login.js:9\n")
         self.assertNotIn(SECRET, json.dumps(lines))
         self.assertIn("a@b.example", json.dumps(lines))  # only the secret-named key's value goes
 
     def test_a_secret_names_value_in_a_message_is_redacted(self):  # #69: `password=…` reached the card as it was
-        lines = evidence.console_card_lines(f"[ERROR] login failed password={SECRET} @ http://localhost:8765/a.js:9\n")
+        lines = console_card.console_card_lines(
+            f"[ERROR] login failed password={SECRET} @ http://localhost:8765/a.js:9\n"
+        )
         self.assertNotIn(SECRET, json.dumps(lines))
         self.assertIn(("msg", "1x  login failed password=[REDACTED]"), lines)
 
     def test_a_message_is_cut_only_past_the_cap_and_messages_past_the_shown_ones_are_counted(self):
-        cap = evidence.CONSOLE_CHARS
+        cap = console_card.CONSOLE_CHARS
         whole = "x" * cap
-        self.assertEqual(evidence.console_card_lines(f"[ERROR] {whole}\n")[1], ("msg", f"1x  {whole}"))
+        self.assertEqual(console_card.console_card_lines(f"[ERROR] {whole}\n")[1], ("msg", f"1x  {whole}"))
         self.assertEqual(
-            evidence.console_card_lines(f"[ERROR] {whole}yz\tw\n")[1],
+            console_card.console_card_lines(f"[ERROR] {whole}yz\tw\n")[1],
             ("msg", f"1x  {whole}… (+4 characters, see the console log)"),
         )
         self.assertEqual(
-            evidence.console_card_lines("[ERROR] a \t  b\n"),
+            console_card.console_card_lines("[ERROR] a \t  b\n"),
             [("head", "1 console error"), ("msg", "1x  a b"), ("src", "source: not given")],
         )
-        n = evidence.CONSOLE_SHOWN
+        n = console_card.CONSOLE_SHOWN
         log = "".join(f"[ERROR] e{i} @ :1\n" for i in range(n + 2)) + "[ERROR] e0 @ :1\n"
-        lines = evidence.console_card_lines(log)
+        lines = console_card.console_card_lines(log)
         self.assertEqual(lines[0], ("head", f"{n + 3} console errors, {n + 2} different"))
         self.assertEqual(lines[1], ("msg", "2x  e0"))
         self.assertEqual([t for k, t in lines if k == "msg"][-1], f"1x  e{n - 1}")
         self.assertEqual(lines[-1], ("more", "+2 more different messages, not shown: see the console log"))
         one_more = "".join(f"[ERROR] e{i} @ :1\n" for i in range(n + 1))
         self.assertEqual(
-            evidence.console_card_lines(one_more)[-1],
+            console_card.console_card_lines(one_more)[-1],
             ("more", "+1 more different message, not shown: see the console log"),
         )
-        self.assertEqual(len(evidence.console_card_lines(one_more[: one_more.rindex("[ERROR]")])), 1 + 2 * n)
+        self.assertEqual(len(console_card.console_card_lines(one_more[: one_more.rindex("[ERROR]")])), 1 + 2 * n)
 
     def test_wrapping_keeps_every_character_and_each_line_within_the_width(self):
         """The card wraps a long message, never cuts it: words stay whole when they fit, an over-long one (a URL) is
         broken, and the lines together hold the whole text."""
         text = "TypeError: cannot read properties of undefined (reading 'rows') at " + "https://x.example/" + "a" * 70
-        lines = evidence._wrap(Measure(), text, None, 30)
+        lines = evidence.wrap_text(Measure(), text, None, 30)
         self.assertTrue(all(len(t) <= 30 for t in lines), lines)
         self.assertEqual("".join(lines).replace(" ", ""), text.replace(" ", ""))
         self.assertEqual(lines[:3], ["TypeError: cannot read", "properties of undefined", "(reading 'rows') at"])
         self.assertEqual(lines[3], "https://x.example/aaaaaaaaaaaa")
-        self.assertEqual(evidence._wrap(Measure(), "ab cd", None, 5), ["ab cd"])  # exactly the width fits
-        self.assertEqual(evidence._wrap(Measure(), "ab cde", None, 5), ["ab", "cde"])
-        self.assertEqual(evidence._wrap(Measure(), "abcdefg h", None, 3), ["abc", "def", "g h"])
-        self.assertEqual(evidence._wrap(Measure(), "", None, 3), [])
+        self.assertEqual(evidence.wrap_text(Measure(), "ab cd", None, 5), ["ab cd"])  # exactly the width fits
+        self.assertEqual(evidence.wrap_text(Measure(), "ab cde", None, 5), ["ab", "cde"])
+        self.assertEqual(evidence.wrap_text(Measure(), "abcdefg h", None, 3), ["abc", "def", "g h"])
+        self.assertEqual(evidence.wrap_text(Measure(), "", None, 3), [])
         # mutation testing: the font is measured, spaces are kept as written, a word as wide as the line stays whole
         wide = type("Wide", (), {"textlength": lambda self, t, font: len(t) * font})()
-        self.assertEqual(evidence._wrap(wide, "abc de fghijk", 2, 8), ["abc", "de", "fghi", "jk"])
-        self.assertEqual(evidence._wrap(Measure(), "3x  TypeError", None, 40), ["3x  TypeError"])
-        self.assertEqual(evidence._wrap(Measure(), "abcde", None, 5), ["abcde"])
-        self.assertEqual(evidence._wrap(Measure(), "ab", None, 1), ["a", "b"])
+        self.assertEqual(evidence.wrap_text(wide, "abc de fghijk", 2, 8), ["abc", "de", "fghi", "jk"])
+        self.assertEqual(evidence.wrap_text(Measure(), "3x  TypeError", None, 40), ["3x  TypeError"])
+        self.assertEqual(evidence.wrap_text(Measure(), "abcde", None, 5), ["abcde"])
+        self.assertEqual(evidence.wrap_text(Measure(), "ab", None, 1), ["a", "b"])
 
     def test_wrapping_never_splits_a_characters_code_or_a_letter_from_its_mark(self):
         """#73 A14: an over-long word was broken at any character: inside the \\u code written for a character the
         font lacks (`\\u00` then `e9`), or between a letter and the combining mark drawn on it."""
-        self.assertEqual(evidence._wrap(Measure(), "ab\\u00e9cd", None, 6), ["ab", "\\u00e9", "cd"])
-        self.assertEqual(evidence._wrap(Measure(), "x\\U0001f600y", None, 8), ["x", "\\U0001f600", "y"])
-        self.assertEqual(evidence._wrap(Measure(), "\\u00e9", None, 4), ["\\u00e9"])  # wider than a line: whole
-        self.assertEqual(evidence._wrap(Measure(), "abcdéf", None, 5), ["abcd", "éf"])
-        self.assertEqual(evidence._wrap(Measure(), "é́́x", None, 2), ["é́́", "x"])
+        self.assertEqual(evidence.wrap_text(Measure(), "ab\\u00e9cd", None, 6), ["ab", "\\u00e9", "cd"])
+        self.assertEqual(evidence.wrap_text(Measure(), "x\\U0001f600y", None, 8), ["x", "\\U0001f600", "y"])
+        self.assertEqual(evidence.wrap_text(Measure(), "\\u00e9", None, 4), ["\\u00e9"])  # wider than a line: whole
+        self.assertEqual(evidence.wrap_text(Measure(), "abcdéf", None, 5), ["abcd", "éf"])
+        self.assertEqual(evidence.wrap_text(Measure(), "é́́x", None, 2), ["é́́", "x"])
 
     def test_an_unbroken_message_wraps_in_few_measurements(self):
         """Found trying a 5000-character message with no space (a minified bundle's error, base64): 12 s to draw,
         as each line was found by measuring every shorter prefix. The break is searched by halves."""
         m = Measure()
         with mock.patch.object(m, "textlength", wraps=m.textlength) as measured:
-            lines = evidence._wrap(m, "y" * 5000, None, 97)
+            lines = evidence.wrap_text(m, "y" * 5000, None, 97)
         self.assertEqual(lines, ["y" * 97] * 51 + ["y" * 53])
         self.assertLess(measured.call_count, 52 * 16)
         uneven = type("Uneven", (), {"textlength": lambda self, t, font=None: sum(2 if c == "W" else 1 for c in t)})()
-        self.assertEqual(evidence._wrap(uneven, "aWaWaWa", None, 4), ["aWa", "Wa", "Wa"])
+        self.assertEqual(evidence.wrap_text(uneven, "aWaWaWa", None, 4), ["aWa", "Wa", "Wa"])
 
 
 class ConsoleCardCommand(Base):
@@ -225,7 +227,7 @@ class ConsoleCardCommand(Base):
             self.assertIn(part, drawn)
         self.assertNotIn(SECRET, drawn)
         with Image.open(self.png) as img:
-            self.assertEqual((img.format, img.width), ("PNG", evidence.CARD_WIDTH))
+            self.assertEqual((img.format, img.width), ("PNG", console_card.CARD_WIDTH))
         self.assertEqual(list(self.png.parent.iterdir()), [self.png])  # no temp file left
 
     def test_it_reads_the_console_of_the_page_since_it_last_loaded(self):
@@ -251,15 +253,16 @@ class ConsoleCardCommand(Base):
         code, _, texts = self.drawn(console=f"[ERROR] {words} {url} @ :1\n")
         self.assertEqual(code, 0)
         measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-        room = evidence.CARD_WIDTH - 2 * evidence.CARD_PAD
+        room = console_card.CARD_WIDTH - 2 * console_card.CARD_PAD
         self.assertTrue(all(measure.textlength(t, font=f) <= room for t, f in texts), texts)
         msg_lines = [t for t, _ in texts][1:-1]  # between the heading and the source
         self.assertGreater(len(msg_lines), 5)
         self.assertEqual("".join(msg_lines).replace(" ", ""), f"1x{words}{url}".replace(" ", ""))
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    @mock.patch.object(evidence, "_system_font", return_value=None)  # no system font: Pillow's bundled one
-    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self, _):
+    # no system font: Pillow's bundled one
+    @mock.patch.dict(evidence.SYSTEM_FONTS, dict.fromkeys(evidence.SYSTEM_FONTS, ()))
+    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
         # an app in German or Spanish logs "\u00fcberschneidet", "est\u00e1": the bundled font drew a box for each
         code, _, texts = self.drawn(console="[ERROR] Zone \u00fcberschneidet sich: no est\u00e1 \u4fdd\u5b58 @ :1\n")
         self.assertEqual(code, 0)
@@ -288,8 +291,8 @@ class ConsoleCardCommand(Base):
 
         with mock.patch.object(builtins, "__import__", fake):
             code, out, _, _ = self.card()
-        self.assertEqual((code, out), (0, {"path": str(self.png), "made": False, "note": evidence.NO_PILLOW_CARD}))
-        self.assertIn("no console image", evidence.NO_PILLOW_CARD)
+        self.assertEqual((code, out), (0, {"path": str(self.png), "made": False, "note": console_card.NO_PILLOW_CARD}))
+        self.assertIn("no console image", console_card.NO_PILLOW_CARD)
         self.assertFalse(self.png.exists())
 
     def test_nothing_to_show_or_no_browser_saves_nothing_and_says_why(self):

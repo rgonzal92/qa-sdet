@@ -1638,12 +1638,12 @@ class ConsoleCard(BrowserBase):
     (`console error --all`: every error since the session began)."""
 
     def test_the_card_holds_only_the_current_pages_errors(self):
-        from qa_sdet import evidence
+        from qa_sdet import console_card, evidence
 
         self.open("/console-a.html")
         self.pw("goto", self.base + "/console-b.html")
         png = self.run_dir / "evidence/BUG-1-console.png"
-        with mock.patch.object(evidence, "_draw_card", wraps=evidence._draw_card) as card:
+        with mock.patch.object(console_card, "_draw_card", wraps=console_card._draw_card) as card:
             code, out, err = cli("console-card", str(png))
         self.assertEqual(code, 0, err)
         text = " | ".join(t for _, t in card.call_args.args[1])

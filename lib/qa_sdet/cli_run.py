@@ -146,12 +146,12 @@ def cmd_teardown(args: list[str]) -> int | None:
 
 
 def cmd_console_card(args: list[str]) -> int | None:
-    from . import evidence
+    from . import console_card
 
     o = usage.parse("console-card", args)
     if len(o["_"]) != 1:
         raise core.BadInput(f"usage: qa-mem console-card {usage.COMMANDS['console-card']}")
-    return evidence.console_card(o["_"][0], o.get("--match") or "")
+    return console_card.console_card(o["_"][0], o.get("--match") or "")
 
 
 def cmd_report(args: list[str]) -> int | None:
