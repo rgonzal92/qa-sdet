@@ -54,6 +54,7 @@ class CaseResult:
     bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
     unannotated: bool = False  # the image is a plain screenshot (qa-mem evidence failed): REPORT.md says so
     evidence_error: str = ""  # why screenshot capture failed (kept separate from app FAIL)
+    blocked_by: str = ""  # a BLOCKED case's reason, one of core.BLOCK_REASONS (GLOSSARY, Block reason); '' otherwise
 
 
 # ---------- the file ----------
@@ -111,7 +112,7 @@ def _case_image(run: Path, cid: str, path: str, bug_id: str = "") -> str:
 
 def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     """`qa-mem case <run-folder> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
-    [--evidence-error '<why>'] [--bug <id>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
+    [--evidence-error '<why>'] [--bug <id>] [--blocked-by <reason>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
     the file starts from the brief when this attempt has none."""
     run = run_folder.require_dir(run_dir, "case")
     cid, status, note, bug = (
@@ -131,6 +132,13 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
     if status == "FAIL" and not results.names_bug(bug):
         raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
+    blocked_by = result.blocked_by.strip().lower()
+    if (status == "BLOCKED") != (blocked_by in core.BLOCK_REASONS):
+        raise core.BadInput(
+            f"case: a BLOCKED case, and only one, says why: --blocked-by {'|'.join(core.BLOCK_REASONS)}"
+        )
+    if blocked_by == "bug" and not results.names_bug(bug):
+        raise core.BadInput("case: --blocked-by bug names the bug that stopped it: --bug BUG-<n>, a hash or a Jira key")
     if result.unannotated and not ev_given:
         raise core.BadInput("case: --unannotated says the --evidence image is a plain screenshot; give its --evidence")
     ev_list: list[str] = []
@@ -151,6 +159,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         "status": status,
         ("actual" if status in SEEN else "notes"): note,
         **({"bug": bug} if bug else {}),
+        **({"blocked_by": blocked_by} if blocked_by else {}),
         **({"evidence": ev_list} if ev_list else {}),
         **({"evidence_annotated": ev_ann} if ev_ann else {}),
         **({"evidence_error": ev_err} if ev_err else {}),

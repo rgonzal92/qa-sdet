@@ -449,7 +449,7 @@ class Dispatch(Base):
         said = line(section)
         self.assertIn("page-start opens /workspace;", said)
         self.assertIn("a record of the group 'group-a'", said)
-        self.assertIn("BLOCKED, needs_setup", said)
+        self.assertIn("BLOCKED, --blocked-by setup", said)
         self.assertIn("click the tree titles 'settings' > 'general' in order", said)
         self.assertNotIn("run-cases", said)  # the brief gives no case
         self.assertIn("run `qa-mem probe map` once it shows", text_of(section))  # page-start mapped the host
@@ -541,7 +541,7 @@ class Dispatch(Base):
         brief = lambda *more: Path(self.dispatch("/list?a=1", *more)[1]["brief"]).read_text()
         nothing = (
             "\nMAY CHANGE: nothing (the user approved no change to the app's data: a case that needs a record created, "
-            "edited or deleted is BLOCKED, needs_setup)\n"
+            "edited or deleted is BLOCKED, --blocked-by approval; a check with no case: not_tested, needs_setup)\n"
         )
         self.assertIn(nothing, brief())
         self.assertIn(nothing, brief("--mode", "explore"))

@@ -231,6 +231,10 @@ _Avoid_: skipped, untested
 What one case showed: PASS, FAIL, BLOCKED, NOT_RUN (not run yet) or QUESTION (the ticket was too unclear to judge it). A sentence says passed, failed, blocked, not run or inconclusive.
 _Avoid_: status, case status, INCONCLUSIVE, NOT EXECUTED
 
+**Block reason**:
+Why a BLOCKED case could not finish, one of a fixed list: it needs an approval nobody was asked for, an approval the user declined, test data or setup, a sign-in, a page that opens, a fix for another bug, a person, or a project rule forbids it; else other. The reports say each in plain words.
+_Avoid_: blocker, cause
+
 **Prior pass**:
 A case's PASS from an earlier build that was not run again on this one; it is trusted less than a fresh pass.
 

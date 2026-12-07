@@ -201,13 +201,14 @@ def _case_body(c, builds, more=""):
     elif st == "FAIL":
         bugs = ", ".join(sorted(results.case_bugs(c)))
         body = "Failed" + (f" ({bugs})" if bugs else "") + "; see Failure details."
+    elif st == "BLOCKED":
+        body = report_blocks.blocked_said(c)
     else:
         if not said:
             said = {
                 "NOT_RUN": f"No result reported for {route}"
                 if (route := plan_file.text(c.get("route")))
                 else "Not executed",
-                "BLOCKED": "No reason recorded",
                 "QUESTION": "Needs clarification",
             }.get(st, "")
         body = sentence(said)
@@ -307,17 +308,18 @@ def _blockers(t, i: TicketResult):
     stuck = [
         c for c in sorted(i.mine, key=report_blocks.case_sort_key) if c["status"] in ("BLOCKED", "QUESTION", "NOT_RUN")
     ]
+    by_reason: dict[str, list] = {}
+    for c in stuck:
+        if c["status"] == "BLOCKED":  # each its own line, and one fix per reason (GLOSSARY, Block reason)
+            why.append(f"{plan_file.text(c['id'])} blocked: {_case_body(c, v.builds)}")
+            by_reason.setdefault(core.block_reason(c.get("blocked_by")), []).append(c)
+    fix += [report_blocks.BLOCKED_FIX[r].format(ids(cs)) for r, cs in by_reason.items()]
     for st, said, todo in (
-        ("BLOCKED", "blocked", "Resolve what blocked {0}, then retest {0}"),
         ("QUESTION", "inconclusive: the requirement is unclear", "Answer the questions below, then retest {}"),
         ("NOT_RUN", "not executed", "Run {}"),
     ):
         if cs := [c for c in stuck if c["status"] == st]:
-            why.append(
-                f"{ids(cs)} {said}"
-                if st != "BLOCKED"
-                else "; ".join(f"{plan_file.text(c['id'])} blocked: {_case_body(c, v.builds)}" for c in cs)
-            )
+            why.append(f"{ids(cs)} {said}")
             fix.append(todo.format(ids(cs)))
     open_q = [
         x.id

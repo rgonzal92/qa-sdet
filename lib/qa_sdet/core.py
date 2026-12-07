@@ -925,6 +925,17 @@ def case_status(v: object) -> str | None:
     return s if s in CASE_STATUSES else None
 
 
+# why a case is BLOCKED (GLOSSARY, Block reason; `qa-mem case --blocked-by`): report_blocks.BLOCKED_SAID words each
+BLOCK_REASONS = ("approval", "declined", "setup", "sign-in", "page", "bug", "person", "rule", "other")
+
+
+def block_reason(v: object) -> str:
+    """A BLOCKED case's reason, one of BLOCK_REASONS: `other` for none or one that is none (a run file from before the
+    reasons, or a case `qa-mem record` wrote)."""
+    s = str(v or "").strip().lower()
+    return s if s in BLOCK_REASONS else "other"
+
+
 COMMIT_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 

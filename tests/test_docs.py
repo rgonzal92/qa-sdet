@@ -541,6 +541,14 @@ class Docs(unittest.TestCase):
             self.assertIn(reason, text("references/run-json.md"), reason)
         self.assertIn("stop_reason", text("agents/qa-explorer.md"))
 
+    def test_every_block_reason_is_documented(self):
+        """GLOSSARY, Block reason: the explorer picks each reason by its name in step 5, as `qa-mem case` takes it."""
+        from qa_sdet import core
+
+        step5 = re.search(r"^   - BLOCKED:.*", text("agents/qa-explorer.md"), re.M).group(0)
+        for reason in core.BLOCK_REASONS:
+            self.assertIn(f"`{reason}`", step5, reason)
+
     def test_a_write_call_that_only_read_is_named_in_the_form_the_tool_reads(self):
         """A search sent as POST changed nothing: the explorer says so in `notes` on a `Read-only:` line, the one form
         the stop check and the report read (signals.read_only_calls)."""

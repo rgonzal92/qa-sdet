@@ -98,7 +98,7 @@ def _approval_blocks(job: Job) -> list[str]:
         out = [
             "",
             f"{brief_format.NOTHING} (the user approved no change to the app's data: a case that needs a record "
-            "created, edited or deleted is BLOCKED, needs_setup)",
+            "created, edited or deleted is BLOCKED, --blocked-by approval; a check with no case: not_tested, needs_setup)",
         ]
     else:
         head = f"{brief_format.MAY_CHANGE} (the user approved exactly these; any other change to the app's data is not yours):"
@@ -107,7 +107,7 @@ def _approval_blocks(job: Job) -> list[str]:
         head = "APPROVED SCOPE (the user approved reading these targets too, beyond the rules' default; nothing here is a change):"
         out += ["", head] + [f"- {x}" for x in a.scope]
     if a.declined:
-        head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, safety; do not do it):"
+        head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, --blocked-by declined; do not do it):"
         out += ["", head] + [f"- {x}" for x in a.declined]
     return out
 
@@ -115,8 +115,9 @@ def _approval_blocks(job: Job) -> list[str]:
 # how a rule meets an approval, the line above RULES: here, not in the explorer's prompt, whose first read is at its
 # size budget (tests/test_docs.py)
 RULES_NOTE = (
-    "Of the RULES below, a hard ban outranks every approval; a rule that asks for approval is met by a MAY CHANGE or "
-    "APPROVED SCOPE line naming that action with every parameter the rule asks for, else the case is BLOCKED, safety."
+    "Of the RULES below, a hard ban outranks every approval (a case it stops is BLOCKED, --blocked-by rule); a rule "
+    "that asks for approval is met by a MAY CHANGE or APPROVED SCOPE line naming that action with every parameter the "
+    "rule asks for, else the case is BLOCKED, --blocked-by approval."
 )
 
 
@@ -145,7 +146,7 @@ def _test_data(job: Job) -> list[str]:
 SPOT_CHECK_LINE = (
     "SPOT-CHECK: one traced component of this page only (ADR 0021): run the given cases and the Impact focus entries, "
     "plus that component's own edge cases; explore nothing else here and stop once they are done. A component your "
-    "role, tenant or flags hide: BLOCKED, needs_setup, not a bug."
+    "role, tenant or flags hide: BLOCKED, --blocked-by setup, not a bug."
 )
 MODE_LINES = {"spot-check": SPOT_CHECK_LINE}  # a run mode's own line under the brief's head: what to run, when to stop
 
@@ -162,8 +163,8 @@ def _section_line(section: core.Section, cases: bool = True) -> str:
     )
     return brief_format.head_line(
         brief_format.SECTION,
-        f"page-start opens {section.host}; pick a record of the group {say(section.group)} (none: BLOCKED, "
-        f"needs_setup){clicks}. "
+        f"page-start opens {section.host}; pick a record of the group {say(section.group)} (none: a case is "
+        f"BLOCKED, --blocked-by setup; a check, not_tested needs_setup){clicks}. "
         + (
             f"run-cases starts each case at {section.host}: begin each case's steps with that pick"
             + (" and those clicks" if section.titles else "")

@@ -13,6 +13,7 @@
     ["bash", {"command": "playwright-cli -s=qa snapshot | grep -i save | sort -u | uniq -c | wc -l"}],
     ["bash", {"command": "date -u +%Y%m%d-%H%M"}],
     ["bash", {"command": "qa-mem case '{run}' --slug form TC-1 PASS --note 'saved'"}],
+    ["bash", {"command": "qa-mem case '{run}' --slug form TC-2 BLOCKED --note 'create a zone named qa-sdet-z1' --blocked-by approval"}],
     ["bash", {"command": "playwright-cli -s=qa screenshot --filename='{run}/evidence/BUG-1.png'"}],
     ["bash", {"command": "mkdir -p '{run}/evidence'"}],
     ["bash", {"command": "mv '.playwright-cli/page-1.png' '{run}/evidence/TC-1.png'"}],

@@ -25,6 +25,7 @@ class ContractsMatchCode(unittest.TestCase):
         self.assertEqual(set(typing.get_args(contracts.ReasonKind)), lists | blocked)
         self.assertEqual(set(typing.get_args(contracts.WalkState)), {"saved", "missing", "unreadable"})
         self.assertEqual(set(typing.get_args(contracts.BugRefKind)), {"draft", "hash", "jira", "none"})
+        self.assertEqual(typing.get_args(contracts.BlockReason), core.BLOCK_REASONS)
 
 
 try:

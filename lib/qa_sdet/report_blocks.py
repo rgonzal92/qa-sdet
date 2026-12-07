@@ -51,6 +51,31 @@ RESULT_SAID = {
     "QUESTION": "inconclusive",
     "NOT_RUN": "not run",
 }
+# a BLOCKED case's reason (core.BLOCK_REASONS) as a reader is told it, before the explorer's note (GLOSSARY, Block
+# reason); `other` is the note alone
+BLOCKED_SAID = {
+    "approval": "Needs your approval:",
+    "declined": "You declined this approval:",
+    "setup": "Needs test data or setup first:",
+    "sign-in": "Could not sign in:",
+    "page": "The page did not open:",
+    "bug": "Another bug stopped it:",
+    "person": "Needs a person to do a step:",
+    "rule": "Your project's rules don't allow it:",
+    "other": "",
+}
+# what a reason's cases ({0}: their ids) need before they are tested again, as the Jira comment's Required resolution
+BLOCKED_FIX = {
+    "approval": "Approve the change {0} needs, then retest {0}",
+    "declined": "Approve the change {0} needs when the run asks, then retest {0}",
+    "setup": "Set up the test data {0} needs, then retest {0}",
+    "sign-in": "Sign in to the QA app again, then retest {0}",
+    "page": "Get the page {0} needs to open, then retest {0}",
+    "bug": "Fix the bug that stopped {0}, then retest {0}",
+    "person": "Do the step {0} needs a person for, then retest {0}",
+    "rule": "Test {0} by hand: the project's rules don't allow a run to",
+    "other": "Resolve what blocked {0}, then retest {0}",
+}
 QUESTION_RANK = ("Blocking", "High", "Low")  # a question's rank in words, by results.question_rank
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 VIDEO_ATTACH_MB = 10  # a bug's video bigger than this is said in the handoff: Jira may refuse it as an attachment
@@ -815,6 +840,19 @@ def kept_said(c, builds=()):
     later = ", ".join(b for b in builds if core.norm_build(b) not in (core.UNKNOWN, own))
     verb = KEPT_VERB.get(c["status"], "recorded")
     return f"({verb} on build {ran_on}, not re-run " + (f"on {later})" if later else "here)")
+
+
+def blocked_said(c):
+    """Why a BLOCKED case could not finish, plain (GLOSSARY, Block reason): its reason's sentence (BLOCKED_SAID), the
+    bug that stopped it, then the explorer's note; `No reason recorded.` for neither."""
+    reason = core.block_reason(c.get("blocked_by"))
+    note = sentence(plan_file.text(c.get("notes")) or plan_file.text(c.get("actual")))
+    head = BLOCKED_SAID[reason]
+    if reason == "bug" and (bugs := ", ".join(sorted(results.case_bugs(c)))):
+        head = f"{head} {bugs}."
+    elif head and not note:
+        head = head[:-1] + "."
+    return " ".join(x for x in (head, note) if x) or "No reason recorded."
 
 
 def case_question(c):

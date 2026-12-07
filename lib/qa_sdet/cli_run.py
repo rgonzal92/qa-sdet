@@ -248,6 +248,7 @@ def cmd_case(args: list[str]) -> int | None:
         o.get("--bug") or "",
         o.get("--unannotated", False),
         o.get("--evidence-error") or "",
+        o.get("--blocked-by") or "",
     )
     print(runfile.set_case(o["_"][0], o["--slug"], said))
     return 0

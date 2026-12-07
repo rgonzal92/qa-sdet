@@ -633,8 +633,10 @@ def check_report_fields(run: JsonObj) -> None:
     for c in core.dicts(run, "cases"):
         if not core.txt(c.get("id"), "cases.id"):
             raise ValueError("every case needs an 'id' (TC-n from the plan)")
-        for f in ("status", "actual", "notes", "bug"):
+        for f in ("status", "actual", "notes", "bug", "blocked_by"):
             core.txt(c.get(f), f"cases.{f}")
+        if c.get("blocked_by") not in (None, "", *core.BLOCK_REASONS):
+            raise ValueError(f"case {c['id']}: 'blocked_by' must be one of {', '.join(core.BLOCK_REASONS)}")
         for f in ("build", "ran", "evidence_error"):  # on a result results.carry_prior kept, or capture failure reason
             if c.get(f) is not None and not isinstance(c[f], str):
                 raise ValueError(f"'cases.{f}' must be a string")

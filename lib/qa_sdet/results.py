@@ -342,6 +342,8 @@ def merged_cases(
             "notes": core.as_text(res.get("notes")),
             "bug": core.as_text(res.get("bug")),
         }
+        if merged["status"] == "BLOCKED":
+            merged["blocked_by"] = core.block_reason(res.get("blocked_by"))
         if "annotated" in res:
             merged["annotated"] = res["annotated"]
         if isinstance(res.get("evidence_annotated"), dict):

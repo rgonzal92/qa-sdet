@@ -868,6 +868,24 @@ class JiraTemplate(Rendering):
         self.assertIn("\n**Required resolution**\n\n- Resolve what blocked TC-1, then retest TC-1.\n", draft)
         self.assertIn("- Total: 2\n- Passed: 0\n- Failed: 1\n- Blocked: 1\n- Not Executed: 0\n", draft)
 
+    def test_a_blocked_case_needs_what_its_reason_says(self):
+        """GLOSSARY, Block reason: Required resolution says what each reason's cases need, one line per reason."""
+        cases = [
+            {"id": "TC-1", "status": "BLOCKED", "notes": "create a zone", "blocked_by": "approval"},
+            {"id": "TC-2", "status": "BLOCKED", "notes": "no zone with signals", "blocked_by": "setup"},
+        ]
+        draft = self.comment([("form", {**RUN1, "cases": cases})])
+        self.assertIn(
+            "\n**Blocker**\n\n- TC-1 blocked: Needs your approval: create a zone.\n"
+            "- TC-2 blocked: Needs test data or setup first: no zone with signals.\n",
+            draft,
+        )
+        self.assertIn(
+            "\n**Required resolution**\n\n- Approve the change TC-1 needs, then retest TC-1.\n"
+            "- Set up the test data TC-2 needs, then retest TC-2.\n",
+            draft,
+        )
+
     def test_a_failure_beside_a_run_that_ended_blocked_says_both(self):
         """A run that ended BLOCKED on another page is said beside a failure: its cases may have passed, yet the run
         stopped before it was done (found in the review of the new comment: FAILED hid it)."""
@@ -935,6 +953,9 @@ class JiraTemplate(Rendering):
             ({"status": "FAIL", "title": ""}, "— Failed; see Failure details."),
             ({"status": "BLOCKED", "notes": "No clipboard"}, "Save 130 — No clipboard."),
             ({"status": "BLOCKED"}, "Save 130 — No reason recorded."),
+            ({"status": "BLOCKED", "blocked_by": "approval", "notes": "create a zone"}, "Save 130 — Needs your approval: create a zone."),
+            ({"status": "BLOCKED", "blocked_by": "setup"}, "Save 130 — Needs test data or setup first."),
+            ({"status": "BLOCKED", "blocked_by": "bug", "bug": "BUG-3", "notes": "Save crashed"}, "Save 130 — Another bug stopped it: BUG-3. Save crashed."),
             ({"status": "NOT_RUN", "route": "/list"}, "Save 130 — No result reported for /list."),
             ({"status": "NOT_RUN"}, "Save 130 — Not executed."),
             ({"status": "QUESTION"}, "Save 130 — Needs clarification."),

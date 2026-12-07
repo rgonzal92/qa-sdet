@@ -135,7 +135,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "body-check": "<run-folder> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
     "case": "<run-folder> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png>]... "
-    "[--unannotated] [--evidence-error '<why>'] [--bug <id>]",
+    "[--unannotated] [--evidence-error '<why>'] [--bug <id>] [--blocked-by " + "|".join(core.BLOCK_REASONS) + "]",
     "record": "<run-folder> --slug <slug> '<json fragment>'",
     "finish": "<run-folder> --slug <slug> [--close]",
     "run-cases": "<run-folder> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",

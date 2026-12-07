@@ -45,18 +45,58 @@ class Case(Closing):
     def test_a_pass_or_fail_says_what_was_seen_the_others_why(self):
         self.given("TC-1", "TC-2", "TC-3")
         self.d.joinpath("bugs/BUG-1.md").write_text("# x\n")
-        self.assertEqual(self.qa("case", "TC-1", "BLOCKED", "--note", "no MAY CHANGE line for a save")[0], 0)
+        self.assertEqual(
+            self.qa("case", "TC-1", "BLOCKED", "--note", "no MAY CHANGE line for a save", "--blocked-by", "approval")[
+                0
+            ],
+            0,
+        )
         self.assertEqual(self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", "BUG-1")[0], 0)
         self.assertEqual(self.qa("case", "TC-3", "QUESTION", "--note", "see Q1")[0], 0)
         cases = {c["id"]: c for c in self.doc()["cases"]}
-        self.assertEqual(cases["TC-1"], {"id": "TC-1", "status": "BLOCKED", "notes": "no MAY CHANGE line for a save"})
+        self.assertEqual(
+            cases["TC-1"],
+            {"id": "TC-1", "status": "BLOCKED", "notes": "no MAY CHANGE line for a save", "blocked_by": "approval"},
+        )
         self.assertEqual(cases["TC-2"], {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"})
         self.assertEqual(cases["TC-3"]["notes"], "see Q1")
 
     def test_a_case_recorded_again_takes_its_new_result(self):
-        self.qa("case", "TC-1", "BLOCKED", "--note", "page did not load")
+        self.qa("case", "TC-1", "BLOCKED", "--note", "page did not load", "--blocked-by", "page")
         self.qa("case", "TC-1", "PASS", "--note", "Saved")
         self.assertEqual(self.doc()["cases"], [{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
+
+    def test_a_blocked_case_says_why_from_a_fixed_list(self):
+        """GLOSSARY, Block reason: a BLOCKED case names one of core.BLOCK_REASONS (the report words it), only a BLOCKED
+        case names one, and `bug` names the bug that stopped it."""
+        refused = (
+            ("TC-1", "BLOCKED", "--note", "no save line"),
+            ("TC-1", "BLOCKED", "--note", "no save line", "--blocked-by", "permission"),
+            ("TC-1", "PASS", "--note", "Saved", "--blocked-by", "approval"),
+            ("TC-1", "BLOCKED", "--note", "the save crashed first", "--blocked-by", "bug"),
+        )
+        for args in refused:
+            with self.subTest(args=args):
+                code, out = self.qa("case", *args)
+                self.assertEqual(code, 2, out)
+                self.assertIn("--blocked-by", out)
+        self.assertFalse(self.f.exists())
+        for reason in core.BLOCK_REASONS:
+            with self.subTest(reason=reason):
+                bug = ("--bug", "BUG-1") if reason == "bug" else ()
+                code, out = self.qa("case", "TC-1", "BLOCKED", "--note", "x", "--blocked-by", reason.upper(), *bug)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.doc()["cases"][0]["blocked_by"], reason)
+
+    def test_a_blocked_case_with_no_reason_reads_as_other(self):
+        """A run file from before the reasons, or one `qa-mem record` wrote: its BLOCKED case reads `other`; a reason
+        that is none is refused."""
+        self.qa("record", json.dumps({"cases": [{"id": "TC-1", "status": "BLOCKED", "notes": "no page"}]}))
+        loaded = results.load_run(self.d)
+        case = next(c for c in results.merged_cases(loaded.plan, loaded.runs) if c["id"] == "TC-1")
+        self.assertEqual(case["blocked_by"], "other")
+        code, out = self.qa("record", json.dumps({"cases": [{"id": "TC-1", "status": "BLOCKED", "blocked_by": "x"}]}))
+        self.assertEqual(code, 2, out)
 
     def test_a_fail_names_its_bug(self):
         code, out = self.qa("case", "TC-2", "FAIL", "--note", "131 saved")
@@ -273,9 +313,11 @@ class Case(Closing):
             },
         )
         # QUESTION and BLOCKED accept --evidence too
-        for status in ("QUESTION", "BLOCKED"):
+        for status, why in (("QUESTION", ()), ("BLOCKED", ("--blocked-by", "setup"))):
             with self.subTest(status=status):
-                code, out = self.qa("case", "TC-1", status, "--note", "needs check", "--evidence", str(ev / "TC-1.png"))
+                code, out = self.qa(
+                    "case", "TC-1", status, "--note", "needs check", *why, "--evidence", str(ev / "TC-1.png")
+                )
                 self.assertEqual(code, 0, out)
                 self.assertEqual(self.doc()["cases"][0]["evidence"], ["evidence/TC-1.png"])
         # NOT_RUN rejects --evidence
@@ -1092,7 +1134,9 @@ class GivenCases(Closing):
         self.qa("record", '{"summary": "started"}', slug=slug)  # the run file the stop check reads
         self.assertEqual(self.missing(slug), list(ids))
         for cid in ids:
-            code, out = self.qa("case", cid, "BLOCKED", "--note", "no record to open", slug=slug)
+            code, out = self.qa(
+                "case", cid, "BLOCKED", "--note", "no record to open", "--blocked-by", "setup", slug=slug
+            )
             self.assertEqual(code, 0, out)
         self.assertEqual(self.missing(slug), [])
 
