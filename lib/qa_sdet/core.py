@@ -343,8 +343,17 @@ def connect() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     for pragma in CONNECTION_PRAGMAS:
         con.execute(pragma)
-    if _current(con):
-        return con
+    try:
+        if not _current(con):
+            _upgrade(con, p)
+    except BaseException:
+        con.close()  # a failed upgrade must not leave the DB open (a ResourceWarning a later test's stderr caught)
+        raise
+    return con
+
+
+def _upgrade(con: sqlite3.Connection, p: Path) -> None:
+    """Bring an older memory DB to the current schema, in place; BadInput for one from before qa-sdet 0.4."""
     for table, cols in (("bugs", {"last_run", "symptom"}), ("codemap", {"src"})):  # no migrations: refuse a pre-0.4 DB
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         if have and not cols <= have:
@@ -426,7 +435,6 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA optimize")  # may create sqlite_stat1, a schema change: the signature is read after it
     with con:
         set_meta(con, "schema_sig", _schema_sig(con))
-    return con
 
 
 SCOPED = (("facts", FACTS_TABLE, ("facts_ai", "facts_ad")), ("questions", QUESTIONS_TABLE, ()))

@@ -1133,8 +1133,15 @@ class TenantScope(MemBase):
                     raise sqlite3.OperationalError("disk I/O error")
                 return super().execute(sql, *args)
 
-        with mock.patch.object(core, "Connection", Failing), self.assertRaises(sqlite3.OperationalError):
-            core.connect()
+        import gc
+        import warnings
+
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always", ResourceWarning)
+            with mock.patch.object(core, "Connection", Failing), self.assertRaises(sqlite3.OperationalError):
+                core.connect()
+            gc.collect()  # found by CI on 3.15: the failed upgrade left its connection open, warned in a later test
+        self.assertEqual([str(w.message) for w in seen if w.category is ResourceWarning], [])
         raw = sqlite3.connect(db)
         self.assertNotIn("scope", {r[1] for r in raw.execute("PRAGMA table_info(facts)")})
         self.assertEqual([r[0] for r in raw.execute("SELECT id FROM facts ORDER BY id")], [3, 7, 20])
