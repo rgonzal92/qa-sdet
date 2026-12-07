@@ -6,6 +6,7 @@ Shared engine used by `dup-check`, `bug-context`, and `report` handoff rendering
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -1207,11 +1208,18 @@ def load_dups(run_dir: str | Path) -> dict[str, DupSearchResult]:
 
 
 def save_dups_v2(run_dir: str | Path, entries: Mapping[str, DupSearchResult]) -> JsonObj:
-    """Persist v2 duplicate records into `<run-folder>/.data/jira-dups.json`, preserving unrelated bug entries."""
-    kept = load_dups(run_dir)
-    kept.update((str(bid), entry) for bid, entry in entries.items())
-    doc: JsonObj = {"version": 2, "bugs": {bid: entry.to_dict() for bid, entry in kept.items()}}
-    core.write(run_folder.jira_dups(run_dir), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    """Persist v2 duplicate records into `<run-folder>/.data/jira-dups.json`, preserving unrelated bug entries and, for
+    a draft searched again, the verdict recorded for it (found by the code audit: `--all` dropped it, and a confirmed
+    duplicate's comment command turned back into a filing command). Read and written under `.data`'s own lock: two
+    verdicts recorded at once both stay."""
+    data = run_folder.data(run_dir)
+    with workspace.qa_out_lock(data) if data.is_dir() else contextlib.nullcontext():  # a flock on the folder itself
+        kept = load_dups(run_dir)
+        for bid, entry in entries.items():
+            old = kept.get(str(bid))
+            kept[str(bid)] = core.replace(entry, assessment=entry.assessment or old.assessment) if old else entry
+        doc: JsonObj = {"version": 2, "bugs": {bid: entry.to_dict() for bid, entry in kept.items()}}
+        core.write(run_folder.jira_dups(run_dir), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
     return doc
 
 

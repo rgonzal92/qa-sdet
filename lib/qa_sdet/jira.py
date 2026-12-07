@@ -160,7 +160,10 @@ def ticket_fingerprint(fields, ac_field="", legacy=False):
 
 
 # an acli error that says it is not signed in, not that the ticket is wrong
-ACLI_AUTH_RE = re.compile(r"not (logged|signed) in|log ?in|sign ?in|auth|unauthori[sz]ed|\b401\b|credential", re.I)
+# whole words: Jira's error for a project key that holds AUTH (`The value 'OAUTH' does not exist`) is no sign-in failure
+ACLI_AUTH_RE = re.compile(
+    r"not (?:logged|signed) in|\b(?:log ?in|sign ?in|auth(?:enticat\w*|ori[sz]\w*)?|unauth\w*|credentials?|401)\b", re.I
+)
 ACLI_PERM_RE = re.compile(r"\b403\b|forbidden|permission|access denied|not permitted", re.I)
 ACLI_RATE_RE = re.compile(r"\b429\b|rate.?limit|too many requests|throttl", re.I)
 ACLI_QUERY_RE = re.compile(
@@ -316,9 +319,14 @@ TICKET_WORKERS = 8
 def _view_ticket(acli, key, ac_field):
     base_fields = "summary,description,labels,components,issuelinks,fixVersions,issuetype"
     fields = f"{base_fields},{ac_field}" if ac_field else base_fields
-    data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
+    view = lambda f: acli_json(acli, ["jira", "workitem", "view", key, "--fields", f, "--json"])
+    data, err = view(fields)
+    if err and ac_field and ac_field not in err and not ACLI_AUTH_RE.search(err):
+        # not the field's own refusal (a timeout, a 503): once more, whole (found by the code audit: the read without
+        # the AC field was fingerprinted as a changed ticket, and every carried pass moved to retest)
+        data, err = view(fields)
     if err and ac_field and not ACLI_AUTH_RE.search(err):
-        data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", base_fields, "--json"])
+        data, err = view(base_fields)
         return data, err, False
     return data, err, bool(ac_field)
 

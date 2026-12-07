@@ -353,7 +353,7 @@ LIST_DEPTH = 6  # deeper items stay at the sixth level
 
 def _list(lines: list[str], i: int, indent: int, depth: int = 1) -> tuple[JsonObj, int]:
     """One list (bullet or ordered) from line i at `indent`; a more indented item nests in the item before it."""
-    ordered = bool(re.match(r"\d", LIST_RE.match(lines[i]).group(2)))  # type: ignore[union-attr]
+    ordered, start = bool(re.match(r"\d", LIST_RE.match(lines[i]).group(2))), i  # type: ignore[union-attr]
     items: list[JsonObj] = []
     while i < len(lines) and (m := LIST_RE.match(lines[i])) and len(m.group(1)) >= indent:
         if len(m.group(1)) > indent and items and depth < LIST_DEPTH:
@@ -364,7 +364,12 @@ def _list(lines: list[str], i: int, indent: int, depth: int = 1) -> tuple[JsonOb
             break
         items.append({"type": "listItem", "content": [_para(m.group(3))]})
         i += 1
-    return {"type": "orderedList" if ordered else "bulletList", "content": items}, i
+    if not ordered:
+        return {"type": "bulletList", "content": items}, i
+    # a list that goes on after a code block keeps its number (found by the code audit: the approved `3. Reload the
+    # page` reached Jira as step 1)
+    first = int(re.match(r"\d+", LIST_RE.match(lines[start]).group(2)).group())  # type: ignore[union-attr]
+    return {"type": "orderedList", **({"attrs": {"order": first}} if first != 1 else {}), "content": items}, i
 
 
 def _table(rows: list[str]) -> JsonObj:
@@ -388,7 +393,8 @@ def markdown_to_adf(md: str) -> JsonObj:
         line = lines[i]
         if not line.strip():
             i += 1
-        elif fence := re.match(r"\s*(```|~~~)\s*([\w+-]*)", line):
+        # a backtick fence's line holds no other backtick (CommonMark): "```npm test``` fails" is a paragraph
+        elif fence := re.match(r"\s*(```(?!.*`)|~~~)\s*([\w+-]*)", line):
             end = next((k for k in range(i + 1, len(lines)) if lines[k].strip().startswith(fence.group(1))), len(lines))
             code = "\n".join(lines[i + 1 : end])
             node: JsonObj = {"type": "codeBlock", "content": [{"type": "text", "text": code}] if code else []}
@@ -592,14 +598,17 @@ def _after_create(acli: str, key: str, meta: JsonObj, cfg: JsonObj) -> tuple[str
     """(the story link's outcome, the memory DB's): each reported on its own, never undoing the ticket."""
     link_to, link_type, link = str(meta.get("link_ticket") or ""), str(cfg.get("jiraBugLinkType") or "").strip(), ""
     if link_to and link_type:
-        r = _acli(
-            acli, ["jira", "workitem", "link", "create", "--out", key, "--in", link_to, "--type", link_type, "--yes"]
-        )
-        link = (
-            f"linked to {link_to} ({link_type})"
-            if r.returncode == 0
-            else f"link to {link_to} failed: {core.short((r.stderr or r.stdout).strip(), 200)}"
-        )
+        argv = ["jira", "workitem", "link", "create", "--out", key, "--in", link_to, "--type", link_type, "--yes"]
+        try:
+            r = _acli(acli, argv)
+        except (subprocess.TimeoutExpired, OSError) as e:  # the ticket exists: its key and memory still follow
+            link = f"link to {link_to} not confirmed ({type(e).__name__}): check {key} in Jira"
+        else:
+            link = (
+                f"linked to {link_to} ({link_type})"
+                if r.returncode == 0
+                else f"link to {link_to} failed: {core.short((r.stderr or r.stdout).strip(), 200)}"
+            )
     elif link_to:
         link = f"not linked to {link_to}: set jiraBugLinkType in the config"
     mem, h = "", str(meta.get("bug_hash") or "")
@@ -616,8 +625,19 @@ def _after_create(acli: str, key: str, meta: JsonObj, cfg: JsonObj) -> tuple[str
 def submit_ticket(project: str | Path, path: str | Path, confirm_hash: str) -> JsonObj:
     """Creates the approved ticket in Jira: only while no run is live, only the staged payload whose hash the user
     approved and that hasn't changed since, only once. Its key and link, the story link and memory outcomes, and the
-    files to attach by hand; a refusal from Jira is reported as it is and marks nothing."""
+    files to attach by hand; a refusal from Jira is reported as it is and marks nothing. One submit at a time in a
+    project, under the drafts folder's lock: a second one waits, then reads the first's mark (found by the code audit:
+    two at once both passed the `submitted_key` check and filed the ticket twice)."""
     proj = workspace.project_dir(project)
+    drafts = drafts_dir(proj)
+    if not drafts.is_dir():
+        raise core.BadInput(f"not a staged ticket in {drafts} (qa-out/bug-drafts/): {path}")
+    with workspace.qa_out_lock(drafts):
+        return _submit(proj, path, confirm_hash)
+
+
+def _submit(proj: Path, path: str | Path, confirm_hash: str) -> JsonObj:
+    """submit_ticket, under its lock."""
     p, env = _staged(proj, path)
     if env.get("submitted_key"):
         raise core.BadInput(f"already submitted as {env['submitted_key']}; nothing sent")
