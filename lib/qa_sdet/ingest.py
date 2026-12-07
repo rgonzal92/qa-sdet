@@ -86,9 +86,12 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True, spot=False):
     current = stamp.known and (not late or same_build)
     if (
         stamp.known and not late and old and old["build"] not in (stamp.build, core.UNKNOWN, None)
-    ):  # new build: re-verify
-        con.execute("UPDATE facts SET stale=1 WHERE page=? AND pinned=0", (route,))  # the user's own stay
-        locators.mark_stale(con, route)
+    ):  # new build: re-verify what was not seen on it (found by the code audit: a spot-check leaves the page row on
+        # its old build, ADR 0021, so the next run of the same build staled what the spot-check had confirmed on it)
+        con.execute(
+            "UPDATE facts SET stale=1 WHERE page=? AND pinned=0 AND build IS NOT ?", (route, stamp.build)
+        )  # the user's own stay
+        locators.mark_stale(con, route, stamp.build)
     if late or spot:
         con.execute("INSERT OR IGNORE INTO pages(route, name, build) VALUES(?,?,?)", (route, None, stamp.build))
     elif stamp.known:

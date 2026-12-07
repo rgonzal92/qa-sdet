@@ -594,7 +594,7 @@ class Memory(MemBase):
         ]
         locators.save(self.con, "/form", items, "1.0", core.now(), keep_old=False)
         self.assertEqual([tuple(x) for x in locators.fresh(self.con, ["/form"])], [("Save", "getByTestId('save')")])
-        locators.mark_stale(self.con, "/form")
+        locators.mark_stale(self.con, "/form", "2.0")
         self.assertEqual(self.names(), [])
         self.assertEqual([x["name"] for x in locators.seen(self.con, ["/form"], stale_only=True)], ["Save"])
 
@@ -637,7 +637,7 @@ class Memory(MemBase):
 
     def test_after_a_deploy_a_card_lists_the_last_builds_locators_to_try_first(self):
         locators.save(self.con, "/form", [{"name": "Save", "locator": "getByTestId('save')"}], "1.0", core.now(), False)
-        locators.mark_stale(self.con, "/form")
+        locators.mark_stale(self.con, "/form", "2.0")
         got = locators.card_locators(self.con, "/form", "2.0", True)
         self.assertEqual(
             got.lines[0],

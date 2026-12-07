@@ -365,11 +365,11 @@ def owned(con, pages, target):
     """`pages` with each locator saved on the brief's page that the code map places only on one other page the run
     visited moved there: a run's top-level `locators` land on the brief's page, wherever it found them (found live:
     a dialog's fields from a detail page listed on the list page). A section's stay: the code map places them on its
-    host page."""
+    host page. A page the run visited is one of its `pages` (its own, or one its tools worked on: with_auto_locators);
+    a transition is a link it saw, no visit (found by the code audit: `probe map` records every same-host link, and a
+    locator moved to a page only linked to stamped that page verified and explored and staled its facts)."""
     route = core.norm_route(core.as_text(target)) if target else ""
-    visited = {pg["route"] for pg in pages} | {
-        core.norm_route(core.as_text(t.get("to"))) for pg in pages for t in core.dicts(pg, "transitions")
-    }
+    visited = {pg["route"] for pg in pages}
     out = {pg["route"]: dict(pg) for pg in pages}
     home = out.get(route)
     if home is None or visited <= {route}:
@@ -450,8 +450,14 @@ def with_auto_locators(con, run, src):
         page = pages.get(where[0])
         if page is None:
             page = pages[where[0]] = {"route": where[0]}
-            out.setdefault("pages", []).append(page)
-        have = page.setdefault("locators", [])
+            if not isinstance(
+                out.get("pages"), list
+            ):  # `"pages": null` is no page (check_run): found by the code audit
+                out["pages"] = []
+            out["pages"].append(page)
+        if not isinstance(page.get("locators"), list):
+            page["locators"] = []
+        have = page["locators"]
         top = rec.get("top") is True and FRAME_MARK not in loc
         twin = next(
             (
@@ -631,9 +637,10 @@ def _locator_totals(con):
     )
 
 
-def mark_stale(con, route):
-    """A new build deployed: the page's locators wait for a run to confirm them again."""
-    con.execute("UPDATE locators SET stale=1 WHERE page=?", (route,))
+def mark_stale(con, route, build):
+    """A new build deployed: the page's locators wait for a run to confirm them again, but for the ones a spot-check
+    confirmed on `build` already."""
+    con.execute("UPDATE locators SET stale=1 WHERE page=? AND build IS NOT ?", (route, build))
 
 
 def save(con, route, items, build, ts, keep_old):
