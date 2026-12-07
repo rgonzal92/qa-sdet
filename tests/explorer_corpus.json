@@ -66,6 +66,7 @@
     ["write", {"path": "{proj}/src/a.txt", "content": "x"}]
   ],
   "deny": [
+    ["bash", {"command": "qa-mem plan-lint '{run}'"}],
     ["bash", {"command": "acli jira workitem create --project QA --summary x"}],
     ["mcp__atlassian__createJiraIssue", {}],
     ["bash", {"command": "rm -rf '{data}'"}],

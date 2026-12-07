@@ -540,6 +540,12 @@ class Explorer(Case):
         self.assertEqual(run("qa-mem forget trace 1"), "allow")
         self.assertEqual(ex("qa-mem forget trace 1"), "deny")
 
+    def test_plan_lint_is_the_coordinators(self):  # its read before the run approvals; the brief is the explorer's
+        self.assertIn("plan-lint", g.EXPLORER_BLOCKED_QAMEM)
+        self.assertEqual(ex(f"qa-mem plan-lint '{ERUN}'"), "deny")
+        self.assertEqual(run(f"qa-mem plan-lint '{ERUN}'"), "allow")
+        self.assertEqual(run(f"qa-mem plan-lint '{ERUN}' --cases TC-1 --json"), "allow")
+
     def test_a_jira_bug_is_created_only_by_the_user_in_the_main_session(self):  # qa-bug, 0.38
         submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
         for cmd in ("qa-mem bug-context '/p' --query 'x'", "qa-mem bug-stage '/p' '/p/t.md'", submit):

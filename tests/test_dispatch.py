@@ -1518,6 +1518,24 @@ class DispatchGate(Base):
         self.assertEqual((said["allowed"], said["unapproved_said"]), ([], ["Delete device D-2"]))
         self.assertTrue(said["unapproved"])
 
+    def test_a_dispatch_names_the_plan_lints_warnings_for_its_cases_and_still_runs(self):
+        """2026-12-07: the gate passed a reconciled plan whose case changed data no approval named and branched on what
+        the page showed, and its run ended BLOCKED. Dispatch names them in `warnings` (never a refusal), for its given
+        cases only; a dispatch with nothing to name prints the keys it always did."""
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
+        steps = ["Open form", "If the limit shows, type 130 | save"]
+        cases = [c | {"impact_ids": ["IMP-1"], "steps": steps} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        self.write({**self.plan, "cases": cases, "impact_map": impact}, self.WALK)
+        code, out, err = self.dispatch("/form", "--cases", "TC-1")
+        self.assertEqual((code, err), (0, ""))
+        warnings = json.loads(out)["warnings"]
+        self.assertTrue(any(w.startswith("TC-1's steps change data (save)") for w in warnings), warnings)
+        self.assertTrue(any(w.startswith("TC-1 has a conditional step") for w in warnings), warnings)
+        self.assertFalse([w for w in warnings if "TC-2" in w or "dispatch refuses" in w], warnings)
+        code, out, err = self.dispatch("/form", "--cases", "TC-2")  # Type 131: nothing to name
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("warnings", json.loads(out))
+
     def test_a_complete_plan_dispatches_as_before(self):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
         cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
