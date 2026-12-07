@@ -49,11 +49,16 @@ def _status(folder: Folder, t, i: TicketResult):
     )
 
 
+# where an overview's first sentence ends: `.`, `!` or `?`, then a space and no small letter; never after `e.g.` or
+# `i.e.` (found by the code audit: `The speed field, e.g. on the zone form, ...` was cut at `e.g.`)
+_FIRST_SENTENCE_RE = re.compile(r"(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s+(?![a-z])")
+
+
 def _tested(folder: Folder, t, i: TicketResult):
     """What was tested, one paragraph: the first sentence of the ticket's overview (one ticket: else the plan's
     objective), else its summary; then its changed requirements and, when it passed, its fix."""
     said = report_blocks.overview(t, folder.plan, len(folder.keys) == 1)
-    lead = re.split(r"(?<=[.!?])\s+", said, maxsplit=1)[0] if said else ""
+    lead = _FIRST_SENTENCE_RE.split(said, maxsplit=1)[0] if said else ""
     summary = plan_file.text(t.get("summary"))
     out = [sentence(lead) if lead else f"Tested: {sentence(summary)}" if summary else ""]
     # under any verdict: what failed or blocked was tested against the earlier requirements too

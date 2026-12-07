@@ -95,19 +95,26 @@ def _db_report_context():
         return {}, {}
 
 
-def _safe_key(key):
-    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(key or "")))
+# a Jira comment file as a render names it: jira-comment.txt, jira-comment-<KEY>.txt, and each one's older .md twin
+_COMMENT_FILE_RE = re.compile(rf"jira-comment(-{workspace.KEY_RE.pattern})?\.(txt|md)", re.I | re.ASCII)
+# a leftover note that names nothing, a closed list: `none`, `nothing left behind`, `no old records seen`, `n/a`, `-`,
+# each alone or before punctuation; any other wording (`none of the zones went: qa-sdet-9 is left`) names something
+_NOTHING_RE = re.compile(
+    r"(?:none|nothing|n/a|no (?:old |test |leftover )*(?:records?|data|items?|rows?|entries))"
+    r"(?: (?:was |were |is |are )?(?:left(?: behind)?|remain(?:s|ing)?|seen|found|created))*\s*(?:[.;,(].*)?|-",
+    re.S,
+)
 
 
 def _leftovers(runs):
     """[(note label, page, what)] of each `Left in the app:` and `Old test data in the app:` line in the runs' notes
-    that names something (`none`, `nothing`, `n/a` and `-` name nothing)."""
+    that names something (_NOTHING_RE: found by the code audit, `nothing left behind` became a Delete to-do)."""
     return [
         (label, str(r.get("target") or name), m.group(1).strip())
         for label, _ in LEFTOVER_NOTES
         for name, r in runs
         for m in re.finditer(rf"{label}[ \t]*([^\n]+)", core.as_text(r.get("notes")))
-        if not re.fullmatch(r"(none|nothing|n/a)\s*([.;,(].*)?|-", m.group(1).strip().lower())
+        if not _NOTHING_RE.fullmatch(m.group(1).strip().lower())
     ]
 
 
@@ -411,7 +418,9 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
     unrun = report_sections.unrun(rep)
     for t in rep.tickets:  # a comment reads every ticket's results (an affected location's covering cases)
         i = rep.info[t["key"]]
-        if not _safe_key(t["key"]):
+        # a Jira comment is for a Jira issue (found by the code audit: a plan from a description, its ticket keyed
+        # FEATURE, was given `acli ... comment create --key FEATURE`)
+        if not workspace.KEY_RE.fullmatch(str(t["key"]).strip().upper()):
             continue
         if unrun and rep.kind in ("plan", "ticket"):
             rep.drafts[i.name] = report_jira.plan_comment(t, i)
@@ -800,8 +809,10 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
         # earlier pass would stay postable after the run turned FAIL. A .md twin is from before the plain-text comment.
         for name, body in drafts.items():
             core.write(run_dir / name, body)
+        # only a name a render writes (found by the code audit: the user's own jira-comment-edited.txt was deleted)
         for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
-            if old.name not in drafts and (old.is_symlink() or old.is_file()):
+            mine = _COMMENT_FILE_RE.fullmatch(old.name) and old.name not in drafts
+            if mine and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
         if index and run_dir.parent.name in ("qa-out", core.TICKETS_DIR):  # tickets and plans; explore runs have none
             core.write(qa_out / "README.md", render_index(qa_out, {run_dir: loaded}))
@@ -848,4 +859,6 @@ def handoff_digest(text: str) -> str:
     Jira commands (the filing blocks wait for qa-mem report --handoff), then any report validation warnings."""
     head = core.short(_head_through(text, "## What to do"), DIGEST_CHARS)
     warned = text.split("\n## Report validation warnings\n", 1)
-    return head + (f"\n\n## Report validation warnings\n{warned[1].rstrip()}" if len(warned) > 1 else "")
+    # a handoff with no What to do (a plan's) is its own head, warnings and all (found by the code audit: twice)
+    again = len(warned) > 1 and "\n## Report validation warnings\n" not in head
+    return head + (f"\n\n## Report validation warnings\n{warned[1].rstrip()}" if again else "")

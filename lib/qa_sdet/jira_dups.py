@@ -389,7 +389,11 @@ class DupAssessment:
         """A saved assessment read back; None for none."""
         if not isinstance(raw, dict):
             return None
-        return cls(**{n: str(raw.get(n) or "") for n in vars(cls(verdict=""))})  # each field, as text
+        said = {n: str(raw.get(n) or "") for n in vars(cls(verdict=""))}  # each field, as text
+        # a match is a Jira key or none (found by the code audit: a hand-edited one reached the handoff's commands)
+        if not workspace.KEY_RE.fullmatch(said["match"].strip().upper()):
+            said["match"] = ""
+        return cls(**said)
 
 
 @core.record

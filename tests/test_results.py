@@ -927,21 +927,21 @@ class MergedCases(Base):
 
     def test_a_repeated_case_id_blocks_every_ticket_using_it(
         self,
-    ):  # B-1's FAIL showed under A-1 and B-1 got a pass draft
+    ):  # BB-1's FAIL showed under AA-1 and BB-1 got a pass draft
         case = lambda cid, t, route: {"id": cid, "ticket": t, "ac": "AC-1", "title": f"{t} {cid}", "route": route}
         plan = {
             "kind": "ticket",
-            "title": "A-1, B-1",
+            "title": "AA-1, BB-1",
             "tickets": [
-                {"key": "A-1", "acs": [{"id": "AC-1"}]},
-                {"key": "B-1", "acs": [{"id": "AC-1"}]},
-                {"key": "C-1", "acs": [{"id": "AC-1"}]},
+                {"key": "AA-1", "acs": [{"id": "AC-1"}]},
+                {"key": "BB-1", "acs": [{"id": "AC-1"}]},
+                {"key": "CC-1", "acs": [{"id": "AC-1"}]},
             ],
             "cases": [
-                case("TC-1", "A-1", "/a"),
-                case("TC-1", "B-1", "/b"),
-                case("TC-2", "B-1", "/b"),
-                case("TC-3", "C-1", "/c"),
+                case("TC-1", "AA-1", "/a"),
+                case("TC-1", "BB-1", "/b"),
+                case("TC-2", "BB-1", "/b"),
+                case("TC-3", "CC-1", "/c"),
             ],
         }
         ran = lambda target, *cases: {
@@ -951,7 +951,7 @@ class MergedCases(Base):
             "cases": [{"id": c, "status": s, "actual": "x"} for c, s in cases],
         }
         d = self.rundir(
-            "2026-11-23-A-1+B-1",
+            "2026-11-23-AA-1+BB-1",
             plan=plan,
             runs=[
                 ("a", ran("/a", ("TC-1", "PASS"))),
@@ -962,23 +962,23 @@ class MergedCases(Base):
         report.write_report(d)
         r = report.render_handoff(d)
         why = "TC-1 repeats an id in plan.json: its result can't be told apart"
-        self.assertIn(f"- A-1: ⛔ BLOCKED — {why}\n", r)
-        self.assertIn(f"- B-1: ⛔ BLOCKED — {why}\n", r)
-        self.assertIn("- C-1: ✅ PASS — ", r)  # a ticket with ids of its own is untouched
+        self.assertIn(f"- AA-1: ⛔ BLOCKED — {why}\n", r)
+        self.assertIn(f"- BB-1: ⛔ BLOCKED — {why}\n", r)
+        self.assertIn("- CC-1: ✅ PASS — ", r)  # a ticket with ids of its own is untouched
         passes = sorted(p.name for p in d.glob("jira-comment-*.txt") if "**QA Status:** Passed " in p.read_text())
-        self.assertEqual(passes, ["jira-comment-C-1.txt"])  # the others get a BLOCKED comment, never a pass
+        self.assertEqual(passes, ["jira-comment-CC-1.txt"])  # the others get a BLOCKED comment, never a pass
         self.assertIn(
-            "A-1 ⛔ BLOCKED, B-1 ⛔ BLOCKED, C-1 ✅ PASS", (d.parent / "README.md").read_text()
+            "AA-1 ⛔ BLOCKED, BB-1 ⛔ BLOCKED, CC-1 ✅ PASS", (d.parent / "README.md").read_text()
         )  # index agrees
         # a real FAIL of the ticket still wins
         d2 = self.rundir(
-            "2026-11-24-A-1+B-1",
-            plan={**plan, "cases": plan["cases"] + [case("TC-4", "B-1", "/b")]},
+            "2026-11-24-AA-1+BB-1",
+            plan={**plan, "cases": plan["cases"] + [case("TC-4", "BB-1", "/b")]},
             runs=[("b", ran("/b", ("TC-1", "PASS"), ("TC-2", "PASS"), ("TC-4", "FAIL")))],
         )
         report.write_report(d2)
-        self.assertIn("- B-1: ❌ FAIL — TC-4 failed (AC-1)\n", report.render_handoff(d2))
-        self.assertIn("- B-1: **Failed**, ", (d2 / "REPORT.md").read_text())
+        self.assertIn("- BB-1: ❌ FAIL — TC-4 failed (AC-1)\n", report.render_handoff(d2))
+        self.assertIn("- BB-1: **Failed**, ", (d2 / "REPORT.md").read_text())
 
     def test_numeric_id_zero_is_an_id(self):
         warnings = []
