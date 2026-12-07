@@ -390,6 +390,8 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
                 seen[key] = b
                 out.append(b)
             elif b["id"] and (first["route"], core.norm(first.get("title"))) != (b["route"], core.norm(b.get("title"))):
+                # two bugs under one BUG-n: neither may take the other's cases, audit or duplicate assessment
+                first["id_collision"] = b["id_collision"] = True
                 out.append(b)
                 if warnings is not None:
                     warnings.append(
@@ -397,14 +399,18 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
                         f"one draft file can't hold both: both are listed, check bugs/{b['id']}.md"
                     )
     # a re-sighting by hash (no draft) of a bug drafted in this folder is that bug, seen on one more page
-    drafted, kept = [(stored_hash(b), b) for b in out if b["id"]], []
+    drafted, kept = {stored_hash(b): b for b in out if b["id"]}, []
     for b in out:
         given = "" if b["id"] else core.given_hash(b.get("hash"))
-        twin = next((d for h, d in drafted if h.startswith(given)), None) if given else None
+        # either may be the shorter prefix: one hit only (found by audit: 6 then 12 characters made two bugs)
+        hit = core.match_hash_unique(given, drafted)
+        twin = drafted[hit] if hit is not None else None
         if twin is None:
             kept.append(b)
-            drafted += [(given, b)] if given else []  # a known bug another page re-sights too is this one
+            drafted.update({given: b} if given else {})  # a known bug another page re-sights too is this one
         else:
+            if hit is not None and not twin["id"] and len(given) > len(hit):  # a known bug keeps its longer hash
+                twin["hash"], drafted[given] = given, drafted.pop(hit)
             # a list of its own, whatever its run file wrote there (found by the code audit: a text failed every report)
             twin["seen_on"] = [*_seen_again(twin), b["route"], b["target"]]
             twin.setdefault("hash", stored_hash(twin))  # a case may call it by that hash (bug_refs)
@@ -448,12 +454,21 @@ def known_label(b):
     return {"hash": f"known bug {ref.value}", "jira": f"{ref.value} (Jira)"}.get(ref.kind, "")
 
 
+def refs_meet(refs, named):
+    """Whether bug references `refs` (bug_refs) and `named` (case_bugs) name one bug: one in both, or a hash and a
+    4-12 character prefix of it (found by audit: a case naming a known bug's 12 characters missed its 6)."""
+    hashes = lambda xs: {x for x in xs if re.fullmatch(r"[0-9a-f]{4,12}", x)}
+    return bool(refs & named) or any(core.match_hash_unique(h, [n]) for h in hashes(refs) for n in hashes(named))
+
+
 def bug_cases(b, cases):
     """Those of `cases` that name bug `b` in their `bug` (case_bugs): by its BUG-n id or, for a known bug, its
-    12-character hash or its Jira key (bug_refs). Every reader asks this, so a case naming its bug by hash counts
-    everywhere."""
+    12-character hash or its Jira key (bug_refs, refs_meet). Every reader asks this, so a case naming its bug by hash
+    counts everywhere. A BUG-n two bugs share (`id_collision`) is the one on the case's page."""
     refs = bug_refs(b)
-    return [c for c in cases if refs & case_bugs(c)]
+    pages = (b.get("route"), b.get("target"), *_seen_again(b))
+    on_page = lambda c: not b.get("id_collision") or any(core.same_page(c.get("route"), p) for p in pages if p)
+    return [c for c in cases if refs_meet(refs, case_bugs(c)) and on_page(c)]
 
 
 def bug_tags(b):
@@ -471,9 +486,11 @@ def _seen_again(b):
 def _ticket_bugs(key, cases, bugs, known=()):
     """Bugs that belong to one ticket: tagged with it, referenced by one of its cases, or untagged on one of its routes
     (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page)."""
-    mine = [c for c in cases if c.get("ticket") == key]
+    tk = lambda c: str(c.get("ticket") or "").strip().upper()  # 'proj-1 ' is PROJ-1
+    want = str(key).strip().upper()
+    mine = [c for c in cases if tk(c) == want]
     refs = set().union(*map(case_bugs, mine))
-    named = set().union(*(case_bugs(c) for c in cases if c.get("ticket") and c.get("ticket") != key))
+    named = set().union(*(case_bugs(c) for c in cases if tk(c) and tk(c) != want))
     routes = [c["route"] for c in mine if c.get("route")]
     tickets = {str(c.get("ticket")).strip().upper() for c in cases if c.get("ticket")} | {
         str(k).strip().upper() for k in known
@@ -483,12 +500,12 @@ def _ticket_bugs(key, cases, bugs, known=()):
     return [
         b
         for b in bugs
-        if str(key).strip().upper() in bug_tags(b)
-        or (bug_refs(b) & refs)
+        if want in bug_tags(b)
+        or refs_meet(bug_refs(b), refs)
         or (
             not (bug_tags(b) & tickets)
             and any(core.same_page(p, r) for p in (b.get("route"), b.get("target"), *_seen_again(b)) for r in routes)
-            and not (bug_refs(b) & named)
+            and not refs_meet(bug_refs(b), named)
         )
     ]
 

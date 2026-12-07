@@ -75,7 +75,7 @@ def parse(text: str) -> Draft:
         notes=_one_line(parts.get("notes", [])),
         ticket=_first(r"\*\*Ticket:\*\*\s*([A-Za-z]\w*-\d+)", text),
         cases=list(dict.fromkeys(x.upper() for x in re.findall(r"\bTC-\d+\b", cases, re.I))),
-        hash=_first(r"\*\*qa-mem hash:\*\*\s*`?([0-9a-fA-F]{4,12})\b", text),
+        hash=_first(r"\*\*qa-mem hash:\*\*\s*`?#?([0-9a-fA-F]{4,12})\b", text),
         route=_first(r"\*\*Route:\*\*\s*(\S+)", text),
         network=_first(r"Network:\s*`?([A-Z]+ /[^\s`]+)", text),
     )
@@ -96,10 +96,18 @@ def read(path: str | Path) -> Draft:
     return parse(load(path))
 
 
+def head_and_body(text: str) -> tuple[str, str]:
+    """(the first line with text, what follows it): a blank line before the title is no line of the draft (found by
+    audit: the lint and bug-stage refused a draft parse read)."""
+    head, _, body = text.lstrip(" \t\r\n").partition("\n")
+    return head, body
+
+
 def first_title(text: str) -> str:
-    """The title on the draft's first line, as references/bug-draft.md puts it; '' when line 1 is no `# ` title. What
-    must not guess (the lint, the write-time match advice) reads this, never parse's title found further down."""
-    m = _TITLE_RE.match(text.split("\n", 1)[0])
+    """The title on the draft's first line (its first with text), as references/bug-draft.md puts it; '' when that is
+    no `# ` title. What must not guess (the lint, the write-time match advice) reads this, never parse's title found
+    further down."""
+    m = _TITLE_RE.match(head_and_body(text)[0])
     return " ".join(m.group(1).split()) if m else ""
 
 
@@ -112,6 +120,8 @@ def lint(text: str) -> list[tuple[bool, str]]:
     as it spells them, where `parse` takes them anywhere and by their first word (the hash is checked by
     audit.audit_bugs, the oracle against the plan by audit.oracle_issues)."""
     out = [] if first_title(text) else [(False, "draft has no '# <title>' first line")]
+    if first_title(text) and not text.startswith("#"):
+        out.append((False, "draft starts with a blank line: put its '# <title>' on line 1"))
     out += [
         (False, f"draft has no {h} section") for h in LINT_SECTIONS if not re.search(rf"^{re.escape(h)}\b", text, re.M)
     ]

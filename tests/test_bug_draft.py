@@ -75,7 +75,9 @@ class Reading(unittest.TestCase):
 
     def test_what_must_not_guess_reads_the_title_on_line_1_only(self):
         self.assertEqual(bug_draft.first_title("#  Speed   accepts 131\r\n## Steps\n"), "Speed accepts 131")
-        for text in ("\n# Speed accepts 131\n", "Draft\n# Speed accepts 131\n", "#\n", "##  Speed\n", ""):
+        # a blank line before it is no line of the draft (the edge-case audit: bug-stage refused what parse read)
+        self.assertEqual(bug_draft.first_title("\n# Speed accepts 131\n"), "Speed accepts 131")
+        for text in ("Draft\n# Speed accepts 131\n", "#\n", "##  Speed\n", ""):
             with self.subTest(text=text):
                 self.assertEqual(bug_draft.first_title(text), "")
 
@@ -113,7 +115,7 @@ class Lint(unittest.TestCase):
     def test_each_rule_of_the_format(self):
         for change, want in (
             ({"title": "#"}, "draft has no '# <title>' first line"),
-            ({"title": "\n# Speed accepts 131"}, "draft has no '# <title>' first line"),  # the readers find it
+            ({"title": "\n# Speed accepts 131"}, "draft starts with a blank line: put its '# <title>' on line 1"),
             ({"step1": "1. Open /form"}, "draft Step 1 doesn't open the full URL"),
             ({"oracle": ""}, "draft names no **Oracle:** (AC, rule or invariant) for the expected result"),
             ({"repro": "1/2"}, "draft says CONFIRMED with Repro 1/…: one hit is SUSPECTED"),

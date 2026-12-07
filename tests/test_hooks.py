@@ -716,11 +716,12 @@ class Hooks(Base):
         """The match reads the title on line 1 only, as the format puts it: a `# ` line further down may be anything
         (a fenced comment), and advice on it would be wrong. The lint asks for the title, and the next write matches."""
         invalid = self.stored("INVALID")
-        body = "\n# Typo in the speed field label\n\n**Route:** /zones/new\n\nspeed field label typo\n"
-        note = self.written("bugs/BUG-3.md", body)
+        body = "# Typo in the speed field label\n\n**Route:** /zones/new\n\nspeed field label typo\n"
+        note = self.written("bugs/BUG-3.md", "Draft notes\n" + body)
         self.assertIn("draft has no '# <title>' first line", note)
         self.assertNotIn(invalid, note)
-        self.assertIn(invalid, self.written("bugs/BUG-3.md", body.lstrip()))
+        self.assertIn(invalid, self.written("bugs/BUG-3.md", body))
+        self.assertIn(invalid, self.written("bugs/BUG-3.md", "\n" + body))  # a blank line first is no line of it
 
     def test_a_valid_draft_match_logs_draft_match_not_file_lint(self):
         invalid = self.stored("INVALID")

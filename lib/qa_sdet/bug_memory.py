@@ -195,15 +195,16 @@ def linked_hashes(con):
 
 
 def states(con):
-    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None)}."""
+    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None,
+    its draft's path)}."""
     seen: dict[str, set[str]] = {}
     for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
         seen.setdefault(h, set()).add(rid)
     # a DB no qa-mem of this version has opened lacks the column: no filing is known
-    q = "SELECT hash, status, jira_key, filed_runs FROM bugs"
+    q = "SELECT hash, status, jira_key, filed_runs, draft_path FROM bugs"
     if "filed_runs" not in {r[1] for r in con.execute("PRAGMA table_info(bugs)")}:
-        q = "SELECT hash, status, jira_key, NULL FROM bugs"
-    return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3])) for r in con.execute(q)}
+        q = "SELECT hash, status, jira_key, NULL, draft_path FROM bugs"
+    return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3]), r[4]) for r in con.execute(q)}
 
 
 def _filed_runs(text):

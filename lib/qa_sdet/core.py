@@ -821,6 +821,15 @@ def given_hash(raw: object) -> str:
     return ref.value if ref.kind == "hash" else ""
 
 
+def match_hash_unique(needle: str, candidates: Iterable[str]) -> str | None:
+    """The one of `candidates` (bug hashes or 4-12 character prefixes) that `needle` names: either starts with the
+    other. None for no needle, none or several (found by audit: a 4-character prefix took another bug's Jira key)."""
+    if not needle:
+        return None
+    hits = {h for h in candidates if h and (h.startswith(needle) or needle.startswith(h))}
+    return hits.pop() if len(hits) == 1 else None
+
+
 def meta(con: sqlite3.Connection, key: str) -> str | None:
     row = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return row[0] if row else None

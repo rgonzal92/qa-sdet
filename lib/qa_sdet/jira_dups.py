@@ -1299,8 +1299,7 @@ def _linked_bug_hashes():
 def _is_linked_in_memory(bug, linked_hashes):
     if not linked_hashes:
         return False
-    h = results.stored_hash(bug)
-    return bool(h) and any(full.startswith(h) for full in linked_hashes)
+    return core.match_hash_unique(results.stored_hash(bug), linked_hashes) is not None
 
 
 def run_projects(tickets, cfg, explicit="", what="dup-check"):
@@ -1366,6 +1365,7 @@ def _draft_signals_map(run, d, *, skip_linked=True):
         draft = bug_draft.file(run, bid)
         if (
             results.first_word(b.get("classification")) != "confirmed"
+            or b.get("id_collision")  # two bugs under one id: one draft, no verdict can be told whose
             or not re.fullmatch(r"BUG-\d+", bid)
             or not draft.is_file()
             or _is_linked_in_memory(b, linked)

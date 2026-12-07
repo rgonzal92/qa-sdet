@@ -504,7 +504,7 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     proj, cfg = workspace.project_dir(project), core.config()
     raw = _read_source(Path(req.ticket))
     # a JSON body pasted in the ticket (`"password": "…"`) too: scrub._scrub_file's rule for a draft
-    head, _, body = scrub.redact_json_text(scrub.redact(raw)).partition("\n")
+    head, body = bug_draft.head_and_body(scrub.redact_json_text(scrub.redact(raw)))
     m = re.match(r"#[ \t]+(.*)", head)
     title = _heading(m.group(1)) if m else ""
     if not title:

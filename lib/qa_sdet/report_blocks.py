@@ -287,27 +287,30 @@ def unapproved_todo(target, c):
 def jira_of(b, states):
     """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, the Jira key its
     `hash` names: a bug already in Jira, which ingest stores none of), else (None, None)."""
-    h = results.stored_hash(b)
     ref = core.bug_ref(b.get("hash"))
-    return next(
-        ((st, k) for full, (st, k, *_) in states.items() if k and full.startswith(h) and workspace.KEY_RE.fullmatch(k)),
-        (None, ref.value) if ref.kind == "jira" else (None, None),
-    )
+    linked = [full for full, (_, k, *_) in states.items() if k and workspace.KEY_RE.fullmatch(k)]
+    if (full := core.match_hash_unique(results.stored_hash(b), linked)) is not None:
+        return states[full][0], states[full][1]
+    return (None, ref.value) if ref.kind == "jira" else (None, None)
 
 
-def filed_here(b, states):
+def filed_here(b, states, run_dir=None):
     """Whether the Jira key memory links this bug to was filed from this sighting: its draft's run had seen it when the
     key was stored, and no run has seen it since (the report rendered again after `qa-mem bug-status <hash> FILED
     <KEY>`; a run that saw it before, another page or the fixed bug's, is no later one). A key stored before memory kept
     who had seen it: no run but the one that found it ever saw it. Filed before and seen again by another run, it gets a
-    comment on that key."""
-    h, own = results.stored_hash(b), str(b.get("run_id") or "")
-    v = next((v for full, v in states.items() if v[1] and full.startswith(h) and len(v) > 2), None)
+    comment on that key. Filed before its run was ingested (no run had seen it): when this run's draft is the one memory
+    keeps (`run_dir`) and no other run has seen it since."""
+    own = str(b.get("run_id") or "")
+    full = core.match_hash_unique(results.stored_hash(b), [f for f, v in states.items() if v[1] and len(v) > 2])
+    v = states[full] if full is not None else None
     if not own or v is None:
         return False
     at_filing = v[3] if len(v) > 3 else None
     if at_filing is None:
         return not v[2] - {own}
+    if not at_filing and run_dir is not None and len(v) > 4 and b.get("id"):
+        return v[4] == str(bug_draft.file(run_dir, b["id"])) and not v[2] - {own}
     return bool(b.get("id")) and own in at_filing and not v[2] - at_filing
 
 
@@ -346,9 +349,10 @@ def _dup_entry(folder: Folder, bid: str) -> jira_dups.DupSearchResult | None:
     return folder.dups.get(bid) if bid else None
 
 
-def _assessment(folder: Folder, bid: str) -> jira_dups.DupAssessment | None:
-    """The duplicate verdict recorded for bug `bid` (dup-check --assess), if any."""
-    entry = _dup_entry(folder, bid)
+def _assessment(folder: Folder, bid: str, b: JsonObj | None = None) -> jira_dups.DupAssessment | None:
+    """The duplicate verdict recorded for bug `bid` (dup-check --assess), if any; none for a BUG-n two bugs share
+    (`id_collision` on `b`): which one it judged can't be told, so neither's filing is held back."""
+    entry = None if b and b.get("id_collision") else _dup_entry(folder, bid)
     return entry.assessment if entry else None
 
 
@@ -386,14 +390,14 @@ def bug_todo(b, folder: Folder, doubt=""):
     cls = results.first_word(b.get("classification"))
     what = f"{bug_name(b, run_dir)} ({md.one_line(rating(b))})"
     status, known = jira_of(b, states)
-    if known and filed_here(b, states):
+    if known and filed_here(b, states, run_dir):
         return ""
     if known:
         return f"Comment on {known} (already in Jira{f', {md.one_line(status)}' if status else ''}): {what}"
     bid = str(b.get("id") or "")
     draft = bug_draft.file(run_dir, bid)
     if cls == "confirmed" and bid and draft.is_file():
-        assess = _assessment(folder, bid)
+        assess = _assessment(folder, bid, b)
         if assess:
             verdict, match = assess.verdict, md.one_line(assess.match)
             if verdict == "confirmed_duplicate" and match:
@@ -446,14 +450,14 @@ def _filing(b, owners, folder: Folder, doubt):
     if not draft.is_file():
         return [], []
     status, known = jira_of(b, folder.states)
-    if known and filed_here(b, folder.states):  # this draft is the issue: nothing to add to it
+    if known and filed_here(b, folder.states, run_abs):  # this draft is the issue: nothing to add to it
         return [f"- filed in Jira as {known} ({md.one_line(status)})"], []
     if known:  # filed before: the news goes on that issue, not on a duplicate
         said = f"{known} ({md.one_line(status)})" if status else known  # no status: the key its hash names
         say = f"already in Jira as {said}: add this draft there as a comment with the block below."
         cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
     else:
-        assess = _assessment(folder, bid)
+        assess = _assessment(folder, bid, b)
         verdict = assess.verdict if assess else ""
         match = assess.match.strip().upper() if assess else ""
         reason = md.one_line(assess.reason) if assess else ""

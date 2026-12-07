@@ -187,8 +187,10 @@ def _audited(run_dir, runs, plan, unapproved, names=None):
             issues.append((False, f"no evidence image {run_folder.evidence_rel(run_folder.image_name(bid))}"))
         if b.get("target") in unapproved:
             issues.append((False, unapproved[b["target"]]))
+        if b.get("id_collision"):  # two bugs under one id: each one's problems kept, not the last one's alone
+            issues.append((True, f"two bugs share {bid}: one draft file can't hold both, renumber one"))
         if issues:
-            out[bid] = sorted(issues, key=lambda x: not x[0])
+            out[bid] = sorted(dict.fromkeys(out.get(bid, []) + issues), key=lambda x: not x[0])
     return out
 
 

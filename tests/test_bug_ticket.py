@@ -356,7 +356,7 @@ class Context(Base):
         (d / "bugs/BUG-1.md").write_text("\n\n# Speed accepts 131\n\n## Steps to reproduce\n1. Open\n")
         ctx = self.context(file=d / "bugs/BUG-1.md")
         self.assertEqual(ctx["source"]["title"], "Speed accepts 131")
-        self.assertIn("draft has no '# <title>' first line", ctx["audit_warnings"])
+        self.assertIn("draft starts with a blank line: put its '# <title>' on line 1", ctx["audit_warnings"])
 
     def test_a_report_or_a_description_takes_its_title_from_its_first_line_only(self):
         """Only a run's draft is read leniently: in a report or a description a `# ` line further down is a fenced
