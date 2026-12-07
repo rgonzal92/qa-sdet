@@ -407,6 +407,30 @@ class Report(Base):
             self.assertNotIn("APR-", text, name)
             self.assertNotIn("device D-2", text, name)
 
+    def test_a_test_blocked_on_an_approval_nobody_asked_for_is_named_to_approve(self):
+        """The run asks about these after the last teardown (run-setup.md): the handoff names each one, its page and
+        what it needs; one the user declined, or blocked for another reason, is not offered."""
+        cases = [
+            {"id": "TC-1", "status": "BLOCKED", "blocked_by": "approval", "notes": "create a test zone named QA-1"},
+            {"id": "TC-2", "status": "BLOCKED", "blocked_by": "declined", "notes": "delete zone 9"},
+            {"id": "TC-3", "status": "BLOCKED", "blocked_by": "setup", "notes": "no zone with signals"},
+        ]
+        plan = {
+            **PLAN1,
+            "cases": [{**c, "route": "/zones"} for c in PLAN1["cases"]] + [{"id": "TC-3", "route": "/zones"}],
+        }
+        d = self.rundir(plan=plan, runs=[("zones", {**RUN1, "target": "/zones", "cases": cases})])
+        todo = report.render_handoff(d).split("## What to do", 1)[1]
+        self.assertIn(
+            ". TC-1 on /zones needs your approval: Create a test zone named QA-1. Approve it, then retest TC-1.\n", todo
+        )
+        self.assertNotIn("TC-2 on /zones needs your approval", todo)
+        self.assertNotIn("TC-3 on /zones needs your approval", todo)
+        self.assertEqual(
+            report_blocks.approval_todos([{"id": "TC-4", "status": "BLOCKED", "blocked_by": "approval"}]),
+            ["TC-4 needs your approval. Approve it, then retest TC-4."],
+        )
+
     def test_plan_questions_render(self):
         q = {**PLAN, "kind": "plan", "questions": ["Q1 [BLOCKING] Is 0 a valid speed?", "Q2 [LOW] Units?"]}
         h = report.render_handoff(self.rundir("2026-11-23-plan-PROJ-1", plan=q))

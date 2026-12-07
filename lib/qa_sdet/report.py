@@ -125,8 +125,9 @@ def _leftovers(runs):
 # ---------- the handoff: what the operator does next, printed by `qa-mem report --handoff` and teardown
 def _todo(rep: Report, open_qs):
     """What to do, in order: a change a run made unapproved, each bug, each open question, calls that can have made such
-    a change, setup a run lacked, what the user declined, test data left in the app, severe signals, then the Jira
-    comments to post; the questions and caveats as results decided them."""
+    a change, setup a run lacked, each test blocked on an approval nobody asked for, what the user declined, test data
+    left in the app, severe signals, then the Jira comments to post; the questions and caveats as results decided
+    them."""
     unapproved = [(target, c) for target, c in rep.changed if c and c["unapproved"]]
     todo = [
         report_blocks.unapproved_todo(target, c) for target, c in unapproved if c["unapproved_said"]
@@ -149,6 +150,7 @@ def _todo(rep: Report, open_qs):
                 f"(`--may-change '<what>'`): {md.one_line('; '.join(lacked[:5]))}"
                 + (f"; +{len(lacked) - 5} more under Not checked in REPORT.md" if len(lacked) > 5 else "")
             )
+    todo += report_blocks.approval_todos(rep.folder.cases)  # asked about after the last teardown (run-setup.md)
     todo += report_blocks.declined_todos(rep.folder.plan)
     todo += [
         f"Answer the question {md.one_line(cid)} raised: see Questions in REPORT.md."

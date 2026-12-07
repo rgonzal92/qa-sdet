@@ -277,6 +277,24 @@ def approved_scope_line(plan: JsonObj) -> str:
     return f"**Approved scope** for this test (read only): {md.one_line('; '.join(lines))}." if lines else ""
 
 
+def approval_todos(cases: list[JsonObj]) -> list[str]:
+    """The What to do line of each test blocked by a change no approval covered (`--blocked-by approval`): its page and
+    what it needs, in the explorer's words; the run asks about these after its last teardown (run-setup.md)."""
+    out = []
+    for c in cases:
+        if c.get("status") != "BLOCKED" or core.block_reason(c.get("blocked_by")) != "approval":
+            continue
+        cid = md.one_line(disp_id(c["id"]))
+        where = f" on {md.one_line(c['route'])}" if c.get("route") else ""
+        note = _upper_first(sentence(plan_file.text(c.get("notes")) or plan_file.text(c.get("actual"))))
+        out.append(
+            f"{cid}{where} needs your approval"
+            + (f": {md.cell(note)}" if note else ".")
+            + f" Approve it, then retest {cid}."
+        )
+    return out
+
+
 def declined_todos(plan: JsonObj) -> list[str]:
     """The What to do line for what the user declined: those cases ended BLOCKED; approving it on the next run tests
     them. Plan-wide: the handoff reports the whole folder."""
