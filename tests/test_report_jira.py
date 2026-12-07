@@ -1534,6 +1534,9 @@ class DupCheckAll(Rendering):
     def test_handoff_renders_all_four_assessments_and_suppresses_create_only_on_confirmed_duplicate(self):
         self.config(jiraProject="PROJ", jiraBugLinkType="Blocks")
         d = self.d
+        from qa_sdet import jira_dups  # a verdict judges a search (the edge-case audit)
+
+        jira_dups.save_dups_v2(d, {"BUG-1": jira_dups.DupSearchResult(status="complete")})
 
         def assess_and_handoff(verdict, match="", reason="same POST /api/zones bug"):
             args = ["dup-check", str(d), "BUG-1", "--assess", verdict, "--reason", reason]

@@ -464,6 +464,7 @@ qa-mem dup-check <run-folder> <BUG-n> --assess <confirmed_duplicate|likely_dupli
 qa-mem dup-check --query '<text>' [--jira-project <KEY>] [--exclude K1,K2] [--search '<alt>'] [--no-enrich] [--json]
 acli jira workitem search --jql '...' --json | qa-mem dup-check <run-folder> <BUG-n>
 ```
+`--assess` judges a saved search: it is refused for a bug with none, and `related_distinct` for a failed, skipped, partial or cut-short one (search again, or check Jira by hand). A later search that finds a candidate the earlier one had not drops a `related_distinct` verdict (a duplicate's verdict stays), an unknown verdict or status in a hand-edited file is not trusted, and the handoff says `Check Jira before filing` for a bug whose check did not finish.
 
 ### 7.4 Builds
 

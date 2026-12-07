@@ -31,7 +31,7 @@ Compare **underlying behavior**—affected feature/route/endpoint, trigger/repro
    - In `qa-bug`: ask the user before staging.
    - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess likely_duplicate --match <KEY> --reason '<why>'` so the handoff keeps the filing command behind a `Check before filing` warning.
 4. **`related_distinct` (similar symptom or same page, demonstrably different root behavior/trigger/endpoint):** Proceed with filing a new bug ticket (optionally referencing `<KEY>`).
-   - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess related_distinct --match <KEY> --reason '<why>'` (omit `--match` when no candidate was close).
+   - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess related_distinct --match <KEY> --reason '<why>'` (omit `--match` when no candidate was close). It needs a finished search: on a failed, skipped, partial or truncated one it is refused, so check Jira by hand and say so.
 
 ### 3. Incomplete or failed search rule
 Never treat `status` `failed`, `partial`, `skipped`, or `truncated: true` as evidence that no duplicate exists. Report the exact reason (`acli` missing, auth expired -> `acli jira auth login`, permission denied, timeout, soft JSON error, or truncated results) and advise verifying in Jira before filing.

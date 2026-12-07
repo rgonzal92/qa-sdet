@@ -133,6 +133,8 @@ DEFECT_TYPES = {"bug", "defect", "incident", "sub-bug", "subbug", "problem", "fa
 NON_DEFECT_TYPES = {"story", "epic", "initiative", "feature", "theme"}
 ASSESSMENT_VERDICTS = ("confirmed_duplicate", "likely_duplicate", "regression", "related_distinct")
 MATCH_REQUIRED_VERDICTS = {"confirmed_duplicate", "likely_duplicate", "regression"}
+SEARCH_STATUSES = ("complete", "partial", "failed", "skipped")  # a v2 entry's; a v1 one is legacy
+UNFINISHED = ("partial", "failed", "skipped")  # a check that may have missed a duplicate: Jira is checked by hand
 
 
 @core.record
@@ -391,6 +393,8 @@ class DupAssessment:
         if not isinstance(raw, dict):
             return None
         said = {n: str(raw.get(n) or "") for n in vars(cls(verdict=""))}  # each field, as text
+        if said["verdict"] not in ASSESSMENT_VERDICTS:  # a hand-edited verdict is none (found by audit)
+            return None
         # a match is a Jira key or none (found by the code audit: a hand-edited one reached the handoff's commands)
         if not workspace.KEY_RE.fullmatch(said["match"].strip().upper()):
             said["match"] = ""
@@ -433,8 +437,11 @@ class DupSearchResult:
             return cls(status="legacy", version=1)
         version = 1 if raw.get("version") == 1 or raw.get("status") == "legacy" else 2
         texts = lambda name: tuple(str(x) for x in (raw.get(name) or []) if isinstance(x, str))
+        status = str(raw.get("status") or ("legacy" if version == 1 else "complete"))
+        if version == 2 and status not in SEARCH_STATUSES:  # a status no search wrote: no search to trust
+            status = "failed"
         return cls(
-            status=str(raw.get("status") or ("legacy" if version == 1 else "complete")),
+            status=status,
             checked_at=str(raw.get("checked_at") or ""),
             project=str(raw.get("project") or ""),
             excluded_keys=texts("excluded_keys"),
@@ -452,7 +459,7 @@ class DupSearchResult:
         found by both, the enriched one, with both its queries), queries and errors. An entry with no search to keep
         (v1, failed or skipped) is replaced by `addition`, keeping its assessment."""
         if self.version != 2 or self.status in ("failed", "skipped"):
-            return core.replace(addition, assessment=addition.assessment or self.assessment)
+            return core.replace(addition, assessment=carried(self, addition))
         by_key: dict[str, DupCandidate] = {}
         for hit in [*self.items, *addition.items]:
             prev = by_key.get(hit.key)
@@ -486,7 +493,7 @@ class DupSearchResult:
             errors=errors,
             queries=queries,
             items=items,
-            assessment=addition.assessment or self.assessment,
+            assessment=carried(self, core.replace(addition, items=items)),
         )
 
     def usable_for(self, project: str) -> bool:
@@ -1205,6 +1212,15 @@ def load_dups(run_dir: str | Path) -> dict[str, DupSearchResult]:
     return {str(bid): DupSearchResult.from_dict(val) for bid, val in raw.items() if isinstance(bid, str)}
 
 
+def carried(old: DupSearchResult | None, new: DupSearchResult) -> DupAssessment | None:
+    """The verdict a search `new` of a bug keeps: its own, else `old`'s; a `related_distinct` one only while `new`
+    found no candidate `old` had not (it judged those alone: found by audit, a wider search's new match was hidden)."""
+    if new.assessment or old is None or old.assessment is None:
+        return new.assessment
+    unseen = {c.key for c in new.items} - {c.key for c in old.items}
+    return None if old.assessment.verdict == "related_distinct" and unseen else old.assessment
+
+
 def save_dups_v2(run_dir: str | Path, entries: Mapping[str, DupSearchResult]) -> JsonObj:
     """Persist v2 duplicate records into `<run-folder>/.data/jira-dups.json`, preserving unrelated bug entries and, for
     a draft searched again, the verdict recorded for it (found by the code audit: `--all` dropped it, and a confirmed
@@ -1215,7 +1231,7 @@ def save_dups_v2(run_dir: str | Path, entries: Mapping[str, DupSearchResult]) ->
         kept = load_dups(run_dir)
         for bid, entry in entries.items():
             old = kept.get(str(bid))
-            kept[str(bid)] = core.replace(entry, assessment=entry.assessment or old.assessment) if old else entry
+            kept[str(bid)] = core.replace(entry, assessment=carried(old, entry)) if old else entry
         doc: JsonObj = {"version": 2, "bugs": {bid: entry.to_dict() for bid, entry in kept.items()}}
         core.write(run_folder.jira_dups(run_dir), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
     return doc
@@ -1238,10 +1254,19 @@ def record_assessment(
         raise core.BadInput(f"dup-check: --match is not a Jira key: {match!r}")
     clean_reason = scrub.redact(" ".join(str(reason or "").split()))[:REASON_CAP]
     existing = load_dups(run_dir).get(bid)
+    # a verdict judges a search's candidates (found by audit: one recorded with no search read as a complete one)
+    if existing is None:
+        raise core.BadInput(f"dup-check: {bid} has no duplicate search to judge: run `qa-mem dup-check` on it first")
+    if v == "related_distinct" and (existing.status in UNFINISHED or existing.truncated):
+        why = "it was cut short" if existing.truncated else f"it is {existing.status}"
+        raise core.BadInput(
+            f"dup-check: --assess related_distinct needs a finished search of {bid}, and {why}: search again, or "
+            "check Jira by hand"
+        )
     entry = (
         existing
-        if existing and existing.version == 2
-        else DupSearchResult(status="complete", checked_at=core.now(), items=existing.items if existing else ())
+        if existing.version == 2
+        else DupSearchResult(status="complete", checked_at=core.now(), items=existing.items)
     )
     assessed = DupAssessment(verdict=v, match=m, reason=clean_reason, assessed_at=core.now())
     save_dups_v2(run_dir, {bid: core.replace(entry, assessment=assessed)})
@@ -1552,8 +1577,8 @@ def for_bug_context(
             }
         )
     res = found.to_dict()
-    if isinstance(cached, dict) and isinstance(cached.get("assessment"), dict) and res["assessment"] is None:
-        res["assessment"] = cached["assessment"]
+    if isinstance(cached, dict) and entry is not None and (kept := carried(entry, found)) is not None:
+        res["assessment"] = kept.to_dict()
     st = found.status
     why = found.skip_reason if st == "skipped" else "; ".join(found.errors) if st in ("failed", "partial") else ""
     return scrub.redact_json({**res, "searched": st in ("complete", "partial"), "cached": False, "why": why})

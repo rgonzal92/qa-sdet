@@ -167,6 +167,8 @@ class DupCheck(Base):
         """Found by the code audit: `dup-check --assess` reads `.data/jira-dups.json`, adds its bug's verdict and
         writes the whole file back with no lock, so two verdicts recorded at once (one per draft, run side by side)
         leave only the last writer's: the other draft's confirmed duplicate goes back to a filing command."""
+        searched = jira_dups.DupSearchResult(status="complete")  # a verdict judges a search (the edge-case audit)
+        jira_dups.save_dups_v2(self.d, {"BUG-1": searched, "BUG-2": searched})
         real = jira_dups.load_dups
         both_read = threading.Barrier(2, timeout=1)
 

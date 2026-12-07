@@ -356,6 +356,13 @@ def _assessment(folder: Folder, bid: str, b: JsonObj | None = None) -> jira_dups
     return entry.assessment if entry else None
 
 
+def _unfinished(folder: Folder, bid: str) -> bool:
+    """Whether bug `bid`'s duplicate check may have missed a duplicate (failed, skipped, partial or cut short): Jira is
+    checked by hand before filing (found by audit: the handoff still said "File it")."""
+    entry = _dup_entry(folder, bid)
+    return entry is not None and (entry.status in jira_dups.UNFINISHED or entry.truncated)
+
+
 def _dup_lines(entry: jira_dups.DupSearchResult | None) -> list[str]:
     """Handoff-only bullets for saved Jira duplicate candidates, incomplete-search warnings, and distinct verdicts."""
     if entry is None:
@@ -407,6 +414,8 @@ def bug_todo(b, folder: Folder, doubt=""):
             if verdict == "likely_duplicate" and match:
                 extra = f"; {md.one_line(doubt)}" if doubt else ""
                 return f"Check before filing: {what}: likely duplicate of {match}{extra}"
+        if _unfinished(folder, bid):
+            return f"Check Jira before filing: {what}" + (f": {md.one_line(doubt)}" if doubt else "")
         return f"Check before filing: {what}: {md.one_line(doubt)}" if doubt else "File the bug: " + what
     return "Check the bug: " + what
 
@@ -481,8 +490,10 @@ def _filing(b, owners, folder: Folder, doubt):
             )
             cmds = _create_commands(b, owners, draft, folder.cfg)
         else:
+            first = "Check Jira before filing (its duplicate check did not finish)" if _unfinished(folder, bid) else ""
+            first = "; ".join(x for x in (first, f"check it first ({md.one_line(doubt)})" if doubt else "") if x)
             say = (
-                (f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it")
+                (f"{first[0].upper()}{first[1:]}, then file it" if first else "File it")
                 + ": run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
             )
             cmds = _create_commands(b, owners, draft, folder.cfg)

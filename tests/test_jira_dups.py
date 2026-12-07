@@ -1011,15 +1011,25 @@ class CacheAndAssessments(Base):
         self.assertEqual([x.key for x in degraded.items], ["PROJ-70", "PROJ-88"])
         self.assertTrue(any("follow-up search skipped (no_acli)" in err for err in degraded.errors), degraded.errors)
 
-        # A failed search is replaced by the next one, and keeps its assessment
-        verdict = {"verdict": "related_distinct", "match": "", "reason": "r", "assessed_at": "2026-12-02T22:03:00Z"}
+        # A failed search is replaced by the next one, and keeps a duplicate's assessment
+        verdict = {
+            "verdict": "confirmed_duplicate",
+            "match": "PROJ-70",
+            "reason": "r",
+            "assessed_at": "2026-12-02T22:03:00Z",
+        }
         failed = entry({**e_skip, "status": "failed", "assessment": verdict})
         again = failed.merged(entry(e2))
         self.assertEqual([x.key for x in again.items], ["PROJ-88", "PROJ-70"])
         self.assertEqual(again.assessment.to_dict(), verdict)
+        # but not a related_distinct one: it judged none of the candidates found since (the edge-case audit)
+        distinct = {**verdict, "verdict": "related_distinct", "match": ""}
+        self.assertIsNone(entry({**e_skip, "status": "failed", "assessment": distinct}).merged(entry(e2)).assessment)
 
     def test_record_assessment_validation_and_scrubbing(self):
         d = self.rundir("PROJ-1")
+        searched = jira_dups.DupSearchResult(status="complete")  # a verdict judges a search (the edge-case audit)
+        jira_dups.save_dups_v2(d, {"BUG-1": searched, "BUG-2": searched})
         token = "Bearer " + "abcdefghij" * 3
         assessed = jira_dups.record_assessment(
             d, "BUG-1", "confirmed_duplicate", match="proj-70", reason=f"same bug Authorization: {token}"
