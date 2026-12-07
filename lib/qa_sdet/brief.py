@@ -194,12 +194,15 @@ def _brief_head(job: Job):
         out.append(line(bf.TENANT, _flat(tenant)))
     if section := core.section_of(job.page):
         out.append(_section_line(section, bool(job.given)))
+        if job.mode == "explore":  # page-start maps the host page, not the section
+            out.append("page-start maps no states of the section: run `qa-mem probe map` once it shows")
     if job.mode == "spot-check":
         out.append(SPOT_CHECK_LINE)
     if job.order.open_record:
         out.append(
             "open a record: the target is a list page; open one record and test its detail page (an edit there is a "
             "change like any other: only as MAY CHANGE says)"
+            + ("; page-start maps no states there: run `qa-mem probe map` once on it" if job.mode == "explore" else "")
         )
         chain = gaps.entry_chain(job.con, job.page) if job.order.target_route else []
         if chain:

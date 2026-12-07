@@ -455,13 +455,16 @@ class Dispatch(Base):
         run = ops.make_rundir(self.proj, "explore-workspace")
         run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
 
-        def line(route):
+        def text_of(route):
             (self.home / ".active").unlink(missing_ok=True)
             code, out, err = cli("dispatch", str(run), "--route", route)
             self.assertEqual(code, 0, err)
             text = Path(json.loads(out)["brief"]).read_text()
             self.assertIn(f"route: {route}\ntarget: https://qa.example.com{route}\n", text)
-            return next((x for x in text.splitlines() if x.startswith("section: ")), None)
+            return text
+
+        def line(route):
+            return next((x for x in text_of(route).splitlines() if x.startswith("section: ")), None)
 
         self.config(**cfg)
         self.assertIsNone(line(section))
@@ -472,6 +475,7 @@ class Dispatch(Base):
         self.assertIn("BLOCKED, needs_setup", said)
         self.assertIn("click the tree titles 'settings' > 'general' in order", said)
         self.assertNotIn("run-cases", said)  # the brief gives no case
+        self.assertIn("run `qa-mem probe map` once it shows", text_of(section))  # page-start mapped the host
         run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": [
             {"id": "TC-1", "route": section, "steps": ["Open"], "expected": "x", "priority": "P1"}]}))  # fmt: skip
         self.assertIn(
@@ -1071,12 +1075,16 @@ class Dispatch(Base):
         brief = Path(rec["brief"]).read_text()
         self.assertIn("route: /incidents/:id", brief)
         self.assertIn("open a record", brief)
+        self.assertNotIn("probe map", brief)  # a ticket run maps nothing
         self.assertNotIn("one you created", brief)  # creating a record needs a MAY CHANGE line like any change
         self.assertIn("Detail page shows the severity badge", brief)  # the detail page's card
         self.assertIn("route: /incidents\n", Path(lst["brief"]).read_text())
         self.assertEqual(self.dispatch("/incidents", "--open-record")[1]["slug"], "incidents-id")  # --resume: same file
         m = json.loads((self.home / ".active").read_text())
         self.assertEqual(m["slug"], "incidents-id")
+        (self.home / ".active").unlink()
+        explore = Path(self.dispatch("/incidents", "--open-record", "--mode", "explore")[1]["brief"]).read_text()
+        self.assertIn("run `qa-mem probe map` once on it", explore)  # page-start mapped the list page, not this one
 
     def test_open_record_without_a_known_detail_page_still_has_a_slug_of_its_own(self):
         self.assertEqual(self.dispatch("/incidents")[1]["slug"], "incidents")

@@ -32,7 +32,7 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 | `/qa-sdet:qa-verify` | a ticket's two workflows end to end: the plan (analysis, dependency trace, impact map, cases), one explorer per page, the discovery review, `REPORT.md` with a verdict per ticket | `qa-explorer` |
 | `/qa-sdet:qa-plan` | the Plan workflow, no browser: ACs, the dependency trace into an impact map, the cases and the report (`--analyze-only`: no cases; `--trace`: a read-only plain-English Feature Guide, `--technical` appends `file:line`, `--save` writes `qa-out/traces/` and persists clean-repo trace knowledge via `qa-mem trace-save`) | |
 | `/qa-sdet:qa-run` | the Execute and report workflow: runs a plan's cases (`--resume`, `--retest`, `--all`, `--cases`), the discovery review, the duplicate check, bug audit, `REPORT.md` and the Jira commands (`--report-only`: no browser) | `qa-explorer` |
-| `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
+| `/qa-sdet:qa-explore` | bug hunt on one or more pages: with local source, a route-rooted trace first (`qa-mem consumers --route`), its risks as cases and a `spot-check` run on each other page sharing a risky component; the duplicate check, bug audit and `REPORT.md` | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
 | `/qa-sdet:qa-bug` | a Jira bug ticket from a draft, a report or a description: reviewed word for word, created only on the user's approval (`qa-mem bug-submit`) | |
@@ -45,15 +45,15 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 | `ticket-stages.md` | `qa-plan`, `qa-run`, `qa-verify` | a ticket's two workflows (Plan: analyze with the dependency trace, plan and cases; Execute and report: execute, the discovery review, report and handoff): what each stage reads, writes and refuses |
 | `run-setup.md` | `qa-verify`, `qa-run`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
 | `planning.md` | `qa-plan`, `qa-run`, `qa-verify`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, the impact map, a plan from a description |
-| `jira.md` | `qa-plan`, `qa-verify`, `qa-run`, `qa-bug` | reading a ticket; the duplicate check's rubric |
+| `jira.md` | `qa-plan`, `qa-verify`, `qa-run`, `qa-explore`, `qa-bug` | reading a ticket; the duplicate check's rubric |
 | `jira-bug-ticket.md` | `qa-bug` | writing a bug ticket, its attachments, the review and approval |
 | `playwright-cli-tips.md` | `qa-explorer`, explore mode | browser recipes, evidence images, probes, browser conditions |
-| `ticket-tips.md` | `qa-explorer`, ticket mode | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |
+| `ticket-tips.md` | `qa-explorer`, ticket and spot-check modes | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |
 | `heuristics.md` | `qa-explorer`, explore mode | choosing checks; its ids are `HEURISTICS` in `lib/qa_sdet/core.py` |
-| `run-json.md` | `qa-explorer`, explore and ticket modes | the run file's fields, written through `qa-mem case`, `qa-mem record` and `qa-mem finish` |
+| `run-json.md` | `qa-explorer`, every mode | the run file's fields, written through `qa-mem case`, `qa-mem record` and `qa-mem finish` |
 | `bug-draft.md` | `qa-explorer` | the first bug: severity, draft, repro spec, hash |
 | `code-map.md` | `qa-mapper` | the format of `code-map-<area>.json` |
-| `feature-trace.md` | `qa-plan`, `qa-verify` | tracing a feature (`qa-plan --trace`) and a change's transitive dependencies (every plan): the six layers, the evidence labels (Intended, Source-verified, Runtime-verified), depth by size, the plain-English output rules, the seven-section Feature Guide and its `--technical` section 8 |
+| `feature-trace.md` | `qa-plan`, `qa-verify`, `qa-explore` | tracing a feature (`qa-plan --trace`), a change's transitive dependencies (every plan) and a page's components (qa-explore): the six layers, the evidence labels (Intended, Source-verified, Runtime-verified), depth by size, the plain-English output rules, the seven-section Feature Guide and its `--technical` section 8 |
 
 ## Hard rules
 

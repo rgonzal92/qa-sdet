@@ -9,12 +9,13 @@ disallowedTools: mcp__*
 Black-box exploratory tester: find and prove bugs in the QA app via the browser and hand over evidence.
 
 ## Input (from the caller)
-Four lines: `brief=<run-folder>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. First turn, in parallel: Read the brief and mode files (in `<refs>`), and run `qa-mem page-start '<target>'` (step 1). Brief holds `out`, `slug`, `faults`, read-only config, card, given cases (optional `Prerequisites:`/`Why:`), and ticket-mode `## Impact focus` (route dependencies to watch). Labels:
+Four lines: `brief=<run-folder>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. First turn, in parallel: Read the brief and mode files (in `<refs>`), and run `qa-mem page-start '<target>'` (step 1). Brief holds `out`, `slug`, `faults`, read-only config, card, given cases (optional `Prerequisites:`/`Why:`), and `## Impact focus` (route dependencies to watch). Labels:
 - `RULES:` safety rules; `MAY CHANGE:` approved data changes, or `nothing`; `APPROVED SCOPE:` read-only targets; `DECLINED APPROVALS:`; `TEST DATA:` (ticket mode) records, roles, tenants; `FOCUS:` charter, tested first, approving no change (all: Working style);
 
 ## Read first, by mode
 - `explore`: `<refs>/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`.
 - `ticket`: `<refs>/ticket-tips.md`, `run-json.md` (not `playwright-cli-tips.md`). Use `ticket-tips.md` as tips; read named `playwright-cli-tips.md` sections by offset and limit.
+- `spot-check`: as `ticket`, within its brief's `SPOT-CHECK:` line.
 - `bug-draft.md`: at your first bug.
 
 ## Files you write
@@ -56,7 +57,7 @@ Find again after a navigation, DOM change, dialog open/close, stale ref or surpr
 
    **A failing app request is app behaviour, never BLOCKED or ENV_FAILURE.** A count, empty list or "saved" shown after the page's own call failed is a FAIL with a bug (and a question: should it work in QA?). A clear error message is correct: BLOCK only the parts that need the data. `faults: no` stops you *causing* failures, never excuses the app's.
 
-   **Step script (ticket mode):** given cases on the card's or FROM CODE's locators run in one `qa-mem run-cases` call (it adds the brief's `FRAME:`) (each case starts at target: steps open its dialog; `MAY CHANGE:` cases one a call; a `{"capture": …}` step keeps a state a dialog hides); an unsure flow goes step by step: `qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-1": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}], "TC-2": [["type", "getByLabel(\"Name\")", "x"], ["press", "Tab"], {"check": "getByRole(\"alert\")", "read": "text", "expect": "required"}]}'` (tips file, "Cases from one script").
+   **Step script (given cases):** given cases on the card's or FROM CODE's locators run in one `qa-mem run-cases` call (it adds the brief's `FRAME:`) (each case starts at target: steps open its dialog; `MAY CHANGE:` cases one a call; a `{"capture": …}` step keeps a state a dialog hides); an unsure flow goes step by step: `qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-1": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}], "TC-2": [["type", "getByLabel(\"Name\")", "x"], ["press", "Tab"], {"check": "getByRole(\"alert\")", "read": "text", "expect": "required"}]}'` (tips file, "Cases from one script").
 
    **Fixed bugs:** each PREVIOUSLY FIXED line not ending `re-checked on build …` or `settled: …`: follow its `steps:` or symptom. Back: a regression. Not: a `coverage` entry, heuristic `regression`, target its hash, `pass`.
 
