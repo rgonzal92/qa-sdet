@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import PLAN1, RUN1, Base, Browser, Closing, FakeBrowser, cli, core, done
 
-from qa_sdet import bug_memory, evidence, ops, report, run_folder, workspace
+from qa_sdet import bug_memory, evidence, ops, plan_lint, report, run_folder, workspace
 
 
 class Keys(Base):
@@ -50,7 +50,10 @@ class RunDir(Base):
         )
 
     def test_init_explore_writes_the_explore_plan_once(self):
-        """qa-explore's main session wrote plan.json by hand, with a `date -u` turn for `created`."""
+        """qa-explore's main session wrote plan.json by hand, with a `date -u` turn for `created`. Found by the
+        2026-12-06 review: it started with no `approvals`, so a new exploration was ungated until the coordinator added
+        the block, and with `may_change`, whose lines reach every page's brief. It starts reviewed with nothing to
+        approve: the brief says MAY CHANGE nothing, and an item added for a page gates that page's dispatch."""
         self.config(qaBaseUrl="https://qa.example/app", browser="chrome")
         code, out, err = cli("rundir", str(self.proj), "--route", "/form", "--init-explore")
         self.assertEqual(code, 0, err)
@@ -66,9 +69,11 @@ class RunDir(Base):
                 "tickets": [],
                 "cases": [],
                 "questions": [],
-                "may_change": [],
+                "approvals": {"reviewed": True, "items": []},
             },
         )
+        self.assertEqual(plan_lint.write_warnings(plan, plan_file.parent.parent), [])
+        plan_lint.gate(plan, plan_file.parent.parent, "explore", None, ("/form",))  # nothing to decide: no refusal
         plan_file.write_text(json.dumps({**plan, "may_change": ["x"]}))  # one there already is never replaced
         ops.init_explore_plan(plan_file.parent.parent, "/form", "/form")
         self.assertEqual(json.loads(plan_file.read_text())["may_change"], ["x"])

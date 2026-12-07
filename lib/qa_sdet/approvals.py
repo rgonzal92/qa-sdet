@@ -62,9 +62,10 @@ class Scoped:
     declined: list[str]  # the declined items' lines, each after the cases it blocks
 
 
-def skeleton() -> JsonObj:
-    """A new plan's approvals block (prep's plan skeleton): planning records needed approvals; the run decides."""
-    return {"approvals": {"reviewed": False, "items": []}}
+def skeleton(reviewed: bool = False) -> JsonObj:
+    """A new plan's approvals block: prep's plan skeleton (planning records needed approvals; the run decides), or a
+    new exploration's (`reviewed`: nothing to decide until the run adds an item for a page)."""
+    return {"approvals": {"reviewed": reviewed, "items": []}}
 
 
 def present(plan: JsonObj) -> bool:
