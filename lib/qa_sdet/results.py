@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import core, impact_map, md, plan_file, run_folder, scrub, workspace
@@ -96,13 +97,16 @@ def load_run(run_dir: str | Path) -> FolderRead:
     if plan is not None and not isinstance(plan, dict):
         warnings.append("plan.json is not an object")
         plan = None
-    runs = []
-    for f in sorted(run_folder.run_files(run_dir), key=lambda x: (mtime(x), x.name)):
-        if f.is_symlink() and not f.exists():
+    runs, read = [], []
+    for f in run_folder.run_files(run_dir):
+        gone = f.is_symlink() and not f.exists()
+        r = None if gone else load_json(f, warnings)
+        read.append((dispatched_at(r, mtime(f)), mtime(f), f.name, f, r, gone))
+    for _, _, _, f, r, gone in sorted(read, key=lambda x: x[:3]):  # in the order they were dispatched
+        if gone:
             warnings.append(f"{f.name} unreadable (FileNotFoundError)")
             unread.append(f.name)
             continue
-        r = load_json(f, warnings)
         if not isinstance(r, dict):  # the file is there, its results are not
             unread.append(f.name)
         if isinstance(r, dict):
@@ -120,6 +124,24 @@ def load_run(run_dir: str | Path) -> FolderRead:
             warnings.append(f"plan.json has kind `{kind}`, but this folder has test runs: read as a ticket run")
         plan = {**plan, "kind": read_as}
     return FolderRead(plan=plan or {}, runs=runs, warnings=warnings, unread=unread)
+
+
+RUN_ID_TIME = re.compile(r"-(\d{8})-(\d{4})(\d{2})?(?:-(\d+))?$")  # dispatch's run id: <mode>-<slug>-<UTC time>
+
+
+def dispatched_at(run: object, fallback: float) -> float:
+    """When a run file's page was dispatched, in seconds: the UTC time its run id ends with (ops._run_id), else
+    `fallback`, its mtime (found by audit: an older run file touched later read as the newest, and its build as the
+    folder's)."""
+    rid = run.get("run_id") if isinstance(run, dict) else None
+    m = RUN_ID_TIME.search(rid) if isinstance(rid, str) else None
+    if not m:
+        return fallback
+    try:
+        at = datetime.strptime(m.group(1) + m.group(2) + (m.group(3) or "00"), "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+    except ValueError:
+        return fallback
+    return at.timestamp() + int(m.group(4) or 0) / 1000  # a counter orders the same second's runs
 
 
 def unread_plan_key(p: str | Path, d: FolderRead) -> str:
@@ -261,6 +283,11 @@ def merged_cases(
                 reported.setdefault(flat(c["id"]), []).append((c, r.get("build"), built))
     results, run_build = {}, {}
     for cid, got in reported.items():
+        # a result on a known build strictly older than a newer build's decisive one (PASS, FAIL, QUESTION) is
+        # history: the newer build ran it again (found by audit: 1.42's FAIL beat 1.43's PASS). One build: the most
+        # decisive; an unknown build can't be ordered, so it still competes as before
+        decided = [n[0] for c, _, n in got if rank(c) >= passed and n is not None]
+        got = [(c, rb, n) for c, rb, n in got if n is None or not decided or n[1] >= max(decided)]
         # a BLOCKED or NOT_RUN result on a newer build than each of its passes: it ran again since. A pass from an
         # unknown build can't be ordered: the most decisive result, as before
         passes = [n for c, _, n in got if rank(c) == passed]
@@ -332,8 +359,10 @@ def merged_cases(
             and (res.get("prior") is True or ran_on != core.norm_build(run_build.get(cid)) or older_build(ran_on, now))
         ):
             merged.update(build=ran_on, prior=True)
-        elif isinstance(res.get("build"), str) and ran_on != core.norm_build(run_build.get(cid)):
-            merged.update(build=ran_on, kept=True)  # a FAIL or a question the new build's run never reached
+        elif (isinstance(res.get("build"), str) and ran_on != core.norm_build(run_build.get(cid))) or older_build(
+            ran_on, now
+        ):  # a result the new build's run never reached: carried in its file, or in a sibling file of an older build
+            merged.update(build=ran_on, kept=True)
         out.append(merged)
     for m in out:
         if m["id"] in repeated:

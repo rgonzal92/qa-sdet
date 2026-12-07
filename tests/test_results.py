@@ -798,16 +798,18 @@ class MergedCases(Base):
         self.assertEqual(read(form("1.43", "BLOCKED"), kept)[:2], ("BLOCKED", False))  # whichever file is newer
         three = (listed("1.41"), form("1.42", "BLOCKED"), ("run-x.json", {"build": "1.43", "cases": []}))
         self.assertEqual(read(*three)[:2], ("BLOCKED", False))  # neither is the newest build: 1.42 is still newer
-        # control: the same build keeps the most decisive result, a newer pass stands, a FAIL on any build wins
+        # control: the same build keeps the most decisive result, a newer pass stands, even over an older build's FAIL
+        # (the edge-case audit: the newer build ran it again)
         self.assertEqual(read(listed("1.43"), form("1.43", "BLOCKED"))[0], "PASS")
         self.assertEqual(read(form("1.42", "BLOCKED"), listed("1.43"))[0], "PASS")
         self.assertEqual(read(listed("1.41"), form("1.42", "BLOCKED"), listed("1.43"))[0], "PASS")
-        self.assertEqual(read(form("1.42", "FAIL"), listed("1.43"))[0], "FAIL")
+        self.assertEqual(read(form("1.42", "FAIL"), listed("1.43"))[0], "PASS")
+        self.assertEqual(read(form("1.43", "FAIL"), listed("1.43"))[0], "FAIL")
         # a pass as new as the blocked result keeps every pass in: dropping one never leaves a plainer pass
         mixed = read(
             listed("1.42"), listed("1.43"), form("1.42", "BLOCKED", build="1.41")
-        )  # its 1.43 pass wins the tie
-        self.assertEqual(mixed[:2], ("PASS", True))  # older than the newest run's 1.42
+        )  # the newest run reads 1.42, so its 1.42 pass is the newest build's: it beats the 1.43 one
+        self.assertEqual(mixed[:2], ("PASS", False))  # a pass on the folder's build, not a prior one
         # an unknown build can't be ordered: the most decisive result, as before
         self.assertEqual(read(listed("unknown"), form("1.43", "BLOCKED"))[0], "PASS")
         self.assertEqual(read(listed("1.42"), form("", "BLOCKED"))[:2], ("PASS", False))  # the newest known is 1.42
