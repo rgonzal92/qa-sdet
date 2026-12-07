@@ -445,10 +445,10 @@ class ExploreRuns(Base):
                 run_folder.require_dir(bad, "run-cases")
 
     def test_evidence_of_an_explore_run_stays_in_its_project(self):
-        from qa_sdet import evidence, ops
+        from qa_sdet import ops
 
         png = self.run / "evidence/TC-1.png"
-        self.assertEqual(evidence.evidence_png(png, must_exist=False), png)
+        self.assertEqual(run_folder.evidence_png(png, must_exist=False), png)
         (self.t / "other").mkdir()
         other = ops.make_rundir(self.t / "other", "r") / "evidence"
         other.mkdir()
@@ -456,9 +456,9 @@ class ExploreRuns(Base):
         (self.run / "evidence").mkdir()  # dispatch makes it for the explorer
         (self.run / "evidence/a.png").symlink_to(other / "a.png")  # a link to another project's run
         with self.assertRaisesRegex(core.BadInput, "of this project"):
-            evidence.evidence_png(self.run / "evidence/a.png")
+            run_folder.evidence_png(self.run / "evidence/a.png")
         with self.assertRaises(core.BadInput):
-            evidence.evidence_png(self.home / "runs/evidence/x.png", must_exist=False)  # runs/ is no run
+            run_folder.evidence_png(self.home / "runs/evidence/x.png", must_exist=False)  # runs/ is no run
 
     def test_plan_find_reads_it(self):
         from qa_sdet import runstate

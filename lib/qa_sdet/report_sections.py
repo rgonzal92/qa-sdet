@@ -162,9 +162,7 @@ def _bold(text):
 def _case_desc(cid, status, rel):
     """(link text, description) of a case's screenshot: `screenshot (zoom)`, `Failure screenshot for TC-2 (zoom)`."""
     base = f"Failure screenshot for {disp_id(cid)}" if status == "FAIL" else f"Screenshot for {disp_id(cid)}"
-    stem = Path(rel).stem
-    prefix = f"{cid}-"
-    slug = stem[len(prefix) :] if stem.startswith(prefix) else ""
+    slug = run_folder.image_slug(Path(rel).name, cid)  # in any letter case; an image named another way has none
     return ("screenshot", base) if not slug else (f"screenshot ({slug})", f"{base} ({slug})")
 
 
@@ -184,7 +182,12 @@ def _bug_files(b, run_dir, names):
     bid = b.get("id") or ""  # BUG-n from run_folder.bug_id: a safe name
     draft = [(f"bugs/{bid}.md", "Bug draft")] if bid and bug_draft.has_image(bug_draft.file(run_dir, bid)) else []
     return draft + [
-        (rel, f"Additional screenshot ({Path(rel).stem[len(bid) + 1 :]})" if kind == "more" else _BUG_FILE_SAID[kind])
+        (
+            rel,
+            f"Additional screenshot ({run_folder.image_slug(Path(rel).name, bid)})"
+            if kind == "more"
+            else _BUG_FILE_SAID[kind],
+        )
         for rel, kind in sorted(bug_draft.evidence(run_dir, b, names), key=lambda x: x[1] == "named")
     ]
 

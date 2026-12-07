@@ -126,6 +126,74 @@ class Paths(Base):
         self.assertEqual(vars(run_folder.brief_fields(self.run, "none")), vars(brief_format.BriefHead()))
 
 
+class EvidenceNames(Base):
+    """Every evidence image name, built and recognised in one place: a case's (<cid>.png), a capture's
+    (<cid>-<slug>.png), a bug's (BUG-<n>.png, BUG-<n>-<slug>.png) and the console card's (BUG-<n>-console.png)."""
+
+    def setUp(self):
+        super().setUp()
+        self.run = self.home / "tickets" / "PROJ-1-a-title"
+        run_folder.data(self.run).mkdir(parents=True)
+
+    def test_a_name_is_written_as_the_plan_gives_the_id(self):
+        self.assertEqual(run_folder.evidence_dir(self.run), self.run / "evidence")
+        self.assertEqual(run_folder.image_name("TC-1"), "TC-1.png")
+        self.assertEqual(run_folder.image_name("TC-1", "menu"), "TC-1-menu.png")
+        self.assertEqual(run_folder.image_name("BUG-2"), "BUG-2.png")
+        self.assertEqual(run_folder.console_card_name("BUG-2"), "BUG-2-console.png")
+        self.assertEqual(run_folder.evidence_rel("TC-1-menu.png"), "evidence/TC-1-menu.png")
+
+    def test_a_name_is_recognised_ignoring_letter_case(self):  # #74 decision 7
+        for name, owner, slug in (
+            ("TC-1.png", "TC-1", ""),
+            ("tc-1.png", "TC-1", ""),
+            ("TC-1-menu.png", "TC-1", "menu"),
+            ("Tc-1-Menu.PNG", "TC-1", "Menu"),
+            ("TC-1-0.png", "TC-1", "0"),
+            ("bug-1-x.png", "BUG-1", "x"),
+            ("bug-1-console.png", "BUG-1", "console"),
+            ("TC-10.png", "TC-1", None),  # another case's
+            ("TC-1-.png", "TC-1", None),
+            ("TC-1--x.png", "TC-1", None),
+            ("TC-1.jpg", "TC-1", None),
+            ("xTC-1.png", "TC-1", None),
+            ("TC-1.png", "TC-1.", None),
+        ):
+            with self.subTest(name=name, owner=owner):
+                self.assertEqual(run_folder.image_slug(name, owner), slug)
+        self.assertTrue(run_folder.is_image_of("tc-2-open.png", ["TC-1", "TC-2"]))
+        self.assertFalse(run_folder.is_image_of("TC-12.png", ["TC-1", "TC-2"]))
+        self.assertTrue(run_folder.is_console_card("Bug-3-Console.png", "BUG-3"))
+        self.assertFalse(run_folder.is_console_card("BUG-3-consoles.png", "BUG-3"))
+        for name, bug in (("BUG-1.png", True), ("bug-1-x.png", True), ("TC-1.png", False), ("debug-1.png", False)):
+            with self.subTest(name=name):
+                self.assertIs(run_folder.is_bug_image(name), bug)
+
+    def test_a_listed_spelling_of_an_image_is_found_in_any_case(self):
+        names = ("BUG-1-x.png", "bug-1.png", "Bug-1-Console.png", "BUG-10.png")
+        self.assertEqual(run_folder.find_image(names, "BUG-1"), "bug-1.png")
+        self.assertEqual(run_folder.find_image(names, "BUG-1", "console"), "Bug-1-Console.png")
+        self.assertEqual(run_folder.find_image(("BUG-1.png", "bug-1.png"), "BUG-1"), "BUG-1.png")  # as written first
+        self.assertEqual(run_folder.find_image(names, "BUG-2"), "BUG-2.png")  # none listed: as written
+
+    def test_a_new_image_is_made_in_the_evidence_folder_and_confined_to_it(self):
+        png = run_folder.new_image(self.run, "TC-1", "menu")
+        self.assertEqual(png, (self.run / "evidence/TC-1-menu.png").resolve())
+        self.assertTrue(png.parent.is_dir())
+        self.assertEqual(run_folder.new_image(self.run, "TC-1"), (self.run / "evidence/TC-1.png").resolve())
+        with self.assertRaises(core.BadInput):
+            run_folder.new_image(self.run, "../TC-1")
+
+    def test_an_image_path_is_confined_to_a_run_folders_evidence(self):
+        png = self.run / "evidence/TC-1.png"
+        png.parent.mkdir()
+        self.assertEqual(run_folder.evidence_png(png, must_exist=False), png.resolve())
+        with self.assertRaisesRegex(core.BadInput, "no such image"):
+            run_folder.evidence_png(png)
+        with self.assertRaisesRegex(core.BadInput, "only .png files"):
+            run_folder.evidence_png(self.run / "evidence/TC-1.txt", must_exist=False)
+
+
 class Read(Base):
     def setUp(self):
         super().setUp()
@@ -345,11 +413,9 @@ _KIND = r"(?:run|brief|prior|trace|requests|console|bodies|probes|auto-locators)
 _KIND_LIST = re.compile(rf"(?<![\w-]){_KIND}\|{_KIND}(?![\w-])")
 
 
-def _spellings(path):
-    """(line, what) for each place in the file's code (not its docstrings) that spells the run folder's data folder or
-    a page file's name around a slug."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    docs = {
+def _docstrings(tree):
+    """The ids of the module's, functions' and classes' docstring constants: prose, never code."""
+    return {
         id(n.body[0].value)
         for n in ast.walk(tree)
         if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
@@ -357,6 +423,13 @@ def _spellings(path):
         and isinstance(n.body[0], ast.Expr)
         and isinstance(n.body[0].value, ast.Constant)
     }
+
+
+def _spellings(path):
+    """(line, what) for each place in the file's code (not its docstrings) that spells the run folder's data folder or
+    a page file's name around a slug."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs = _docstrings(tree)
     out = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
@@ -389,9 +462,40 @@ def _spellings(path):
     return out
 
 
+def _image_spellings(path):
+    """(line, what) for each place in the file's code (not its docstrings) that spells an evidence image name: a
+    pattern of one (`\\.png`), a name built around an id (`f"{cid}.png"`, `f"{bid}-console.png"`), or a path joined
+    into the evidence folder (`run / "evidence"`, `f"evidence/{name}"`)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs = _docstrings(tree)
+    out = []
+    for n in ast.walk(tree):
+        code = isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
+        if code and ("\\.png" in n.value or "console.png" in n.value):
+            out.append((n.lineno, n.value))
+        if isinstance(n, ast.JoinedStr):
+            parts = [str(v.value) for v in n.values if isinstance(v, ast.Constant)]
+            built = any(isinstance(v, ast.FormattedValue) for v in n.values)
+            if built and (any(p.startswith((".png", "-console")) for p in parts) or parts[:1] == ["evidence/"]):
+                out.append((n.lineno, "".join(parts)))
+        if (
+            isinstance(n, ast.BinOp)
+            and isinstance(n.op, ast.Div)
+            and isinstance(n.right, ast.Constant)
+            and n.right.value == "evidence"
+        ):
+            out.append((n.lineno, "/ 'evidence'"))
+    return out
+
+
 class OneOwner(unittest.TestCase):
-    """Outside run_folder no code spells `.data` or a page file around its slug. The guard is the trust root and
-    imports nothing from lib (ADR 0001): it keeps its own spelling."""
+    """Outside run_folder no code spells `.data`, a page file around its slug or an evidence image's name. The guard
+    is the trust root and imports nothing from lib (ADR 0001): it keeps its own spelling."""
+
+    def test_no_other_module_spells_an_evidence_image_name(self):
+        files = [p for p in sorted((ROOT / "lib/qa_sdet").glob("*.py")) if p.name != "run_folder.py"]
+        found = {str(p.relative_to(ROOT)): s for p in files if (s := _image_spellings(p))}
+        self.assertEqual(found, {})
 
     def test_no_other_module_builds_a_run_folder_path(self):
         files = [

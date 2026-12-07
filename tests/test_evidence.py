@@ -61,8 +61,8 @@ def no_pillow(name, *a, real=builtins.__import__, **k):
 
 
 class Annotate(Base):
-    """`evidence.annotate` draws in place (on the evidence/*.png `evidence_png` lets through) and does nothing when
-    Pillow is missing."""
+    """`evidence.annotate` draws in place (on the evidence/*.png `run_folder.evidence_png` lets through) and does
+    nothing when Pillow is missing."""
 
     def png(self, w=200, h=120, data=None):
         p = self.rundir("r") / "evidence" / "BUG-1.png"
@@ -402,7 +402,7 @@ class Annotate(Base):
             p.parent / "missing.png",
         ):
             with self.assertRaises(core.BadInput, msg=target):
-                evidence.evidence_png(target)
+                run_folder.evidence_png(target)
 
     def test_refuses_another_projects_evidence(self):  # a link to another project's evidence png was drawn on
         p = self.png()
@@ -414,26 +414,26 @@ class Annotate(Base):
         before = (other / "a.png").read_bytes()
         for target in (p.parent / "a.png", self.proj / "qa-out" / "r2" / "evidence" / "a.png"):
             with self.assertRaises(core.BadInput, msg=target) as e:
-                evidence.evidence_png(target)
+                run_folder.evidence_png(target)
             self.assertIn("of this project", str(e.exception))
         self.assertEqual((other / "a.png").read_bytes(), before)
-        self.assertEqual(evidence.evidence_png(other / "a.png"), (other / "a.png").resolve())  # its own project: fine
+        self.assertEqual(run_folder.evidence_png(other / "a.png"), (other / "a.png").resolve())  # its own project: fine
         (p.parent / "same.png").symlink_to(p)  # a link within the same project stays allowed
-        self.assertEqual(evidence.evidence_png(p.parent / "same.png"), p.resolve())
+        self.assertEqual(run_folder.evidence_png(p.parent / "same.png"), p.resolve())
 
     def test_a_ticket_run_in_tickets_is_this_projects(self):  # qa-out/tickets/<run-folder>/evidence: one folder deeper
         p = self.rundir("tickets/PROJ-1-speed") / "evidence" / "TC-1.png"
         p.write_bytes(white_png(20, 20))
-        self.assertEqual(evidence.evidence_png(p), p.resolve())
+        self.assertEqual(run_folder.evidence_png(p), p.resolve())
         self.assertEqual(
-            evidence.evidence_png(p.parent / "TC-2.png", must_exist=False), (p.parent / "TC-2.png").resolve()
+            run_folder.evidence_png(p.parent / "TC-2.png", must_exist=False), (p.parent / "TC-2.png").resolve()
         )
         other = self.t / "other" / "qa-out" / "tickets" / "r" / "evidence"
         other.mkdir(parents=True)
         (other / "a.png").write_bytes(p.read_bytes())
         (p.parent / "a.png").symlink_to(other / "a.png")  # another project's, through a link
         with self.assertRaisesRegex(core.BadInput, "of this project"):
-            evidence.evidence_png(p.parent / "a.png")
+            run_folder.evidence_png(p.parent / "a.png")
 
     def test_refuses_all_but_a_png_in_a_run_evidence_folder(self):
         p = self.png()
@@ -455,7 +455,7 @@ class Annotate(Base):
             "-x.png",
         ):
             with self.assertRaises(core.BadInput, msg=target):
-                evidence.evidence_png(target)
+                run_folder.evidence_png(target)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_an_unreadable_image_is_bad_input_and_kept(self):  # non-PNG, truncated, huge -> tracebacks

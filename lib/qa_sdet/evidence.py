@@ -150,23 +150,6 @@ def validate_label(label: object) -> str:
     return text
 
 
-def evidence_png(path, must_exist=True):
-    """The real path of a .png inside <run-folder>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out), or BadInput. Its
-    owner is the folder holding the run's qa-out as the path names it (the project); the png's real path must stay
-    inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
-    must_exist=False: an image about to be taken."""
-    shape = lambda q: q.suffix.lower() == ".png" and q.parent.name == "evidence" and core.is_run_dir(q.parent.parent)
-    given = Path(os.path.abspath(os.path.expanduser(str(path))))  # lexical: links not followed yet
-    p = Path(os.path.realpath(given))
-    qa_out = next((a for a in given.parents if a.name == "qa-out"), None)  # lexical: the qa-out the path names
-    project = Path(os.path.realpath(qa_out.parent)) if qa_out else None
-    if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
-        raise core.BadInput(f"evidence: only .png files inside <run-folder>/evidence/ of this project ({path})")
-    if must_exist and not p.is_file():
-        raise core.BadInput(f"evidence: no such image {path}")
-    return p
-
-
 # _shoot's page.screenshot ends within this, shorter than the shortest call that runs it (run-cases' own image, 15 s):
 # one still going when its call is killed would be written after it
 SHOT_MS = 10_000
@@ -729,7 +712,7 @@ def verify_capture(path: Path, boxes, vw=None, vh=None) -> bool:
 
 
 def _should_keep_raw(png: Path, keep_raw: bool) -> bool:
-    return bool(keep_raw) or png.name.upper().startswith("BUG-")
+    return bool(keep_raw) or run_folder.is_bug_image(png.name)
 
 
 def _save_raw(src: Path, png: Path) -> Path:
@@ -862,7 +845,7 @@ def _learned(png: Path, href: object, locs: list[str]) -> None:
 class Shot:
     """One evidence image: its file and its label."""
 
-    png: Path  # where it goes, inside <run-folder>/evidence/ (evidence_png's path)
+    png: Path  # where it goes, inside <run-folder>/evidence/ (run_folder.evidence_png's path)
     label: str  # the words above it (redacted as they are drawn)
     keep_raw: bool = False  # the unmodified image kept in <run-folder>/.data/raw/ too (a BUG-* image always is)
     fallback_plain: bool = False  # a box the image refuses (verify_capture, annotate): the image again without it
@@ -1140,7 +1123,7 @@ def evidence(path, label, req: CaptureRequest | None = None):
     req = req or CaptureRequest()
     label = validate_label(label)
     targets = _parse_targets(req)
-    png = evidence_png(path, must_exist=False)
+    png = run_folder.evidence_png(path, must_exist=False)
     taken = capture(Shot(png=png, label=label, keep_raw=req.keep_raw), targets, 60, session.pw_env(), mark=True)
     if taken.found:
         _learned(png, taken.href, [t["raw"] for t in targets if t["kind"] == "locator"])
@@ -1469,7 +1452,7 @@ def console_card(path, match=""):
     Prints {path, made} (made false with a note when Pillow is missing: no image, the draft keeps its Console line);
     exit 1 when the console can't be read or no error holds `match` (nothing is saved then)."""
 
-    png = evidence_png(path, must_exist=False)
+    png = run_folder.evidence_png(path, must_exist=False)
     ok, said = session.pw(["console", "error"], CONSOLE_SECONDS)
     if not ok:
         print(f"console-card: the browser's console could not be read: {core.short(said, 200)}", file=sys.stderr)
