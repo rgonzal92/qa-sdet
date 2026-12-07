@@ -104,9 +104,16 @@ def frames(text: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"`([^`]+\.contentFrame\(\)\.)`", line.group() if line else "")))
 
 
+def quoted(text: str) -> str:
+    """A project's own text (qa-rules.md, the known bugs) as a brief holds it: a line that spells the card's heading
+    gets one leading space, still a heading to a reader of Markdown, so the brief's one CARD line is its writer's
+    (found by the code audit: `## Card` in qa-rules.md hid the card's open sections from the stop check)."""
+    return "\n".join(" " + x if x.rstrip() == CARD else x for x in text.split("\n"))
+
+
 def _card(text: str) -> str:
-    """The brief's card: from its CARD heading line to the next `## ` heading, '' for a brief with none. The rules above
-    it are the project's text and may spell a card's heading."""
+    """The brief's card: from its CARD heading line to the next `## ` heading, '' for a brief with none. The project's
+    text around it spells no CARD line (quoted)."""
     lines = text.splitlines()
     start = next((i + 1 for i, x in enumerate(lines) if x.rstrip() == CARD), len(lines))
     end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))

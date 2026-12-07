@@ -230,7 +230,7 @@ def _brief_head(job: Job):
     if job.order.focus:
         out += ["", f"FOCUS: {_flat(job.order.focus)}"]
     if rules := read_rules(core.project_of(job.run)):
-        out += ["", RULES_NOTE, "RULES:", rules]
+        out += ["", RULES_NOTE, "RULES:", brief_format.quoted(rules)]
     return out
 
 
@@ -420,7 +420,7 @@ def _brief_cases(job: Job):
         out += [
             "",
             "## Known Jira bugs (open: name the key, never file a duplicate in bugs; resolved/closed: if it still reproduces, report it as a new regression naming the old key)",
-            known.strip()[:4000],
+            brief_format.quoted(known.strip()[:4000]),
         ]
     return out
 

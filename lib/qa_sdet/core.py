@@ -639,6 +639,13 @@ def route_key(r: object) -> tuple[str, str]:
     return norm_route(r), "&".join(x for x in (parts.query, fq) if x)
 
 
+def keyed_route(r: object) -> str:
+    """A route as dispatch keys it, in one text: path and query (/list?a=1 and /list?a=2 are two briefs, run files and
+    --cases); '' for no route."""
+    path, query = route_key(r)
+    return path + (f"?{query}" if path and query else "")
+
+
 ID_SEGMENT = re.compile(
     r"\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|"
     r":\w+|\{\w+\}|\[\.{0,3}\w+\]|<[^/>]+>|\$\{[^}/]*\}",

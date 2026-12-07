@@ -319,7 +319,8 @@ def _tested_page(con, route, target_route, open_record):
             f"dispatch: --target-route must be a route path on the QA app (/incidents/:id), not {target_route!r}"
         )
     if open_record and target_route:
-        page = core.norm_route(target_route)
+        # with its query (found by the code audit: a query-routed app's detail page lost it, and with it its cases)
+        page = core.keyed_route(target_route)
     elif open_record:
         detail = con.execute(
             "SELECT to_route FROM transitions WHERE from_route=? AND (to_route LIKE '%/:id' OR to_route LIKE '%/:id/%') "

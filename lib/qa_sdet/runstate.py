@@ -30,12 +30,6 @@ def plan_folders(qa_out):
     return sorted(dirs, key=lambda p: (when(p), p.name), reverse=True)
 
 
-def _spell(route):
-    """A route as dispatch keys it: path and query (/list?a=1 and /list?a=2 are two briefs, run files and --cases)."""
-    k = core.route_key(route)
-    return k[0] + (f"?{k[1]}" if k[0] and k[1] else "")
-
-
 def _shell_routes(routes):
     """{route: the shell route dispatch opens it at} for the module pages among `routes` (ops.dispatch: their run files
     name the shell route), from the memory DB read-only; {} without one."""
@@ -52,7 +46,7 @@ def _shell_routes(routes):
     if con is None:
         return {}
     try:
-        return {r: _spell(s[0]) for r in routes if (s := codemap.shell_alias(con, core.norm_route(r)))}
+        return {r: core.keyed_route(s[0]) for r in routes if (s := codemap.shell_alias(con, core.norm_route(r)))}
     except sqlite3.Error:
         return {}
     finally:
@@ -103,7 +97,7 @@ def _retest_lists(cases, trusted, case_build, builds):
             "id": c["id"],
             "ticket": c.get("ticket") or "",
             "ac": c.get("ac") or "",
-            "route": _spell(c.get("route")),  # the --route its --cases dispatch takes (qa-run, --retest)
+            "route": core.keyed_route(c.get("route")),  # the --route its --cases dispatch takes (qa-run, --retest)
             "status": c["status"],
             "title": c.get("title") or "",
         }
@@ -115,7 +109,9 @@ def _retest_lists(cases, trusted, case_build, builds):
             "id": c["id"],
             "ticket": c.get("ticket") or "",
             "ac": c.get("ac") or "",
-            "route": core.norm_route(c.get("route")) or "",
+            # keyed as a retest's: a drifted ticket's pass becomes one (found by the code audit: its query was dropped,
+            # so the --cases dispatch of /index.php?page=zones's case was refused)
+            "route": core.keyed_route(c.get("route")),
             "title": c.get("title") or "",
             "build": case_build.get(c["id"]) or (builds[-1] if builds else core.UNKNOWN),
         }
@@ -269,6 +265,9 @@ def plan_find(project, keys=None, run_dir=None):
     return {"reusable_plan": reusable, "latest_run": latest or st}  # st: the ticket's own folder, if it has one
 
 
+ROW_SECONDS = 300  # two page blockers are "in a row" when the second's dispatch follows the first's answer this soon
+
+
 def block_scope(run):
     """What a BLOCKED run blocks: its block_scope, else read from its summary (the explorer's start reports the sign-in
     and browser failures in fixed words); anything else blocks just its page."""
@@ -276,7 +275,8 @@ def block_scope(run):
     if said in run_folder.BLOCK_SCOPES:
         return said
     text = str(run.get("summary") or "").lower()
-    if re.search(r"session expired|qa-login|\bsso\b|sign-?in", text):
+    # whole words (found by the code audit: `assigning` read as a sign-in blocker, so a page blocker ran qa-login)
+    if re.search(r"session expired|qa-login|\bsso\b|\bsign-?in\b", text):
         return "session"
     if re.search(r"browser profile in use|can't start|browser tool failed|kill-all", text):
         return "browser"
@@ -310,14 +310,17 @@ def next_action(run_dir, slug):
     others = at is not None and any(
         results.mtime(b) > at for b in run_folder.briefs(run_dir) if b != run_folder.brief(run_dir, slug)
     )
+    began = results.mtime(run_folder.brief(run_dir, slug))
     if not again and (others or (prev.get("slug") == slug and prev.get("action") != "recover_sso")):
         streak = 0  # another route was dispatched and never answered, or this one runs again: a session stopped
+    if not again and streak and at is not None and began - at >= ROW_SECONDS:
+        streak = 0  # found by the code audit: a page blocked days ago made a later run's first blocked page the second
     if not again and not streak:
         # one folder per ticket: the ticket before may have ended on a page blocker
-        # shortcut: "in a row" is an answer at most 5 minutes before this dispatch; a run id per session would say it
+        # shortcut: "in a row" is an answer at most ROW_SECONDS before this dispatch; a run id per session would say it
         # only the newest answer before this dispatch counts, and only when no route of this folder was answered since:
         # a page that ran in between breaks the row
-        began, last = results.mtime(run_folder.brief(run_dir, slug)), {}
+        last = {}
         for other in _sibling_states(Path(run_dir)):
             o = results.load_json(other, []) if other != state_file else {}
             o = o if isinstance(o, dict) else {}
@@ -330,7 +333,7 @@ def next_action(run_dir, slug):
             and last.get("action") == "continue"
             and isinstance(o_streak, int)
             and not isinstance(o_streak, bool)
-            and 0 <= began - o_at < 300
+            and 0 <= began - o_at < ROW_SECONDS
         ):
             streak = max(streak, o_streak)
 
