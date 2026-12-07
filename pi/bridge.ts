@@ -601,7 +601,9 @@ export async function runIngestPending(
     buildHookEnv(pluginRoot, params.cwd, env),
     30_000,
   );
-  if (res.error) {
+  // exit 2 is the stop check's feedback to the agent; any other exit but 0 is the hook's own crash (found by the code
+  // audit: a traceback, exit 1, was neither shown nor logged)
+  if (res.error || (res.code !== 0 && res.code !== 2)) {
     const who = normalizeToolCall({ toolName: "", input: {}, cwd: params.cwd, agentType: params.agentType });
     await logHookError(pluginRoot, "pi-ingest", who, res, env);
   }
@@ -912,10 +914,12 @@ export function rewriteSkillText(params: {
   args?: string;
   includeHostHeader?: boolean;
 }): string {
+  // a function as the replacement: a string one reads `$$`, `$&` and `$'` in a folder's name or in what the user typed
+  // as patterns (found by the code audit: `$$hashKey` lost a dollar, `$'` pasted the rest of the skill in)
   let out = params.body
-    .replaceAll("${CLAUDE_SKILL_DIR}", params.skillDir)
-    .replaceAll("${CLAUDE_PROJECT_DIR}", params.cwd)
-    .replaceAll("$ARGUMENTS", params.args ?? "")
+    .replaceAll("${CLAUDE_SKILL_DIR}", () => params.skillDir)
+    .replaceAll("${CLAUDE_PROJECT_DIR}", () => params.cwd)
+    .replaceAll("$ARGUMENTS", () => params.args ?? "")
     .replaceAll("/qa-sdet:qa-", "/qa-");
   if (params.includeHostHeader !== false) {
     out = `${piHostNoteForSkill(params.skillName)}\n\n${out}`;
