@@ -894,6 +894,30 @@ class PageStart(Base):
         self.assertEqual((doc["target"], doc["build"]), (route, "1.43.0"))
         self.assertFalse([p for p in doc.get("pages") or [] if p.get("states") or p.get("transitions")])
 
+    def test_an_open_record_page_start_maps_nothing_of_the_list_page(self):
+        """Found by audit: an --open-record explore run starts on its list page, whose states and links probe map
+        merged into the detail page's run file."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/incidents"
+        d = self.rundir("2026-12-06-explore-incidents")
+        run_folder.brief(d, "rec").write_text(
+            f"# Explorer brief\nroute: /incidents/:id\ntarget: {url}\nslug: rec\nrun_id: explore-rec-1\nmode: explore\n"
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="rec")
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        looks = [{"top": {"v": [], "frames": 0}, "frames": []}]
+        code, out, mrun = self.start(
+            [done(0, out="opened"), done(0, out=json.dumps({**state, "looks": looks}))], url=url
+        )
+        self.assertEqual((code, "map" in out), (0, False))
+        asked = json.loads(mrun.call_args_list[1][0][0][-1].split("const D = ", 1)[1].split(";\n", 1)[0])["looks"]
+        self.assertEqual(len(asked), 1)  # the broken-output look only
+        doc = json.loads(run_folder.run_file(d, "rec").read_text())
+        self.assertEqual((doc["target"], doc["entry_route"]), ("/incidents/:id", "/incidents"))
+
     def test_without_build_source_the_build_from_qa_mem_stale_is_used(self):  # no browser-readable build
         cfg = {k: v for k, v in self.CFG.items() if k != "buildSource"}
         self.config(**cfg)

@@ -135,6 +135,33 @@ class ShellModules(GraphCase):
             pages[0]["tier"], "new, with forms"
         )  # the module's rule and write call count for the shell route
 
+    def test_the_card_of_a_shell_route_reads_its_module_pages_memory_as_gaps_does(self):
+        """Found by audit: gaps counted a module page's coverage, states and questions for its shell route, while the
+        shell route's card left them out."""
+        doc = {
+            "run_id": "r-m",
+            "mode": "explore",
+            "target": "/m/daily",
+            "build": "1",
+            "status": "COMPLETED",
+            "summary": "s",
+            "questions": ["Should the date range cap at 31 days?"],
+            "pages": [
+                {
+                    "route": "/m/daily",
+                    "facts": [{"kind": "rule", "text": "Date from must precede Date to"}],
+                    "coverage": [{"target": "Date from", "heuristic": "boundary", "result": "pass"}],
+                    "states": [{"key": "export-dialog", "kind": "dialog", "trigger": "Export", "status": "unvisited"}],
+                    "transitions": [{"to": "/reports/weekly", "trigger": "Weekly tab"}],
+                }
+            ],
+        }
+        ingest.ingest(self.con, doc)
+        card = cards.card(self.con, "/reports/daily")
+        for seen in ("Date from must precede Date to", "Should the date range cap at 31 days?", "boundary(Date from",
+                     "export-dialog", "LEADS TO: /reports/weekly"):  # fmt: skip
+            self.assertIn(seen, card)
+
     def test_a_module_nobody_mounts_still_shows_in_gaps(self):
         self.row("/other", "rule", "name", "required", "src/Other.jsx")
         self.assertIn("/other", gaps.gaps(self.con))

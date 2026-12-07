@@ -264,7 +264,7 @@ def _brief_card(job: Job):
         job.page,
         focus=_ticket_focus(job) if ticket else job.order.focus,
         full_rules=not ticket,  # an explore run's every rule and endpoint: no `qa-mem code` turn for the ones cut
-        # a duplicate save is a change: with none approved, `finish` records it as not tested (runfile)
+        # a duplicate save is a change: with none approved, the card lists it NOT APPLICABLE, nothing to record
         skip=None if _approved(job).may_change else {"duplicate": "nothing may change: a duplicate save is a change"},
         opts=opts,
     )

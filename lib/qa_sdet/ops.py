@@ -63,19 +63,23 @@ def make_rundir(project, label, day=None, plan=False):
     return run
 
 
-def init_explore_plan(run, route, title):
-    """The plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
-    `created` now, env (qaBaseUrl + the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no
-    `may_change` yet (run-setup's Run approvals fills it)."""
+def init_explore_plan(run, route, title, objective=None):
+    """The plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`, the
+    charter as its `objective` when given, `created` now, env (the route's URL: a full URL as it is, else qaBaseUrl +
+    the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no `may_change` yet (run-setup's
+    Run approvals fills it)."""
     f = run_folder.plan(run)
     if f.exists() or f.is_symlink():
         return
     cfg = core.config()
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
-    url = base + (("" if route.startswith("/") else "/") + route if route else "")
+    url = (
+        route if route and "://" in route else base + (("" if route.startswith("/") else "/") + route if route else "")
+    )
     plan = {
         "kind": "explore",
         "title": title,
+        **({"objective": objective} if objective else {}),
         "created": core.now(),
         "env": {"url": url, "browser": cfg.get("browser")},
         "tickets": [],
@@ -282,6 +286,14 @@ def _plan_of_run(run: str | Path) -> tuple[Path, dict]:
     return run, plan
 
 
+def _shell_route(con, route):
+    """The shell route that shows module page `route`, its query and fragment kept (found by audit: the alias dropped
+    `?day=3`); `route` itself when no shell route mounts it."""
+    path, sep, rest = re.match(r"([^?#]*)([?#]?)(.*)", route).groups()  # type: ignore[union-attr]
+    shell = codemap.shell_alias(con, core.norm_route(path))
+    return shell[0] + sep + rest if shell else route
+
+
 def _tested_page(con, route, target_route, open_record):
     """(the page the explorer tests, a tag for its slug): the route itself, or with open_record the detail page it leads to
     (the one named, else the one memory knows; the tag is 'record' when it knows none)."""
@@ -296,7 +308,8 @@ def _tested_page(con, route, target_route, open_record):
         page = core.norm_route(target_route)
     elif open_record:
         detail = con.execute(
-            "SELECT to_route FROM transitions WHERE from_route=? AND to_route LIKE '%/:id' ORDER BY ts DESC LIMIT 1",
+            "SELECT to_route FROM transitions WHERE from_route=? AND (to_route LIKE '%/:id' OR to_route LIKE '%/:id/%') "
+            "ORDER BY ts DESC LIMIT 1",
             (core.norm_route(route),),
         ).fetchone()
         page, tag = (detail[0], "") if detail else (route, "record")
@@ -370,8 +383,10 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     cfg, hosts = session.qa_config("dispatch")
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
     asked = route
-    if "://" not in route and not order.open_record:  # a module page is opened at the shell route that shows it
-        route = (codemap.shell_alias(con, core.norm_route(route)) or [route])[0]
+    if "://" not in route and not order.open_record and re.search(r"/:id(?![\w-])", core.norm_route(route)):
+        raise core.BadInput(f"dispatch: {route!r} names no record; open one from its list page with --open-record")
+    if "://" not in route:  # a module page is opened at the shell route that shows it
+        route = _shell_route(con, route)
     target = route if "://" in route else base + ("" if route.startswith("/") else "/") + route  # 'form' is '/form'
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
@@ -665,7 +680,9 @@ def page_start(url):
     section = core.section_of(page_route(url))  # its `#/section/...` part is a key, not an address (ADR 0015)
     live = _live_brief(url)
     # a section opens on its host page, whose states and links are the host's, not the section's: no map
-    explore = live if live and live[2].mode == "explore" and not section else None
+    # an --open-record run starts on its list page: that page's states and links are not the detail page's either
+    here = live and core.norm_route(live[2].route) == page_route(url)
+    explore = live if live and here and live[2].mode == "explore" and not section else None
     looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
     started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if section else url, looks=looks)
     mapped: dict = {}

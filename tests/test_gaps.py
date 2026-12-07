@@ -49,7 +49,8 @@ class Gaps(MemBase):
         self.assertIn("current build 2.0", out.splitlines()[0])
         lines = self.lines(out)
         self.assertTrue(lines[0].startswith('- /new "": never explored; 1 untested field'), lines)
-        self.assertTrue(lines[1].startswith('- /old "": verified on build 1.0: re-verify; 15 untried'), lines)
+        # no form or write call: no duplicate save to try
+        self.assertTrue(lines[1].startswith('- /old "": verified on build 1.0: re-verify; 14 untried'), lines)
         self.assertEqual({x.split()[1] for x in lines[2:]}, {"/cur", "/unread"})
         self.assertIn("build never read", next(x for x in lines if "/unread" in x))
         self.assertTrue(out.rstrip().endswith("Next: /qa-sdet:qa-explore '/new'"), out)
@@ -170,8 +171,24 @@ class Gaps(MemBase):
             )
         data = json.loads(gaps.gaps(self.con, as_json=True))
         self.assertEqual([p["route"] for p in data["pages"]], ["/incidents"])
-        self.assertEqual(sorted(data["needs_id"]), sorted([bad, "/incidents/:id"]))
+        self.assertEqual((data["needs_id"], data["unsafe"]), (["/incidents/:id"], [bad]))  # a quote needs no id
         self.assertTrue(gaps.gaps(self.con).rstrip().endswith("Next: /qa-sdet:qa-explore '/incidents'"))
+
+    def test_next_offers_a_detail_page_it_knows_the_way_into(self):
+        """Found by audit: Next: skipped every /:id route, saying they need a record id, though memory knew one's
+        way in from its list page."""
+        self.row("/incidents/:id", "rule", "title", "required", "src/Detail.jsx")
+        with self.con:
+            self.con.execute("UPDATE pages SET explored='2026-01-01T00:00:00Z' WHERE route != '/incidents/:id'")
+            self.con.execute(
+                "INSERT INTO transitions(from_route, to_route, trigger, ts) VALUES(?,?,?,?)",
+                ("/incidents", "/incidents/:id", "row click", core.now()),
+            )
+            self.con.execute("INSERT OR IGNORE INTO pages(route, explored) VALUES('/incidents', '2026-01-01')")
+        out = gaps.gaps(self.con, top=1)
+        self.assertTrue(
+            out.rstrip().endswith("Next: /qa-sdet:qa-explore '/incidents/:id' (opened from '/incidents')"), out
+        )
 
     def test_the_card_names_what_changed_since_the_last_visit(self):
         os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"

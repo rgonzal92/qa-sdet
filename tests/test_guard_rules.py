@@ -588,6 +588,16 @@ class Explorer(Case):
         self.assertEqual(run(cmd), "allow")
         self.assertIn("trace-out", g.EXPLORER_BLOCKED_QAMEM)
 
+    def test_the_source_reads_are_the_coordinators(self):  # the explorer is black-box: it reads no source
+        for cmd in (
+            f"qa-mem consumers --repo '{ERUN}' --route '/form'",
+            f"qa-mem trace-context '{ERUN}' --query 'form'",
+            f"qa-mem prep '{ERUN}' 1234",
+        ):
+            self.assertEqual(ex(cmd), "deny", cmd)
+        for name in ("consumers", "trace-context", "prep"):
+            self.assertIn(name, g.EXPLORER_BLOCKED_QAMEM)
+
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in (
             "qa-mem probe broken",
@@ -2191,7 +2201,7 @@ class Approval(Case):
             f"qa-mem trace-out '{PROJ}' --keys '1234' --title 'Speed limit form'",
         ]
         self.each("allow", cmds, lambda c: run(c, cwd=PROJ))
-        self.assertEqual(ex(cmds[0].replace(str(PROJ), str(ERUN))), "allow")  # a read: the explorer's too
+        self.assertEqual(ex(cmds[0].replace(str(PROJ), str(ERUN))), "deny")  # a source read: never the explorer's
 
     def test_write_approvals(self):
         self.assertIsNone(file_tool("Write", OUT / "bugs/BUG-2.md", "", content="x"))  # the main session's

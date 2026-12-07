@@ -69,8 +69,14 @@ def _tenant_line(con, r):
 NOT_A_RESTATEMENT = frozenset("not no never only without except unless non t".split())
 
 
-def _card_facts(con, r, focus_words, ids, current):
-    """FACTS: the charter's first, then rules before plain notes; a restatement collapses to the freshest."""
+def _in(group):
+    """The placeholders of an SQL `IN (...)` over a page group's routes."""
+    return ",".join("?" * len(group))
+
+
+def _card_facts(con, group, focus_words, ids, current):
+    """FACTS of the page's routes (`group`: codemap.page_group): the charter's first, then rules before plain notes; a
+    restatement collapses to the freshest."""
     out = []
     facts, seen = [], []
     where, args = tenant_filter(con, "f.scope")
@@ -79,22 +85,22 @@ def _card_facts(con, r, focus_words, ids, current):
     on_focus = (
         con.execute(
             "SELECT f.id,f.kind,f.text,f.stale,f.source,f.scope FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
-            f"WHERE facts_fts MATCH ? AND f.page=?{where} ORDER BY rank LIMIT 15",
-            (fts_query([[w] for w in focus_words], []), r, *args),
+            f"WHERE facts_fts MATCH ? AND f.page IN ({_in(group)}){where} ORDER BY rank LIMIT 15",
+            (fts_query([[w] for w in focus_words], []), *group, *args),
         ).fetchall()
         if focus_words
         else []
     )
     pinned = con.execute(
-        "SELECT id,kind,text,stale,source,scope FROM facts f WHERE pinned=1 AND page IN (?, '*')"
+        f"SELECT id,kind,text,stale,source,scope FROM facts f WHERE pinned=1 AND page IN ({_in(group)}, '*')"
         f"{where} ORDER BY ts DESC LIMIT 10",
-        (r, *args),
+        (*group, *args),
     ).fetchall()  # the user's own (qa-mem remember), app-wide ones included
     rest = con.execute(  # the page's own and the app-wide build-scoped ones (`*` is every page)
-        f"SELECT id,kind,text,stale,source,scope FROM facts f WHERE page IN (?, '*'){where} ORDER BY stale, CASE WHEN "
-        "kind IN ('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN ('','observed') "
-        "THEN 0 ELSE 1 END, ts DESC LIMIT 60",
-        (r, *args),
+        f"SELECT id,kind,text,stale,source,scope FROM facts f WHERE page IN ({_in(group)}, '*'){where} ORDER BY stale, "
+        "CASE WHEN kind IN ('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN "
+        "('','observed') THEN 0 ELSE 1 END, ts DESC LIMIT 60",
+        (*group, *args),
     ).fetchall()
     pinned_ids = {x["id"] for x in pinned}
     for f in list({x["id"]: x for x in pinned + on_focus + rest}.values()):
@@ -127,7 +133,7 @@ def _card_facts(con, r, focus_words, ids, current):
     return out
 
 
-def _card_questions(con, r, ids, tickets, exclude=()):
+def _card_questions(con, group, ids, tickets, exclude=()):
     """DECISIONS and OPEN QUESTIONS. `tickets` are a run's: an answer given in another ticket's plan (page '*') is left
     out (found live: approvals of earlier tickets showed on every page in every later run); None shows every answer.
     `exclude`: core.norm of the answers a brief prints itself (found by the memory audit: each was printed twice)."""
@@ -137,9 +143,9 @@ def _card_questions(con, r, ids, tickets, exclude=()):
     decided = [
         x
         for x in con.execute(
-            "SELECT id, page, text, answer, ticket, scope FROM questions WHERE status='resolved' AND page IN (?, '*')"
-            f"{where} ORDER BY page='*', last_seen DESC",
-            (r, *args),
+            "SELECT id, page, text, answer, ticket, scope FROM questions WHERE status='resolved' AND page IN "
+            f"({_in(group)}, '*'){where} ORDER BY page='*', last_seen DESC",
+            (*group, *args),
         )
         if (mine is None or x["page"] != "*" or not x["ticket"] or x["ticket"].strip().upper() in mine)
         and core.norm(x["text"]) not in exclude
@@ -156,8 +162,9 @@ def _card_questions(con, r, ids, tickets, exclude=()):
             for x in decided
         ]
     asked = con.execute(
-        f"SELECT id, text, scope FROM questions WHERE status='open' AND page=?{where} ORDER BY last_seen DESC LIMIT 3",
-        (r, *args),
+        f"SELECT id, text, scope FROM questions WHERE status='open' AND page IN ({_in(group)}){where} "
+        "ORDER BY last_seen DESC LIMIT 3",
+        (*group, *args),
     ).fetchall()
     if asked:
         out += ["OPEN QUESTIONS (asked before, no answer yet):"] + [
@@ -272,9 +279,17 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codema
     checks carried over since `src.since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT
     APPLICABLE) and UNTESTED TARGETS."""
     r, b, out, since = pg["route"], _current_build(con, pg), [], src.since
-    pc = coverage.page_coverage(con, b, {r: since} if since else {}, [r])[r]
-    cov, tried, earlier, builds = pc.on_build, pc.tried, pc.earlier, pc.builds
-    untested = coverage.untested_rules(con, r, pc.targets)
+    # a shell route and its module page are one page: the checks on either count (gaps reads them so)
+    pcs = coverage.page_coverage(con, b, {r: since} if since else {}, sorted(codemap.page_group(con, r))).values()
+    cov: dict[str, list[str]] = {}
+    earlier: dict[str, list[str]] = {}
+    for pc in pcs:
+        for into, part in ((cov, pc.on_build), (earlier, pc.earlier)):
+            for h, t in part.items():
+                into.setdefault(h, []).extend(t)
+    tried, targets = set().union(*(pc.tried for pc in pcs)), set().union(*(pc.targets for pc in pcs))
+    builds = list(dict.fromkeys(x for pc in pcs for x in pc.builds))
+    untested = coverage.untested_rules(con, r, targets)
     changed, in_changed = _changed_here(con, r, pg, src)
     out += codemap.codemap_block(
         con,
@@ -326,7 +341,8 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, caps: codema
 
 
 def _card_bugs(con, r, b, src: coverage.Sources | None = None):
-    """The page's bugs, bugs on pages sharing an endpoint, and recurring signals."""
+    """The page's bugs, bugs on pages sharing an endpoint, and recurring signals (its module page's too)."""
+    group = sorted(codemap.page_group(con, r))
     out = []
     out.append(bug_lines(con, r, b, src))
     shared = _shared_bugs(con, r)
@@ -335,9 +351,9 @@ def _card_bugs(con, r, b, src: coverage.Sources | None = None):
             "BUGS ON PAGES SHARING AN ENDPOINT (re-check here; seen here = put its hash in run.json, no new draft):"
         ] + [bug_line(x, True, 60) + (f" | endpoint {x['endpoint']}" if x["endpoint"] else "") for x in shared]
     noisy = con.execute(
-        "SELECT sig_key, seen_runs, first_build FROM signals WHERE page=? AND status='ACTIVE' AND "
+        f"SELECT sig_key, seen_runs, first_build FROM signals WHERE page IN ({_in(group)}) AND status='ACTIVE' AND "
         "seen_runs >= 2 ORDER BY seen_runs DESC, last_seen DESC LIMIT 3",
-        (r,),
+        group,
     ).fetchall()
     if noisy:
         out += [
@@ -346,13 +362,16 @@ def _card_bugs(con, r, b, src: coverage.Sources | None = None):
     return out
 
 
-def _card_unvisited(con, r, b, code_only):
-    """UNVISITED STATES and UNEXERCISED ENDPOINTS."""
+def _card_unvisited(con, r, b):
+    """UNVISITED STATES (its module page's too) and UNEXERCISED ENDPOINTS."""
     out = []
-    due = [
-        x["state_key"] + (f" ({core.short(x['trigger'], 80)})" if x["trigger"] else "")
-        for x in coverage.due_states(con, r, b)
-    ]
+    due = list(
+        dict.fromkeys(
+            x["state_key"] + (f" ({core.short(x['trigger'], 80)})" if x["trigger"] else "")
+            for p in sorted(codemap.page_group(con, r))
+            for x in coverage.due_states(con, p, b)
+        )
+    )
     if due:
         out.append(
             f"{brief_format.UNVISITED_STATES} (on this page, not opened on "
@@ -361,7 +380,7 @@ def _card_unvisited(con, r, b, code_only):
             + "; ".join(due[:8])
             + (f" (+{len(due) - 8})" if len(due) > 8 else "")
         )
-    apis = [] if code_only else coverage.unexercised_apis(con, r, b)
+    apis = coverage.unexercised_apis(con, r, b)  # none without a request log on this build (gaps counts them so)
     if apis:
         out.append(
             f"{brief_format.UNEXERCISED_ENDPOINTS} (mapped in the code, not yet observed on build {b}: exercise them or say why not in "
@@ -373,17 +392,19 @@ def _card_unvisited(con, r, b, code_only):
 
 
 def _card_routes(con, r):
-    """LEADS TO and ENTRY: the transitions out of the page and into it."""
-    out = []
+    """LEADS TO and ENTRY: the transitions out of the page (its module page's too) and into it."""
+    out, group = [], sorted(codemap.page_group(con, r))
     leads = con.execute(
-        "SELECT to_route, trigger FROM transitions WHERE from_route=? ORDER BY ts DESC LIMIT 5", (r,)
+        f"SELECT to_route, trigger FROM transitions WHERE from_route IN ({_in(group)}) ORDER BY ts DESC LIMIT 5", group
     ).fetchall()
     if leads:
         out.append(
             "LEADS TO: " + "; ".join(f"{x['to_route']}" + (f" ({x['trigger']})" if x["trigger"] else "") for x in leads)
         )
     entry = con.execute(
-        "SELECT from_route, trigger, sample_path FROM transitions WHERE to_route=? ORDER BY ts DESC LIMIT 1", (r,)
+        f"SELECT from_route, trigger, sample_path FROM transitions WHERE to_route IN ({_in(group)}) "
+        "ORDER BY ts DESC LIMIT 1",
+        group,
     ).fetchone()
     if entry:
         out.append(
@@ -400,7 +421,7 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
     """`qa-mem card <route|name>`: what memory knows about one page. `focus` (a charter, a ticket run's cases) puts its
     facts, untested fields and the code-map rows it names first (its first FOCUS_WORDS words but filler);
     `full_rules` (an explore brief's card) prints every code rule and endpoint; `skip` ({heuristic: why}, a brief's)
-    takes heuristics that can't apply out of UNTRIED: `finish` records them. `opts`: a brief's CardOpts."""
+    takes heuristics that can't apply out of UNTRIED, with nothing to record. `opts`: a brief's CardOpts."""
     opts = opts or CardOpts()
     caps = opts.caps or codemap.Caps()
     caps = codemap.Caps(caps.locators, None, None) if full_rules else caps
@@ -469,10 +490,11 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
     if module:  # an app-shell route: its module page's rows (code, rules, endpoints, changes) are read as this page's
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
     out += _tenant_line(con, r)
-    fact_lines = _card_facts(con, r, fts_words, ids, current)
+    group = sorted(codemap.page_group(con, r))  # a shell route and its module page are one page, as gaps reads them
+    fact_lines = _card_facts(con, group, fts_words, ids, current)
     route_lines = _card_routes(con, r)
     out += fact_lines
-    out += _card_questions(con, r, ids, opts.tickets, opts.exclude_decisions)
+    out += _card_questions(con, group, ids, opts.tickets, opts.exclude_decisions)
     loc = locators.card_locators(con, r, b, current)
     out += loc.lines
     out += _card_screen(con, loc, ids)
@@ -481,7 +503,7 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
         con, r, focus_words=fts_words, existing_texts=[*fact_lines, *route_lines], ids=ids
     )
     out += _card_bugs(con, r, b, src)
-    out += _card_unvisited(con, r, b, code_only)
+    out += _card_unvisited(con, r, b)
     out += route_lines
     recurring = bug_patterns(con)[:3]
     if recurring:

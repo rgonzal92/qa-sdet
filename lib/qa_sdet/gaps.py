@@ -121,7 +121,9 @@ def _ranked_page(ctx: Survey, pg):
     group = sorted(codemap.page_group(ctx.con, r, ctx.bound))
     cov = [c for p in group if (c := ctx.coverage[b].get(p))]
     tried, targets = set().union(*(c.tried for c in cov)), set().union(*(c.targets for c in cov))
-    untried, untested = sum(h not in tried for h in core.HEURISTICS), len(coverage.untested_rules(ctx.con, r, targets))
+    # a duplicate save needs something to save: a page with no form or write call has no duplicate check to try
+    untried = sum(h not in tried and (h != "duplicate" or r in ctx.forms) for h in core.HEURISTICS)
+    untested = len(coverage.untested_rules(ctx.con, r, targets))
     open_bugs, hot, regressed, fixed_recheck = _group_bugs(ctx, group, b)
     states = len({x["state_key"] for p in group for x in coverage.due_states(ctx.con, p, b, ctx.states)})
     apis = coverage.unexercised_apis(ctx.con, r, b, ctx.bound, ctx.observed)
@@ -317,11 +319,13 @@ def gaps(con, changed_only=False, top=None, as_json=False):
             and ("/:id" not in i["route"] or SAFE_ROUTE_RE.fullmatch(i.get("entry_route") or ""))
         )
         openable = [x[2] for x in ranked if can_open(x[2])]
+        unsafe = [x[2]["route"] for x in ranked if not SAFE_ROUTE_RE.fullmatch(x[2]["route"])]
         return json.dumps(
             {
                 "build": current or core.UNKNOWN,
                 "pages": openable[:top] if top is not None else openable,
-                "needs_id": [x[2]["route"] for x in ranked if not can_open(x[2])],
+                "needs_id": [x[2]["route"] for x in ranked if not can_open(x[2]) and x[2]["route"] not in unsafe],
+                "unsafe": unsafe,  # a route the coordinator can't single-quote into a command
                 "unchecked_repos": unchecked,
             },
             indent=1,
@@ -336,10 +340,14 @@ def gaps(con, changed_only=False, top=None, as_json=False):
         out.append(f"(+{len(shown) - limit} more)")
     out += [f"source changes not checked for {repo} (not a git repo, or git failed)" for repo in unchecked]
     route = next((r for r in (x[2]["route"] for x in shown) if "/:id" not in r and SAFE_ROUTE_RE.fullmatch(r)), None)
-    if route is None:
-        return "\n".join(out + ["Next: these pages need a record id: /qa-sdet:qa-explore '<a real record URL>'"])
-    route = route.replace("'", "'\\''")
-    return "\n".join(out + [f"Next: /qa-sdet:qa-explore '{route}'"])
+    if route is not None:
+        return "\n".join(out + [f"Next: /qa-sdet:qa-explore '{route}'"])
+    way_in = lambda e: SAFE_ROUTE_RE.fullmatch(e["route"]) and SAFE_ROUTE_RE.fullmatch(e.get("entry_route") or "")
+    if detail := next((x[2] for x in shown if way_in(x[2])), None):
+        return "\n".join(
+            out + [f"Next: /qa-sdet:qa-explore '{detail['route']}' (opened from '{detail['entry_route']}')"]
+        )
+    return "\n".join(out + ["Next: these pages need a record id: /qa-sdet:qa-explore '<a real record URL>'"])
 
 
 def _write_errors_untried(con, route, build, bound=None, observed=None):

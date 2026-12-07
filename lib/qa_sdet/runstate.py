@@ -75,6 +75,10 @@ def _route_progress(cases, runs, shell):
         k = core.route_key(r.get("target"))
         if k[0]:
             run_status_by_route[k], run_build_by_route[k] = results.first_word(r.get("status")), r.get("build")
+    for _, r in runs:  # an --open-record run gives its list page's cases too, unless that page has a run of its own
+        k = core.route_key(r.get("entry_route"))
+        if k[0] and k not in run_status_by_route:
+            run_status_by_route[k], run_build_by_route[k] = results.first_word(r.get("status")), r.get("build")
     of = lambda by, k: by.get(k, by.get((k[0], ""), by.get(core.route_key(shell.get(k[0])))))
     now = results.now_build(runs)
     incomplete = []

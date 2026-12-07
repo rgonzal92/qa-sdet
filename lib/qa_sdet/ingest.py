@@ -140,9 +140,9 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
 
 
 def _store_way_in(con, pages, target, stamp: Stamp):
-    """A run that started on a page with no record id and saw something on a detail page found a way in: kept as a
-    transition when memory has none to that page, so `gaps` can send the next run there (found live: a detail page
-    with 48 verified locators stayed under needs_id)."""
+    """A run that started on a page with no record id (`target`: its entry_route, else its target) and saw something on
+    a detail page found a way in: kept as a transition when memory has none to that page, so `gaps` can send the next
+    run there (found live: a detail page with 48 verified locators stayed under needs_id)."""
     if not target or "/:id" in target:
         return
     added = 0
@@ -281,7 +281,8 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
             else ""
         )
         _store_questions(con, _unscoped(run.get("questions")), target or "*", stamp.ts, tenant=stamp.tenant)
-        _store_way_in(con, pages, target, stamp)
+        entry = str(run.get("entry_route") or "")
+        _store_way_in(con, pages, core.norm_route(core.cap(entry)) if entry.startswith(("/", "#")) else target, stamp)
         if explored and target:
             _store_blind_spots(con, run, target, stamp)
         if (

@@ -81,6 +81,14 @@ class RunDir(Base):
                     ("--route", "/x", "--title", "t")):  # fmt: skip
             self.assertEqual(cli("rundir", str(self.proj), *bad)[0], 2, bad)
 
+    def test_init_explore_keeps_a_full_url_and_the_charter(self):  # found by audit: base + full URL, --focus lost
+        self.config(qaBaseUrl="https://qa.example/app", browser="chrome")
+        url = "https://qa.example/app/settings"
+        code, out, err = cli("rundir", str(self.proj), "--route", url, "--init-explore", "--objective", "date fields")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(run_folder.plan(out.strip()).read_text())
+        self.assertEqual((plan["env"]["url"], plan["objective"]), (url, "date fields"))
+
     def test_labels(self):
         self.assertEqual(workspace.run_label(["A-1", "B-2"]), "A-1+B-2")
         self.assertEqual(workspace.run_label(["A-1", "A-2", "A-3", "A-4", "A-5"]), "A-1+A-2+A-3+2more")

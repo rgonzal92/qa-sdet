@@ -61,6 +61,32 @@ class Caps(MemBase):
         self.assertEqual([x[0] for x in rows[1:]], ["IGNORED"] * 3)
 
 
+class OpenRecord(MemBase):
+    """An --open-record run tests the detail page: memory files what it found there, and keeps the list page it
+    started on only as the way in (found by audit: a COMPLETED run resolved the list page's open blind spots)."""
+
+    def test_the_detail_page_owns_the_run_and_the_list_page_keeps_its_blind_spots(self):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO blind_spots(page,category,text,build,first_seen,last_seen,last_run) "
+                "VALUES('/incidents','safety','delete not tried','1.0','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','old')"
+            )
+        doc = {
+            **run(),
+            "target": "/incidents/:id",
+            "entry_route": "/incidents",
+            "questions": ["Is the severity badge meant to be editable?"],
+            "pages": [{"route": "/incidents/4521", "facts": [{"kind": "rule", "text": "Detail shows severity"}]}],
+        }
+        ingest.ingest(self.con, doc)
+        self.assertEqual(self.con.execute("SELECT target FROM runs").fetchone()[0], "/incidents/:id")
+        self.assertEqual(self.con.execute("SELECT resolved FROM blind_spots WHERE page='/incidents'").fetchone()[0], 0)
+        way = self.con.execute("SELECT from_route FROM transitions WHERE to_route='/incidents/:id'").fetchall()
+        self.assertEqual([r[0] for r in way], ["/incidents"])
+        pages = {r[0] for r in self.con.execute("SELECT page FROM questions")}
+        self.assertEqual(pages, {"/incidents/:id"})
+
+
 class Builds(MemBase):
     """A new build marks old knowledge stale; a plan or an unreadable build never does."""
 

@@ -1113,6 +1113,20 @@ class GivenCases(Closing):
         self.assertEqual(run_folder.brief_fields(self.d, slug).route, "/incidents/:id")
         self.assert_given(slug, "TC-1", "TC-2")
 
+    def test_open_record_names_the_detail_page_its_target_and_the_list_page_its_way_in(self):
+        """The run file's target is the page it tests: the list page an --open-record run starts on is its entry_route
+        (found by audit: memory filed the detail page's questions, signals and blind spots on the list page)."""
+        self.plan("/incidents", "/incidents/:id")
+        slug = self.dispatched("/incidents", "--open-record", "--target-route", "/incidents/:id")
+        self.assertEqual(self.qa("record", '{"summary": "started"}', slug=slug)[0], 0)
+        doc = json.loads(run_folder.run_file(self.d, slug).read_text())
+        self.assertEqual((doc["target"], doc["entry_route"]), ("/incidents/:id", "/incidents"))
+        plain = self.dispatched("/incidents")
+        self.assertEqual(self.qa("record", '{"summary": "started"}', slug=plain)[0], 0)
+        doc = json.loads(run_folder.run_file(self.d, plain).read_text())
+        self.assertEqual(doc["target"], "/incidents")
+        self.assertNotIn("entry_route", doc)
+
     def test_a_blocked_run_closes_only_the_given_cases_as_not_run(self):
         """close_blocked marks NOT_RUN the given cases a BLOCKED run never recorded: the brief's, not the route's."""
         self.plan("/form", "/form", "/form")

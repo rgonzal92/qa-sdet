@@ -1102,6 +1102,61 @@ class Dispatch(Base):
             "incidents-id-history",
         )  # --resume: same files
 
+    def mount(self, shell, module):
+        con = core.connect()
+        try:
+            with con:
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        shell,
+                        "route",
+                        "M",
+                        f"module m1 at {module}",
+                        "c.json:1",
+                        "/repo",
+                        "frontend",
+                        core.now(),
+                        "c.json",
+                    ),
+                )
+        finally:
+            con.close()
+
+    def test_a_shell_alias_keeps_the_query_and_reaches_an_open_record_list_page(self):
+        """Found by audit: the shell alias dropped `?query`, and --open-record skipped it, opening the module path."""
+        self.mount("/reports/daily", "/m/daily")
+        out = self.dispatch("/m/daily?day=3")[1]
+        self.assertEqual(out["target"], "https://qa.example.com/reports/daily?day=3")
+        (self.home / ".active").unlink()
+        self.mount("/incidents", "/m/incidents")
+        rec = self.dispatch("/m/incidents", "--open-record", "--target-route", "/incidents/:id")[1]
+        self.assertEqual(rec["target"], "https://qa.example.com/incidents")
+
+    def test_a_bare_record_id_route_needs_open_record(self):  # /:id is no page a browser can open
+        code, _, err = self.dispatch("/incidents/:id")
+        self.assertEqual(code, 2)
+        self.assertIn("--open-record", err)
+
+    def test_open_record_finds_a_deeper_detail_page(self):  # found by audit: LIKE '%/:id' missed /:id/history
+        from qa_sdet import ingest
+
+        con = core.connect()
+        try:
+            doc = {
+                "run_id": "r",
+                "build": "1",
+                "target": "/incidents",
+                "pages": [
+                    {"route": "/incidents", "transitions": [{"to": "/incidents/4521/history", "trigger": "row click"}]}
+                ],
+            }
+            ingest.ingest(con, doc)
+        finally:
+            con.close()
+        rec = self.dispatch("/incidents", "--open-record")[1]
+        self.assertEqual(rec["slug"], "incidents-id-history")
+
     def test_target_route_needs_open_record_and_a_path(self):
         self.assertEqual(self.dispatch("/incidents", "--target-route", "/incidents/:id")[0], 2)
         code, _, err = self.dispatch("/incidents", "--open-record", "--target-route", "https://evil.example.com/x")

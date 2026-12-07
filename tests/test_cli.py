@@ -100,7 +100,7 @@ class Cli(Base):
         self.assertEqual(
             usage.COMMANDS["rundir"],
             "<project> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
-            "[--prefix plan-]) [--init-explore [--title <text>]]",
+            "[--prefix plan-]) [--init-explore [--title <text>] [--objective <text>]]",
         )
         self.config(jiraKeyPrefix="PROJ")
         code, out, _ = cli("rundir", str(self.proj), "--keys", "7")

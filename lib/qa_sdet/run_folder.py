@@ -482,16 +482,20 @@ KEYS: dict[str, Callable[[JsonObj], object]] = {
 
 def skeleton(fields: brief_format.BriefHead, cfg: JsonObj, mode: str) -> JsonObj:
     """A run file as a tool starts it from its brief's fields (brief_fields): INCOMPLETE, build unknown, nothing found
-    yet. `target` is the route the run started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
-    full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)."""
+    yet. `target` is the route the run tests, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
+    full URL under a base path is no page it knows (the way into a detail page it learned led nowhere). An
+    --open-record run starts on a list page and tests the detail page: that list page is its `entry_route`."""
     target = fields.target
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
     rest = target[len(base) :] if base and target.startswith(base) else None
     start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
+    page = core.norm_route(fields.route) if fields.route and "://" not in fields.route else ""
+    entry = {"entry_route": start} if page and core.norm_route(start) != page else {}
     return {
         "run_id": fields.run_id,
         "mode": mode,
-        "target": start,
+        "target": page if entry else start,
+        **entry,
         "build": core.UNKNOWN,
         "status": "INCOMPLETE",
         "summary": "",
@@ -517,7 +521,7 @@ def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]
     # An empty or missing build (empty version element) is unknown, not a broken run.
     build = core.norm_build(core.txt(run.get("build"), "build"))
     known = build.lower() != core.UNKNOWN
-    for f in ("mode", "target", "status", "summary", "block_scope"):
+    for f in ("mode", "target", "entry_route", "status", "summary", "block_scope"):
         core.txt(run.get(f), f)
     if run.get("block_scope") not in (None, "", *BLOCK_SCOPES):
         raise ValueError(f"'block_scope' must be one of {', '.join(BLOCK_SCOPES)}")
