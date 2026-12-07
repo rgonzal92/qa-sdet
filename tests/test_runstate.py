@@ -208,7 +208,7 @@ class PlanFindAndRetest(Rendering):
         self.assertTrue(
             (d / "jira-comment-PROJ-2.txt")
             .read_text()
-            .startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (2 on build 1.42) · build 1.42, 1.43\n")
+            .startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (2 on build 1.42) · build 1.42, 1.43 · ")
         )
 
     def test_partial_retest_verdict_is_pass_with_notes_and_honest_draft(self):

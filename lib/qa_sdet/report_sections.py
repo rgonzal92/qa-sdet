@@ -15,6 +15,7 @@ from . import bug_draft, core, md, plan_file, results, run_folder, scrub, signal
 from .report_blocks import (
     CASE_WORD,
     DRIFT_UNSAID,
+    NOT_TESTED_SAID,
     QUESTION_RANK,
     RESULT_SAID,
     Folder,
@@ -27,6 +28,7 @@ from .report_blocks import (
     cover_said,
     criteria,
     disp_id,
+    env_parts,
     filing_doubt,
     is_plain_screenshot,
     jira_of,
@@ -59,13 +61,6 @@ NOT_PLANNED_YET = "Not planned yet"  # an analysis
 NOTHING_RAN = "Nothing has run yet."
 ROOT_CAUSE_WORDS = ("suspected", "hypothesis", "possible", "likely", "maybe", "perhaps")  # a draft's own hedge
 _REGRESSION_TAGS = frozenset({"regression", "targeted-regression", "targeted regression"})
-# a run's not_tested category as Not covered says it (out_of_scope and safety are said as their own lines)
-_NOT_TESTED_SAID = {
-    "not_reached": "Not reached",
-    "needs_setup": "Needs setup this run lacked",
-    "heuristic": "Check not run",
-    "other": "Not tested",
-}
 
 
 @core.record
@@ -334,14 +329,6 @@ def confidence(rep: Report, outcome):
 
 
 # ---------- the head: the title and the status line
-def _env_parts(plan, runs):
-    """(the app's URL, the browsers the runs used): plan.json is written before any browser opens, so the runs win."""
-    env = _dict(plan.get("env"))
-    renvs = [r["env"] for _, r in runs if isinstance(r.get("env"), dict)]
-    used = ", ".join(sorted({str(e["browser"]) for e in renvs if e.get("browser")})) or str(env.get("browser") or "")
-    return str(env.get("url") or (renvs[0].get("url") if renvs else "") or ""), used
-
-
 def build_text(rep: Report):
     """The build under test as the Jira comment says it (an unknown one in words), with the fix version's release names;
     `Not run yet` before any run."""
@@ -385,11 +372,11 @@ def head(rep: Report):
     else:
         level, why = confidence(rep, outcome)
         first = [f"**{outcome}**", md.one_line(f"Confidence: {level} ({why})"), f"Recommended: {disposition.lower()}"]
-    url, browser = _env_parts(rep.folder.plan, rep.runs)
+    url, browser = env_parts(rep.folder.plan, rep.runs)
     env = [
         f"Build {build_text(rep)}" if rep.runs else "",
         url,
-        ", ".join(b[:1].upper() + b[1:] for b in browser.split(", ")) if browser else "",
+        browser,
         ran_as(rep.runs),
         rep.folder.date,
     ]
@@ -919,7 +906,7 @@ def not_covered(rep: Report):
     items = [x for _, r in rep.runs for x in results.not_tested(r)]
     out += [f"Out of scope: {x}" for cat, x in items if cat == "out_of_scope"]
     out += [f"Not done on purpose (safety): {x}" for cat, x in items if cat == "safety"]
-    out += [f"{_NOT_TESTED_SAID[cat]}: {x}" for cat, x in items if cat in _NOT_TESTED_SAID]
+    out += [f"{NOT_TESTED_SAID[cat]}: {x}" for cat, x in items if cat in NOT_TESTED_SAID]
     out += [f"{a} has no case." for a in reason_ids(rep, "uncovered ac")]
     for t in rep.tickets:
         no_id = sum(r.gap == "no id" for r in rep.info[t["key"]].verdict.acs)

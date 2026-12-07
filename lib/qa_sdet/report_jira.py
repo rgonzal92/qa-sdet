@@ -1,17 +1,15 @@
 """The Jira comment (GLOSSARY): one file per ticket, in Markdown that pastes cleanly into a Jira Cloud comment; never
-posted (ADR 0009: the handoff prints the command, the user runs it). After a run (`comment`): the QA Status with the
-cases passed and the build, what was tested, each acceptance criterion's result, the affected locations verified, the
-cases that did not pass, the defects and the open blocking and high questions. Before a run (`plan_comment`): what the
-plan covers and the questions to answer before testing, never a verdict. A part with nothing to say is left out, and a
-passing case is only counted. Every result, id and question is the one results decided and REPORT.md shows: this module
+posted (ADR 0009: the handoff prints the command, the user runs it). After a run (`comment`), what QA did and found: the
+QA Status with the cases passed, the build, the browser and the date; what the testing covered; each acceptance
+criterion's result; the affected locations by name; every case it ran with its result; the defects; the open blocking
+and high questions; and what was not tested. Before a run (`plan_comment`): what the plan covers and the questions to
+answer before testing, never a verdict. A part with nothing to say is left out. Every result, id and question is the one results decided and REPORT.md shows: this module
 only lays them out, in report_blocks' shared words, never judges them. Each part is plain text until one of its edges
 writes it (`_part`'s lines, `_labelled`, a whole paragraph): text is escaped there, once (md.jira_text)."""
 
 from __future__ import annotations
 
-import re
-
-from . import bug_draft, core, md, plan_file, report_blocks, results
+from . import bug_draft, core, md, plan_file, report_blocks, results, scrub
 from .report_blocks import sentence
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -44,23 +42,50 @@ def _status(folder: Folder, t, i: TicketResult):
     earlier = f" ({len(i.prior)} on build{'s' * (len(kept) > 1)} {', '.join(kept)})" if i.prior else ""
     names = report_blocks.releases(folder.cfg, t)
     built = report_blocks.build_said(v.builds, names)
+    where = [scrub.redact(report_blocks.env_parts(folder.plan, i.runs)[1]), folder.date]  # as REPORT.md's head
     return _labelled(
-        "QA Status", f"{v.outcome} — {report_blocks.passed_said(v.passed, v.total)}{earlier} · build {built}"
+        "QA Status",
+        " · ".join(
+            [f"{v.outcome} — {report_blocks.passed_said(v.passed, v.total)}{earlier}", f"build {built}"]
+            + [x for x in where if x]
+        ),
     )
 
 
-# where an overview's first sentence ends: `.`, `!` or `?`, then a space and no small letter; never after `e.g.` or
-# `i.e.` (found by the code audit: `The speed field, e.g. on the zone form, ...` was cut at `e.g.`)
-_FIRST_SENTENCE_RE = re.compile(r"(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s+(?![a-z])")
+def _ran(c):
+    """The case ran: a result of this build or a pass kept from an earlier one, never one not run."""
+    return c["status"] != "NOT_RUN"
 
 
-def _tested(folder: Folder, t, i: TicketResult):
-    """What was tested, one paragraph: the first sentence of the ticket's overview (one ticket: else the plan's
-    objective), else its summary; then its changed requirements and, when it passed, its fix."""
-    said = report_blocks.overview(t, folder.plan, len(folder.keys) == 1)
-    lead = _FIRST_SENTENCE_RE.split(said, maxsplit=1)[0] if said else ""
-    summary = plan_file.text(t.get("summary"))
-    out = [sentence(lead) if lead else f"Tested: {sentence(summary)}" if summary else ""]
+def _and(words):
+    return ", ".join(words[:-1]) + f" and {words[-1]}" if len(words) > 1 else "".join(words)
+
+
+def _scope(i: TicketResult):
+    """`Ran 2 cases on /form and kept 1 pass from an earlier build, covering 2 of 3 acceptance criteria and 4 of 5
+    affected locations`: what the testing did, its pages each once in id order, and what its cases reached."""
+    ran = sorted((c for c in i.mine if _ran(c)), key=report_blocks.case_sort_key)
+    if not ran and not i.prior:
+        return "No case ran."
+    routes = list(dict.fromkeys(r for c in ran if (r := scrub.redact(plan_file.text(c.get("route"))))))
+    kept = f"kept {len(i.prior)} pass{'es' * (len(i.prior) != 1)} from an earlier build" if i.prior else ""
+    said = f"Ran {report_blocks.plural(len(ran), 'case')}" + (f" on {_and(routes)}" if routes else "") if ran else ""
+    said = " and ".join(x for x in (said, kept) if x)
+    said = said[:1].upper() + said[1:]
+    ids = {plan_file.text(c["id"]) for c in [*ran, *i.prior]}
+    acs = [r for r in i.verdict.acs if r.id]
+    places = i.verdict.locations  # as Affected locations counts them, the ones left out too
+    reached = [
+        f"{sum(bool(ids & set(r.cases)) for r in acs)} of {report_blocks.criteria(len(acs))}" if acs else "",
+        f"{sum(any(_ran(c) for c in x.cases) for x in places)} of {len(places)} affected locations" if places else "",
+    ]
+    return sentence(said + (f", covering {' and '.join(x for x in reached if x)}" if any(reached) else ""))
+
+
+def _tested(t, i: TicketResult):
+    """What the testing did, one paragraph: its scope; then the ticket's changed requirements and, when it passed, its
+    fix."""
+    out = [_scope(i)]
     # under any verdict: what failed or blocked was tested against the earlier requirements too
     if drift := i.verdict.drift:
         out.append(f"Requirements changed: {sentence(plan_file.text(drift.detail or report_blocks.DRIFT_UNSAID))}")
@@ -89,6 +114,7 @@ def _locations(folder: Folder, i: TicketResult):
     if not items:
         return ""
     groups: dict[str, list[str]] = {"Failed": [], "Blocked": [], "Not verified": []}
+    verified = [x.entry for x in items if x.status == "verified"]
     for x in items:
         status, note = report_blocks.location_said(x, folder.bugs)
         if x.status == "verified":
@@ -97,7 +123,8 @@ def _locations(folder: Folder, i: TicketResult):
             note = f"left out: {x.excluded}"
         groups.get(status, groups["Not verified"]).append(f"{report_blocks.place(x.entry)} ({note or 'no result'})")
     said = "".join(f" {head}: {'; '.join(said)}." for head, said in groups.items() if said)
-    return _labelled("Affected locations", report_blocks.verified_said(items) + said)
+    count = report_blocks.verified_said(items)
+    return _labelled("Affected locations", (f"{count[:-1]}: {_places(verified)}." if verified else count) + said)
 
 
 def _places(items):
@@ -110,11 +137,13 @@ def _places(items):
 
 
 def _case_line(c, builds, more=""):
-    """`TC-2 [FAIL] <title> — Expected <x>, got <y>.`: a case that did not pass, with what it saw, whole (a block or
-    an open question: its reason)."""
+    """`TC-2 [FAIL] <title> — Expected <x>, got <y>.`: a case with what it saw, whole (a pass: its actual result, if it
+    gave one; a block or an open question: its reason)."""
     title, said = plan_file.text(c.get("title")), plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
     st = c["status"]
-    if st == "FAIL":
+    if st == "PASS":
+        body = sentence(plan_file.text(c.get("actual")))
+    elif st == "FAIL":
         expected = plan_file.text(c.get("expected")).rstrip(".")
         body = (
             f"Expected {expected}, got {sentence(said)}"
@@ -141,19 +170,31 @@ def _case_line(c, builds, more=""):
     return head + (f" — {body}" if body else "")
 
 
-def _not_passed(folder: Folder, i: TicketResult):
-    """`**Failed / blocked**` and its list: why the ticket is blocked when a reason is no case's line (a run that ended
-    BLOCKED, an unreadable run file), each case of its that did not pass, in id order, then each such case of no plan
-    ticket (no verdict counts it)."""
-    cases = sorted((c for c in i.mine if c["status"] != "PASS"), key=report_blocks.case_sort_key)
-    lost = results.unowned(folder.cases, folder.keys)
+def _cases(folder: Folder, i: TicketResult):
+    """`**Tested**` and its list: why the ticket is blocked when a reason is no case's line (a run that ended BLOCKED,
+    an unreadable run file), every case of its, passes kept from an earlier build too, in id order, then each case of
+    no plan ticket that did not pass (no verdict counts it)."""
+    cases = sorted(i.mine + i.prior, key=report_blocks.case_sort_key)
+    lost = [c for c in results.unowned(folder.cases, folder.keys) if c["status"] != "PASS"]
     why = [x for r in i.verdict.blocked for x in _blocked_said(r)]  # a blocked or unrun case says its own, below
     lines = [f"Why blocked: {sentence('; '.join(why))}"] if why else []
     lines += [_case_line(c, i.verdict.builds) for c in cases]
     lines += [_case_line(c, i.verdict.builds, "Not counted: its ticket is not in this plan.") for c in lost]
-    shown = {c["status"] for c in cases + lost} | ({"BLOCKED"} if why else set())
-    words = " / ".join(w for s, w in report_blocks.RESULT_SAID.items() if s != "PASS" and s in shown)
-    return _part(words[:1].upper() + words[1:], lines)
+    return _part("Tested", lines)
+
+
+def _not_tested(t, i: TicketResult):
+    """`**Not tested**` and its list, REPORT.md's Not covered for one ticket: its plan's out of scope, the checks its
+    runs left out (each once, a plain one as written) and each acceptance criterion no case covers."""
+    plan = t.get("plan") if isinstance(t.get("plan"), dict) else {}
+    lines = [f"Out of scope: {x}" for x in plan_file.texts(plan.get("out_of_scope"))]
+    for cat, x in (item for _, r in i.runs for item in results.not_tested(r)):
+        said = {"out_of_scope": "Out of scope", "safety": "Not done on purpose (safety)", "other": ""}.get(
+            cat, report_blocks.NOT_TESTED_SAID.get(cat, "")
+        )
+        lines.append(f"{said}: {x}" if said else x)
+    lines += [f"{report_blocks.disp_id(r.id)} has no case." for r in i.verdict.acs if r.id and r.gap == "no case"]
+    return _part("Not tested", list(dict.fromkeys(lines)))
 
 
 def _blocked_said(r: results.Reason):
@@ -208,17 +249,18 @@ def _questions(i: TicketResult, title, assumed="Tested as"):
 
 
 def comment(folder: Folder, t: JsonObj, i: TicketResult) -> str:
-    """A ticket's Jira comment after a run (`i`: its results): its QA Status, what was tested, each AC's result, the
-    affected locations verified, the cases that did not pass, its defects and its open blocking and high questions."""
+    """A ticket's Jira comment after a run (`i`: its results): its QA Status, what the testing did, each AC's result,
+    the affected locations, every case it ran, its defects, its open blocking and high questions, what was not tested."""
     return _join(
         [
             _status(folder, t, i),
-            _tested(folder, t, i),
+            _tested(t, i),
             _part("Acceptance criteria", [_ac_line(r) for r in i.verdict.acs]),
             _locations(folder, i),
-            _not_passed(folder, i),
+            _cases(folder, i),
             _defects(folder, t, i),
             _questions(i, "Open questions"),
+            _not_tested(t, i),
         ]
     )
 

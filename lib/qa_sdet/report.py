@@ -418,6 +418,7 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
             verdict=got[key],
             signals=[(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]],  # its pages' unexplained signals
             name="jira-comment.txt" if rep.single else f"jira-comment-{key}.txt",
+            runs=[runs[k] for k in tested],
         )
     unrun = report_sections.unrun(rep)
     for t in rep.tickets:  # a comment reads every ticket's results (an affected location's covering cases)

@@ -64,10 +64,16 @@ class EscapedOnce(Rendering):
         d, _ = self.render_run([("form", run)], plan=plan)
         one, two = ((d / f"jira-comment-PROJ-{n}.txt").read_text() for n in (1, 2))
         rel = " (Release-A-3.5.0, Release-B-3.5.0)"  # each ticket's own fix version
-        self.assertTrue(one.startswith(f"**QA Status:** Passed — 2 of 2 cases passed · build 1.42{rel}\n"), one)
-        self.assertTrue(two.startswith(f"**QA Status:** Failed — 0 of 1 case passed · build 1.42{rel}\n"), two)
-        self.assertIn("\nTested: Other form.\n", two)  # several tickets: no plan objective stands for one
-        self.assertIn("\nTested: Speed limit form. Fixed: Speed no longer accepts 131.\n", one)
+        self.assertTrue(
+            one.startswith(f"**QA Status:** Passed — 2 of 2 cases passed · build 1.42{rel} · Chrome · 2026-11-23\n"),
+            one,
+        )
+        self.assertTrue(
+            two.startswith(f"**QA Status:** Failed — 0 of 1 case passed · build 1.42{rel} · Chrome · 2026-11-23\n"), two
+        )
+        self.assertIn("\nRan 1 case on /form.\n", two)  # its own cases only
+        self.assertIn("\nRan 2 cases on /form, covering 2 of 2 acceptance criteria. Fixed: Speed no longer ", one)
+        self.assertNotIn("TC-3", one)
 
 
 if __name__ == "__main__":

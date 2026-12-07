@@ -723,9 +723,9 @@ class Report(Base):
     def test_the_environment_comes_from_the_runs(self):
         plan = {"kind": "ticket", "env": {"url": "https://qa", "browser": "chrome"}}
         runs = [("run-form.json", {"env": {"url": "https://qa/form", "browser": "firefox"}})]
-        self.assertEqual(report_sections._env_parts(plan, runs), ("https://qa", "firefox"))
-        self.assertEqual(report_sections._env_parts(plan, []), ("https://qa", "chrome"))
-        self.assertEqual(report_sections._env_parts({}, []), ("", ""))
+        self.assertEqual(report_blocks.env_parts(plan, runs), ("https://qa", "Firefox"))
+        self.assertEqual(report_blocks.env_parts(plan, []), ("https://qa", "Chrome"))
+        self.assertEqual(report_blocks.env_parts({}, []), ("", ""))
 
     def test_header_says_what_the_runs_ran_as(self):  # a tenant or role changes what a page shows
         runs = [
@@ -839,11 +839,14 @@ class Layout(Rendering):
         self.assertNotIn("| Ticket", h)  # one ticket: no table
         self.assertEqual(
             (d / "jira-comment.txt").read_text(),
-            "**QA Status:** Passed — 2 of 2 cases passed · build 1.42 (Release-A-3.5.0, Release-B-3.5.0)\n\n"
-            "Tested: Speed limit form. Fixed: Speed no longer accepts 131.\n\n"
+            "**QA Status:** Passed — 2 of 2 cases passed · build 1.42 (Release-A-3.5.0, Release-B-3.5.0) · Chrome · 2026-11-23\n\n"
+            "Ran 2 cases on /form, covering 2 of 2 acceptance criteria. Fixed: Speed no longer accepts 131.\n\n"
             "**Acceptance criteria**\n\n"
             "- AC-1 Saves 0-130 — Met\n"
-            "- AC-2 Rejects 131 — Met\n",
+            "- AC-2 Rejects 131 — Met\n\n"
+            "**Tested**\n\n"
+            "- TC-1 [PASS] Save 130 — Saved.\n"
+            "- TC-2 [PASS] Reject 131 — Error shown.\n",
         )
 
     def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):
@@ -2361,9 +2364,8 @@ class ResultsColumns(Rendering):
         self.assertEqual([row(res, f"TC-{n}")[3].strip("*") for n in range(1, 8)], words)
         self.assertIn("1 of 7 cases passed, 1 failed, 1 blocked, 2 inconclusive and 2 not run on build 1.42", r)
         comment = (d / "jira-comment.txt").read_text()
-        for n, word in enumerate(words[1:], 2):  # every one but the pass, which is only counted
+        for n, word in enumerate(words, 1):  # every one, the pass too
             self.assertIn(f"- TC-{n} [{word}] t{n} — ", comment)
-        self.assertNotIn("TC-1 ", comment)
         self.assertIn("**QA Status:** Failed — 1 of 7 cases passed", comment)
         self.assertIn("\n**Failed** · ", r)
 
@@ -2637,7 +2639,7 @@ class Validation(Rendering):
         )
         comment = {"jira-comment.txt": drafts["jira-comment.txt"].replace("1 of 2 verified", "2 of 2 verified")}
         self.assertIn(
-            "jira-comment.txt does not say '**Affected locations:** 1 of 2 verified.', as the impact map",
+            "jira-comment.txt does not say '**Affected locations:** 1 of 2 verified:', as the impact map",
             check(r, comment),
         )
 
@@ -2922,7 +2924,7 @@ class ImpactMap(Rendering):
                          "draft_path": "bugs/BUG-1.md"}]}  # fmt: skip
         d, _ = self.render_run([("form", run)], plan=self.plan())
         self.assertIn(
-            "**Affected locations:** 1 of 5 verified. Failed: Limit validation (BUG-1). Blocked: Zone list (TC-3"
+            "**Affected locations:** 1 of 5 verified: Speed form. Failed: Limit validation (BUG-1). Blocked: Zone list (TC-3"
             " blocked). Not verified: Billing export (left out: needs production data); Reports (no case on its page).",
             (d / "jira-comment.txt").read_text(),
         )
@@ -2955,7 +2957,7 @@ class ImpactMap(Rendering):
         )
         self.assertIn("1 of 3 verified.", section(r, "Affected locations"))
         self.assertIn(
-            "**Affected locations:** 1 of 3 verified. Not verified: Reports (no case on its page); Zones (no case on "
+            "**Affected locations:** 1 of 3 verified: Speed form. Not verified: Reports (no case on its page); Zones (no case on "
             "its page).",
             (d / "jira-comment.txt").read_text(),
         )

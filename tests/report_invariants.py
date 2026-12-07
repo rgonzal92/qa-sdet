@@ -263,8 +263,8 @@ def _check_locations(rep, found, drafts):
         draft = drafts.get(rep.names[t["key"]], "") if t else ""
         if not (draft and items):
             continue
-        if ran:
-            said = f"**Affected locations:** {verified} of {len(items)} verified."
+        if ran:  # the count, then the verified places by name
+            said = f"**Affected locations:** {verified} of {len(items)} verified{':' if verified else '.'}"
         elif "No cases are planned yet." in draft:
             continue
         else:

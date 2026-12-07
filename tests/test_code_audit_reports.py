@@ -51,17 +51,6 @@ class AuditReports(Base):
                 if "--key" in tokens:
                     self.assertTrue(workspace.KEY_RE.fullmatch(tokens[tokens.index("--key") + 1]), line)
 
-    def test_the_jira_comment_cuts_the_overview_at_an_abbreviation(self):
-        """Found by the code audit: the Jira comment's What was tested (`report_jira._tested`) splits the overview at the
-        first `.` and a space, so `e.g. ` ends its "first sentence" and the comment says `The speed field, e.g.`
-        (docs/GUIDE.md: "What was tested, one sentence: the first of the ticket's `overview`")."""
-        plan = copy.deepcopy(PLAN1_ANSWERED)
-        plan["tickets"][0]["overview"] = "The speed field, e.g. on the zone form, now rejects 131. Users see an error."
-        d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)])
-        report.write_report(d)
-        comment = (d / "jira-comment.txt").read_text()
-        self.assertIn("The speed field, e.g. on the zone form, now rejects 131.", comment)
-
     def test_a_plan_from_a_description_is_given_a_comment_command_for_no_jira_issue(self):
         """Found by the code audit: a plan from a description has one ticket keyed `FEATURE` (references/planning.md, A
         plan from a description), and the handoff tells the user to post its Jira comment with `acli jira workitem

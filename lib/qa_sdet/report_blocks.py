@@ -56,6 +56,14 @@ COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 VIDEO_ATTACH_MB = 10  # a bug's video bigger than this is said in the handoff: Jira may refuse it as an attachment
 # a ticket's drift the plan gives no words for (results.drift_of), as the Jira comment and REPORT.md say it
 DRIFT_UNSAID = "the ticket changed in Jira after its test plan was made"
+# a run's not_tested category as REPORT.md's Not covered and the comment's Not tested say it (out_of_scope and safety
+# are said as their own lines; `other` in the comment as written, under its own heading)
+NOT_TESTED_SAID = {
+    "not_reached": "Not reached",
+    "needs_setup": "Needs setup this run lacked",
+    "heuristic": "Check not run",
+    "other": "Not tested",
+}
 
 
 @core.record
@@ -86,6 +94,7 @@ class TicketResult:
     verdict: results.TicketVerdict  # all that results decided of it: verdict, AC statuses, caveats, questions, ...
     signals: list[tuple[Any, Any]]  # the unexplained browser signals on its pages: (page, signal)
     name: str  # the file name of its Jira comment
+    runs: list[tuple[str, JsonObj]]  # the runs that tested it: (name, run file), as results.load_run gives them
 
 
 def is_plain_screenshot(run_dir: str | Path, obj: JsonObj, rel: str) -> bool:
@@ -169,6 +178,16 @@ def fold(summary, blocks, opened=False):
 
 def _sh(lines):
     return "```sh\n" + "\n".join(lines) + "\n```"
+
+
+def env_parts(plan, runs):
+    """(the app's URL, the browsers the runs used, `Chrome, Edge`): plan.json is written before any browser opens, so
+    the runs win."""
+    env = plan.get("env") if isinstance(plan.get("env"), dict) else {}
+    renvs = [r["env"] for _, r in runs if isinstance(r.get("env"), dict)]
+    used = ", ".join(sorted({str(e["browser"]) for e in renvs if e.get("browser")})) or str(env.get("browser") or "")
+    url = str(env.get("url") or (renvs[0].get("url") if renvs else "") or "")
+    return url, ", ".join(b[:1].upper() + b[1:] for b in used.split(", ")) if used else ""
 
 
 def ran_as(runs):
