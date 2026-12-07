@@ -384,6 +384,40 @@ class VersionRegression(unittest.TestCase):
         self.assertNotIn("version_regression", codes(self.runs("0.26.0", 3) + self.runs("0.27.0", 2, bad=2, at=100)))
         self.assertNotIn("version_regression", codes(self.runs("unknown", 3) + self.runs("0.27.0", 3, bad=3, at=100)))
 
+    def test_main_session_planning_and_cli_friction_do_not_skew_version_regression(self):
+        """Main-session plan.json nudges, main-session CLI errors, and mapper lint never inflate explorer friction/run."""
+        main_noise = [
+            *(
+                ev("nudge", sec=200 + i, v="0.27.0", agent="main", kind="file_lint", file_kind="plan", run="r-0.27.0")
+                for i in range(15)
+            ),
+            *(ev("cli_error", sec=250 + i, v="0.27.0", cmd="inbox", exit_code=1, reason="bad field") for i in range(6)),
+            *(
+                ev("nudge", sec=280 + i, v="0.27.0", agent="qa-mapper", kind="code_map_lint", run="init")
+                for i in range(6)
+            ),
+        ]
+        older = self.runs("0.26.0", 3) + [ev("nudge", v="0.26.0", kind="spin", agent="qa-explorer")]
+        newer = self.runs("0.27.0", 3, at=100) + main_noise
+        got = codes(older + newer)
+        self.assertNotIn("version_regression", got)
+        self.assertIn("file_lint_friction", got)
+        self.assertIn("recurring_cli_errors", got)
+        # An explorer CLI error carrying run_id still counts toward version_regression
+        run_cli = [
+            ev(
+                "cli_error",
+                sec=300 + i,
+                v="0.27.0",
+                cmd="evidence",
+                exit_code=1,
+                run="r-0.27.0",
+                run_id="ticket-p0-r-0.27.0",
+            )
+            for i in range(4)
+        ]
+        self.assertIn("version_regression", codes(older + self.runs("0.27.0", 3, at=100) + run_cli))
+
 
 class Normalize(unittest.TestCase):
     def test_a_snapshot_ref_is_one_shape(self):
@@ -470,6 +504,28 @@ class Runs(unittest.TestCase):
         self.assertEqual(
             (runs["form"].route, runs["form"].status, runs["form"].host), ("/form", "INCOMPLETE", "claude-code")
         )
+
+    def test_main_session_plan_nudges_do_not_attach_to_a_single_run_or_create_a_route_hotspot(self):
+        """A single-page ticket folder's plan.json lint nudges belong to main-session planning, not that page's run."""
+        a = summary(slug="detail", run="PROJ-1-detail", run_id="ticket-detail-1", route="/items/:id")
+        b = summary(slug="list", run="PROJ-2-list", run_id="ticket-list-1", route="/items")
+        events = [
+            a,
+            b,
+            *(
+                ev("nudge", sec=i, agent="main", kind="file_lint", file_kind="plan", run="PROJ-1-detail", detail="x")
+                for i in range(10)
+            ),
+            ev("tool_fail", sec=20, agent="main", cmd="qa-mem inbox .", run="PROJ-1-detail", run_id="ticket-detail-1"),
+            ev("tool_fail", sec=30, agent="qa-explorer", cmd="playwright-cli click e1", run_id="ticket-detail-1"),
+            ev("tool_fail", sec=31, agent="qa-explorer", cmd="playwright-cli click e2", run_id="ticket-list-1"),
+        ]
+        runs = {r.slug: r for r in dg.correlate_runs(events)}
+        self.assertEqual(dict(runs["detail"].friction), {"tool_fail": 1})
+        self.assertEqual(dict(runs["list"].friction), {"tool_fail": 1})
+        got = codes(events)
+        self.assertNotIn("route_failure_hotspot", got)
+        self.assertIn("file_lint_friction", got)
 
 
 class Output(unittest.TestCase):

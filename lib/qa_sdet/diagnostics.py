@@ -224,10 +224,27 @@ def _profile(e: JsonObj) -> RunProfile:
     )
 
 
+def _is_run_friction(e: JsonObj) -> bool:
+    """Whether a FRICTION event belongs to a subagent run rather than main-session planning or CLI work:
+    subagent-authored events and events carrying a run_id or slug; never main/user events or plan.json lint nudges."""
+    if e.get("kind") == "file_lint" and e.get("file_kind") == "plan":
+        return False
+    agent = str(e.get("agent") or "")
+    if agent in ("main", "user"):
+        return False
+    return bool(agent or e.get("run_id") or e.get("slug"))
+
+
+def _is_explorer_friction(e: JsonObj) -> bool:
+    """Whether a FRICTION event belongs to an explorer run (matching `_explorer_runs` in `_version_stats`)."""
+    return _is_run_friction(e) and e.get("agent") != "qa-mapper" and e.get("kind") != "code_map_lint"
+
+
 def correlate_runs(events: list[JsonObj]) -> list[RunProfile]:
     """The runs of the window, one per run_summary, with what was logged in each: an event joins its run by run_id,
-    else (with no run id, or a summary that has none) by run and slug, else by run alone when one run has that name. Token use counts each agent's last line (a
-    bounced explorer logs again with its totals so far)."""
+    else (with no run id, or a summary that has none) by run and slug, else by run alone when one run has that name;
+    main-session and plan.json friction never joins a run. Token use counts each agent's last line (a bounced explorer
+    logs again with its totals so far)."""
     runs = [_profile(e) for e in events if e.get("type") == "run_summary"]
     by_id, by_name = {r.run_id: r for r in runs if r.run_id}, defaultdict(list)
     for r in runs:
@@ -249,7 +266,8 @@ def correlate_runs(events: list[JsonObj]) -> list[RunProfile]:
         if hit is None:
             continue
         if t in FRICTION:
-            hit.friction[t] = hit.friction.get(t, 0) + 1
+            if _is_run_friction(e):
+                hit.friction[t] = hit.friction.get(t, 0) + 1
         elif t == "notice":
             hit.anomalies.append(str(e.get("kind") or "?"))
         elif t == "agent_usage":
@@ -717,12 +735,13 @@ def _semver(v: str) -> tuple:
 
 
 def _version_stats(w: Window) -> list[tuple[str, int, float, float, int]]:
-    """[(version, runs, share not COMPLETED, friction a run, friction)] of each version with VERSION_RUNS runs."""
+    """[(version, runs, share not COMPLETED, friction a run, friction)] of each version with VERSION_RUNS runs,
+    counting explorer-run friction only (not main-session planning or CLI errors)."""
     runs = defaultdict(list)
     for r in _explorer_runs(w):
         if r.version != core.UNKNOWN:
             runs[r.version].append(r)
-    friction = Counter(str(e.get("v")) for t in FRICTION for e in w.by_type[t])
+    friction = Counter(str(e.get("v")) for t in FRICTION for e in w.by_type[t] if _is_explorer_friction(e))
     out = []
     for v in sorted((v for v in runs if len(runs[v]) >= VERSION_RUNS), key=_semver):
         n = len(runs[v])
