@@ -1647,6 +1647,9 @@ class Details(Rendering):
         )
         self.assertIn("[screenshot](evidence/BUG-1.png) (not highlighted)", r)
 
+    @unittest.skipIf(  # found by the code audit: `make mutation` stopped here before it ran a mutant
+        os.environ.get("HYPOTHESIS_PROFILE") == "mutation", "reads lib's source text, which the mutation copy rewrites"
+    )
     def test_every_reader_of_the_duplicate_check_reads_it_through_load_dups(self):
         lib = ROOT / "lib/qa_sdet"
         files = {p.name: p.read_text() for p in lib.glob("*.py")}
