@@ -42,6 +42,27 @@ class Gated(unittest.TestCase):
         plan_lint.gate({"kind": "analysis"}, Path("."), "explore")
 
 
+class ModeOf(Base):
+    """The mode dispatch runs an exploration's page in when not told: explore for a target page, else spot-check."""
+
+    def test_a_target_matches_its_page_written_as_a_url_or_a_route(self):
+        """Found in review of the targets change: a target written as a full URL read as /app/zones, a dispatch of
+        /zones as /zones, so the target ran as a spot-check and was refused for having no case."""
+        self.config(qaBaseUrl="https://qa.example.com/app")
+        for target, asked in (
+            ("https://qa.example.com/app/zones", "/zones"),
+            ("/zones", "https://qa.example.com/app/zones?tab=1"),
+            ("/zones", "zones"),
+            ("/#/zones", "https://qa.example.com/app/#/zones"),
+            ("/incidents/:id", "/incidents/4521"),
+        ):
+            with self.subTest(target=target, asked=asked):
+                self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [asked]), "explore")
+        for target, asked in (("/zones", "/maps"), ("https://other.example.com/zones", "/zones")):
+            with self.subTest(target=target, asked=asked):
+                self.assertEqual(plan_lint.mode_of({"kind": "explore", "targets": [target]}, [asked]), "spot-check")
+
+
 class GateAndLintAgree(Base):
     """Every refusal of the dispatch gate is a warning the plan lint gave when plan.json was written: a planner who
     fixes what the lint says is never refused at dispatch."""

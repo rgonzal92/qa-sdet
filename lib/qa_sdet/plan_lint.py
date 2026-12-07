@@ -25,8 +25,10 @@ def mode_of(plan: JsonObj, routes: Iterable[str] | None = None) -> str:
     plan that names no targets, or no `routes` (the plan as a whole), is explore."""
     if plan_file.kind(plan) != "explore":
         return "ticket"
-    targets = {core.norm_route(t) for t in plan_file.targets(plan)}
-    if routes is None or not targets or targets & {core.norm_route(r) for r in routes}:
+    # a page as memory names it: a URL under qaBaseUrl and its route alike (found in review: a full-URL target read as
+    # /app/zones, its dispatch as /zones); another site's URL names no page of the app
+    targets = {r for t in plan_file.targets(plan) if (r := workspace.page_route(t))}
+    if routes is None or not plan_file.targets(plan) or targets & {workspace.page_route(r) for r in routes}:
         return "explore"
     return "spot-check"
 

@@ -317,11 +317,21 @@ class Base(unittest.TestCase):
             sub.mkdir(parents=True, exist_ok=True)
         if plan is not None:
             run_folder.plan(d).write_text(json.dumps(plan))
+        written = written_before()
         for i, (slug, r) in enumerate(runs):
             f = run_folder.run_file(d, slug)
             f.write_text(json.dumps(r))
-            os.utime(f, (time.time() - 100 + i, time.time() - 100 + i))
+            os.utime(f, (written + i, written + i))
         return d
+
+
+def written_before() -> float:
+    """When a test's earlier run files were written: 100 s ago, but never before today's local midnight. Found failing
+    in the first 100 s after midnight: a report rewritten then dated its history line a day later than the run file's,
+    so a line meant to be replaced was added."""
+    now = time.time()
+    midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+    return max(now - 100, midnight)
 
 
 class MemBase(Base):
