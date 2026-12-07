@@ -411,13 +411,14 @@ class Layout(Base):
         self.assertIn("PROJ-1", out1)
         self.assertTrue(run.is_dir())
         self.assertFalse((self.home / "archive").exists())
-        # Done in Jira -> moves to archive/, dropped from README.md and plan-find
+        # Done in Jira -> moves to archive/, dropped from README.md; plan-find names it as the folder rundir restores
         inbox()
         archived = self.home / "archive" / run.name
         self.assertFalse(run.exists())
         self.assertTrue(archived.is_dir())
         self.assertNotIn(run.name, (self.home / "README.md").read_text())
-        self.assertIsNone(json.loads(self.qa("plan-find", str(self.proj), "--keys", "1"))["latest_run"])
+        found = json.loads(self.qa("plan-find", str(self.proj), "--keys", "1"))
+        self.assertEqual((found["archived_folder"], found["latest_run"]["run_dir"]), (str(archived), str(archived)))
         # Reopened -> restored to tickets/, Last QA shown immediately, README.md/plan-find/rundir reuse it
         out3 = inbox("PROJ-1", items=[{"key": "PROJ-1", "fields": {"summary": "Back"}}])
         self.assertTrue(run.is_dir())

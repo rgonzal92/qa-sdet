@@ -411,7 +411,11 @@ def live_run(now: float | None = None) -> LiveRun | None:
 
 
 def live_in(root: str | Path, run: str | Path, now: float | None = None) -> bool:
-    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in."""
+    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in. A live marker
+    started by hand names no folder: it may work in any, so it holds every one in place."""
+    m = workspace.read_marker(root)
+    if m is not None and not (m.get("run_dir") and m.get("slug")) and workspace.is_live(m, now):
+        return True
     found = named_run(root, now)
     return bool(found and found.live and found.run.resolve() == Path(run).resolve())
 

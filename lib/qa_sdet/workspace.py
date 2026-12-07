@@ -163,6 +163,21 @@ def ticket_folders_for(qa_out: str | Path, key: str) -> list[Path]:
     return [p for p in ticket_entries(Path(qa_out), want) if p.is_dir() and not p.is_symlink()]
 
 
+def archive_folders_for(qa_out: str | Path, key: str) -> list[Path]:
+    """The real folders of ticket `key` in qa_out/archive/ (qa-inbox's; never a link, a file or through an archive/
+    that is a link), by name: one is the folder rundir restores, two a conflict the caller names."""
+    want = str(key or "").strip()
+    want = want.upper() if want.isascii() else want
+    adir = Path(qa_out) / core.ARCHIVE_DIR
+    if not KEY_RE.fullmatch(want) or adir.is_symlink() or not adir.is_dir():
+        return []
+    try:
+        found = [p for p in adir.iterdir() if ticket_folder_key(p.name) == want]
+    except OSError:
+        return []
+    return sorted((p for p in found if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
+
+
 def ticket_and_plan_dirs(qa_out):
     """The folders of qa-out/tickets/ (never through a link) and of qa-out's top (text plans, older tickets; not one of
     RUN_ROOTS_ONLY): where a ticket's or a plan's run folder sits."""

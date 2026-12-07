@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from .workspace import (
     route_slug,
     ticket_folder_name,
 )
+from .workspace import archive_folders_for as _archive_folders_for
 from .workspace import flat as _flat
 from .workspace import qa_out_lock as _locked
 from .workspace import read_text as _read_text
@@ -138,6 +140,8 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
     name = ticket_folder_name(key, title)
     run = _own_folder(root, key)  # before tickets/ is made: a refused call leaves nothing behind
     if run is None:
+        run = _restore_archived(project, root, key)
+    if run is None:
         run = core.ensure_tickets_dir(project) / name
         try:
             run.mkdir(mode=0o700)
@@ -157,6 +161,26 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
             print(f"qa-mem rundir: {said}", file=sys.stderr)
     run_folder.data(run).mkdir(exist_ok=True)  # one the user removed comes back
     core.git_exclude(project)
+    return run
+
+
+def _restore_archived(project: str | Path, root: Path, key: str) -> Path | None:
+    """The one folder of ticket `key` in qa-out/archive/ (qa-inbox set it aside), moved back into tickets/ with its
+    references (_rename_ticket_dir), or None when it has none. Two are refused: which holds its results is the user's
+    call (found by audit: a new folder was made beside the archived one)."""
+    found = _archive_folders_for(root, key)
+    if len(found) > 1:
+        names = ", ".join(p.name for p in found)
+        raise core.BadInput(
+            f"several archived folders for {key} in {root / core.ARCHIVE_DIR}: {names} (keep one: merge the others "
+            "into it or move them away, then run again)"
+        )
+    if not found:
+        return None
+    run = _rename_ticket_dir(root, found[0], core.ensure_tickets_dir(project) / found[0].name)
+    print(
+        f"qa-mem rundir: restored {core.ARCHIVE_DIR}/{found[0].name} -> {core.TICKETS_DIR}/{run.name}", file=sys.stderr
+    )
     return run
 
 
@@ -373,6 +397,14 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
 
 
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
+    """_dispatch under qa-out's lock: the inbox moves ticket folders under it, and must not move this one between the
+    live-run check and the marker that keeps it in place."""
+    qa_out = core.qa_out_of(Path(run).resolve())
+    with _locked(qa_out) if qa_out.is_dir() and not qa_out.is_symlink() else contextlib.nullcontext():
+        return _dispatch(con, run, route, order)
+
+
+def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes its brief (run_folder.brief: target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
     charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Which

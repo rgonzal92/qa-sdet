@@ -181,7 +181,7 @@ The folder that holds everything for one ticket or one exploration: its plan, it
 _Avoid_: run, run dir
 
 **Archived run folder**:
-A ticket's run folder set aside because its ticket is done in Jira, whoever it is assigned to; it returns when the ticket reopens.
+A ticket's run folder set aside in `qa-out/archive/` because its ticket is done in Jira, whoever it is assigned to; it returns when the ticket reopens, or when `qa-mem rundir` asks for the ticket's folder (`plan-find` names it, `bug-context` reads it where it is).
 _Avoid_: departed folder
 
 **Inbox**:

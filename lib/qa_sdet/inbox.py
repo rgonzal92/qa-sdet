@@ -320,7 +320,8 @@ def reconcile_archive(
         from . import report
 
         for old_abs, new_abs in moved:
-            bug_memory.move_paths(old_abs, new_abs, con=con)
+            if not bug_memory.move_paths(old_abs, new_abs, con=con):
+                res.skipped.append(f"the memory DB's paths of {new_abs.name} (the DB was busy or unreadable)")
         readme = qa_out / "README.md"
         if readme.is_file() and not readme.is_symlink():
             with workspace.qa_out_lock(qa_out):

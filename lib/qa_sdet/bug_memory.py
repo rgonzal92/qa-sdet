@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 
 from . import core
 
@@ -280,28 +281,46 @@ def sync_jql(con):
     return f"key in ({', '.join(keys)})" if keys else ""
 
 
-def move_paths(old: Path, new: Path, con: sqlite3.Connection | None = None) -> None:
+MOVE_TRIES = 3  # a memory DB still locked after its busy timeout is tried again this often
+
+
+def move_paths(old: Path, new: Path, con: sqlite3.Connection | None = None) -> bool:
     """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it. When
-    `con` is None, opens the DB only if it already exists; a busy or unreadable DB is said, not fatal: the folder has
-    moved already."""
+    `con` is None, opens the DB only if it already exists; a locked DB is tried again (MOVE_TRIES), and one still busy
+    or unreadable is said, not fatal: the folder has moved already. Whether the paths are the new ones."""
     if con is None and not core.db_path().is_file():
-        return
+        return True
+    why: Exception | None = None
+    for n in range(MOVE_TRIES):
+        try:
+            _move_paths(old, new, con)
+            return True
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) or n == MOVE_TRIES - 1:
+                why = e
+                break
+            time.sleep(0.2 * (n + 1))
+        except (sqlite3.Error, core.BadInput) as e:
+            why = e
+            break
+    print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({why})", file=sys.stderr)
+    return False
+
+
+def _move_paths(old: Path, new: Path, con: sqlite3.Connection | None) -> None:
     was = str(old) + os.sep
     lo, hi = core.prefix_bounds(was)  # never LIKE: a _ or % in a path is no wildcard
     moved = (str(new) + os.sep, len(was) + 1, lo, hi)
+    own = con is None
+    db = core.connect() if con is None else con
     try:
-        own = con is None
-        db = core.connect() if con is None else con
-        try:
-            with db:
-                db.execute(
-                    "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
-                    moved,
-                )
-                db.execute("UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved)
-                db.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
-        finally:
-            if own:
-                db.close()
-    except (sqlite3.Error, core.BadInput) as e:
-        print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)
+        with db:
+            db.execute(
+                "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
+                moved,
+            )
+            db.execute("UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved)
+            db.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
+    finally:
+        if own:
+            db.close()

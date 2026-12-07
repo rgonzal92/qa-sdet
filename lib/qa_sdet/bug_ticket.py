@@ -105,6 +105,10 @@ def _draft_of(project: Path, req: ContextRequest) -> Path | None:
     bid, qa_out = _bug_id(req.bug), core.qa_out_of(project)
     if req.ticket is not None:
         found = workspace.unique_ticket_folder(qa_out, req.ticket, "bug-context")
+        if found is None and len(archived := workspace.archive_folders_for(qa_out, req.ticket)) == 1:
+            return bug_draft.file(
+                archived[0], bid
+            )  # read where qa-inbox archived it (no run folder's place): nothing moves
         if found is None:
             raise core.BadInput(f"bug-context: 0 folders for {req.ticket} in {qa_out}; give --run <folder>")
         run = found

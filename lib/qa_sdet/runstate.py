@@ -238,6 +238,10 @@ def plan_find(project, keys=None, run_dir=None):
     mine = (
         workspace.unique_ticket_folder(qa_out, key, "plan-find") if key else None
     )  # qa-out/tickets/<KEY>-<slug>/, or a legacy one at the top
+    # none: its one folder qa-inbox archived is the ticket's own (`qa-mem rundir` moves it back)
+    archived = workspace.archive_folders_for(qa_out, key) if key and not mine else []
+    said = {"archived_folder": str(archived[0].resolve())} if len(archived) == 1 else {}
+    mine = mine or (archived[0] if said else None)
     st = _run_state(mine) if mine else None
     reusable_kind = lambda s: (
         s["kind"] in ("analysis", "plan") or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))
@@ -245,7 +249,7 @@ def plan_find(project, keys=None, run_dir=None):
     if (
         st and st["has_runs"]
     ):  # the ticket's folder is its run, re-run in place; its plan is reusable as long as nothing ran
-        return {"reusable_plan": st if reusable_kind(st) else None, "latest_run": st}
+        return {"reusable_plan": st if reusable_kind(st) else None, "latest_run": st, **said}
     # no folder of its own (yet), or one nothing ran in (qa-plan, --review): an older dated or combined run, as before
     dirs = plan_folders(qa_out)
     reusable, latest = (st if st and reusable_kind(st) else None), None
@@ -262,7 +266,7 @@ def plan_find(project, keys=None, run_dir=None):
             latest = other
         if reusable and latest:
             break
-    return {"reusable_plan": reusable, "latest_run": latest or st}  # st: the ticket's own folder, if it has one
+    return {"reusable_plan": reusable, "latest_run": latest or st, **said}  # st: the ticket's own folder, if it has one
 
 
 ROW_SECONDS = 300  # two page blockers are "in a row" when the second's dispatch follows the first's answer this soon
