@@ -407,7 +407,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
 def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes its brief (run_folder.brief: target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
-    charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Which
+    charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held, agent,
+    prompt}, and `warnings`, the plan lint's approval warnings for the given cases, when it has any. Which
     cases: case_ids exactly,
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
@@ -469,7 +470,11 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
             f"({', '.join(held)}): give the ones to run again with --cases, or every one with --all"
         )
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
-    plan_lint.gate(plan, run, mode, [_flat(c.get("id")) for c in given], aliases)
+    given_ids = [_flat(c.get("id")) for c in given]
+    plan_lint.gate(plan, run, mode, given_ids, aliases)
+    # what the gate lets through but the plan lint still names for these cases (a write no approval names, a rule's
+    # kind, a conditional step): never a refusal, so a coordinator who skipped `qa-mem plan-lint` still sees it
+    warnings = [w for w in plan_lint.approval_warnings(plan, run, given_ids) if "dispatch refuses" not in w]
     brief = run_folder.brief(run, slug)
     said = _read_text(brief)  # the earlier dispatch's: its head names the run id it used, its card's text none
     used = [x for x in (brief_format.head(said).run_id, _flat((earlier or {}).get("run_id"))) if x]
@@ -494,9 +499,9 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
     out = briefs.lines(job)
     for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
         (run / sub).mkdir(exist_ok=True)
-    results.set_aside_evidence(run, [_flat(c.get("id")) for c in given])
+    results.set_aside_evidence(run, given_ids)
     if earlier:  # outside the run files, which the loaders glob; the guard keeps the explorer from writing it
-        prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
+        prior = {"given": given_ids, "ran": ran, "run": earlier}
         if run_folder.is_attempt(run, slug, earlier):  # what the brief its run file was written under approved: asked
             prior["may_change"] = brief_format.may_change(said)  # anew at every run, carry_prior keeps it
         core.write(run_folder.prior(run, slug), json.dumps(prior, ensure_ascii=False) + "\n")
@@ -516,7 +521,7 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
         "agent": agent,  # the Agent call's subagent_type, model and effort (null: leave it to the platform)
         # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
         "prompt": f"brief={brief}\nmode={mode}\nrefs={briefs.REFS}\ntarget={target}",
-    }
+    } | ({"warnings": warnings} if warnings else {})
 
 
 def _run_id(mode, slug, used):
