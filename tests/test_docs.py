@@ -900,6 +900,7 @@ class Docs(unittest.TestCase):
                         f"playwright-cli -s=qa snapshot > '{run}/scratch/sub/p.yml'; rm '{run}/scratch/sub/p.yml'; "
                         f"grep -n Save '{run}/scratch/page.yml' | head -5 | tail -2; ls '{run}/scratch'; "
                         f"cat '{run}/scratch/page.yml' | wc -l; "
+                        "playwright-cli -s=qa snapshot | sed -n 1,5p; "
                         "playwright-cli -s=qa snapshot | head -40 | cut -c1-200 | tr -s ' ' | grep -i save "
                         "| sort | uniq -c | wc -l || true; playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."
                     )
@@ -908,7 +909,7 @@ class Docs(unittest.TestCase):
                         self.assertEqual(ev(slow, ex), (None, False), slow[:60])
                     for unapproved in (  # the closed grammar: other tools, a write, a glob in a folder part or a group
                         f"rg Save '{run}/scratch/page.yml'",
-                        "playwright-cli -s=qa snapshot | sed -n 1,5p",
+                        "playwright-cli -s=qa snapshot | sed -n 's/a/b/p'",
                         "playwright-cli -s=qa snapshot | awk '{print $1 > \"x\"}'",
                         f"diff -r . '{run}/scratch'",
                         f"ls '{run}'/*/page.yml",

@@ -1333,12 +1333,19 @@ class ClosedGrammar(Case):
             f'sed -n "3,5p" {page}',
             f"sed -n 1,80p '{tips}'",
             f"sed -n 1,5p '{OUT}/scratch/'*.yml",  # a glob in the last part, its every match readable (#41)
+            "playwright-cli -s=qa snapshot | sed -n '1,40p'",
+            f"sed -n 1,5p < '{page}'",
         ]
         self.each("allow", ok, ex)
         self.assertEqual(run(f"sed -n 1,5p '{OUT}/scratch/page.yml'", cwd=ERUN), "allow")  # the main session
         self.assertEqual(run(f"sed -n 1,5p '{tips}'", cwd=ERUN), "allow")  # the references: every caller's (#41)
+        self.assertEqual(run("playwright-cli -s=qa snapshot | sed -n 1,5p", cwd=ERUN), "allow")
         for cmd in (
             f"sed -n 1,5p '{ERUN}/src/a.txt'",  # outside the read set
+            "sed -n 1,5p",  # neither piped nor given a file
+            "playwright-cli -s=qa snapshot | sed -n 's/a/b/p'",
+            "playwright-cli -s=qa snapshot | sed -n 1,5p -",
+            f"playwright-cli -s=qa snapshot | sed -n 1,5p '{ERUN}/src/a.txt'",
             f"sed 1,5p '{page}'",  # no -n
             f"sed -n -e 1,5p '{page}'",
             f"sed -n -i 1,5p '{page}'",
@@ -1363,6 +1370,8 @@ class ClosedGrammar(Case):
         page, snap, qa_out = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | ", ERUN / "qa-out"
         ok = [
             f"cd '{OUT}' && ls scratch",
+            f"cd '{ERUN}' && playwright-cli -s=qa snapshot",
+            f"cd '{ERUN}' && ls qa-out",
             f"cd -P '{tree}'; grep -rn Save .",
             f"true && cd '{OUT}' && cd ./scratch && ls | head -3",  # skipped, the rest is skipped too
             f"cd '{qa_out}' && cat T-1/scratch/page.yml",
@@ -1382,10 +1391,16 @@ class ClosedGrammar(Case):
             f"wc -l '{qa_out}/T-1/scratch/'p*.yml",
         ]
         self.each("allow", ok, ex)
-        self.each("allow", [f"grep -rn Save '{tree}'", f"cd '{tree}' && ls"], lambda c: run(c, cwd=ERUN))  # main
+        self.each(
+            "allow",
+            [f"grep -rn Save '{tree}'", f"cd '{tree}' && ls", f"cd '{ERUN}' && qa-mem doctor"],
+            lambda c: run(c, cwd=ERUN),
+        )  # main
         (ERUN / "src").mkdir(exist_ok=True)
         never = [
             "cd /tmp && ls",  # outside the read set
+            f"cd '{ERUN}' && ls",  # project root is not in read_set
+            f"cd '{ERUN}' && cat src/a.txt",
             f"cd '{ERUN}/src' && ls",
             "cd && ls",  # bare: HOME
             f"cd '{OUT}' && cd - && ls",  # back to where it was
@@ -1488,7 +1503,8 @@ class ClosedGrammar(Case):
             "rg -e Save .",
             f"rg Save {page}",
             snap + "awk '{print $1 > \"x\"}'",
-            snap + "sed -n 1,5p",
+            "sed -n 1,5p",
+            snap + "sed -n 's/a/b/p'",
             f"file {page}",
             f"stat {page}",
             f"cat '{OUT}/scratch/outlink'",
@@ -1722,11 +1738,11 @@ class Approval(Case):
                 "sleep 2 && playwright-cli -s=qa snapshot",
                 "playwright-cli -s=qa click e3 2>&1 | head -2",
                 f"cd '{OUT}' && ls scratch",  # #41
+                "playwright-cli -s=qa snapshot | sed -n '1,40p' | tr -s ' '",
             ],
             ex,
         )
         for cmd in (
-            "playwright-cli -s=qa snapshot | sed -n '1,40p' | tr -s ' '",
             f"diff '{OUT}/scratch/a' '{OUT}/scratch/b'; test -f '{OUT}/scratch/a'",
             f"ls '{OUT}/scratch'; cat '{OUT}/scratch/p.yml'; stat '{OUT}/bugs'",
         ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
@@ -2076,7 +2092,6 @@ class Approval(Case):
             snap + "rg -i save",
             snap + "sed 's/a/b/g'",
             snap + "sed -E 's/a+/b/; s|x|y|2'",
-            snap + "sed -n '1,20p'",
             snap + "sed -n 's/^ *- //p'",
             snap + "uniq --skip-fields=1 -d",
         ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
@@ -2213,10 +2228,15 @@ class Approval(Case):
 
     def test_the_main_session(self):
         self.each(
-            "allow", ["qa-mem where && playwright-cli -s=qa snapshot", "acli jira workitem view X-1 | qa-mem bug-sync"]
+            "allow",
+            [
+                "qa-mem where && playwright-cli -s=qa snapshot",
+                "acli jira workitem view X-1 | qa-mem bug-sync",
+                f"cd {RUN} && qa-mem where",
+            ],
         )
         self.each("allow", ["playwright-cli -s=qa snapshot | grep x"])  # filters: any role
-        self.each(None, ["git status", "cd /tmp && qa-mem where", f"cd {RUN} && qa-mem where"])  # cd: the host's
+        self.each(None, ["git status", "cd /tmp && qa-mem where", f"cd {RUN} && ls"])  # outside read set: host's
 
     def test_the_trace_helpers_run_at_once(self):  # /qa-sdet:qa-plan --trace: one bundle call, and --save's path
         cmds = [

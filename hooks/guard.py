@@ -898,9 +898,11 @@ def sed_print(seg):
 
 
 def sed_ok(call, seg):
-    """A sed_print command whose files are in the read set (run_read)."""
-    files = seg.plain[2:]  # one or more: piped input is not approved (the user's choice, #34)
-    return sed_print(seg) and bool(files) and all(run_read(call, w) for w in files)
+    """A sed_print command on a pipe or input redirection, or whose files are in the read set (run_read)."""
+    if not sed_print(seg):
+        return False
+    files = seg.plain[2:]
+    return (seg.after == "|" or bool(seg.ins)) if not files else all(run_read(call, w) for w in files)
 
 
 def awk_ok(call, seg):
@@ -930,9 +932,25 @@ def _awk_var(value):
     return bool(AWK_ASSIGN.match(value)) and not AWK_BAD.search(value.split("=", 1)[0])
 
 
+def _project_root(call, w):
+    """w is the project root itself (no subfolder, symlink, secret, ~+, ~- or ~user): cd into the project root is
+    approved so later commands run from there without widening read_set."""
+    lex, real = _lexical(call, w), call.real(w)
+    return bool(
+        call.project
+        and not re.match(r"~[^/]", w)
+        and lex
+        and not os.path.islink(lex)
+        and lex == call.project
+        and real == call.project
+        and not is_secret(real, call.secrets(config=False))
+    )
+
+
 def cd_ok(call, seg):
-    """`cd [-P|-L] DIR` (#41) into a folder of the read set; a bare name only with no CDPATH, which could send bash
-    elsewhere. Not `cd -`, not a bare cd. check_bash then approves it only where it surely runs."""
+    """`cd [-P|-L] DIR` (#41, ADR 0002) into a folder of the read set or the project root; a bare name only with no
+    CDPATH, which could send bash elsewhere. Not `cd -`, not a bare cd. check_bash then approves it only where it surely
+    runs."""
     w = seg.plain
     if not w or w[-1].startswith("-") or any(f not in ("-P", "-L") for f in w[:-1]):
         return False
@@ -940,7 +958,9 @@ def cd_ok(call, seg):
     bare = not d.startswith(("/", "~", "./", "../")) and d not in (".", "..")
     if bare and os.environ.get("CDPATH"):
         return False
-    return run_read(call, d, folder=True) and os.path.isdir(real) and os.access(real, os.X_OK)
+    return (
+        (run_read(call, d, folder=True) or _project_root(call, d)) and os.path.isdir(real) and os.access(real, os.X_OK)
+    )
 
 
 def filter_ok(call, seg):
@@ -1028,7 +1048,7 @@ def approvable(call, seg):
     """Rule 7 for one command, a closed grammar: its program first, no word the shell fills in, a glob only in a
     path's last part of a GLOB_TOOLS command (glob_words), input only from the read set, output only to a run file
     (the explorer's: anywhere explorer_change takes); and then a checked playwright-cli call, qa-mem, a read of acli,
-    sleep up to 120, cd into the read set, a TEXT_TOOLS command, a FILTERS command, awk, sed -n, ls of the read set,
+    sleep up to 120, cd into the read set or project root, a TEXT_TOOLS command, a FILTERS command, awk, sed -n, ls of the read set,
     or the explorer's file commands on qa-out (explorer_edit). Anything else is the host's to decide."""
     outs = [o for o in seg.outs if o not in STREAMS]
     outs_ok = (

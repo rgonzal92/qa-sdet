@@ -286,13 +286,25 @@ else:
                 with self.subTest(tool=tool):
                     self.assertEqual(self.ex(" ".join(cmd.replace("{}", "").split()).format(f=f)), "allow")
 
-        @given(st.text(alphabet="0123456789,;p$/eqwrs! ", min_size=1, max_size=8))
-        def test_sed_prints_a_line_or_a_range_and_nothing_else(self, script):
-            """Rule 7 names one sed script: a line or a range printed (`3p`, `3,5p`); w, e, r, s and the rest are not."""
+        @given(
+            st.text(alphabet="0123456789,;p$/eqwrs! ", min_size=1, max_size=8),
+            st.sampled_from(["file", "pipe", "none"]),
+        )
+        def test_sed_prints_a_line_or_a_range_and_nothing_else(self, script, source):
+            """Rule 7 names one sed script: a line or a range printed (`3p`, `3,5p`) on a readable file or a pipe;
+            standalone sed with no input, and w, e, r, s and the rest are not."""
             f = self.bases()[0]
-            want = "allow" if re.fullmatch(r"\d+(,\d+)?p", script) else None
-            got = self.ex(f"sed -n '{script}' {f}")
-            self.assertEqual(got, want, script) if want else self.assertNotEqual(got, "allow", script)
+            ok_script = bool(re.fullmatch(r"\d+(,\d+)?p", script))
+            cmd = (
+                f"sed -n '{script}' {f}"
+                if source == "file"
+                else f"playwright-cli -s=qa snapshot | sed -n '{script}'"
+                if source == "pipe"
+                else f"sed -n '{script}'"
+            )
+            want = "allow" if ok_script and source != "none" else None
+            got = self.ex(cmd)
+            self.assertEqual(got, want, cmd) if want else self.assertNotEqual(got, "allow", cmd)
 
         @given(st.data())
         def test_an_unknown_flag_is_never_approved(self, data):
@@ -468,6 +480,7 @@ else:
                 "qa-out": (f"'{p}/qa-out'", True, True, True),
                 "relative": ("./qa-out/T-9/evidence", True, False, False),
                 "references": (f"'{refs}'", True, False, False),
+                "project": (f"'{p}'", False, False, False),
                 "src": (f"'{p}/src'", False, False, False),
                 "home": ("~", False, False, False),
                 "a link in": (f"'{o}/scratch/srclink'", False, False, False),
@@ -484,6 +497,7 @@ else:
                     "qa-out",
                     "relative",
                     "references",
+                    "project",
                     "src",
                     "home",
                     "a link in",
@@ -497,15 +511,18 @@ else:
             st.sampled_from(["&&", ";", "\n"]),
             st.sampled_from(["", "true && ", "false || ", "true; "]),
             st.booleans(),
+            st.sampled_from(["ls", "playwright-cli -s=qa snapshot"]),
         )
-        def test_cd_into_a_folder_of_the_read_set(self, target, flags, op, before, extra):
-            """`cd [-P|-L] DIR` into a folder of the read set where it surely runs (first, after `;`, or after `&&`
-            with only `&&` after it, so a skipped cd skips the rest); then `ls` lists it."""
+        def test_cd_into_a_folder_of_the_read_set(self, target, flags, op, before, extra, follow):
+            """`cd [-P|-L] DIR` into a folder of the read set (or the project root, without adding project files to the
+            read set) where it surely runs (first, after `;`, or after `&&` with only `&&` after it)."""
             spelled, readable, *_ = self.folders().get(target, (target, False))
             words = [*flags, spelled, *(["x"] if extra else [])]
-            cmd = f"{before}cd {' '.join(words)} {op} ls"
+            cmd = f"{before}cd {' '.join(words)} {op} {follow}"
             sure = before in ("", "true; ") or (before == "true && " and op == "&&")
-            want = readable and all(f in ("-P", "-L") for f in flags) and not extra and sure
+            can_cd = readable or target == "project"
+            can_follow = readable if follow == "ls" else True
+            want = can_cd and can_follow and all(f in ("-P", "-L") for f in flags) and not extra and sure
             got = self.ex(cmd)  # in the project
             self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
 

@@ -14,3 +14,11 @@ The grammar stays closed, and with no broad allow rule (ADR 0017) it is qa-sdet'
 - a glob in a path's last part when every match is readable
 
 The folders it reads become `qa-out/`, the `.playwright-cli/` captures and the plugin's references, for every caller. Each new form names its flags and arity and gets a case in `tests/test_properties.py`. Forms no run used (`diff`, `stat`, `curl`, loops) stay out.
+
+## Amendment (2026-12-07): `cd` into the project root and piped `sed -n 'N[,M]p'`
+
+In a real-run digest, 88 calls waited on Claude Code's check: 23 `cd` (20 into the project root itself) and 15 piped `| sed -n 'N,Mp'`, alongside shell functions (21), assignments (15) and `$(…)` (5). The grammar widens by two narrow cases only:
+- `cd [-P|-L] <project>` into the project root itself (exact real path, not a symlink or subfolder), without adding the project root to `read_set` (`cd <project> && qa-mem …` and `cd <project> && playwright-cli …` run at once; `cd <project> && ls` or `cat src/…` stay unapproved).
+- `sed -n 'N[,M]p'` on a pipe or input redirection with zero file operands (reversing #34's file-only limit while keeping the single `SED_PRINT_RE` print-only script; standalone `sed -n '1,5p'` and every other `sed` script stay unapproved).
+
+Shell functions, variable assignments, `$(…)`, `TZ=…` prefixes and loops remain unapproved so the guard never evaluates shell state; explorer instructions tell agents not to write them. Both new forms have cases in `tests/test_properties.py` and `tests/explorer_corpus.json`.
