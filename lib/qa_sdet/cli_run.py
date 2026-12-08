@@ -741,6 +741,19 @@ def cmd_session_reset(args: list[str]) -> int | None:
     return session.session_reset()
 
 
+def cmd_codemap_scan(args: list[str]) -> int | None:
+    """`qa-mem codemap-scan`: here, not only in cli_memory, so `--dry-run` stays read-only with no DB created."""
+    from . import cli_memory
+
+    if usage.parse("codemap-scan", args).get("--dry-run"):
+        return cli_memory.cmd_codemap_scan_dry(args)
+    con = core.connect()
+    try:
+        return cli_memory.cmd_codemap_scan(con, "codemap-scan", args)
+    finally:
+        con.close()
+
+
 def cmd_where(args: list[str]) -> int | None:
     print(core.db_path())
     return 0
@@ -783,6 +796,7 @@ HANDLERS = {
     "bug-context": cmd_bug_context,
     "bug-stage": cmd_bug_stage,
     "bug-submit": cmd_bug_submit,
+    "codemap-scan": cmd_codemap_scan,
     "init-status": cmd_init_status,
     "doctor": cmd_doctor,
     "browsers": cmd_browsers,

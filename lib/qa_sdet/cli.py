@@ -414,11 +414,6 @@ def _main(argv: list[str]) -> int:
         if no_db := cli_run.HANDLERS.get(cmd):
             with _tee_stderr() as tee:
                 rc = no_db(args)
-        elif cmd == "codemap-scan" and usage.parse("codemap-scan", args).get("--dry-run"):
-            from . import cli_memory
-
-            with _tee_stderr() as tee:
-                rc = cli_memory.cmd_codemap_scan_dry(args)
         else:
             con = core.connect()
             try:
