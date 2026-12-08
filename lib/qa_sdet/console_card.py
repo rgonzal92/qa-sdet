@@ -5,9 +5,16 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
 
 from . import core, evidence, run_folder, scrub, session
+
+# OAuth/SSO query params that must never be drawn into a Jira-attached console card PNG (#122)
+_OAUTH_QUERY_RE = re.compile(
+    r"(?i)([?&#]|%3f|%26|%23)(client_id|state|nonce|code|code_verifier|session_state)(=|%3d)"
+    r"(?:[^&\s'\"<>)\]#%]+|%(?!26|23|22|27|20|3e|3c|29|5d)[0-9a-f]{2})+"
+)
 
 CONSOLE_SHOWN = 12  # different messages on one card; the rest are counted in its last line
 CONSOLE_CHARS = 2000  # a longer message is cut there, saying how much is left out (the card stays a readable size)
@@ -35,9 +42,11 @@ def console_card_lines(text, match=""):
     as the messages are: the message as the console showed it, a token in it, still matches)."""
     from . import signals
 
-    # as scrub_file redacts the saved console log: an image is never scrubbed afterwards
-    redact = lambda s: scrub.redact_json_text(scrub.redact_evidence(s))
-    groups = console_groups(signals.console_errors(redact(text)), redact(match))
+    # Parse before redacting so line-ending redactions (Set-Cookie, Authorization) never eat ` @ <source>` (#124),
+    # and strip OAuth query params (client_id, state, nonce, code) because the rendered PNG isn't scrubbed after (#122).
+    redact = lambda s: _OAUTH_QUERY_RE.sub(r"\1\2\3[REDACTED]", scrub.redact_json_text(scrub.redact_evidence(s)))
+    parsed = [(redact(msg), redact(src)) for msg, src in signals.console_errors(text)]
+    groups = console_groups(parsed, redact(match))
     if not groups:
         return []
     total = sum(n for _, _, n in groups)

@@ -1138,6 +1138,38 @@ class Evidence(Base):
         self.assertEqual(text_chunks(stamped.read_bytes()), [marker])
         self.assertEqual((evidence.png_annotated(self.png), evidence.png_annotated(stamped)), (True, True))
 
+    def test_125_png_validation_rejects_malformed_chunks_and_crcs(self):
+        """#125(2): png_annotated and stamp_png_annotated require IHDR, IDAT, valid CRCs, and complete IEND."""
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, data: bytes, bad_crc: bool = False) -> bytes:
+            crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+            if bad_crc:
+                crc ^= 1
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+        ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        idat = chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+        mark = chunk(b"tEXt", evidence.PNG_MARKER)
+        iend = chunk(b"IEND", b"")
+        cases = (
+            ("no_ihdr_idat", evidence.PNG_SIG + mark + iend),
+            (
+                "bad_marker_crc",
+                evidence.PNG_SIG + ihdr + idat + chunk(b"tEXt", evidence.PNG_MARKER, bad_crc=True) + iend,
+            ),
+            ("truncated_iend", evidence.PNG_SIG + ihdr + idat + mark + iend[:-2]),
+            ("cut_after_marker", evidence.PNG_SIG + ihdr + idat + mark),
+            ("iend_before_ihdr", evidence.PNG_SIG + iend + ihdr + idat),
+        )
+        for name, data in cases:
+            with self.subTest(name=name):
+                p = self.png.with_name(f"{name}.png")
+                p.write_bytes(data)
+                self.assertIsNone(evidence.png_annotated(p))
+                self.assertFalse(evidence.stamp_png_annotated(p))
+
 
 class Pipeline(Base):
     """evidence's public pipeline, the one every run-cases image goes through: finish (a screenshot the page took,
@@ -1204,6 +1236,35 @@ class Pipeline(Base):
         )
         self.assertFalse(shot.staged.exists())
         self.assertEqual(evidence.finish(shot, None).error, "the call gave no answer")
+
+    def test_125_rare_inputs_do_not_raise(self):
+        """#125(3): failed finish ignores matching dirs; _answer rejects non-list/bad boxes; wrap_text handles newlines."""
+        dir_match = self.png.with_name(self.png.name.upper())
+        dir_match.mkdir()
+        taken = evidence.finish(evidence.Shot(png=self.png, label=LABEL, pillow=True), None, "boom")
+        self.assertEqual(taken.error, "boom")
+        self.assertTrue(dir_match.is_dir())
+        for bad in (
+            {"boxes": 5},
+            {"boxes": True},
+            {"boxes": [["1", "2", "3", "4"]]},
+            {"boxes": [[True, 0, 5, 5]]},
+            {"boxes": [[0, 0, -1, 5]]},
+        ):
+            with self.subTest(bad=bad):
+                ans = evidence._answer(bad)
+                self.assertTrue(ans.malformed, bad)
+        if evidence.has_pillow():
+            from PIL import Image, ImageDraw, ImageFont
+
+            draw = ImageDraw.Draw(Image.new("RGB", (200, 100)))
+            font = evidence.label_font(ImageFont, 14)
+            self.assertEqual(evidence.wrap_text(draw, "line one\nline two", font, 180), ["line one", "line two"])
+        # #124(2): _tool_read prioritizes strict-mode violation even when echoed element text says 'is not open'
+        strict_err = 'Error: strict mode violation: getByText("Store") resolved to 2 elements:\n 1) <p>The store is not open today</p>'
+        with FakeBrowser([done(1, err=strict_err)]):
+            out = evidence._tool_read('getByText("Store")', evidence.TOOL_BOX_JS, 5, {})
+        self.assertEqual(out, {"status": "strict", "target": 'getByText("Store")', "count": 2})
 
     def test_a_failed_image_leaves_nothing_under_its_evidence_name(self):
         """#77, decision 5 of #74: one failure rule, finish's, for every caller: whatever failed (the lookup, the

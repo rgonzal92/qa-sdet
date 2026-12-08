@@ -1191,6 +1191,29 @@ class Prune(Base):
         with FakeBrowser([done(0, out=page)]):
             out = cli("browser-open", "https://qa.example.com/")[1]
         self.assertIn("- Page URL: https://login.example.com:8443/authorize?…\n", out)
+        # #122: _own_queries handles ()[]'"<> in query, uppercase scheme, IPv6, and nested SSO URL inside allowed URL
+        from qa_sdet import console_card, session
+
+        hosts = {"qa.example.com"}
+        for raw, leak in (
+            ("https://login.example.com/auth?a=(x)&client_id=CID&state=ST&code=CODE", "CID"),
+            ("https://login.example.com/auth?a=[x]&client_id=CID", "CID"),
+            ("https://login.example.com/auth?b='y&client_id=CID", "CID"),
+            ('https://login.example.com/auth?redirect_uri="x"&client_id=CID', "CID"),
+            ("https://login.example.com/auth?a=<x>&client_id=CID", "CID"),
+            ("HTTPS://login.example.com/auth?client_id=CID", "CID"),
+            ("https://[::1]/auth?client_id=CID", "CID"),
+            ("https://qa.example.com/login?redirect=https://login.example.com/auth?client_id=CID&state=ST", "CID"),
+        ):
+            with self.subTest(raw=raw):
+                cleaned = session._own_queries(raw, hosts, "login.example.com")
+                self.assertNotIn(leak, cleaned, cleaned)
+
+        card = console_card.console_card_lines(
+            "[ERROR] Refused to frame https://login.example.com/authorize?client_id=abc123&state=STATEVAL9f8e&nonce=NONCE1234&code=AUTHCODE987 @ https://qa.example.com/a.js:1"
+        )
+        for secret in ("abc123", "STATEVAL9f8e", "NONCE1234", "AUTHCODE987"):
+            self.assertNotIn(secret, str(card))
 
     def test_a_sign_in_urls_query_stays_out_of_the_output_and_its_captures_go_once_signed_in(self):
         """Found live: `browser-open` printed the sign-in page's URL with its client id, state and nonce, and 33
@@ -1218,6 +1241,18 @@ class Prune(Base):
                 "GET https://LOGIN.example.com/x",
             ),
             "app snapshot": (self.proj / ".playwright-cli/page-2.yml", "- Page URL: https://qa.example.com/zones"),
+            "app snapshot with logout": (
+                self.proj / ".playwright-cli/page-3.yml",
+                '- Page URL: https://qa.example.com/zones\n- link "Sign out" [url=https://login.example.com/logout]',
+            ),
+            "app network with token": (
+                self.proj / ".playwright-cli/network-1.log",
+                "1. [GET] https://qa.example.com/api/zones => [200] OK\n2. [POST] https://login.example.com/oauth/token => [200] OK",
+            ),
+            "other host substring": (
+                self.proj / ".playwright-cli/console-2.log",
+                "GET https://mylogin.example.com.cdn.net/x",
+            ),
             "evidence": (self.proj / "qa-out/init/evidence/BUG-1.png", "login.example.com"),  # no capture folder
         }
         for f, text in files.values():
@@ -1232,7 +1267,15 @@ class Prune(Base):
                 self.assertEqual(cli("session-check", "--record")[0:2], (0, "ok\n"))
         self.assertEqual(
             {name: f.exists() for name, (f, _) in files.items()},
-            {"sign-in snapshot": False, "sign-in console": False, "app snapshot": True, "evidence": True},
+            {
+                "sign-in snapshot": False,
+                "sign-in console": False,
+                "app snapshot": True,
+                "app snapshot with logout": True,
+                "app network with token": True,
+                "other host substring": True,
+                "evidence": True,
+            },
         )
 
     def test_a_recorded_sign_in_drops_the_captures_of_ssoHost_written_with_a_trailing_dot_or_its_default_port(self):

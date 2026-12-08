@@ -729,7 +729,9 @@ def png(annotated=True):
     chunk = lambda kind, data: (
         struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
     )
-    body = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    body = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(
+        b"IDAT", zlib.compress(b"\x00\x00\x00\x00")
+    )
     return evidence.PNG_SIG + body + (chunk(b"tEXt", evidence.PNG_MARKER) if annotated else b"") + chunk(b"IEND", b"")
 
 

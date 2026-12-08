@@ -384,6 +384,16 @@ class Signals(Rendering):
     def test_an_error_body_with_a_times_sign_keeps_its_baseline_key(self):
         """Only a request loop has no key; a server message with a times sign is still one request's signal."""
         key = signals.signal_key("PUT /api/zones/7 → 200 [error body: error: image must be 100×100]")
+        self.assertEqual(
+            [
+                signals.signal_key("GET /api/x → FAILED net::ERR_ABORTED"),
+                signals.signal_key("GET /api/x → FAILED net::ERR_CONNECTION_REFUSED"),
+            ],
+            [
+                ("request", "GET /api/x FAILED net::ERR_ABORTED"),
+                ("request", "GET /api/x FAILED net::ERR_CONNECTION_REFUSED"),
+            ],
+        )  # #114(1): FAILED keeps net::ERR_* so ignoring ERR_ABORTED never hides ERR_CONNECTION_REFUSED
         self.assertEqual(key, ("request", "PUT /api/zones/:id 200"))
         self.assertIsNone(signals.signal_key("GET /api/zones ×6 (the same call 6 times: a request loop?)"))
 
@@ -614,6 +624,98 @@ class Signals(Rendering):
         said = triage(str(quiet), "--slug", "form", "--writes")[1]
         # the browser's list leaves out a page load that answered: a form posted that way is not in it
         self.assertIn("WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)", said)
+
+    def test_110_non_graphql_rpc_posts_and_sharpcodes_path_boundary(self):
+        """#110: non-GraphQL RPC POSTs and multipart GraphQL uploads count as writes once body-checked; `sharpcodes` is
+        not an RPC path."""
+        log = (
+            "1. [POST] https://qa.example.com/rest/v1/rpc/delete_zone => [200] OK\n"
+            "2. [POST] https://qa.example.com/api/trpc/zone.delete => [200] OK\n"
+            "3. [POST] https://qa.example.com/graphql => [200] OK\n"
+            "4. [POST] https://qa.example.com/api/sharpcodes => [200] OK\n"
+        )
+        d = self.triage_dir(log)
+        for i in ("1", "2", "3"):
+            signals.check_body(d, "form", i, '{"ok":true}', "", None)
+        t = signals.triage_signals(d, "form", RUN1, hosts={"qa.example.com"})
+        self.assertEqual(t.unread_rpc, 0)
+        written = dict(t.writes)
+        for call in (
+            "POST /rest/v1/rpc/delete_zone",
+            "POST /api/trpc/zone.delete",
+            "POST /graphql",
+            "POST /api/sharpcodes",
+        ):
+            self.assertEqual(written.get(call), 1, written)
+        self.assertEqual(dict(t.changing), written)
+
+    def test_112_gql_operation_comments_fragments_large_batches_persisted_and_get_mutations(self):
+        """#112: leading comments, leading fragments, >10 batches (mutations & credentials), mixed persisted batches,
+        and GET GraphQL mutations."""
+        self.assertEqual(
+            signals._gql_operation(json.dumps({"query": "# save\nmutation { deleteZone(id: 1) { id } }"})),
+            ("", True),
+        )
+        self.assertEqual(
+            signals._gql_operation(
+                json.dumps({"query": "fragment F on Zone { id } mutation { deleteZone(id: 1) { ...F } }"})
+            ),
+            ("", True),
+        )
+        self.assertEqual(
+            signals._gql_operation(json.dumps({"operationName": "Save", "query": "#c\nmutation SaveZone { x }"})),
+            ("Save", True),
+        )
+        batch_mut = [{"operationName": f"Q{i}", "query": f"query Q{i} {{ a }}"} for i in range(10)] + [
+            {"operationName": "Del", "query": "mutation Del { d }"}
+        ]
+        self.assertEqual(signals._gql_operation(json.dumps(batch_mut)), ("Q0", True))
+        batch_cred = [{"operationName": f"Q{i}", "query": f"query Q{i} {{ a }}"} for i in range(10)] + [
+            {"operationName": "RefreshToken", "query": "mutation RefreshToken { r }"}
+        ]
+        self.assertEqual(signals._gql_operation(json.dumps(batch_cred)), ("RefreshToken", True))
+        batch_mixed = [
+            {"operationName": "DeleteZone", "extensions": {"persistedQuery": {"version": 1}}},
+            {"operationName": "Q1", "query": "query Q1 { a }"},
+        ]
+        self.assertEqual(signals._gql_operation(json.dumps(batch_mixed)), ("DeleteZone", None))
+        # GET GraphQL mutation counts as a write
+        d = self.triage_dir(
+            "1. [GET] http://localhost:8765/graphql?query=mutation%20Del%20%7B%20d%20%7D&operationName=Del => [200] OK\n"
+        )
+        signals.check_body(d, "form", "1", '{"data":{"d":1}}', "Del", True)
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(t.writes, [("GET /graphql#Del", 1)])
+        self.assertEqual(t.changing, [("GET /graphql#Del", 1)])
+
+    def test_114_paginated_gets_are_not_a_request_loop(self):
+        """#114(2): paginated GETs differ by query and must not flag a request loop; identical query x5 does."""
+        paginated = "".join(f"{i}. [GET] http://localhost:8765/api/zones?page={i} => [200] OK\n" for i in range(1, 6))
+        t1 = signals.triage_signals(self.triage_dir(paginated), "form", RUN1)
+        self.assertEqual(t1.app, [])
+        loop = "".join(f"{i}. [GET] http://localhost:8765/api/zones?page=1 => [200] OK\n" for i in range(1, 6))
+        t2 = signals.triage_signals(self.triage_dir(loop), "form", RUN1)
+        self.assertTrue(any("request loop" in k for k, _, _ in t2.app), t2.app)
+
+    def test_124_console_parse_before_redact_preserves_errors_after_set_cookie(self):
+        """#124(1): Set-Cookie redaction must not eat ` @ <source>` and swallow following console errors."""
+        from qa_sdet import console_card
+
+        raw = (
+            "[ERROR] bad header Set-Cookie: sid=abcdef0123456789abcdef; Path=/ @ https://qa.example.com/a.js:2\n"
+            "TypeError: cannot read properties of undefined\n"
+            "    at f (https://qa.example.com/a.js:3)\n"
+            "ReferenceError: y is not defined\n"
+            "    at g (https://qa.example.com/b.js:4)\n"
+            "[ERROR] last @ https://qa.example.com/z.js:1\n"
+        )
+        lines = console_card.console_card_lines(raw)
+        self.assertEqual(lines[0], ("head", "4 console errors, 4 different"))
+        self.assertEqual(lines[2], ("src", "source: https://qa.example.com/a.js:2"))
+        self.assertNotIn("abcdef0123456789abcdef", str(lines))
+        d = self.triage_dir("", console=raw)
+        t = signals.triage_signals(d, "form", {})
+        self.assertEqual(len(t.app), 4, t.app)
 
     def test_the_pages_own_telemetry_is_no_write_and_no_body_to_read(self):
         """Found live: a locators run that saved nothing listed 15 `POST /v1/traces` calls, the page's own OpenTelemetry

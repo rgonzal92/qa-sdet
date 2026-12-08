@@ -72,6 +72,14 @@ class PageScript(Base):
         for reply, said in (
             (done(1, err="boom\n"), "boom"),
             (done(0, out="### Error\nstrict mode violation"), "### Error\nstrict mode violation"),
+            (
+                done(
+                    1,
+                    err='Error: strict mode violation: getByText("Store") resolved to 2 elements:\n 1) <p>The store is not open today</p>',
+                ),
+                "The store is not open today",
+            ),
+            (done(1, err="Error: page.evaluate: Error: The dialog is not open"), "The dialog is not open"),
             (subprocess.TimeoutExpired("playwright-cli", 30), "timed out"),
             (FileNotFoundError("playwright-cli"), "playwright-cli"),
         ):

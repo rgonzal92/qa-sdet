@@ -59,8 +59,9 @@ API_AUTH_SEGMENTS = {
     "apikey",
     "apikeys",
 }  # a path segment (case, - and _ ignored, so api-key and api_keys too): credentials
-# The segments of a sign-in call, which changes no data: the LAST segment of its path (a write under /api/auth/users or
-# /api/sessions/7 is one). A POST to /session or /sessions with no id after it signs in too.
+# The segments of a sign-in call, which changes no data: the LAST segment of a GET/POST path (PUT/PATCH/DELETE and
+# writes under /api/auth/users or /api/sessions/7 or POST /api/tokens are data changes). A POST to /session or
+# /sessions with no id after it signs in too.
 SIGN_IN_LAST = {
     "login",
     "logout",
@@ -69,7 +70,6 @@ SIGN_IN_LAST = {
     "oauth",
     "oauth2",
     "token",
-    "tokens",
     "refreshtoken",
     "accesstoken",
     "idtoken",
@@ -79,37 +79,50 @@ SIGN_IN_LAST = {
     "saml",
     "authenticate",
 }
-SESSION_STARTS = {"createsession", "startsession"}  # an operation that signs in as a POST to /sessions does
-SIGN_IN_OPERATIONS = SIGN_IN_LAST | SESSION_STARTS  # an operation's words
-# The first word of a mutation that changes data whatever sign-in word follows (UpdateSsoConfig, RevokeToken): a
-# false "unlisted change" for an API that signs in as CreateAccessToken is the safer mistake
-WRITE_VERBS = {
-    "add",
-    "archive",
-    "assign",
-    "change",
-    "configure",
-    "create",
-    "delete",
-    "disable",
-    "edit",
-    "enable",
-    "generate",
-    "grant",
-    "insert",
-    "invite",
-    "regenerate",
-    "register",
-    "remove",
-    "rename",
-    "reset",
-    "revoke",
-    "rotate",
-    "save",
-    "set",
-    "update",
-    "upsert",
+# Positive matchers for GraphQL sign-in operations (never a verb denylist: unknown verbs default to data change)
+_SIGN_IN_STARTS = {"login", "logout", "signin", "signout", "authenticate", "reauthenticate"}
+_SIGN_IN_VERBS = {
+    "refresh",
+    "renew",
+    "verify",
+    "validate",
+    "exchange",
+    "issue",
+    "obtain",
+    "acquire",
+    "introspect",
+    "mint",
 }
+_SIGN_IN_TOKENS = {
+    "token",
+    "accesstoken",
+    "refreshtoken",
+    "idtoken",
+    "jwt",
+    "session",
+    "auth",
+    "sso",
+    "oauth",
+    "oauth2",
+    "saml",
+}
+_SESSION_OPS = {"createsession", "startsession", "beginsession", "opensession", "endsession", "closesession"}
+_TOKEN_SUFFIXES = {
+    "create",
+    "refresh",
+    "renew",
+    "exchange",
+    "verify",
+    "validate",
+    "login",
+    "logout",
+    "signin",
+    "signout",
+    "callback",
+}
+GQL_NAME = re.compile(r"[A-Za-z_]\w{0,59}", re.ASCII)  # a GraphQL operation name: it goes into a signal's key
+_GQL_SKIP_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*')
+_GQL_OP_RE = re.compile(r"\b(query|mutation|subscription)\b(?:\s+([A-Za-z_]\w*))?")
 PROFILE_SEGMENTS = {
     "me",
     "profile",
@@ -123,13 +136,14 @@ _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 def segments(path):
-    """The segments of a URL path as the credential rules read them: lower case, `%`-escapes and a `;jsessionid=1`
-    parameter dropped, the last one without its extension, `-` and `_` ignored (`/api/Sign-In.json` -> api, signin)."""
-    # `;jsessionid=1` is a parameter of its segment, not part of its name
-    parts = [unquote(x).partition(";")[0].lower() for x in path.split("/") if x]
+    """The segments of a URL path as the credential rules read them: lower case, `%`-escapes decoded before splitting on
+    `/` (so `%2F` cannot hide a segment), a `;jsessionid=1` parameter dropped, the last one without its extension, `-`
+    and `_` ignored (`/api/Sign-In.json` -> api, signin; `/api/users%2Fme` -> api, users, me)."""
+    # Decode percent-escapes before splitting so `%2F` cannot bypass auth/profile segment checks (#113)
+    parts = [x.partition(";")[0].lower() for x in unquote(path).split("/") if x]
     if parts:
         parts[-1] = parts[-1].rsplit(".", 1)[0]  # an extension
-    return [re.sub(r"[-_]", "", x) for x in parts]
+    return [re.sub(r"[-_]", "", x) for x in parts if x]
 
 
 PAGE_AUTH_SEGMENTS = API_AUTH_SEGMENTS - {"apikey", "apikeys"}  # a page named so lists keys: the app's own page
@@ -172,30 +186,110 @@ def credential_call(path, operation=""):
 
 
 def sign_in_call(method, path, operation=""):
-    """Whether a call is a sign-in, which changes no data: its path's last segment is a sign-in word
-    (`/api/auth/logout`, `/oauth/token`, an OAuth `callback` under an auth segment), it is a POST to `/session` or
-    `/sessions` with no id after it, or its GraphQL operation holds a sign-in word (`SignIn`, `RefreshToken`) or creates
-    a session (`CreateSession`) and starts with no write verb. A write elsewhere under an auth-named path (`POST
-    /api/auth/users`, `DELETE /api/sessions/7`, `PUT /api/passwords/3`) is a data change, and so are its mutations
-    (`ChangePassword`, `DeleteSession`, `CreateApiKey`), a mutation that starts with a write verb (`UpdateSsoConfig`,
-    `RevokeToken`) and a profile write."""
+    """Whether a call is a sign-in, which changes no data: GET/POST whose path's last segment is a sign-in word
+    (`/api/auth/logout`, `/oauth/token`, an OAuth `callback` under an auth segment), a POST to `/session` or `/sessions`
+    with no id after it, or a GraphQL operation matching a positive sign-in pattern (`SignIn`, `RefreshToken`,
+    `CreateSession`). PUT, PATCH and DELETE on any path, `POST /api/tokens`, writes elsewhere under an auth-named path
+    (`POST /api/auth/users`, `DELETE /api/sessions/7`, `PUT /api/settings/sso`), management mutations (`ToggleSso`,
+    `UpdateSsoConfig`, `RevokeToken`, `ClearTokens`) and profile writes are data changes."""
     parts = segments(path)
     last = parts[-1] if parts else ""
-    return (
+    sign_in_path = method in ("GET", "POST") and (
         last in SIGN_IN_LAST
         or (method == "POST" and last in ("session", "sessions"))
         or (last == "callback" and any(w in API_AUTH_SEGMENTS for w in parts[:-1]))
-        or _sign_in_operation(operation)
     )
+    return sign_in_path or _sign_in_operation(operation)
 
 
 def _sign_in_operation(name):
-    """Whether a GraphQL operation signs in: a sign-in word (SIGN_IN_OPERATIONS), its first word no write verb
-    (WRITE_VERBS) unless it creates a session."""
-    terms, words = _op_terms(name), _op_words(name)
-    if terms.isdisjoint(SIGN_IN_OPERATIONS):
+    """Whether a GraphQL operation is a sign-in (positive match, never a verb denylist): starts with login/logout/
+    signin/signout/authenticate, starts/ends a session (`CreateSession`, `StartSession`), refreshes/verifies/exchanges
+    a token (`RefreshToken`, `VerifyToken`, `ExchangeToken`), or is `<token|auth|sso|...><sign-in verb>` (`TokenCreate`,
+    `SsoLogin`). Anything else (`ToggleSso`, `UpdateAuthSettings`, `ClearTokens`, `DeleteSession`) is a data change."""
+    words = _op_words(name)
+    if not words:
         return False
-    return not (words and words[0] in WRITE_VERBS) or not terms.isdisjoint(SESSION_STARTS)
+    joined = "".join(words)
+    if words[0] in _SIGN_IN_STARTS or "".join(words[:2]) in _SIGN_IN_STARTS or joined in _SESSION_OPS:
+        return True
+    rest = "".join(words[1:])
+    if words[0] in _SIGN_IN_VERBS and rest in _SIGN_IN_TOKENS:
+        return True
+    return words[0] in _SIGN_IN_TOKENS and (not rest or rest in _TOKEN_SUFFIXES)
+
+
+def _gql_top_level(query: str) -> str:
+    """Top-level GraphQL document text outside comments, strings, selection sets and argument lists."""
+    clean = _GQL_SKIP_RE.sub(" ", query)
+    out: list[str] = []
+    depth = 0
+    for ch in clean:
+        if ch in "{(":
+            depth += 1
+            out.append(" ")
+        elif ch in "})":
+            depth = max(0, depth - 1)
+            out.append(" ")
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def gql_operation(text: str) -> tuple[str, bool | None]:
+    """(operation name or '', whether it is a mutation) of a GraphQL request body (single or batched, inspecting every
+    item in the batch); ('', None) for non-GraphQL bodies. Comments and leading fragments are handled; an unknown
+    (persisted) entry alongside text queries keeps kind as None unless another entry is a mutation."""
+    try:
+        sent = json.loads(text)
+    except (ValueError, RecursionError):
+        return "", None
+    names: list[str] = []
+    saw_mutation, saw_query, saw_unknown = False, False, False
+    for o in sent if isinstance(sent, list) else [sent]:
+        if not isinstance(o, dict):
+            continue
+        said = o["operationName"] if isinstance(o.get("operationName"), str) else ""
+        if not isinstance(o.get("query"), str):  # persisted query: name + hash, kind unknown
+            if GQL_NAME.fullmatch(said):
+                names.append(said)
+            if said or "extensions" in o:
+                saw_unknown = True
+            continue
+        ops = _GQL_OP_RE.findall(_gql_top_level(o["query"]))
+        hit = next((op for op in ops if op[1] == said), None) if said else None
+        hit = hit or (ops[0] if ops else None)
+        if hit:
+            op_kind, op_name = hit
+            said = said or op_name
+            if GQL_NAME.fullmatch(said):
+                names.append(said)
+            if op_kind == "mutation":
+                saw_mutation = True
+            else:
+                saw_query = True
+        elif _GQL_SKIP_RE.sub(" ", o["query"]).lstrip().startswith("{"):
+            if GQL_NAME.fullmatch(said):
+                names.append(said)
+            saw_query = True
+        else:
+            if GQL_NAME.fullmatch(said):
+                names.append(said)
+            saw_unknown = True
+    mutation: bool | None = True if saw_mutation else (None if saw_unknown or not saw_query else False)
+    # the batch's one answer holds every operation's: a sign-in or profile operation anywhere in it names the call
+    return next((n for n in names if credential_call("", n)), names[0] if names else ""), mutation
+
+
+def url_gql_operation(url: str) -> tuple[str, bool | None]:
+    """gql_operation of a GraphQL call sent in a URL query string (`operationName` / `query` parameters)."""
+    try:
+        sent = dict(parse_qsl(urlsplit(url).query))
+    except ValueError:
+        return "", None
+    if not ("operationName" in sent or "query" in sent):
+        return "", None
+    return gql_operation(json.dumps({k: v for k, v in sent.items() if k in ("operationName", "query")}))
 
 
 def _safe_headers(headers):
@@ -330,6 +424,17 @@ def api_probe(method, url, headers=()):
         )
     if any(k.lower() == "_method" for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)):
         raise core.BadInput("api-probe: a `_method` parameter is refused: the method is the one given")
+    gql_op, gql_mut = url_gql_operation(url)
+    if gql_op and credential_call("", gql_op):
+        raise core.BadInput(
+            f"api-probe: GraphQL operation {gql_op!r} looks like a login, session, token or profile operation; "
+            "credentials stay out of agent output, so it is not probed"
+        )
+    if gql_mut is True:
+        raise core.BadInput(
+            f"api-probe: {urlsplit(url).path!r} carries a GraphQL mutation in its query string: "
+            "it sends reads only; a change goes through the app's UI"
+        )
     res, problem = _probe_page(method, url, _probe_headers(headers))
     if problem:
         print(problem, file=sys.stderr)

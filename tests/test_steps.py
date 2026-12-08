@@ -205,6 +205,11 @@ class Refusals(RunCasesBase):
         self.refused({"TC-1": [["type", "e3", "x"], ["dblclick", "f1e4"]]}, "ref")
         self.refused({"TC-1": [["drag", "e3", "getByText('Done')"]]}, "ref")
         self.refused({"TC-1": [["drag", "getByText('Card 1')", "f1e2"]]}, "ref")
+        # #114(3): check, uncheck and select also refuse snapshot refs under MAY CHANGE (select option value may be 'e1')
+        self.refused({"TC-1": [["check", "e12"]]}, "ref")
+        self.refused({"TC-1": [["uncheck", "f1e4"]]}, "ref")
+        self.refused({"TC-1": [["select", "e12", "Deleted"]]}, "ref")
+        self.assertEqual(self.run_cases({"TC-1": [["select", "getByLabel('Zone')", "e1"]]})[0], 0)
         self.refused({"TC-1": [["press", "Tab"]], "TC-2": [["press", "Tab"]]}, "one case")
         save = ["click", "getByRole('button', { name: 'Save' })"]
         # a targeted type may name its field by ref: it types only into an editable field, never presses a button

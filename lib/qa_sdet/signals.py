@@ -7,7 +7,7 @@ import json
 import re
 import time
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from . import brief_format, codemap, core, probe, results, run_folder, scrub, session, workspace
 
@@ -27,15 +27,20 @@ STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|t
 
 def signal_key(key):
     """(kind, key) of a triage signal as the baseline keeps it: request ids and console numbers made generic, so one error
-    seen on record 7 and record 12 is one row; None for a request loop (a per-visit count)."""
+    seen on record 7 and record 12 is one row; None for a request loop (a per-visit count). FAILED requests keep their
+    error code (`net::ERR_*`) so ignoring ERR_ABORTED never hides ERR_CONNECTION_REFUSED."""
     if key.startswith("console: "):  # a UUID or hex id as a whole: its digits alone left a new key on every record
         return "console", "console: " + re.sub(CONSOLE_ID, "N", key[len("console: ") :])[:200]
-    m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+).*", key)
-    return (
-        ("request", f"{m.group(1)} {core.mask_ids(m.group(2)) or m.group(2)} {m.group(3)}")
-        if m  # a request loop's key has no →: a times sign in a server's message stays a request's signal
-        else None
-    )
+    m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+)(.*)", key)
+    if not m:  # a request loop's key has no →: a times sign in a server's message stays a request's signal
+        return None
+    method, path, status, rest = m.groups()
+    tail = ""
+    if status == "FAILED":
+        reason = re.sub(r"\s*\[.*$", "", rest).strip()
+        if reason:
+            tail = f" {reason}"
+    return "request", f"{method} {core.mask_ids(path) or path} {status}{tail}"
 
 
 @core.record
@@ -109,11 +114,13 @@ SUSPECT_200_SHOWN = 3  # calls triage names for a response-body check: each one 
 # `qa-mem body-check --all`: the bodies one Bash call reads, well inside its two-minute limit
 SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS, SWEEP_WORKERS = 30, 60, 15, 6
 FAILED_COUNTS = ("failed", "failedCount", "failureCount", "failures", "errorCount")
-GQL_NAME = re.compile(r"[A-Za-z_]\w{0,59}", re.ASCII)  # a GraphQL operation name: it goes into a signal's key
+GQL_NAME = probe.GQL_NAME  # a GraphQL operation name: it goes into a signal's key
 GQL_ANSWER = {"data", "errors", "extensions"}  # the keys of one GraphQL answer
-RPC_PATH = re.compile(r"graphql|/gql\b|rpc", re.I)
+RPC_PATH = re.compile(r"graphql|/gql(?:/|$)|/(?:t|json-?|xml-?)?rpc(?:/|$)", re.I)
 TELEMETRY_PATH = re.compile(r"/v1/(?:traces|metrics|logs)$")  # an OpenTelemetry export: the page reporting on itself
-API_PATH = re.compile(r"/api(?:/|$)|graphql|/gql\b|rpc|\.json$|/v\d+/", re.I)  # where a 200 HTML page is wrong
+API_PATH = re.compile(
+    r"/api(?:/|$)|graphql|/gql(?:/|$)|/(?:t|json-?|xml-?)?rpc(?:/|$)|\.json$|/v\d+/", re.I
+)  # where a 200 HTML page is wrong
 _NOT_A_URL = (
     r"(?<![:/\w])"  # a browser stack frame is the app's own JS (http://host/main.js:10); a server frame has a file path
 )
@@ -265,10 +272,10 @@ def _body_ops(raw):
 
 
 def _body_kinds(raw):
-    """{request number: "mutation" | "query"} of the GraphQL calls whose request `qa-mem body-check --all` read (the
+    """{request number: "mutation" | "query" | "unknown"} of the RPC calls whose request `qa-mem body-check` read (the
     file's `kinds`): the log shows neither a call's operation nor whether it writes."""
     v = raw.get("kinds")
-    return {str(k): x for k, x in v.items() if x in ("mutation", "query")} if isinstance(v, dict) else {}
+    return {str(k): x for k, x in v.items() if x in ("mutation", "query", "unknown")} if isinstance(v, dict) else {}
 
 
 def _log_lines(run_dir, slug, log=None):
@@ -318,20 +325,26 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
         status = int(line.group(4)) if line.group(4).isdigit() else 0
     if mutation is None:  # nobody read the request just now: an earlier `body-check --all` may have
         mutation = {"mutation": True, "query": False}.get(_body_kinds(h.raw).get(index, ""))
-    write = bool(mutation) if RPC_PATH.search(path) else line is not None and line.group(2) in probe.API_WRITES
+    is_rpc = bool(RPC_PATH.search(path))
+    is_write_method = line is not None and line.group(2) in probe.API_WRITES
+    rpc_unknown = is_rpc and mutation is None and not op and is_write_method
+    write = (bool(mutation) or rpc_unknown) if is_rpc else is_write_method
     no_body = text is None or (not text.strip() and 200 <= status < 300 and status not in (204, 205))
     findings = None if no_body else [scrub.redact(f) for f in body_verdict(text, path, status, write)]
-    names = _record(h, index, op, mutation, findings, gone=findings is None)
+    names = _record(
+        h, index, op, mutation, findings, gone=findings is None, unknown=rpc_unknown and findings is not None
+    )
     shown = path + (f"#{names[index]}" if index in names else "")
     return (f"{line.group(2)} {shown} → {line.group(4)}" if line else ""), findings
 
 
-def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, gone=False):
+def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, gone=False, unknown=False):
     """Write to the page's bodies file what is known of request `index`: the findings of a body that was judged, or
     that its body was gone, and its GraphQL operation's name and kind when its request was read. Neither findings nor
     gone: the answer could not be read, and what the request said is kept (found live: a create mutation with no name
-    in its run's log). h.raw becomes what is recorded, saved at once (_flush_bodies), or by the sweep that defers it.
-    Returns {request number: operation name}."""
+    in its run's log). `unknown`: a non-GraphQL RPC write (PostgREST /rpc/, tRPC, JSON-RPC, multipart GraphQL) whose
+    kind cannot be read as a GraphQL query; recorded as 'unknown' so triage counts it as a write. h.raw becomes what is
+    recorded, saved at once (_flush_bodies), or by the sweep that defers it. Returns {request number: operation name}."""
     recorded: dict[str, Any] = _bodies(h.raw)
     names, lost, kinds = _body_ops(h.raw), _body_gone(h.raw), _body_kinds(h.raw)
     if gone:
@@ -342,6 +355,8 @@ def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, 
         names[index] = op
     if mutation is not None:
         kinds[index] = "mutation" if mutation else "query"
+    elif unknown and index not in kinds:
+        kinds[index] = "unknown"
     if names:
         recorded["ops"] = names
     if kinds:
@@ -361,31 +376,8 @@ def _flush_bodies(h: Held) -> None:
     h.dirty = False
 
 
-def _gql_operation(text):
-    """(operation name or '', whether it is a mutation) of a GraphQL request body; ('', None) for anything else: what
-    another kind of call does, its body does not say."""
-    try:
-        sent = json.loads(text)
-    except (ValueError, RecursionError):
-        return "", None
-    names, mutation = [], None
-    for o in (sent if isinstance(sent, list) else [sent])[
-        :10
-    ]:  # a batch: named after its first operation (a credential one first)
-        if not isinstance(o, dict):
-            continue
-        said = o["operationName"] if isinstance(o.get("operationName"), str) else ""
-        if not isinstance(o.get("query"), str):  # a persisted query: its name and a hash, so its kind is unknown
-            names += [said] if GQL_NAME.fullmatch(said) else []
-            continue
-        query = o["query"]
-        m = re.search(rf"\b(query|mutation|subscription)\s+{re.escape(said)}\b", query) if said else None
-        m = m or re.match(r"\s*(query|mutation|subscription)\b\s*(\w*)", query)
-        said = said or (m.group(2) if m and m.lastindex == 2 else "")
-        names += [said] if GQL_NAME.fullmatch(said) else []
-        mutation = bool(mutation) or bool(m and m.group(1) == "mutation")
-    # the batch's one answer holds every operation's: a sign-in or profile operation anywhere in it names the call
-    return next((n for n in names if probe.credential_call("", n)), names[0] if names else ""), mutation
+_gql_operation = probe.gql_operation
+_url_operation = probe.url_gql_operation
 
 
 def credential_request(run_dir, slug, index):
@@ -400,16 +392,6 @@ def credential_request(run_dir, slug, index):
         return False
     ops = (_body_ops(_bodies_file(run_dir, slug)).get(index, ""), _url_operation(line.group(3))[0])
     return any(probe.credential_call(path, op) for op in ops)
-
-
-def _url_operation(url):
-    """_gql_operation of a GraphQL call sent as a GET (Apollo's `useGETForQueries`, a persisted query): its operation is
-    in the URL's `operationName` and `query` parameters, and its request has no body to read."""
-    try:
-        sent = dict(parse_qsl(urlsplit(url).query))
-    except ValueError:
-        return "", None
-    return _gql_operation(json.dumps({k: v for k, v in sent.items() if k in ("operationName", "query")}))
 
 
 def _saved_body(text, seen: set[Path] | None = None):
@@ -502,7 +484,9 @@ def _sweep_one(index: str, path: str, url: str, deadline: float) -> tuple[str, s
     if RPC_PATH.search(path):
         ok, sent = session.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
         op, mutation = _gql_operation(sent) if ok else ("", None)
-        said, kind = _url_operation(url) if url and not op else ("", None)  # a GET: the URL says it
+        said, kind = (
+            _url_operation(url) if url and (not op or mutation is None) else ("", None)
+        )  # a GET: the URL says it
         op, mutation = op or said, kind if mutation is None else mutation
     if not probe.credential_call(path, op):
         ok, body = session.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
@@ -676,8 +660,10 @@ def _redacted(text):
 
 
 def _console_errors(run_dir, slug, probe_failed, found):
-    """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own."""
-    for msg, _ in console_errors(_redacted(results.read_text(run_folder.browser_file(run_dir, slug, "console")))):
+    """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own.
+    Parse before redacting so line-ending redactions (Set-Cookie, Authorization) never swallow ` @ <source>` (#124)."""
+    for raw_msg, _ in console_errors(results.read_text(run_folder.browser_file(run_dir, slug, "console"))):
+        msg = _redacted(raw_msg)
         if any(url in unquote(msg) for url in probe_failed):  # a probe the browser refused (CORS): its own error
             continue
         leaks = "".join(
@@ -752,21 +738,25 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
             third += code == "FAILED" or int(code) >= 400
             continue
         if method == "GET":  # a POST many times is a user (or a test) saving records, not a fetch loop
-            calls.setdefault((method, shape), [0, index])[0] += 1
+            q = core.route_key(url)[1] if parsed else ""
+            calls.setdefault((method, shape, q), [0, index])[0] += 1
         notes = f" [{'; '.join(checked[index])}]" if checked.get(index) else ""  # what body-check saw in its body
         rpc = bool(RPC_PATH.search(path))
         # every GraphQL operation shares one method and path: a check settles its own call, and the operation's name
         # (when body-check read it) is part of what the call is called
-        shown = path + (f"#{names[index]}" if index in names else "")
+        url_op, url_mut = _url_operation(url) if (rpc and method == "GET") else ("", None)
+        op_name = names.get(index) or url_op
+        shown = path + (f"#{op_name}" if op_name else "")
         otel = method == "POST" and bool(TELEMETRY_PATH.search(path))
+        is_get_mutation = rpc and method == "GET" and (kinds.get(index) == "mutation" or url_mut is True)
         if otel:  # no app data: listed apart, never a body to read (found live: 15 of them listed as writes)
             telemetry[f"{method} {shape}"] = telemetry.get(f"{method} {shape}", 0) + 1
         # a sign-in shape is no data change (a write elsewhere under an auth-named path is); a profile call is (its
         # body stays unread)
-        elif method in probe.API_WRITES and not probe.sign_in_call(method, path, names.get(index, "")):
-            if rpc and index not in kinds:
+        elif (method in probe.API_WRITES or is_get_mutation) and not probe.sign_in_call(method, path, op_name):
+            if rpc and index not in kinds and not is_get_mutation:
                 unread_rpc += 1
-            elif not rpc or kinds[index] == "mutation":
+            elif not rpc or is_get_mutation or kinds[index] in ("mutation", "unknown"):
                 call = f"{method} {shown if rpc else shape}"
                 writes[call] = writes.get(call, 0) + 1
                 if not refused:
@@ -791,9 +781,10 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
             found.setdefault(f"{method} {shown} → {code}{notes}", [(method, shown), 0, index])[1] += 1
         elif index not in checked and index not in gone and not otel:
             seen_2xx.append((method, path, shape, index))
-    for (method, shape), (n, index) in calls.items():
+    for (method, shape, q), (n, index) in calls.items():
         if n >= STORM_CALLS:
-            found[f"{method} {shape} ×{n} (the same call {n} times: a request loop?)"] = [(method, shape), 1, index]
+            loop_path = f"{shape}?{q}" if q else shape
+            found[f"{method} {loop_path} ×{n} (the same call {n} times: a request loop?)"] = [(method, shape), 1, index]
     _console_errors(run_dir, slug, probe_failed, found)
     drafts = "".join(map(results.read_text, sorted((Path(run_dir) / "bugs").glob("*.md"))))
     named = (json.dumps(run, ensure_ascii=False) + drafts).lower()  # a console message: any mention in the run

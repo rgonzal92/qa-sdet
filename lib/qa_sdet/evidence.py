@@ -4,6 +4,7 @@ and Annotated stamp the console card (console_card) draws with."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -27,38 +28,62 @@ ANNOTATED_TEXT = ("qa-sdet", "annotated")
 PNG_MARKER = "\0".join(ANNOTATED_TEXT).encode("latin-1")
 
 
-def png_annotated(path: str | Path) -> bool | None:
-    """Whether `path` is a PNG read through to its end (IEND) carrying qa-sdet's annotation tEXt chunk (True), one
-    without it (False), or not a readable PNG (None: stub bytes, or one cut short after the chunk). Pure stdlib."""
-    marked = False
-    try:
-        with open(path, "rb") as f:
-            if f.read(8) != PNG_SIG:
+def _scan_png(raw: bytes) -> tuple[bool, int] | None:
+    """Validate a PNG's signature, chunk structure (first chunk 13-byte IHDR, at least one IDAT, valid chunk CRCs,
+    closing 0-byte IEND with valid CRC) and return (has_annotation_marker, iend_offset), or None if invalid."""
+    if len(raw) < 33 or not raw.startswith(PNG_SIG):
+        return None
+    pos, seen_ihdr, seen_idat, marked = 8, False, False, False
+    for _ in range(100_000):
+        if pos + 12 > len(raw):
+            return None
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        if length > 64_000_000:
+            return None
+        data_end = pos + 8 + length
+        crc_end = data_end + 4
+        if crc_end > len(raw):
+            return None
+        expected_crc = struct.unpack(">I", raw[data_end:crc_end])[0]
+        if (zlib.crc32(raw[pos + 4 : data_end]) & 0xFFFFFFFF) != expected_crc:
+            return None
+        if not seen_ihdr:
+            if ctype != b"IHDR" or length != 13:
                 return None
-            for _ in range(100_000):
-                hdr = f.read(8)
-                if len(hdr) != 8:
-                    return None
-                length, ctype = struct.unpack(">I4s", hdr)
-                if length > 64_000_000:
-                    return None
-                if ctype == b"tEXt":
-                    data = f.read(length)
-                    if len(data) != length or len(f.read(4)) != 4:
-                        return None
-                    marked = marked or data == PNG_MARKER
-                elif ctype == b"IEND":
-                    return marked
-                else:
-                    f.seek(length + 4, os.SEEK_CUR)
+            seen_ihdr = True
+        elif ctype == b"IHDR":
+            return None
+        elif ctype == b"IDAT":
+            seen_idat = True
+        elif ctype == b"tEXt" and raw[pos + 8 : data_end] == PNG_MARKER:
+            marked = True
+        elif ctype == b"IEND":
+            if length != 0 or not seen_idat:
+                return None
+            return marked, pos
+        pos = crc_end
+    return None
+
+
+def png_annotated(path: str | Path) -> bool | None:
+    """Whether `path` is a valid PNG read through to its end (IHDR, IDAT, CRCs, IEND) carrying qa-sdet's annotation
+    tEXt chunk (True), one without it (False), or not a valid PNG (None: stub bytes, wrong CRC, or cut short). Pure
+    stdlib."""
+    p = Path(path)
+    try:
+        st = p.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 64_000_000:
+            return None
+        raw = p.read_bytes()
     except OSError:
         return None
-    return None
+    res = _scan_png(raw)
+    return None if res is None else res[0]
 
 
 def stamp_png_annotated(path: str | Path) -> bool:
     """Insert qa-sdet's annotation tEXt chunk before IEND in a valid PNG atomically (pure stdlib, refuses symlinks).
-    No-op returning False for non-PNG files."""
+    No-op returning False for non-PNG or malformed/truncated files."""
     p = Path(path)
     if p.is_symlink() or not p.is_file():
         return False
@@ -66,22 +91,12 @@ def stamp_png_annotated(path: str | Path) -> bool:
         raw = p.read_bytes()
     except OSError:
         return False
-    if not raw.startswith(PNG_SIG):
+    res = _scan_png(raw)
+    if res is None:
         return False
-    pos, iend_pos = 8, -1
-    while pos + 12 <= len(raw):
-        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
-        end = pos + 12 + length
-        if end > len(raw):
-            return False
-        if ctype == b"tEXt" and raw[pos + 8 : pos + 8 + length] == PNG_MARKER:
-            return True
-        if ctype == b"IEND":
-            iend_pos = pos
-            break
-        pos = end
-    if iend_pos < 0:
-        return False
+    marked, iend_pos = res
+    if marked:
+        return True
     chunk = (
         struct.pack(">I", len(PNG_MARKER))
         + b"tEXt"
@@ -712,15 +727,25 @@ def _answer(res: dict[str, Any]) -> ShotAnswer:
     """_shoot's answer `res` read once: each field checked for its type, a box in another shape said in `malformed`."""
     boxes: list[tuple[int, int, int, int]] = []
     malformed = ""
-    for b in res.get("boxes") or ():
-        try:
-            if not isinstance(b, list):
-                raise TypeError
-            x, y, w, h = (round(float(v)) for v in b)
-        except (TypeError, ValueError, OverflowError):
-            malformed = f"the page gave a malformed box {core.short(json.dumps(b), 80)}: nothing saved"
-            break
-        boxes.append((x, y, w, h))
+    raw_boxes = res.get("boxes")
+    if raw_boxes is not None and not isinstance(raw_boxes, list):
+        malformed = f"the page gave a malformed box list {core.short(json.dumps(raw_boxes), 80)}: nothing saved"
+    else:
+        for b in raw_boxes or ():
+            try:
+                if (
+                    not isinstance(b, list)
+                    or len(b) != 4
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in b)
+                ):
+                    raise TypeError
+                x, y, w, h = (round(float(v)) for v in b)
+                if w < 0 or h < 0:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                malformed = f"the page gave a malformed box {core.short(json.dumps(b), 80)}: nothing saved"
+                break
+            boxes.append((x, y, w, h))
     vw, vh, href, frames = res.get("vw"), res.get("vh"), res.get("href"), res.get("frames")
     return ShotAnswer(
         no_image=status_error(res) or "",
@@ -845,7 +870,7 @@ def finish(shot: Shot, res: dict[str, Any] | None, why: str = "") -> Taken:
             # every spelling of its name: an image is found in any letter case (found by the code audit: TC-1.png
             # stayed after a failed tc-1.png, and the report cited it)
             for f in shot.png.parent.glob("*"):  # not "*.png": `TC-1.PNG` is its image too
-                if f.name.lower() == shot.png.name.lower():
+                if f.name.lower() == shot.png.name.lower() and (f.is_symlink() or f.is_file()):
                     f.unlink(missing_ok=True)
         else:
             os.replace(shot.staged, shot.png)
@@ -927,9 +952,9 @@ _STRICT_RE = re.compile(r"strict mode violation.*?resolved to (\d+) elements", r
 
 
 def _lookup_failed(a: session.PageAnswer) -> str:
-    """Why a page script gave no answer, in words: no browser open (the tool's own "is not open"), the page closed
-    under it (a tab closed), or the tool's failure."""
-    if a.failure == session.CLOSED and "is not open" in a.said.lower():
+    """Why a page script gave no answer, in words: no browser open (the tool's own "browser ... is not open"), the
+    page closed under it (a tab closed), or the tool's failure."""
+    if a.failure == session.CLOSED and re.search(r"\bbrowser(?:\s+['\"][^'\"]+['\"])?\s+is not open", a.said, re.I):
         return "no browser open"
     if a.failure == session.CLOSED:
         return f"the page closed during the capture: {core.short(a.said, 200)}"
@@ -941,11 +966,12 @@ def _tool_read(target: str, js: str, timeout: float, env) -> dict[str, Any]:
     ({status, target, count?}: _shoot's) or {failed: why}."""
     a = session.page_script(js, target=target, timeout=timeout, env=env)
     r = a.obj
-    if r is None and a.failure == session.CLOSED:
-        return {"failed": _lookup_failed(a)}
     if r is None:
-        many = _STRICT_RE.search(a.said)
-        return {"status": "strict", "target": target, "count": int(many.group(1))} if many else {"status": "missing", "target": target}  # fmt: skip
+        if many := _STRICT_RE.search(a.said):
+            return {"status": "strict", "target": target, "count": int(many.group(1))}
+        if a.failure == session.CLOSED:
+            return {"failed": _lookup_failed(a)}
+        return {"status": "missing", "target": target}
     try:
         n = [round(float(v)) for v in str(r.get("box")).split(",")]
     except (ValueError, OverflowError):
@@ -1176,28 +1202,32 @@ def wrap_text(draw, text, font, width):
     width px (words kept whole unless one alone is too wide; then never cut inside a character's code or before a
     combining mark: _cut): the screenshot label's and the console card's. A font that can't be asked for its glyphs
     (none: draw's own) gets the text as given."""
-    if hasattr(font, "getmask"):
-        text = _shown(font, text)
-    lines, cur = [], ""
-    for word in text.split(" "):
-        while draw.textlength(word, font=font) > width and len(word) > 1:  # break an over-long word
-            n, hi = 1, len(word) - 1  # the longest start that fits (at least one character): searched by halves
-            while n < hi:
-                mid = (n + hi + 1) // 2
-                n, hi = (mid, hi) if draw.textlength(word[:mid], font=font) <= width else (n, mid - 1)
-            n = _cut(word, n)
-            if cur:
+    lines: list[str] = []
+    for para in text.splitlines() or [""]:
+        if hasattr(font, "getmask"):
+            para = _shown(font, para)
+        cur = ""
+        for word in para.split(" "):
+            while draw.textlength(word, font=font) > width and len(word) > 1:  # break an over-long word
+                n, hi = 1, len(word) - 1  # the longest start that fits (at least one character): searched by halves
+                while n < hi:
+                    mid = (n + hi + 1) // 2
+                    n, hi = (mid, hi) if draw.textlength(word[:mid], font=font) <= width else (n, mid - 1)
+                n = _cut(word, n)
+                if cur:
+                    lines.append(cur)
+                    cur = ""
+                lines.append(word[:n])
+                word = word[n:]
+            cand = f"{cur} {word}" if cur else word
+            if cur and draw.textlength(cand, font=font) > width:
                 lines.append(cur)
-                cur = ""
-            lines.append(word[:n])
-            word = word[n:]
-        cand = f"{cur} {word}" if cur else word
-        if cur and draw.textlength(cand, font=font) > width:
+                cur = word
+            else:
+                cur = cand
+        if cur:
             lines.append(cur)
-            cur = word
-        else:
-            cur = cand
-    return lines + ([cur] if cur else [])
+    return lines
 
 
 @core.record

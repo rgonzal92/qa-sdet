@@ -100,6 +100,26 @@ class CredentialRules(unittest.TestCase):
         ("POST", "/graphql", "SetLoginPolicy", True, False),
         ("POST", "/graphql", "EnableSso", True, False),
         ("POST", "/graphql", "update_saml_provider", True, False),
+        # #111: PUT/PATCH/DELETE on auth/sso/tokens paths and POST /api/tokens are data changes, never sign-ins
+        ("PUT", "/api/settings/sso", "", True, False),
+        ("DELETE", "/api/users/7/tokens", "", True, False),
+        ("POST", "/api/tokens", "", True, False),
+        ("PATCH", "/api/settings/auth", "", True, False),
+        # #111: GraphQL mutations with arbitrary management verbs are data changes (positive sign-in matching)
+        ("POST", "/graphql", "ToggleSso", True, False),
+        ("POST", "/graphql", "PatchAuthSettings", True, False),
+        ("POST", "/graphql", "ImportSamlConfig", True, False),
+        ("POST", "/graphql", "LinkOauthAccount", True, False),
+        ("POST", "/graphql", "UnlinkOauthAccount", True, False),
+        ("POST", "/graphql", "ModifyAuthPolicy", True, False),
+        ("POST", "/graphql", "ClearTokens", True, False),
+        ("POST", "/graphql", "WipeTokens", True, False),
+        ("POST", "/graphql", "ReplaceJwtKeys", True, False),
+        ("POST", "/graphql", "MergeAuthUsers", True, False),
+        ("POST", "/graphql", "SyncSsoUsers", True, False),
+        ("POST", "/graphql", "UploadSamlCert", True, False),
+        ("POST", "/graphql", "BulkDeleteSso", True, False),
+        ("POST", "/graphql", "DropAuthLogs", True, False),
         # a verb that only reads or proves a sign-in, or none: a sign-in
         ("POST", "/graphql", "VerifyToken", True, True),
         ("POST", "/graphql", "ExchangeToken", True, True),
@@ -163,6 +183,10 @@ class CredentialRules(unittest.TestCase):
         ):
             with self.subTest(url=url):
                 self.assertEqual(probe.profile_segment(url), word)
+        # #113: encoded slash (%2F) is decoded before splitting into path segments
+        self.assertEqual(probe.segments("/api/users%2Fme"), ["api", "users", "me"])
+        self.assertEqual(probe.auth_segment("https://qa.example.com/api/auth%2Ftoken"), "auth")
+        self.assertEqual(probe.profile_segment("https://qa.example.com/api/users%2Fme"), "me")
 
 
 class ApiProbe(Base):
@@ -222,6 +246,19 @@ class ApiProbe(Base):
                 {"method": "GET", "url": self.URL, "status": 404},
             ],
         )
+
+    def test_113_api_probe_refuses_encoded_slash_and_graphql_url_credential_or_mutation(self):
+        """#113: api-probe refuses %2F-encoded auth/profile paths and URL-encoded GraphQL credential ops / mutations."""
+        for bad_url in (
+            "https://qa.example.com/api/auth%2Ftoken",
+            "https://qa.example.com/api/users%2Fme",
+            "https://qa.example.com/graphql?query=%7Bme%7Btoken%7D%7D&operationName=Me",
+            "https://qa.example.com/graphql?query=mutation%7BdeleteZone(id%3A1)%7Bid%7D%7D",
+        ):
+            with self.subTest(url=bad_url):
+                code, out, err, mrun = self.probe("GET", bad_url)
+                self.assertEqual(code, 2, out or err)
+                self.assertEqual(mrun.calls, [])
 
     def test_get_prints_status_safe_headers_and_a_scrubbed_body(self):
         body = json.dumps({"name": "qa-sdet-zone-1", "apiToken": "abc123", "speed": 130})

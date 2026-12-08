@@ -307,32 +307,76 @@ def browser_cmd(session, headed, url, browser, profile, idle_ms=DEFAULT_IDLE_MIN
     return cmd + (["--headed"] if headed else []) + idle + ([url] if url else [])
 
 
+_URL_SPAN_RE = re.compile(r"https?://\S+", re.I)
+_ENC_OAUTH_RE = re.compile(
+    r"(?i)(%3f|%26|%23)(client_id|state|nonce|code|code_verifier|session_state)(%3d)"
+    r"(?:[^&\s'\"<>)\]#%]+|%(?!26|23|22|27|20|3e|3c|29|5d)[0-9a-f]{2})+"
+)
+
+
 def _own_queries(text, hosts, sso=""):
-    """playwright-cli's output with the query and fragment dropped from every URL outside allowedHosts or on ssoHost.
-    Found live: the sign-in page's URL was printed with its client id, state and nonce (also with ssoHost allowed)."""
+    """playwright-cli's output with the query and fragment dropped from every URL outside allowedHosts or on ssoHost
+    (case-insensitive scheme, IPv6 hosts, unencoded ()[]'\"<> in queries, and nested off-host/SSO URLs inside allowed
+    URLs' queries). Found live: the sign-in page's URL was printed with its client id, state and nonce."""
     sso_hosts = {
         h for h in (_norm_host(sso)[1],) if h
     }  # "login.example.com:8443" is that host, as page_signed_in reads it
 
-    def cut(m):
-        url = m.group(0)
-        if core.url_allowed(url, hosts) and not core.url_allowed(url, sso_hosts):
-            return url
-        head = re.split(r"[?#]", url, maxsplit=1)[0]
-        return head + ("?…" if head != url else "")
+    def strip_tail(raw):
+        tail = ""
+        while raw and raw[-1] in ".,;:'\">)]}":
+            if raw[-1] == "]" and re.fullmatch(r"https?://\[[0-9a-fA-F:.]+\]", raw, re.I):
+                break
+            tail = raw[-1] + tail
+            raw = raw[:-1]
+        return raw, tail
 
-    return re.sub(r"https?://[^\s'\"<>)\]]+", cut, text)
+    def cut(m):
+        raw, tail = strip_tail(m.group(0))
+        if core.url_allowed(raw, hosts) and not core.url_allowed(raw, sso_hosts):
+            if "?" in raw or "#" in raw:
+                head, sep, rest = re.split(r"([?#])", raw, maxsplit=1)
+                if re.search(r"https?://", rest, re.I):
+                    rest = _URL_SPAN_RE.sub(cut, rest)
+                if re.search(r"https?%3a%2f%2f", rest, re.I):
+                    rest = _ENC_OAUTH_RE.sub(r"\1\2\3[REDACTED]", rest)
+                return head + sep + rest + tail
+            return raw + tail
+        head = re.split(r"[?#]", raw, maxsplit=1)[0]
+        return head + ("?…" if head != raw else "") + tail
+
+    return _URL_SPAN_RE.sub(cut, text)
+
+
+def _is_sign_in_capture(raw: bytes, sso_hosts: set[str], filename: str) -> bool:
+    """Whether a `.playwright-cli/` capture file belongs to `sso_hosts` (#125): page snapshots check `- Page URL:`
+    only (never an app page's logout link), network logs require no non-SSO app calls alongside the token request, and
+    other captures check URL host boundaries (never raw substrings like `mylogin.example.com.cdn.net`)."""
+    text = raw.decode("utf-8", errors="ignore")
+    page_urls = re.findall(r"(?im)^[ \t]*-?[ \t]*Page URL:\s*(https?://\S+)", text)
+    if page_urls:
+        return any(core.url_allowed(u.rstrip(".,;:'\">)]}"), sso_hosts) for u in page_urls)
+    urls = [m.group(0).rstrip(".,;:'\">)]}") for m in _URL_SPAN_RE.finditer(text)]
+    if not urls:
+        return False
+    hits = [core.url_allowed(u, sso_hosts) for u in urls]
+    if not any(hits):
+        return False
+    if filename.lower().startswith("network-") or re.search(r"^\s*\d+\.\s+\[[A-Z]+\]\s+https?://", text, re.M):
+        return all(hits)
+    return True
 
 
 def _drop_sign_in_captures(cfg):
-    """Delete the page captures that name ssoHost (workspace.capture_dirs), once a sign-in is recorded: a sign-in page's
-    snapshot and console log hold its URL, and prune keeps a capture for 7 days (found live: 33 such files). Best
-    effort; returns the count."""
+    """Delete the page captures that belong to ssoHost (workspace.capture_dirs), once a sign-in is recorded: a sign-in
+    page's snapshot and console log hold its URL, and prune keeps a capture for 7 days (found live: 33 such files).
+    Best effort; returns the count."""
     from . import plugin_log  # ops sits below this module
 
-    sso = _norm_host(cfg.get("ssoHost"))[1].encode()  # the host as page_signed_in reads it: no port, no trailing dot
+    sso = _norm_host(cfg.get("ssoHost"))[1]  # the host as page_signed_in reads it: no port, no trailing dot
+    sso_hosts = {sso} if sso else set()
     n = 0
-    for top in workspace.capture_dirs(plugin_log.resolve_project()) if sso else ():
+    for top in workspace.capture_dirs(plugin_log.resolve_project()) if sso_hosts else ():
         for dirpath, _, files in os.walk(top):
             for fn in files:
                 f = os.path.join(dirpath, fn)
@@ -340,7 +384,7 @@ def _drop_sign_in_captures(cfg):
                     st = os.lstat(f)
                     if stat.S_ISREG(st.st_mode) and st.st_size < 20_000_000:
                         with open(f, "rb") as fh:
-                            named = sso in fh.read().lower()
+                            named = _is_sign_in_capture(fh.read(), sso_hosts, fn)
                         if named:
                             os.unlink(f)
                             n += 1
@@ -1019,8 +1063,11 @@ def _expired_reason(signed_in, off):
 
 SIGNED_IN, EXPIRED = ("valid", "refreshed"), ("expired", "missing_auth", "off_host")  # auth_state's answers
 DISCONNECTED_RE = re.compile(
-    r"is not open|target (page, context or browser )?(has been )?closed|browser has been closed|has been disconnected|"
-    r"broken pipe|econnrefused|econnreset|socket hang up",
+    r"\bbrowser(?:\s+['\"][^'\"]+['\"])?\s+is not open"
+    r"|target (?:page, context or browser )?(?:has been )?closed"
+    r"|browser has been closed"
+    r"|has been disconnected"
+    r"|broken pipe|econnrefused|econnreset|socket hang up",
     re.I,
 )
 

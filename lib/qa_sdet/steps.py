@@ -49,7 +49,8 @@ STEP_VERBS = {
     "dialog-dismiss",
 }
 STEP_OPTS = {"--modifiers", "--submit", "--append", "--regex", "--max-results"}
-CLICKS = {"click", "dblclick", "drag"}  # under MAY CHANGE lines, these name their control by locator (never a ref)
+# under MAY CHANGE lines, these name their control by locator (never a ref)
+CLICKS = {"click", "dblclick", "drag", "check", "uncheck", "select"}
 # the steps that leave the page: the browser drops every answer it held, so they are read first (body-check --all)
 NAVIGATIONS = {"goto", "reload", "go-back", "go-forward"}
 # the positional words a step of these verbs takes, and the options it may add (any other: none at all)
@@ -543,8 +544,8 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
 
 def _may_change_rules(script: dict[str, list]) -> None:
     """A brief with MAY CHANGE lines: its script may save what they approve, one case a call (each change is judged
-    before the next starts), and each click or drag names its controls (a ref names no control and goes
-    stale as the page updates; a targeted type may use one: it types only into an editable field).
+    before the next starts), and each click, drag, check, uncheck or select names its controls by locator (a ref names
+    no control and goes stale as the page updates; a targeted type may use one: it types only into an editable field).
     BadInput otherwise."""
     if len(script) > 1:
         raise core.BadInput(
@@ -553,15 +554,15 @@ def _may_change_rules(script: dict[str, list]) -> None:
         )
     for cid, case in script.items():
         for k, step in enumerate(case, 1):
-            ref = (
-                isinstance(step, list)
-                and step[0] in CLICKS
-                and any(locators.REF_RE.fullmatch(w.strip()) for w in step[1:])
-            )
-            if ref:
+            if not (isinstance(step, list) and step and step[0] in CLICKS):
+                continue
+            targets = [w for w in step[1:] if not w.startswith("-")]
+            if step[0] == "select":
+                targets = targets[:1]  # only the target locator, never the option value
+            if any(locators.REF_RE.fullmatch(w.strip()) for w in targets):
                 raise core.BadInput(
-                    f"run-cases: {cid} step {k}: under MAY CHANGE lines a click or drag names its control by locator "
-                    "(the card's, or one `find` gave), never by a snapshot ref"
+                    f"run-cases: {cid} step {k}: under MAY CHANGE lines a click, drag, check, uncheck or select names "
+                    "its control by locator (the card's, or one `find` gave), never by a snapshot ref"
                 )
 
 
