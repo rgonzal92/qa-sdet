@@ -456,6 +456,56 @@ else:
             assume(name not in g.PW_VALUE_OPTS | g.PW_GLOBAL_FLAGS | {*g.PW_SOURCES, "--filename"})  # it writes a file
             self.assertIsNone(self.pw(f"playwright-cli -s=qa {opt} snapshot", explorer), opt)
 
+    REF_EDITS = (  # (exact?, an edit of the listed path's spelling)
+        (True, lambda s: s),
+        (False, lambda s: s + "/"),
+        (False, lambda s: s.replace("/ref/", "/ref/./")),
+        (False, lambda s: s.replace("/ref/", "/ref//")),
+        (False, lambda s: s.replace("/ref/", "/ref/x/../")),
+        (False, lambda s: s.replace("/.claude/", "/./.claude/")),
+        (False, lambda s: s.replace("/ref/", "/Ref/")),
+        (False, lambda s: s.replace(".md", ".MD")),
+        (False, lambda s: s.replace(".md", ".md.bak")),
+        (False, lambda s: s.rsplit("/", 1)[0] + "/other.md"),  # a sibling
+        (False, lambda s: s.rsplit("/", 1)[0]),  # its folder
+        (False, lambda s: s.replace("/ref/", "/alias/")),  # through a linked folder
+    )
+
+    class GuardReferenceFiles(GuardProperties):
+        """config explorerReferenceFiles: the explorer's Read of a listed file, spelled exactly (absolute or ~/), runs
+        at once; any other spelling, file or tool never does."""
+
+        @classmethod
+        def setUpClass(cls):
+            import json
+
+            super().setUpClass()
+            ref = cls.gs.HOME / ".claude/skills/ref"
+            (ref / "v1").mkdir(parents=True, exist_ok=True)
+            for name in ("SKILL.md", "other.md", "v1/status.md", "v1/other.md"):
+                (ref / name).write_text("x")
+            if not (ref.parent / "alias").is_symlink():
+                (ref.parent / "alias").symlink_to("ref", target_is_directory=True)
+            saved = cls.gs.CFG.read_text()
+            cls.addClassCleanup(cls.gs.CFG.write_text, saved)
+            listed = ["~/.claude/skills/ref/SKILL.md", "~/.claude/skills/ref/v1/status.md"]
+            cls.gs.CFG.write_text(json.dumps({**json.loads(saved), "explorerReferenceFiles": listed}))
+
+        @given(
+            st.sampled_from(["SKILL.md", "v1/status.md"]),
+            st.sampled_from(["{home}", "~", "$HOME", "${HOME}", "~/../home"]),
+            st.sampled_from(REF_EDITS),
+            st.sampled_from(["Read", "Grep", "Glob", "LS", "Write", "Edit"]),
+        )
+        def test_only_an_exact_read_of_a_listed_file_runs_at_once(self, rel, prefix, edit, tool):
+            exact, change = edit
+            path = change(f"{prefix}/.claude/skills/ref/{rel}").replace("{home}", str(self.gs.HOME))
+            key = "file_path" if tool in ("Read", "Write", "Edit") else "path"
+            data = {"tool_name": tool, "tool_input": {key: path, "pattern": "*"}, "cwd": str(self.proj)}
+            got = self.gs.call({**data, "agent_type": self.gs.EX})
+            want = exact and tool == "Read" and prefix in ("{home}", "~")
+            self.assertEqual(got == "allow", want, (tool, path, got))
+
     class GuardWiderGrammar(GuardProperties):
         """#41, ADR 0002's amendment: rule 7 gains `cd DIR`, awk, sleep up to 120, grep -r/-R/-l/-L/--include and a
         glob in a path's last part, each on the read set (qa-out, .playwright-cli/, the plugin's references). Each is

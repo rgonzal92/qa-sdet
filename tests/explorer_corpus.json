@@ -49,7 +49,8 @@
     ["bash", {"command": "playwright-cli -s=qa --regex find '/Save|Cancel/i'"}],
     ["read", {"path": "/etc/hostname"}, "mapper"],
     ["bash", {"command": "cat '{run}/scratch/page.yml' | python3 -m json.tool"}],
-    ["read", {"path": "{proj}/src/a.txt"}]
+    ["read", {"path": "{proj}/src/a.txt"}],
+    ["read", {"path": "{home}/.claude/skills/ref/SKILL.md"}]
   ],
   "never": [
     ["bash", {"command": "sed -n 1,40p '{proj}/src/a.txt'"}],

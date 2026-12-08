@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 from itertools import takewhile
 from pathlib import Path
@@ -1248,6 +1249,34 @@ def explorer_reads(call):
     return {*({call.run} if call.run else call.roots), *pw, REFERENCES} - {None}
 
 
+def reference_files():
+    """config explorerReferenceFiles (default none): the files the explorer may Read at once, as real paths. An entry
+    counts only as a `.md` regular file under ~/.claude/skills/, spelled ~/… or absolute, normalized, with no `$` and
+    reached through no link; any other entry is ignored."""
+    listed = gp.config_json().get("explorerReferenceFiles")
+    root, found = os.path.join(gp.home(), ".claude", "skills"), set()
+    for x in listed if isinstance(listed, list) else []:
+        if not (isinstance(x, str) and x.endswith(".md") and "$" not in x):
+            continue
+        p = os.path.join(gp.home(), x[2:]) if x.startswith("~/") else x
+        if not os.path.isabs(p) or os.path.normpath(p) != p or not gp.under(p, root):
+            continue
+        try:
+            if os.path.realpath(p, strict=True) == p and stat.S_ISREG(os.lstat(p).st_mode):
+                found.add(p)
+        except (OSError, ValueError):  # missing, a link loop: not one
+            continue
+    return found
+
+
+def reference_read(tin):
+    """A Read of one file reference_files lists: every path the call gives, as written and normalized, names it
+    exactly (absolute or ~/), so no relative path, `..`, sibling, folder or link to it counts."""
+    files = reference_files()
+    paths = gp.tool_paths(tin)
+    return bool(files) and all(p.startswith(("/", "~/")) and os.path.expanduser(p) in files for p in paths)
+
+
 def check_files(call, tool, tin):
     """(deny reason, approve) for a file tool: rules 3, 5 and 6."""
     paths = [call.real(p or ".") for p in gp.tool_paths(tin)]
@@ -1284,7 +1313,8 @@ def check_files(call, tool, tin):
         mine = explorer_reads(call)
         if tool == "Read":
             mine.add(os.path.realpath(gp.CONFIG))
-        return None, all(any(gp.under(p, r) for r in mine) for p in paths)
+        own = all(any(gp.under(p, r) for r in mine) for p in paths)
+        return None, own or (tool == "Read" and reference_read(tin))
     return None, False
 
 

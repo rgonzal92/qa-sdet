@@ -1722,6 +1722,110 @@ class Mapper(Case):
         )  # the main session's: asked
 
 
+class ExplorerReferenceFiles(Case):
+    """Rule 5's opt-in read outside qa-out: config explorerReferenceFiles names `.md` files under ~/.claude/skills/
+    the explorer may Read at once, each exactly as written and as its real path; nothing else changes."""
+
+    REF = HOME / ".claude/skills/ref"
+    LISTED = ["~/.claude/skills/ref/SKILL.md", "~/.claude/skills/ref/v1/basics.md", str(REF / "v1/status.md")]
+
+    @classmethod
+    def setUpClass(cls):
+        (cls.REF / "v1").mkdir(parents=True, exist_ok=True)
+        (cls.REF / "dir.md").mkdir(exist_ok=True)
+        for name in ("SKILL.md", "v1/basics.md", "v1/status.md", "v1/other.md", ".env.md", "notes.txt"):
+            (cls.REF / name).write_text("x")
+        (HOME / "notes.md").write_text("x")
+        for link, target, folder in (("v1/link.md", "status.md", False), ("alias", "v1", True)):
+            if not (cls.REF / link).is_symlink():
+                (cls.REF / link).symlink_to(target, target_is_directory=folder)
+        if not (cls.REF / "pipe.md").exists():
+            os.mkfifo(cls.REF / "pipe.md")
+
+    def setUp(self):
+        saved = CFG.read_text()
+        self.addCleanup(CFG.write_text, saved)
+        self.cfg = json.loads(saved)
+
+    def opt_in(self, files):
+        CFG.write_text(json.dumps({**self.cfg, "explorerReferenceFiles": files}))
+
+    def read(self, file, agent=EX, cwd=ERUN, **tin):
+        data = {"tool_name": "Read", "tool_input": {"file_path": str(file), **tin}, "cwd": str(cwd)}
+        return call({**data, "agent_type": agent})
+
+    def test_off_by_default(self):
+        self.assertIsNone(self.read(self.REF / "SKILL.md"))  # outside its folders: Claude Code's check, Pi refuses
+        self.opt_in([])
+        self.assertIsNone(self.read(self.REF / "SKILL.md"))
+
+    def test_reads_only_the_listed_files_at_once(self):
+        self.opt_in(self.LISTED)
+        for rel in ("SKILL.md", "v1/basics.md", "v1/status.md"):
+            for spelled in (str(self.REF / rel), f"~/.claude/skills/ref/{rel}"):
+                with self.subTest(spelled):
+                    self.assertEqual(self.read(spelled), "allow")
+                    self.assertEqual(self.read(spelled, path=spelled, offset=1, limit=50), "allow")  # as Pi sends it
+        status = self.REF / "v1/status.md"
+        for path in (
+            self.REF / "v1/other.md",  # a sibling
+            f"{self.REF}/v1/../v1/status.md",
+            f"{self.REF}//v1/status.md",
+            f"{status}/",
+            "~/./.claude/skills/ref/v1/status.md",
+            "$HOME/.claude/skills/ref/v1/status.md",
+            "~/../home/.claude/skills/ref/v1/status.md",
+            self.REF,  # the folder
+            self.REF / "v1",
+            self.REF / "v1/link.md",  # a link to a listed file
+            self.REF / "alias/status.md",  # through a linked folder
+        ):
+            with self.subTest(path):
+                self.assertNotEqual(self.read(path), "allow")
+        self.assertNotEqual(self.read("status.md", cwd=self.REF / "v1"), "allow")  # relative
+        self.assertNotEqual(self.read(status, path=str(self.REF / "v1/other.md")), "allow")  # a decoy beside it
+
+    def test_no_other_tool_or_caller_gets_it(self):
+        self.opt_in(self.LISTED)
+        status = self.REF / "v1/status.md"
+        for name in ("Grep", "Glob", "LS"):
+            data = {"tool_name": name, "tool_input": {"path": str(self.REF), "pattern": "*"}, "cwd": str(ERUN)}
+            self.assertNotEqual(call({**data, "agent_type": EX}), "allow", name)
+        self.assertEqual(file_tool("Write", status, EX, content="x"), "deny")
+        self.assertEqual(file_tool("Edit", status, EX, old_string="x", new_string="y"), "deny")
+        self.assertIsNone(ex(f"cat '{status}'"))  # Bash reads are unchanged: not in the read set
+        self.assertIsNone(self.read(status, MAPPER))
+        self.assertIsNone(self.read(status, ""))  # the main session's, under the run marker
+        self.assertIsNone(self.read(status, "", PROJ))
+
+    def test_an_entry_counts_only_as_a_regular_md_file_under_the_skills_folder(self):
+        bad = [
+            str(self.REF / "v1/link.md"),
+            "~/.claude/skills/ref/alias/status.md",
+            "~/.claude/skills/ref/pipe.md",
+            "~/.claude/skills/ref/dir.md",
+            "~/.claude/skills/ref/missing.md",
+            "~/.claude/skills/ref/notes.txt",
+            "~/.claude/skills/ref/v1/../v1/other.md",
+            "~/.claude/skills/ref//SKILL.md",
+            "~/notes.md",  # outside ~/.claude/skills
+            "$HOME/.claude/skills/ref/SKILL.md",
+            "ref/SKILL.md",  # relative
+            7,
+        ]
+        self.opt_in(bad)
+        for path in (*(self.REF / p for p in ("v1/link.md", "alias/status.md", "pipe.md", "dir.md", "v1/status.md")),
+                     self.REF / "notes.txt", self.REF / "v1/other.md", self.REF / "SKILL.md", HOME / "notes.md"):  # fmt: skip
+            with self.subTest(path):
+                self.assertNotEqual(self.read(path), "allow")
+        CFG.write_text("{broken")
+        self.assertIsNone(self.read(self.REF / "SKILL.md"))
+
+    def test_the_secret_denial_comes_first(self):
+        self.opt_in(["~/.claude/skills/ref/.env.md"])
+        self.assertEqual(self.read(self.REF / ".env.md"), "deny")
+
+
 class Approval(Case):
     """R7: a call whose every command is a checked QA tool or (for the explorer) a read-only filter is approved at
     once; any other call that nothing denies gets no decision. Approval is only a fast path."""

@@ -541,7 +541,7 @@ PI_KEYS = (
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
     "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi subagents "
-    "sessionIdleMinutes sectionHosts sourceRoots".split()
+    "sessionIdleMinutes sectionHosts sourceRoots explorerReferenceFiles".split()
 )
 
 

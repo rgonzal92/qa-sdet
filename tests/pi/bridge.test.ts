@@ -590,6 +590,57 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
       cleanup();
     }
   });
+
+  it("reads only the files config explorerReferenceFiles lists, opt-in, with Pi's read and nothing else", async () => {
+    const { dir, env, cleanup } = makeTempEnv(); // HOME is dir
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
+      const ref = path.join(dir, ".claude", "skills", "ref");
+      fs.mkdirSync(path.join(ref, "v1"), { recursive: true });
+      for (const name of ["SKILL.md", "v1/basics.md", "v1/status.md", "v1/other.md"]) {
+        fs.writeFileSync(path.join(ref, name), "x");
+      }
+      fs.symlinkSync("status.md", path.join(ref, "v1", "link.md"));
+      const act = async (toolName: string, input: Record<string, unknown>) => {
+        const res = await runPreToolUse(
+          ROOT,
+          normalizeToolCall({ toolName, input, cwd: proj, agentType: "qa-explorer" }),
+          env,
+        );
+        return { decision: res.decision, action: guardAction(res, toolName, true) };
+      };
+      const skill = path.join(ref, "SKILL.md");
+      assert.deepEqual(await act("read", { path: skill }), { decision: "undecided", action: "block" }); // off by default
+
+      const cfg = JSON.parse(fs.readFileSync(env.QA_SDET_CONFIG as string, "utf8"));
+      const listed = ["~/.claude/skills/ref/SKILL.md", "~/.claude/skills/ref/v1/basics.md", path.join(ref, "v1", "status.md")];
+      fs.writeFileSync(env.QA_SDET_CONFIG as string, JSON.stringify({ ...cfg, explorerReferenceFiles: listed }));
+      for (const p of [skill, "~/.claude/skills/ref/SKILL.md", path.join(ref, "v1", "basics.md"), path.join(ref, "v1", "status.md")]) {
+        assert.deepEqual(await act("read", { path: p }), { decision: "allow", action: "allow" }, p);
+      }
+      for (const p of [
+        path.join(ref, "v1", "other.md"), // a sibling
+        path.join(ref, "v1", "link.md"), // a link to a listed file
+        `${ref}/v1/../v1/status.md`,
+        ref, // the folder
+      ]) {
+        assert.equal((await act("read", { path: p })).action, "block", p);
+      }
+      for (const [tool, input] of [
+        ["grep", { pattern: "x", path: ref }],
+        ["find", { pattern: "*.md", path: ref }],
+        ["ls", { path: ref }],
+        ["bash", { command: `cat '${skill}'` }],
+      ] as const) {
+        assert.equal((await act(tool, input)).action, "block", tool);
+      }
+      assert.equal((await act("write", { path: skill, content: "y" })).decision, "deny");
+      assert.equal((await act("edit", { path: skill, oldText: "x", newText: "y" })).decision, "deny");
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 describe("findQaOut", () => {
