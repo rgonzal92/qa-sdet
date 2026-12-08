@@ -279,11 +279,20 @@ class Classify(unittest.TestCase):
             ],
             None,
         )
-        # Real UI components, API clients, and validators stay frontend
+        # Real UI components, API clients, generated GraphQL hooks/docs, rule constants, large Provider modals stay frontend
+        big_modal = (
+            "import React from 'react';\n"
+            + "".join(f"const step{i} = {i};\n" for i in range(90))
+            + "export const ScheduleModal = ({ children }) => <ScheduleModalProvider>{children}</ScheduleModalProvider>;\n"
+        )
         self.areas(
             [
                 ("src/ZoneButton.tsx", "export const ZoneButton = () => <Button>Save</Button>;\n"),
                 ("src/gql/zones.ts", "export const Q = gql`query GetZones { zones { id } }`;\n"),
+                ("src/gql/zonesDoc.ts", "export const GetZonesQueryDoc = { kind: 'Document' };\n"),
+                ("src/hooks/useZones.ts", "export const useZones = () => useGetZonesQuery({ variables: {} });\n"),
+                ("src/constants.ts", "export const MAX_ZONE_NAME_LENGTH = 80;\n"),
+                ("src/ScheduleModal.tsx", big_modal),
                 ("src/validators/speed.ts", "export const schema = z.object({ speed: z.number().max(130) });\n"),
             ],
             "frontend",
@@ -559,6 +568,80 @@ class Scan(CodeMapCase):
         self.assertIn("Speed zone", codemap.code(self.con))  # untouched file: kept
         full = self.scan(repo, full=True, stamp="s3")
         self.assertFalse(full["incremental"])
+
+    def test_prefilter_preserves_existing_mapped_rows_and_dry_run_is_read_only(self):
+        import hashlib
+
+        repo = git_repo(
+            self.dir / "ui-safe",
+            {
+                "src/MappedHelper.ts": "export const helper = (x: number) => x + 1;\n",
+                "src/ZeroRowHelper.ts": "export const noop = () => {};\n",
+                "src/Form.tsx": "export const Form = () => <input data-testid='name' />;\n",
+            },
+        )
+        real_repo = os.path.realpath(repo)
+        # Seed existing mapped rows + hashes as if an older plugin mapped all three files
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        "/form",
+                        "rule",
+                        "HelperRule",
+                        "x + 1",
+                        "src/MappedHelper.ts:1",
+                        real_repo,
+                        "frontend",
+                        "t",
+                        "src/MappedHelper.ts",
+                    ),
+                    (
+                        "/form",
+                        "locator",
+                        "Name",
+                        "getByTestId('name')",
+                        "src/Form.tsx:1",
+                        real_repo,
+                        "frontend",
+                        "t",
+                        "src/Form.tsx",
+                    ),
+                ],
+            )
+            codemap.set_file_hashes(
+                self.con,
+                "frontend",
+                real_repo,
+                {
+                    "src/MappedHelper.ts": "old1",
+                    "src/ZeroRowHelper.ts": "old2",
+                    "src/Form.tsx": hashlib.sha1(
+                        (repo / "src/Form.tsx").read_bytes(), usedforsecurity=False
+                    ).hexdigest(),
+                },
+            )
+        # Keep a sentinel file in init/ to confirm --dry-run does not touch out_dir or DB
+        self.out.mkdir(parents=True, exist_ok=True)
+        marker = self.out / "scan-frontend.json"
+        marker.write_text("{}")
+
+        preview = scan_mod.codemap_preview(self.con, [str(repo)], self.out)
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(preview["areas"]["frontend"]["files"], 0)
+        self.assertEqual(preview["areas"]["frontend"]["deleted"], 0)
+        self.assertEqual(preview["areas"]["frontend"]["filtered"], 1)  # ZeroRowHelper.ts only
+        self.assertTrue(marker.exists())  # out_dir untouched by dry-run
+        self.assertIn("src/ZeroRowHelper.ts", codemap.file_hashes(self.con, "frontend", real_repo))
+
+        # Live incremental scan keeps MappedHelper.ts's existing row and only prunes ZeroRowHelper.ts's stale hash
+        live = self.scan(repo, stamp="s2")
+        self.assertEqual(live["areas"]["frontend"]["deleted"], 0)
+        self.assertEqual(live["areas"]["frontend"]["filtered"], 1)
+        rows = {r[0] for r in self.con.execute("SELECT src FROM codemap WHERE repo=?", (real_repo,))}
+        self.assertIn("src/MappedHelper.ts", rows)
+        self.assertNotIn("src/ZeroRowHelper.ts", codemap.file_hashes(self.con, "frontend", real_repo))
 
     def test_incremental_handles_renames_unicode_ignored_and_new_candidates(self):
         repo = git_repo(

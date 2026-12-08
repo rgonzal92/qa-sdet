@@ -41,6 +41,16 @@ class Code(CodeMapCase):
         self.assertIn(
             "/app/legacy-report  Legacy Report  [shell -> /old-print; no router entry]  (public/config.json:5)", out
         )
+        # `qa-mem code --kind route` works without a route argument as an alias for bare `qa-mem code`
+        import contextlib
+        import io
+
+        from qa_sdet import cli
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(cli.run_cmd(self.con, "code", ["--kind", "route"]), 0)
+        self.assertEqual(buf.getvalue().strip(), out.strip())
 
     def test_a_tab_route_finds_the_rows_of_the_route_pattern_it_matches(self):
         """Found live: a router defines a detail page as /x/y/:recordId/:tabId, the code map keeps its rows under

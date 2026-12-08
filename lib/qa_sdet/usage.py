@@ -109,7 +109,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "stale": "<build>",
     "ingest": "<run.json> | ingest <qa-out or run folder>...   (a folder: every changed run file and code map; the hooks' call)",
     "code": "[route] [--kind route,locator,rule,api] | code --repos",
-    "codemap-scan": "[--full] [--out DIR] <source folder>...",
+    "codemap-scan": "[--full] [--dry-run] [--out DIR] <source folder>...",
     "init-status": "<init dir>",
     "codemap-forget": "<source folder>",
     "rundir": "<project-dir> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "

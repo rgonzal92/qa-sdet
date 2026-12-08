@@ -466,6 +466,7 @@ def at_stop(stop: Stop) -> list[str]:
     from . import ingest, plugin_log  # imported here: only the hook needs them (start-up time of case and record)
 
     ingest.PARKED.clear()
+    ingest.LAST_SUMMARY.clear()
     if stop.page:  # the copy stays: a bounced explorer may write its file again (the report or dispatch drops it)
         results.carry_prior(*stop.page, keep=True)
     known: Known = {}  # memory's triage of each run file it saves: owed takes it for the same run

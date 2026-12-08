@@ -748,6 +748,82 @@ class InitStatus(MemBase):
         st = json.loads(out)
         self.assertEqual(st["route_warnings"], ["code-map-frontend.json: 1 row on '/app/stale' (not in router routes)"])
 
+    def test_init_status_surfaces_db_unmatched_shell_routes_even_when_init_dir_is_absent(self):
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        "/zones",
+                        "route",
+                        "Zones",
+                        "ZonesPage",
+                        "src/routes.tsx:1",
+                        "/r",
+                        "frontend",
+                        "t",
+                        "src/routes.tsx",
+                    ),
+                    (
+                        "/app/old",
+                        "route",
+                        "Old",
+                        "module m1 at /old-page",
+                        "public/config.json:3",
+                        "/r",
+                        "frontend",
+                        "t",
+                        "public/config.json",
+                    ),
+                ],
+            )
+        code, out, _ = qa_mem("init-status", str(self.t / "qa-out/init"))
+        self.assertEqual(code, 0)
+        st = json.loads(out)
+        self.assertEqual(st["route_warnings"], ["shell route '/app/old' -> '/old-page' (no router entry)"])
+
+    def test_manual_ingest_prints_summary_while_hook_stays_silent(self):
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        qa_out = self.t / "proj/qa-out"
+        d = qa_out / "tickets/PROJ-1-check/.data"
+        d.mkdir(parents=True)
+        (d / "plan.json").write_text(json.dumps({"kind": "plan", "tickets": [{"key": "PROJ-1"}], "cases": []}))
+        env = dict(os.environ, QA_MEM_DB=str(self.t / "mem.db"))
+        # Manual call (empty stdin): prints concise summary
+        r1 = subprocess.run(
+            [sys.executable, str(root / "bin/qa-mem"), "ingest", str(qa_out)],
+            input="",
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("ingested 1 file", r1.stdout)
+        self.assertIn("plans:", r1.stdout)
+        # Re-run when nothing pending: still prints visible confirmation
+        r2 = subprocess.run(
+            [sys.executable, str(root / "bin/qa-mem"), "ingest", str(qa_out)],
+            input="",
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("ingested 0 files (nothing pending)", r2.stdout)
+        # Hook call (SubagentStop JSON on stdin): stays silent on stdout
+        r3 = subprocess.run(
+            [sys.executable, str(root / "bin/qa-mem"), "ingest", str(qa_out)],
+            input=json.dumps({"hook_event_name": "SubagentStop", "stop_hook_active": False}),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertEqual(r3.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

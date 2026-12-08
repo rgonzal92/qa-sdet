@@ -2370,6 +2370,44 @@ _COMMON_UI_BOOLS = {
     "isenabled",
     "isselected",
     "isvisible",
+    "isafter",
+    "isbefore",
+    "issame",
+    "issameorafter",
+    "issameorbefore",
+    "isbetween",
+    "isequal",
+    "isempty",
+    "isnull",
+    "isnil",
+    "isundefined",
+    "isarray",
+    "isfinite",
+    "isinteger",
+    "isnan",
+    "isnumber",
+    "isstring",
+    "isboolean",
+    "isobject",
+    "isdate",
+    "isfunction",
+    "ismatch",
+    "isactive",
+    "ischecked",
+    "isfocused",
+    "ishovered",
+    "ispending",
+    "issubmitting",
+    "issuccess",
+    "isready",
+    "haserror",
+    "hasvalue",
+    "hasdata",
+    "hasmore",
+    "hasnext",
+    "hasprev",
+    "hasown",
+    "hasownproperty",
 }
 
 
@@ -2393,6 +2431,10 @@ def _down_signals(
             local_gates.append({"file": idx.show(path), "signals": sigs})
         for m in _CAP_FIELD_RE.finditer(text):
             w = m.group(1)
+            # Skip method calls like dayjs().isAfter(x), Object.hasOwnProperty(k): capability fields are properties
+            rest = text[m.end() : m.end() + 4].lstrip()
+            if rest.startswith("("):
+                continue
             if len(w) <= 60 and w.lower() not in _COMMON_UI_BOOLS:
                 cap_fields.add(w)
     for path in idx.graphql:

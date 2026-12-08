@@ -393,12 +393,9 @@ def _rank_hop1(
         matched.sort(key=lambda t: (seed_map[t][1], -len(t), t))
         best_term = matched[0]
         best_why, best_tier = seed_map[best_term]
-        # Tier-2 bare capability strings require a structural signal (version-schema, version-check, capability, etc.)
-        if (
-            best_tier >= 2
-            and not signals
-            and kind not in ("resolver", "controller", "validator", "capability", "schema")
-        ):
+        # Tier-2 bare capability strings require a capability, version or schema signal (never a generic validator hit)
+        has_cap_sig = any(s.startswith("capability:") or s in ("version-check", "version-schema") for s in signals)
+        if best_tier >= 2 and not has_cap_sig and kind not in ("capability", "schema"):
             continue
         scored.append((best_tier, _KIND_RANK.get(kind, 6), -len(matched), rel, repo, best_term, best_why))
     scored.sort()

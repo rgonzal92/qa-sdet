@@ -356,6 +356,54 @@ class ConsumersDownCli(Base):
         self.assertEqual(resolver["matched_term"], "SendQuickCmd")
         self.assertFalse(res["capped"])
 
+    def test_down_skips_date_method_calls_and_unrelated_tier2_validators(self):
+        from qa_sdet import consumers
+
+        ws = self.t / "ws_date"
+        fe = ws / "fe-app"
+        analytics = ws / "analytics-svc"
+        _write(
+            fe,
+            "src/routes.tsx",
+            "import { Scheduler } from './Scheduler';\nexport const routes = [{ path: '/scheduler', element: <Scheduler /> }];\n",
+        )
+        _write(
+            fe,
+            "src/Scheduler.tsx",
+            """
+            export function Scheduler({ start, end, device }: any) {
+                const bad = end.isAfter(start) || start.isBefore(end) || Object.hasOwnProperty.call(device, 'id');
+                return <div>{bad ? 'err' : device.supportsCustomCadence}</div>;
+            }
+            """,
+        )
+        _write(
+            analytics,
+            "Validators/DateRangeValidator.cs",
+            """
+            public class DateRangeValidator : AbstractValidator<DateRangeRequest> {
+                public DateRangeValidator() { RuleFor(x => x.End).Must((r, e) => e.isAfter(r.Start)); }
+            }
+            """,
+        )
+        _write(
+            analytics,
+            "Validators/OtherValidator.cs",
+            """
+            public class OtherValidator : AbstractValidator<OtherRequest> {
+                // mentions supportsCustomCadence in a comment only, no capability getter or version check
+                public OtherValidator() { RuleFor(x => x.Id).NotEmpty(); }
+            }
+            """,
+        )
+
+        out = consumers.find_down([], [str(fe)], route="/scheduler", roots=[str(ws)])
+        self.assertNotIn("isAfter", out["capability_fields"])
+        self.assertNotIn("isBefore", out["capability_fields"])
+        self.assertNotIn("hasOwnProperty", out["capability_fields"])
+        self.assertIn("supportsCustomCadence", out["capability_fields"])
+        self.assertEqual(out["backend"]["files"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

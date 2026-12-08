@@ -195,8 +195,10 @@ def cmd_code(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if o.get("--repos") and (o["_"] or "--kind" in o):
         raise core.BadOption("--repos takes no route or --kind")
     kinds = {k.strip() for k in o.get("--kind", "").split(",") if k.strip()} if "--kind" in o else None
-    if kinds is not None and (not kinds or kinds - set(codemap.CODEMAP_KINDS) or not o["_"]):
-        raise core.BadOption(f"--kind takes a route and one or more of {','.join(codemap.CODEMAP_KINDS)}")
+    if kinds is not None and (not kinds or kinds - set(codemap.CODEMAP_KINDS) or (not o["_"] and kinds != {"route"})):
+        raise core.BadOption(
+            f"--kind takes a route and one or more of {','.join(codemap.CODEMAP_KINDS)} (or `--kind route` alone)"
+        )
     print(codemap.code(con, "--repos" if o.get("--repos") else " ".join(o["_"]), kinds=kinds))
     return 0
 
@@ -226,7 +228,10 @@ def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     from . import plugin_log, scan
 
     out = o.get("--out") or core.ensure_qa_out(plugin_log.resolve_project()) / "init"  # the init map
-    print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
+    if o.get("--dry-run"):
+        print(json.dumps(scan.codemap_preview(con, paths, out, o.get("--full", False)), indent=1))
+    else:
+        print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
     return 0
 
 

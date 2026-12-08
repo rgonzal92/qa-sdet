@@ -336,6 +336,25 @@ def _ingest_pending(args: list[str]) -> int:
     )
     for x in said:
         print(x, file=sys.stderr)
+    if not hin and not said:
+        from . import ingest
+
+        s = ingest.LAST_SUMMARY
+        files = s.get("files", 0)
+        if not files:
+            print("ingested 0 files (nothing pending)")
+        else:
+            line = f"ingested {files} file{'s' if files != 1 else ''}"
+            if s.get("plans"):
+                parts = [f"{s.get('stored', 0)} stored ({s.get('hints', 0)} hints)"]
+                if s.get("evicted"):
+                    parts.append(f"{s['evicted']} evicted")
+                if s.get("held"):
+                    parts.append(f"{s['held']} held")
+                if s.get("skipped"):
+                    parts.append(f"{s['skipped']} skipped")
+                line += f" (plans: {', '.join(parts)})"
+            print(line)
     return 2 if said else 0
 
 

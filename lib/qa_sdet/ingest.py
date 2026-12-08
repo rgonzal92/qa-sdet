@@ -884,6 +884,7 @@ SETTLE_NS = 2_000_000_000  # a file this long untouched keeps a stat no later wr
 
 
 PARKED = []  # run.json / code-map files this process could not ingest (shown to the agent by the hook)
+LAST_SUMMARY: dict[str, int] = {}  # counts for manual `qa-mem ingest <dir>` stdout summary (cleared per at_stop)
 
 
 def parked(f):
@@ -965,16 +966,23 @@ def init_status(init_dir):
         con = core.connect()
         try:
             out["remap"] = codemap.remap_notes(con)
-            if not known_routes:
+            router_pages = {
+                core.norm_route(row["page"])
                 for row in con.execute(
                     "SELECT page, value FROM codemap WHERE kind='route' AND area='frontend' AND page!='*'"
-                ):
-                    if not codemap.MODULE_RE.fullmatch(str(row["value"] or "")):
-                        known_routes.add(core.norm_route(row["page"]))
+                )
+                if not codemap.MODULE_RE.fullmatch(str(row["value"] or ""))
+            }
+            if not known_routes:
+                known_routes |= router_pages
                 if known_routes:
                     for shell_route, (_, mod_route) in codemap.module_bindings(con).items():
                         if mod_route in known_routes:
                             known_routes.add(shell_route)
+            if router_pages:
+                for shell_route, (_, mod_route) in sorted(codemap.module_bindings(con).items()):
+                    if mod_route not in router_pages:
+                        out["route_warnings"].append(f"shell route '{shell_route}' -> '{mod_route}' (no router entry)")
         finally:
             con.close()
     if known_routes:
@@ -1120,6 +1128,8 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
                 print(f"qa-mem: trace of {f} not kept: {moved} moved since the plan read it", file=sys.stderr)
                 heads = ""  # given up: the files it would anchor are not the ones the plan read
                 trace_note = f"skipped ({moved} moved since the plan read it)"
+                LAST_SUMMARY["plans"] = LAST_SUMMARY.get("plans", 0) + 1
+                LAST_SUMMARY["skipped"] = LAST_SUMMARY.get("skipped", 0) + 1
             elif f.name == "plan.json":
                 plan = plan_file.parse(data)
                 project = core.project_of(f.parent.parent)
@@ -1128,12 +1138,19 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
                 reason = str(tr.get("reason") or "")
                 held = reason if reason.startswith("dirty repo:") else None
                 heads = (heads or _heads(f.parent.parent, tr.get("repos"))) if held else ""
+                LAST_SUMMARY["plans"] = LAST_SUMMARY.get("plans", 0) + 1
                 if tr.get("stored"):
                     ev = int(tr.get("evicted") or 0)
                     ev_part = f", evicted {ev} older hint{'s' if ev != 1 else ''}" if ev else ""
                     trace_note = f"stored #{tr['id']} ({tr.get('hints', 0)} hints, {tr.get('files', 0)} files{ev_part})"
+                    LAST_SUMMARY["stored"] = LAST_SUMMARY.get("stored", 0) + 1
+                    LAST_SUMMARY["hints"] = LAST_SUMMARY.get("hints", 0) + int(tr.get("hints") or 0)
+                    LAST_SUMMARY["evicted"] = LAST_SUMMARY.get("evicted", 0) + ev
+                elif held:
+                    LAST_SUMMARY["held"] = LAST_SUMMARY.get("held", 0) + 1
                 elif reason:
                     trace_note = f"skipped ({reason})"
+                    LAST_SUMMARY["skipped"] = LAST_SUMMARY.get("skipped", 0) + 1
             elif f.name.startswith("code-map-"):
                 cm = scrub.redact_json(json.loads(data))
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)
@@ -1153,6 +1170,7 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
             )
             err.unlink(missing_ok=True)
             n += 1
+            LAST_SUMMARY["files"] = LAST_SUMMARY.get("files", 0) + 1
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
             print(f"qa-mem: will retry {f}: {e}", file=sys.stderr)
             _notice(f, "ingest_retry", {"file": f.name, "error_type": type(e).__name__, "detail": str(e)})
