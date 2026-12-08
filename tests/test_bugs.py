@@ -961,6 +961,7 @@ class BugReference(unittest.TestCase):
             (h.upper(), [("hash", h)]),
             ("bug-3", [("draft", "BUG-3")]),
             ("PROJ-12 and BUG-1", [("jira", "PROJ-12"), ("draft", "BUG-1")]),
+            ("MY_PROJ-12 and BUG-2", [("jira", "MY_PROJ-12"), ("draft", "BUG-2")]),  # #79: underscore in Jira key
             ("TC-12", [("jira", "TC-12")]),  # a Jira project called TC is possible
             ("CAFE-12", [("jira", "CAFE-12")]),
             ("BUG-9 | <img src=x>", [("draft", "BUG-9")]),

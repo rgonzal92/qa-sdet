@@ -227,6 +227,14 @@ class Approvals(Base):
             plan_lint.gate(self.with_items(*elsewhere, kind="explore"), self.run_dir, "explore", [], ["/b"])
         no_block = {k: v for k, v in self.plan.items() if k != "approvals"} | {"kind": "explore"}
         plan_lint.gate(no_block, self.run_dir, "explore", [], ["/a"])  # an explore plan before the review: ungated
+        # #108: a ticket plan without approvals is refused even under --mode explore or --mode spot-check
+        ticket_no_approvals = {k: v for k, v in self.plan.items() if k != "approvals"} | {
+            "kind": "ticket",
+            "may_change": ["Delete zone 12"],
+        }
+        for mode in ("explore", "spot-check"):
+            with self.assertRaisesRegex(core.BadInput, "`approvals` is missing"):
+                plan_lint.gate(ticket_no_approvals, self.run_dir, mode, ["TC-1"], ["/a"])
 
     def test_an_approval_scoped_to_a_route_reaches_that_route_only(self):
         from qa_sdet import approvals

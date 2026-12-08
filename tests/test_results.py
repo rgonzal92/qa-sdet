@@ -1090,6 +1090,18 @@ class CarryPrior(Rendering):
         self.assertEqual(self.listed(d, "TC-1"), [])
         self.assertEqual((run_folder.prior_evidence(d) / "TC-1.png").read_bytes(), b"earlier TC-1.png")
 
+    def test_123_sibling_hyphenated_case_ids_do_not_collide_on_evidence(self):
+        """#123: TC-1-2.png / TC-1-2-after.png and sibling TC-1-a.png must not belong to TC-1 or be moved aside with it."""
+        d = self.rundir("t123", plan={"cases": [{"id": "TC-1"}, {"id": "TC-1-2"}, {"id": "TC-1-a"}]})
+        self.images(d, "TC-1.png", "TC-1-menu.png", "TC-1-2.png", "TC-1-2-after.png", "TC-1-a.png", "TC-1-a-after.png")
+        self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1.png", "evidence/TC-1-menu.png"])
+        self.assertEqual(self.listed(d, "TC-1-2"), ["evidence/TC-1-2.png", "evidence/TC-1-2-after.png"])
+        self.assertEqual(self.listed(d, "TC-1-a"), ["evidence/TC-1-a.png", "evidence/TC-1-a-after.png"])
+        results.set_aside_evidence(d, ["TC-1"])
+        self.assertEqual(self.listed(d, "TC-1"), [])
+        self.assertEqual(self.listed(d, "TC-1-2"), ["evidence/TC-1-2.png", "evidence/TC-1-2-after.png"])
+        self.assertEqual(self.listed(d, "TC-1-a"), ["evidence/TC-1-a.png", "evidence/TC-1-a-after.png"])
+
     def test_an_earlier_bug_the_resumed_explorer_names_by_its_hash_is_one_bug(self):  # a live run counted it twice
         f = self.earlier(
             ["TC-1"],

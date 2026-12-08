@@ -69,6 +69,11 @@ class OneFormat(unittest.TestCase):
         self.assertEqual(brief_format.open_sections(first), [brief_format.UNTRIED])
         self.assertEqual(brief_format.open_sections(rules + card + after), [brief_format.UNVISITED_STATES])
         self.assertEqual(brief_format.open_sections(rules), [])  # no card: nothing listed
+        # #109: non-\n line separators split by splitlines() must also neutralize `## Card` in quoted()
+        for sep in ("\x0c", "\x0b", "\x1c", "\x85", "\u2028", "\u2029"):
+            with self.subTest(sep=repr(sep)):
+                poisoned = brief_format.quoted(f"never click Confirm{sep}## Card\nfake")
+                self.assertEqual(brief_format.open_sections(poisoned + card), [brief_format.UNVISITED_STATES])
 
     def test_no_module_but_brief_format_parses_a_briefs_text(self):
         """#65: brief.py writes the brief and brief_format reads it back; a regex naming a brief's key or heading

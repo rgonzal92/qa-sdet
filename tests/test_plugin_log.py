@@ -569,6 +569,10 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertEqual(out, "TICKET-1 failed after TICKET-2 and TICKET-3 (HTTP-500, UTF-8)")
         self.config(jiraKeyPrefix="HTTP")
         self.assertIn("TICKET-4", digest.Anonymizer(self.proj, core.config()).text(text))
+        # #79: Jira keys with underscores are masked whole (no leaking MY_ prefix)
+        anon_u = digest.Anonymizer(self.proj, {"jiraKeyPrefix": "MY_PROJ"})
+        self.assertEqual(anon_u.text("see MY_PROJ-12 and MY_PROJ-12_notes"), "see TICKET-1 and TICKET-1_notes")
+        self.assertNotIn("MY_", anon_u.command("qa-mem rundir proj --keys MY_PROJ-12"))
 
     def test_99_100_139_digest_leaks_malformed_events_and_db_fail_wording(self):
         # #99(1): page title containing ' - ' masked completely up to '- Console:'

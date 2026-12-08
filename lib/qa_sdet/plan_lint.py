@@ -543,7 +543,7 @@ def gate(
         raise core.BadInput(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
         )
-    if not _ticketed(mode) and approvals.present(plan):
+    if not _ticketed(mode) and (approvals.present(plan) or plan_file.kind(plan) in ("plan", "ticket")):
         if said := approvals.for_cases(plan, given_ids, routes).refusals:
             raise core.BadInput(
                 f"dispatch: {run_folder.plan(run)} is not reconciled: record the user's decision on each needed "

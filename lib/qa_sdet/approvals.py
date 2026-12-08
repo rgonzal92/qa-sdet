@@ -58,6 +58,7 @@ class ApprovalItem:
     rule: str  # the safety rule that gates it, '' for none
     status: str  # one of STATUSES as written, else what was written
     missing_params: list[str]  # the parameters whose value is blank or a placeholder (PLACEHOLDER_RE)
+    bad_scope: tuple[str, ...] = ()  # malformed scoping fields (`cases` and/or `routes`): refuses dispatch, covers none
 
 
 @core.record
@@ -152,9 +153,11 @@ def _item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
     if status not in STATUSES:
         said.append(f"`status` must be one of {', '.join(STATUSES)}")
     cases, routes = x.get("cases", []), x.get("routes", [])
-    if not isinstance(cases, list):
+    cases_bad = not isinstance(cases, list) or any(not isinstance(c, str) or not c.strip() for c in cases)
+    routes_bad = not isinstance(routes, list) or any(not isinstance(r, str) or not r.strip() for r in routes)
+    if cases_bad:
         said.append("`cases` must be a list of case ids")
-    if not isinstance(routes, list):
+    if routes_bad:
         said.append("`routes` must be a list of routes")
     params = x.get("parameters", {})
     if not isinstance(params, dict):
@@ -171,6 +174,7 @@ def _item(x: JsonObj, n: int) -> tuple[ApprovalItem, list[str]]:
         rule=flat(x.get("rule")),
         status=status,
         missing_params=[k for k, p in values.items() if is_placeholder(p)],
+        bad_scope=tuple(f for f, bad in (("cases", cases_bad), ("routes", routes_bad)) if bad),
     )
     return item, said
 
@@ -223,11 +227,13 @@ def for_cases(plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[s
 
 
 def _mine(items: list[ApprovalItem], ids: set[str] | None, routes: list[str]) -> list[ApprovalItem]:
-    """for_cases' scoping rule: the items that cover a dispatch of the cases `ids` (None: every item) on `routes`."""
+    """for_cases' scoping rule: the items that cover a dispatch of the cases `ids` (None: every item) on `routes`.
+    An item with a malformed `cases` or `routes` field covers nothing (never leaks into MAY CHANGE; _refusals refuses)."""
     return [
         i
         for i in items
-        if ids is None or (ids & set(i.cases) if i.cases else not i.routes or workspace.covers(i.routes, routes))
+        if not i.bad_scope
+        and (ids is None or (ids & set(i.cases) if i.cases else not i.routes or workspace.covers(i.routes, routes)))
     ]
 
 
@@ -247,6 +253,11 @@ def _refusals(a: PlanApprovals, mine: list[ApprovalItem]) -> list[str]:
     out = []
     if a.reviewed is not True:
         out.append(f"`approvals.reviewed` is not true: the run's approval review has not happened ({DOC})")
+    for i in a.items:
+        if i.bad_scope:
+            name = f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'})"
+            fields = " and ".join(f"`{f}`" for f in i.bad_scope)
+            out.append(f"{name} has malformed {fields}: give a list of strings so dispatch knows which pages it covers")
     for i in mine:
         name = f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'})"
         if i.status not in DECIDED:

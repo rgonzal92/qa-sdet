@@ -137,8 +137,10 @@ def prior_evidence(run: str | Path) -> Path:
 # letter case (tc-1.png is TC-1's; #74 decision 7).
 EVIDENCE = "evidence"  # the explorer's images folder (EXPLORER_SUBDIRS)
 NAMED_ID_RE = re.compile(r"[\w.-]{1,40}")  # an id safe to name images by: <id>.png names no path out of evidence/
-_IMAGE_SLUG_HEAD, _IMAGE_SLUG_TAIL = "[A-Za-z0-9]", "[A-Za-z0-9._-]"
-# a capture's slug as run-cases takes it: its own file in the case, well under a file name's 255 bytes
+_IMAGE_SLUG_HEAD, _IMAGE_SLUG_TAIL = "[A-Za-z]", "[A-Za-z0-9._-]"
+_BUG_ID_RE = re.compile(r"BUG-\d+", re.I | re.A)
+# a capture's slug as run-cases takes it: starts with an ASCII letter so it can never name a sibling hyphen-numbered
+# case id like TC-1-2; well under a file name's 255 bytes
 CAPTURE_SLUG_RE = re.compile(rf"{_IMAGE_SLUG_HEAD}{_IMAGE_SLUG_TAIL}{{0,59}}")
 CONSOLE = "console"  # the console card's slug: BUG-<n>-console.png
 
@@ -164,10 +166,26 @@ def console_card_name(bid: str) -> str:
 
 def image_slug(name: str, owner: str) -> str | None:
     """What file `name` is of `owner`'s images, its letter case ignored: '' for its own image (`<owner>.png`), the slug
-    as written for `<owner>-<slug>.png` (`console` the console card's), None for none of them (TC-10.png is not
-    TC-1's)."""
-    m = re.fullmatch(rf"{re.escape(owner)}(?:-({_IMAGE_SLUG_HEAD}{_IMAGE_SLUG_TAIL}*))?\.png", name, re.I | re.A)
+    as written for `<owner>-<slug>.png` (`console` the console card's), None for none of them (TC-10.png and TC-1-2.png
+    are not TC-1's: a case slug starts with an ASCII letter so a hyphen-numbered case id cannot collide; BUG-<n> ids are
+    strictly numeric, so BUG-1-2.png remains BUG-1's additional screenshot)."""
+    head = "[A-Za-z0-9]" if _BUG_ID_RE.fullmatch(owner) else _IMAGE_SLUG_HEAD
+    m = re.fullmatch(rf"{re.escape(owner)}(?:-({head}{_IMAGE_SLUG_TAIL}*))?\.png", name, re.I | re.A)
     return None if m is None else m.group(1) or ""
+
+
+def image_owner(name: str, owners: Iterable[str]) -> str | None:
+    """Which owner among `owners` owns evidence file `name`, ignoring letter case: the longest matching owner wins
+    (an exact `<owner>.png` beats a shorter prefix `<owner>-<slug>.png`), or None if none matches. Prevents a
+    hyphen-suffixed sibling case id like `TC-1-a` from having its images claimed by `TC-1`."""
+    best: tuple[int, int, str] | None = None
+    for o in owners:
+        if not o or (slug := image_slug(name, o)) is None:
+            continue
+        rank = (len(o), 1 if slug == "" else 0, o)
+        if best is None or rank[:2] > best[:2]:
+            best = rank
+    return best[2] if best else None
 
 
 def is_image_of(name: str, owners: Iterable[str]) -> bool:
@@ -212,9 +230,13 @@ def evidence_png(path: str | Path, must_exist: bool = True) -> Path:
 
 
 def new_image(run: str | Path, owner: str, slug: str = "") -> Path:
-    """Where `owner`'s image `slug` is about to be taken (image_name), its evidence folder made: evidence_png's path."""
+    """Where `owner`'s image `slug` is about to be taken (image_name), its evidence folder made: evidence_png's path.
+    A non-empty slug must match `image_slug` for `owner` (e.g. a case slug starts with an ASCII letter)."""
+    name = image_name(owner, slug)
+    if slug and image_slug(name, owner) is None:
+        raise core.BadInput(f"evidence: invalid image slug {slug!r} for {owner} (start with an ASCII letter)")
     evidence_dir(run).mkdir(exist_ok=True)
-    return evidence_png(evidence_dir(run) / image_name(owner, slug), must_exist=False)
+    return evidence_png(evidence_dir(run) / name, must_exist=False)
 
 
 def evidence_names(run: str | Path) -> tuple[str, ...]:

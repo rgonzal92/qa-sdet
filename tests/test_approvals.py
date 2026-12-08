@@ -127,6 +127,22 @@ class Read(unittest.TestCase):
         (i,) = approvals.read(plan(item("A1", parameters=params))).items
         self.assertEqual(i.missing_params, ["window", "baseline", "device", "cleanup"])
 
+        for bad in (
+            {"cases": "TC-2"},
+            {"cases": [None]},
+            {"cases": [["TC-2"]]},
+            {"cases": ["TC-2", ""]},
+            {"routes": "/list"},
+            {"routes": [None]},
+            {"routes": [["/list"]]},
+        ):
+            with self.subTest(bad=bad):
+                p = plan(item("APR-1", target="zone 12", cases=[]) | bad)
+                scoped = approvals.for_cases(p, ["TC-1"], ["/form"])
+                self.assertEqual(scoped.may_change, [], bad)
+                self.assertTrue(any("malformed" in r for r in scoped.refusals), scoped.refusals)
+                self.assertTrue(approvals.read(p).malformed, bad)
+
     def test_an_item_without_an_id_gets_its_place(self):
         raw = item("A1")
         del raw["id"]

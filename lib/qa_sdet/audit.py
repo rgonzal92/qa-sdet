@@ -548,7 +548,7 @@ def scrub_run(run_dir: str | Path) -> None:
     report reads them, and the hooks' scrub pass may not have reached them yet (it stops after a few seconds)."""
     from . import scrub  # only teardown and the report need it
 
-    ev_dir = Path(run_dir) / "evidence"
+    ev_dir = run_folder.evidence_dir(run_dir)
     ev_files = [
         f
         for f in (ev_dir.iterdir() if ev_dir.is_dir() and not ev_dir.is_symlink() else ())

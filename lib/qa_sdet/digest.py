@@ -44,8 +44,9 @@ _TECH_PREFIXES = {
 # the credential of a URL is masked before this runs (`[REDACTED]@`, the guard's `[masked]@`): it stays in the host part,
 # which _replace_url cuts at its last `@`
 _URL_RE = re.compile(r"(https?://)((?:\[[A-Za-z-]+\]@)?[^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
-# not `\b`: `_` joins a key to a word (`PROJ-124_notes`), and the key is still the ticket's
-_JIRA_KEY_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d+)(?![A-Za-z0-9])")
+# not `\b`: `_` joins a key to a word (`PROJ-124_notes`), and the key is still the ticket's; a Jira project key may
+# hold underscores (`MY_PROJ-12`, matching core.KEY_RE)
+_JIRA_KEY_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9_]+)-(\d+)(?![A-Za-z0-9])", re.ASCII)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
 # a route or a file path, with the label text() put in front of it; its words are the app's (found live: 82 of a
@@ -183,7 +184,7 @@ _CMD_SAFE_RE = re.compile(
     r"|\d+(?:[.,:x]\d+)*%?"  # a number
     r"|f?\d*e\d+"  # a ref from a snapshot
     r"|[0-9a-f]{8,40}"  # a hash
-    r"|[A-Z][A-Z0-9]*-\d+"  # a ticket key, a case id: text() masks the first
+    r"|[A-Z][A-Z0-9_]*-\d+"  # a ticket key, a case id: text() masks the first
     r"|\S*/\S*|<[\w-]+>"  # a path, a route, a URL, a placeholder: text() masks their words
 )
 _CMD_WORDS = frozenset(

@@ -33,6 +33,9 @@ class Keys(Base):
         with self.assertRaisesRegex(core.BadInput, "jiraKeyPrefix"):
             workspace.expand_keys(["1234"], None)
         self.assertEqual(workspace.expand_keys(["OPS-7"], None), ["OPS-7"])  # full keys need no prefix
+        # #79: Jira keys with underscores
+        self.assertEqual(workspace.expand_keys(["12", "MY_PROJ-34"], "my_proj-"), ["MY_PROJ-12", "MY_PROJ-34"])
+        self.assertEqual(workspace.expand_keys(["MY_PROJ-12"], None), ["MY_PROJ-12"])
 
     def test_only_ascii_digits(self):  # OPS-١٢٣ was accepted and would go to Jira as is
         for bad in ("OPS-\u0661\u0662", "\u0661\u0662"):
@@ -684,6 +687,29 @@ class Teardown(Closing):
         self.assertIn("Login failed", (self.d / "REPORT.md").read_text())  # the signal is there, its value masked
         for said in ((self.d / "REPORT.md").read_text(), out):
             self.assertNotIn("tiger-lily-42", said)
+
+    def test_107_teardown_refuses_while_another_run_or_slug_is_live(self):
+        """#107: tearing down an earlier folder or another slug must not stop the live run's marker or close its browser."""
+        other = self.proj / "qa-out/tickets/PROJ-2-other"
+        run_folder.data(other).mkdir(parents=True)
+        run_folder.plan(other).write_text(json.dumps(PLAN1))
+        ops.marker_start(self.proj, run_dir=other, slug="form")
+        self.run_file(**{**RUN1, "status": "INCOMPLETE"})
+        b = Browser()
+        with FakeBrowser(b):
+            code, out, err = cli("teardown", str(self.proj), str(self.d), "form", "--no-index")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("another run is live", out + err)
+        self.assertTrue((self.proj / "qa-out/.active").is_file())
+        self.assertEqual(b.saved() + b.closed(), 0)
+        # Same run folder, different slug is also refused
+        ops.marker_start(self.proj, run_dir=self.d, slug="list")
+        with FakeBrowser(b):
+            code, out, err = cli("teardown", str(self.proj), str(self.d), "form", "--no-index")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("another run is live", out + err)
+        self.assertTrue((self.proj / "qa-out/.active").is_file())
+        self.assertEqual(b.saved() + b.closed(), 0)
 
     def test_only_a_run_never_closed_is_rescued(self):
         """The rescue fires on a run file missing, an earlier attempt's, with no status or INCOMPLETE: a run closed

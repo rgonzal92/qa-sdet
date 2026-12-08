@@ -723,8 +723,14 @@ class Dispatch(Base):
         self.assertEqual(self.dispatch("/#/list?a=1")[1]["slug"], "list")
         self.assertEqual(self.dispatch("/#/list?a=2")[1]["slug"], "list-2")
         self.assertEqual(self.dispatch("https://qa.example.com/#/list?a=1")[1]["slug"], "list")  # --resume
-        self.assertEqual(core.route_key("/app?x=1#/list?a=2"), ("/app#/list", "x=1&a=2"))
+        self.assertEqual(core.route_key("/app?x=1#/list?a=2"), ("/app#/list", "a=2&x=1"))
         self.assertEqual(core.route_key("/list#section?a=2"), ("/list", ""))  # a plain anchor is no route
+        # #155: reordered or differently encoded query params canonicalize to one page
+        self.assertTrue(core.same_page("/index.php?page=zones&tab=1", "/index.php?tab=1&page=zones"))
+        self.assertTrue(core.same_page("/list?q=a%20b", "/list?q=a+b"))
+        self.assertTrue(core.same_page("/list?q=a%2Fb", "/list?q=a/b"))
+        self.assertEqual(core.keyed_route("/index.php?tab=1&page=zones"), "/index.php?page=zones&tab=1")
+        self.assertEqual(core.keyed_route("/list?token=[REDACTED]"), "/list?token=[REDACTED]")
 
     def test_resume_dispatches_an_unfinished_route_back_into_its_run_file(self):  # found in audit: stuck BLOCKED
         from qa_sdet import runstate

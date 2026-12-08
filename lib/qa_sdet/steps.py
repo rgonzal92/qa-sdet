@@ -104,7 +104,7 @@ READ_JS = {
 # one every POLL. The expected value enters as JSON data; the locator is the eval's target, never code.
 READ_POLL_JS = (
     "async el => {{ const read = () => {read}, want = {want}, end = Date.now() + {ms}; "
-    "const norm = s => String(s).split(/\\s+/).filter(Boolean).join(' '); "
+    "const norm = s => String(s).split(/[\\s\\x1c-\\x1f\\u0085]+/).filter(Boolean).join(' '); "
     "const hit = v => want === null || ({contains}norm(v) === norm(want)); "
     "let v = read(); while (!hit(v) && el.isConnected && Date.now() < end) {{ "
     "await new Promise(ok => setTimeout(ok, 100)); v = read(); }} return JSON.stringify({{v}}); }}"
@@ -194,7 +194,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
   const built = (s, run) => { let L = null;
     try { L = s.loc ? build(s.loc) : null; if (s.loc2) build(s.loc2); } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
     return run(L); };
-  const norm = v => String(v).split(/\s+/).filter(Boolean).join(' ');
+  const norm = v => String(v).split(/[\s\x1c-\x1f\u0085]+/).filter(Boolean).join(' ');
   const matches = (read, v, want) => { const g = norm(v), w = norm(want); return read === 'text' && w ? g.includes(w) : g === w; };
   const READ = {text: el => (__TEXT__), value: el => (__VALUE__), visible: el => (__VISIBLE__)};
   const value = async (L, read, ms) => { let n;
@@ -489,8 +489,8 @@ def _capture_step(step: dict, where: str) -> None:
     slug = step.get("capture")
     if not isinstance(slug, str) or not run_folder.CAPTURE_SLUG_RE.fullmatch(slug):
         raise core.BadInput(
-            f"{where}: `capture` is a filename slug like 'dropdown' (1-60 letters, digits, ., _, -; it saves "
-            "TC-<n>-<slug>.png)"
+            f"{where}: `capture` is a filename slug like 'dropdown' (1-60 letters, digits, ., _, -, starting with a "
+            "letter; it saves TC-<n>-<slug>.png)"
         )
     _capture_targets(step.get("target"), where)
     label = step.get("label")
@@ -600,10 +600,15 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
     return (str(r["v"]), "") if r is not None and "v" in r else (None, _error(a.why()))
 
 
+# Whitespace class matching JS `/[\s\x1c-\x1f\u0085]+/` across all Unicode code points (Python `\s` already includes
+# \x1c-\x1f and \u0085; adding U+FEFF matches JS `\s` identically so page checks and Python _matches never disagree).
+_WS_RE = re.compile(r"[\s\ufeff]+")
+
+
 def _matches(read: str, value: str, want: str) -> bool:
     """A text holds the expected text (whitespace collapsed, as a person reads it; an empty expected text is an empty
     text, not every text); a value, a count or visible is it."""
-    got, want = " ".join(value.split()), " ".join(want.split())
+    got, want = _WS_RE.sub(" ", value).strip(), _WS_RE.sub(" ", want).strip()
     return want in got if read == "text" and want else got == want
 
 

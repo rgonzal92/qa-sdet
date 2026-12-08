@@ -108,7 +108,7 @@ def quoted(text: str) -> str:
     """A project's own text (qa-rules.md, the known bugs) as a brief holds it: a line that spells the card's heading
     gets one leading space, still a heading to a reader of Markdown, so the brief's one CARD line is its writer's
     (found by the code audit: `## Card` in qa-rules.md hid the card's open sections from the stop check)."""
-    return "\n".join(" " + x if x.rstrip() == CARD else x for x in text.split("\n"))
+    return "".join(" " + x if x.rstrip() == CARD else x for x in text.splitlines(keepends=True))
 
 
 def _card(text: str) -> str:

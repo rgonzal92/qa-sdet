@@ -13,7 +13,7 @@ import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true); importing typing costs every call ~5 ms
 if TYPE_CHECKING:  # NOSONAR
@@ -644,7 +644,8 @@ def route_hash(fragment: str) -> str:
 def route_key(r: object) -> tuple[str, str]:
     """(norm_route, query): /list?a=1 and /list?a=2 are two routes of one card (two explorers, two run files); so are
     /#/list?a=1 and /#/list?a=2, an SPA hash route's query. A section route has none in its fragment: a `?` there is
-    a tree title's own (norm_route keeps it)."""
+    a tree title's own (norm_route keeps it). Query pairs are canonicalized (sorted, decoded and re-encoded) so
+    reordered or differently percent-encoded params name one page."""
     r = str(r or "").strip()
     page = norm_route(r)
     try:
@@ -654,7 +655,10 @@ def route_key(r: object) -> tuple[str, str]:
     host, _, frag = page.partition("#")
     section = _segments(frag)[:1] == [SECTION_SEGMENT] and host in section_hosts()
     fq = parts.fragment.partition("?")[2] if route_hash(parts.fragment) and not section else ""
-    return page, "&".join(x for x in (parts.query, fq) if x)
+    raw = "&".join(x for x in (parts.query, fq) if x)
+    if not raw:
+        return page, ""
+    return page, urlencode(sorted(parse_qsl(raw, keep_blank_values=True)), safe="[]")
 
 
 def keyed_route(r: object) -> str:
@@ -772,9 +776,9 @@ def bug_hash(route: object, symptom: object) -> str:
     return hashlib.sha1(f"{norm(route)}|{norm(symptom)}".encode(), usedforsecurity=False).hexdigest()[:12]
 
 
-# a Jira key, the one rule (workspace.KEY_RE is this): upper case, two characters or more before its dash; ASCII: Jira
-# keys never hold other digits
-KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+", re.ASCII)
+# a Jira key, the one rule (workspace.KEY_RE is this): upper case letters, digits or underscore, two characters or
+# more before its dash; ASCII: Jira keys never hold other digits
+KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+", re.ASCII)
 
 
 @record

@@ -490,7 +490,7 @@ def _str_list(v):
 
 _UNSET = (None, "")
 JIRA_KEYS = (  # (key, its unset values, test of a set value, what the line checks, the fix): unset is always fine
-    ("jiraKeyPrefix", _UNSET, lambda v: _upper_key(r"[A-Z][A-Z0-9]+", v, "-"), "jiraKeyPrefix is a Jira project key",
+    ("jiraKeyPrefix", _UNSET, lambda v: _upper_key(r"[A-Z][A-Z0-9_]+", v, "-"), "jiraKeyPrefix is a Jira project key",
      'the letters before the ticket number: e.g. "jiraKeyPrefix": "PROJ"'),
     ("releaseTemplates", (None, []), lambda v: isinstance(v, list) and all(isinstance(t, str) and "{version}" in t for t in v),
      "releaseTemplates lists release names with {version}",

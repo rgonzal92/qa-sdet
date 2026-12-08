@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from . import audit, bug_draft, core, evidence, locators, results, run_folder
+from . import audit, bug_draft, core, evidence, locators, plan_file, results, run_folder
 from .run_folder import KEYS, LISTS, OWNED, PAGE_LISTS, RECORD_KEYS, TEXTS
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -91,30 +91,45 @@ def _reopen(doc: JsonObj) -> None:
 
 
 # ---------- qa-mem case ----------
-def _case_image(run: Path, cid: str, path: str, bug_id: str = "") -> str:
+def _plan_owners(run: Path) -> tuple[str, ...]:
+    """Case ids listed in the run folder's plan.json (for sibling-aware evidence ownership)."""
+    return tuple(
+        dict.fromkeys(
+            cid for c in plan_file.entries(plan_file.load(run), "cases") if (cid := str(c.get("id") or "").strip())
+        )
+    )
+
+
+def _case_image(
+    run: Path, cid: str, path: str, bug_id: str = "", what: str = "case", owners: tuple[str, ...] = ()
+) -> str:
     """`evidence/<name>` of a case's image: <cid>[-<slug>].png in <run-folder>/evidence/, or, for a FAIL with its BUG-<m>
     (bug_id), that bug's BUG-<m>[-<slug>].png (found live: the explorer gave the bug's image it had just taken); in any
-    letter case (run_folder.image_slug)."""
+    letter case (run_folder.image_owner, so a sibling id's image cannot be claimed)."""
     ev = run_folder.evidence_dir(run)
     given = Path(path)
+    if not given.is_absolute() and given.parts[:1] == (run_folder.EVIDENCE,):
+        given = run / given
     p = given.resolve()
     ids = [cid, bug_id] if bug_id else [cid]
-    if p.parent != ev.resolve() or not run_folder.is_image_of(p.name, ids):
+    all_owners = tuple(dict.fromkeys([*ids, *owners]))
+    owner = run_folder.image_owner(p.name, all_owners)
+    if p.parent != ev.resolve() or owner is None or owner.lower() not in {i.lower() for i in ids}:
         named = lambda i: f"{ev / run_folder.image_name(i)} or {ev / run_folder.image_name(i, '<slug>')}"
         bug_too = f", or its bug's {named(bug_id)}" if bug_id else ""
+        opt = "--evidence" if what == "case" else "cases.evidence"
         raise core.BadInput(
-            f"case: --evidence must be {named(cid)}{bug_too} (the report finds case screenshots by the case's id)"
+            f"{what}: {opt} must be {named(cid)}{bug_too} (the report finds case screenshots by the case's id)"
         )
     if given.is_symlink() or p.is_symlink() or not p.is_file() or not p.stat().st_size:
-        raise core.BadInput(f"case: no image at {p} yet: take it first (references/playwright-cli-tips.md)")
+        raise core.BadInput(f"{what}: no image at {p} yet: take it first (references/playwright-cli-tips.md)")
     return run_folder.evidence_rel(p.name)
 
 
-def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
-    """`qa-mem case <run-folder> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
-    [--evidence-error '<why>'] [--bug <id>] [--blocked-by <reason>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
-    the file starts from the brief when this attempt has none."""
-    run = run_folder.require_dir(run_dir, "case")
+def _validate_case(
+    run: Path, result: CaseResult, what: str = "case", owners: tuple[str, ...] = ()
+) -> tuple[JsonObj, dict[str, bool]]:
+    """Validate and build one case entry for run-<slug>.json (shared by `qa-mem case` and `qa-mem record`)."""
     cid, status, note, bug = (
         result.case_id.strip(),
         core.case_status(result.status),  # INCONCLUSIVE / NOT EXECUTED too: the words the reports show
@@ -125,36 +140,38 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     ev_given = [x for x in ev_raw if str(x).strip()]
     ev_err = " ".join(str(result.evidence_error or "").split())
     if not run_folder.NAMED_ID_RE.fullmatch(cid):
-        raise core.BadInput("case: give the case's id as the brief does (TC-1)")
+        raise core.BadInput(f"{what}: give the case's id as the brief does (TC-1)")
     if status is None:
-        raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)}")
+        raise core.BadInput(f"{what}: the status is one of {', '.join(CASE_SAID)}")
     if not note:
-        raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
+        raise core.BadInput(f"{what}: --note says what you saw (PASS, FAIL) or which step stopped it and why")
     if status == "FAIL" and not results.names_bug(bug):
-        raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
+        raise core.BadInput(f"{what}: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
     blocked_by = result.blocked_by.strip().lower()
     if (status == "BLOCKED") != (blocked_by in core.BLOCK_REASONS):
         raise core.BadInput(
-            f"case: a BLOCKED case, and only one, says why: --blocked-by {'|'.join(core.BLOCK_REASONS)}"
+            f"{what}: a BLOCKED case, and only one, says why: --blocked-by {'|'.join(core.BLOCK_REASONS)}"
         )
     if blocked_by == "bug" and not results.names_bug(bug):
-        raise core.BadInput("case: --blocked-by bug names the bug that stopped it: --bug BUG-<n>, a hash or a Jira key")
+        raise core.BadInput(
+            f"{what}: --blocked-by bug names the bug that stopped it: --bug BUG-<n>, a hash or a Jira key"
+        )
     if result.unannotated and not ev_given:
-        raise core.BadInput("case: --unannotated says the --evidence image is a plain screenshot; give its --evidence")
+        raise core.BadInput(
+            f"{what}: --unannotated says the --evidence image is a plain screenshot; give its --evidence"
+        )
     ev_list: list[str] = []
     if ev_given:
         if status == "NOT_RUN":
             raise core.BadInput(
-                "case: --evidence is only for executed cases (PASS, FAIL, QUESTION, BLOCKED), not NOT_RUN"
+                f"{what}: --evidence is only for executed cases (PASS, FAIL, QUESTION, BLOCKED), not NOT_RUN"
             )
         m = re.search(r"\b(BUG-\d+)\b", bug) if status == "FAIL" else None
-        ev_list = list(dict.fromkeys(_case_image(run, cid, p, m.group(1) if m else "") for p in ev_given))
-    fields = _brief(run, slug, "case")
-    _refuse_not_given(run, slug, [cid], "case")  # found in review: any id was taken, another page's case too
+        ev_list = list(dict.fromkeys(_case_image(run, cid, p, m.group(1) if m else "", what, owners) for p in ev_given))
     # fail closed: an image is annotated only when it is a whole PNG with the marker; one that is no PNG is plain
     ev_ann = {rel: not result.unannotated and evidence.png_annotated(run / rel) is True for rel in ev_list}
     all_plain = result.unannotated or (bool(ev_ann) and all(v is False for v in ev_ann.values()))
-    entry = {
+    entry: JsonObj = {
         "id": cid,
         "status": status,
         ("actual" if status in SEEN else "notes"): note,
@@ -165,6 +182,60 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         **({"evidence_error": ev_err} if ev_err else {}),
         **({"annotated": False} if all_plain else {}),
     }
+    return entry, ev_ann
+
+
+def _record_cases(run: Path, raw_cases: list[JsonObj]) -> list[JsonObj]:
+    """Validate every case object in a `qa-mem record` fragment through `qa-mem case`'s rules."""
+    owners = _plan_owners(run)
+    out: list[JsonObj] = []
+    for c in raw_cases:
+        for f in ("id", "status", "actual", "notes", "bug", "blocked_by", "evidence_error"):
+            if c.get(f) is not None and not isinstance(c[f], str):
+                raise core.BadInput(f"record: `cases.{f}` must be a string")
+        ev = c.get("evidence")
+        if ev is not None and (not isinstance(ev, list) or not all(isinstance(x, str) and x.strip() for x in ev)):
+            raise core.BadInput("record: `cases.evidence` must be a list of non-empty paths")
+        if c.get("annotated") is not None and not isinstance(c["annotated"], bool):
+            raise core.BadInput("record: `cases.annotated` must be true or false")
+        status_raw = str(c.get("status") or "")
+        status = core.case_status(status_raw)
+        actual = " ".join(str(c.get("actual") or "").split())
+        notes = " ".join(str(c.get("notes") or "").split())
+        note = (actual or notes) if status in SEEN else (notes or actual)
+        ev_tuple = tuple(ev) if ev else ()
+        entry, _ = _validate_case(
+            run,
+            CaseResult(
+                case_id=str(c.get("id") or ""),
+                status=status_raw,
+                note=note,
+                evidence=ev_tuple,
+                bug=str(c.get("bug") or ""),
+                blocked_by=str(c.get("blocked_by") or ""),
+                unannotated=bool(ev_tuple and c.get("annotated") is False),
+                evidence_error=str(c.get("evidence_error") or ""),
+            ),
+            what="record",
+            owners=owners,
+        )
+        if status in SEEN and actual and notes:
+            entry["notes"] = notes
+        elif status not in SEEN and actual and notes:
+            entry["actual"] = actual
+        out.append(entry)
+    return out
+
+
+def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
+    """`qa-mem case <run-folder> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
+    [--evidence-error '<why>'] [--bug <id>] [--blocked-by <reason>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
+    the file starts from the brief when this attempt has none."""
+    run = run_folder.require_dir(run_dir, "case")
+    entry, ev_ann = _validate_case(run, result, what="case", owners=_plan_owners(run))
+    cid, status = str(entry["id"]), str(entry["status"])
+    fields = _brief(run, slug, "case")
+    _refuse_not_given(run, slug, [cid], "case")  # found in review: any id was taken, another page's case too
     with run_folder.locked(run, slug):
         doc = load_or_start(run, slug, fields)
         doc["cases"] = _keyed(results.entries(doc, "cases"), [entry], KEYS["cases"])
@@ -350,7 +421,9 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
     frag = _shape(parsed)
     _stamp_bug_evidence(run, frag)
     fields = _brief(run, slug, "record")
-    _refuse_not_given(run, slug, [str(c.get("id")) for c in frag.get("cases") or []], "record")
+    if frag.get("cases"):
+        _refuse_not_given(run, slug, [str(c.get("id") or "").strip() for c in frag["cases"]], "record")
+        frag["cases"] = _record_cases(run, frag["cases"])
     with run_folder.locked(run, slug):
         doc = merged(load_or_start(run, slug, fields), frag, fields.route or "/")
         try:

@@ -873,6 +873,23 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     run = run_folder.require_dir(run_dir, "teardown")
     if not run_folder.is_slug(slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
+    proj = project_dir(project)
+    resolved = run.resolve()
+    for qa_out in dict.fromkeys((core.qa_out_of(proj), core.qa_out_of(resolved))):
+        if (m := live_marker(qa_out)) is None:
+            continue
+        live_dir = Path(str(m["run_dir"])).resolve() if m.get("run_dir") else None
+        live_slug = str(m.get("slug") or "")
+        if live_dir != resolved or live_slug != slug:
+            named = (
+                f"{live_dir} (page {live_slug or '?'})"
+                if live_dir
+                else "a marker with no run folder (qa-mem marker start)"
+            )
+            raise core.BadInput(
+                f"teardown: another run is live: {named}; cannot tear down {run} (page {slug}) while it runs "
+                f"(tear down the live run, or stop its marker with `qa-mem marker stop '{proj}'`)"
+            )
     owed, closed = audit.at_teardown(run, slug)  # an explorer that never closed its run: its signals saved
     marker_stop(project)
     path, handoff = report.write_report_with_handoff(run, index=index, known=owed.known)  # its triage taken

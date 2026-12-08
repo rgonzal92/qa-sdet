@@ -149,7 +149,12 @@ class EvidenceNames(Base):
             ("tc-1.png", "TC-1", ""),
             ("TC-1-menu.png", "TC-1", "menu"),
             ("Tc-1-Menu.PNG", "TC-1", "Menu"),
-            ("TC-1-0.png", "TC-1", "0"),
+            ("TC-1-s0.png", "TC-1", "s0"),
+            ("TC-1-2.png", "TC-1", None),  # #123: digit-starting slug on a case id could name sibling TC-1-2
+            ("TC-1-2-after.png", "TC-1", None),
+            ("TC-1-2.png", "TC-1-2", ""),
+            ("TC-1-2-after.png", "TC-1-2", "after"),
+            ("BUG-1-2.png", "BUG-1", "2"),  # BUG-<n> ids are strictly numeric, so BUG-1-2.png stays BUG-1's
             ("bug-1-x.png", "BUG-1", "x"),
             ("bug-1-console.png", "BUG-1", "console"),
             ("TC-10.png", "TC-1", None),  # another case's
@@ -181,6 +186,12 @@ class EvidenceNames(Base):
         self.assertEqual(png, (self.run / "evidence/TC-1-menu.png").resolve())
         self.assertTrue(png.parent.is_dir())
         self.assertEqual(run_folder.new_image(self.run, "TC-1"), (self.run / "evidence/TC-1.png").resolve())
+        self.assertEqual(run_folder.image_owner("TC-1-2.png", ["TC-1", "TC-1-2"]), "TC-1-2")
+        self.assertEqual(run_folder.image_owner("TC-1-a.png", ["TC-1", "TC-1-a"]), "TC-1-a")
+        self.assertEqual(run_folder.image_owner("TC-1-a-after.png", ["TC-1", "TC-1-a"]), "TC-1-a")
+        self.assertEqual(run_folder.image_owner("TC-1-menu.png", ["TC-1", "TC-1-a"]), "TC-1")
+        with self.assertRaises(core.BadInput):
+            run_folder.new_image(self.run, "TC-1", "2")
         with self.assertRaises(core.BadInput):
             run_folder.new_image(self.run, "../TC-1")
 

@@ -182,11 +182,26 @@ def not_tested(obj):
 CASE_ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
 
 
-def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] | None = None) -> list[str]:
+def _plan_case_ids(run_dir: str | Path) -> tuple[str, ...]:
+    """The case ids listed in the run folder's plan.json (for sibling-aware evidence ownership), or ()."""
+    return tuple(
+        dict.fromkeys(
+            cid for c in plan_file.entries(plan_file.load(run_dir), "cases") if (cid := str(c.get("id") or "").strip())
+        )
+    )
+
+
+def case_evidence_paths(
+    run_dir: str | Path,
+    c: JsonObj,
+    names: tuple[str, ...] | None = None,
+    owners: Iterable[str] | None = None,
+) -> list[str]:
     """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`, whatever its id:
     explicit `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then, for an id
     run_folder.NAMED_ID_RE matches, the folder's images of it in any letter case (run_folder.image_slug: `<cid>.png`
-    before `<cid>-*.png`). `names`: the folder's listing (run_folder.evidence_names) when the caller has it."""
+    before `<cid>-*.png`), excluding files owned by a longer sibling case id (run_folder.image_owner). `names`: the
+    folder's listing (run_folder.evidence_names) when the caller has it; `owners`: all known case ids of the run."""
     cid = str(c.get("id") or "").strip()
     ev_dir = run_folder.evidence_dir(run_dir)
     if not ev_dir.is_dir() or ev_dir.is_symlink():
@@ -213,7 +228,13 @@ def case_evidence_paths(run_dir: str | Path, c: JsonObj, names: tuple[str, ...] 
     if not run_folder.NAMED_ID_RE.fullmatch(cid):
         return out
     listed = run_folder.evidence_names(run_dir) if names is None else names
-    disk = [(x, slug) for x in listed if (slug := run_folder.image_slug(x, cid)) is not None]
+    all_owners = tuple(dict.fromkeys([cid, *(owners if owners is not None else _plan_case_ids(run_dir))]))
+    disk = [
+        (x, slug)
+        for x in listed
+        if (slug := run_folder.image_slug(x, cid)) is not None
+        and (run_folder.image_owner(x, all_owners) or "").lower() == cid.lower()
+    ]
     nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s)]
     disk.sort(key=lambda x: (x[1] != "", nat(x[0])))
     for name, _ in disk:
@@ -1006,11 +1027,15 @@ def evidence_gaps(
     `names`: the evidence folder's listing (run_folder.evidence_names), else listed here once."""
     if run_dir is None:
         return []
+    all_cases = list(cases)
     ran = [
-        c for c in cases if c.get("status") in ("PASS", "FAIL") and not core.as_text(c.get("evidence_error")).strip()
+        c
+        for c in all_cases
+        if c.get("status") in ("PASS", "FAIL") and not core.as_text(c.get("evidence_error")).strip()
     ]
     names = run_folder.evidence_names(run_dir) if ran and names is None else names
-    return [str(c.get("id")) for c in ran if not case_evidence_paths(run_dir, c, names)]
+    owners = tuple(dict.fromkeys([*(str(c.get("id") or "").strip() for c in all_cases), *_plan_case_ids(run_dir)]))
+    return [str(c.get("id")) for c in ran if not case_evidence_paths(run_dir, c, names, owners)]
 
 
 def bug_in_line(b: JsonObj) -> str:
@@ -1340,9 +1365,9 @@ def stored_hash(b):
     )
 
 
-def set_aside_evidence(run_dir: str | Path, case_ids: list[str]) -> None:
+def set_aside_evidence(run_dir: str | Path, case_ids: list[str], all_ids: Iterable[str] | None = None) -> None:
     """dispatch's, for the cases it gives: each one's images in evidence/ (<cid>.png, <cid>-<slug>.png in any letter
-    case: run_folder.is_image_of)
+    case, owned by a given case and not a longer sibling id: run_folder.image_owner)
     moved into the data folder's prior-evidence/ (run_folder.prior_evidence), over an older attempt's there: the
     report and the stop check find a case's images by name, and an earlier attempt's are no evidence of this one. A
     case held back is not given, so its images stay."""
@@ -1350,11 +1375,14 @@ def set_aside_evidence(run_dir: str | Path, case_ids: list[str]) -> None:
     given = [c for c in case_ids if c]
     if not given or not ev.is_dir() or ev.is_symlink():
         return
-    found = [p for p in ev.iterdir() if run_folder.is_image_of(p.name, given)]
+    given_low = {c.lower() for c in given}
+    all_owners = tuple(dict.fromkeys([*given, *(all_ids if all_ids is not None else _plan_case_ids(run_dir))]))
+    owned = lambda name: (o := run_folder.image_owner(name, all_owners)) is not None and o.lower() in given_low
+    found = [p for p in ev.iterdir() if owned(p.name)]
     lent = {p.name for p in found if _lent(p, aside)}  # carry_prior put them back: that result is still the one kept
     if aside.is_dir() and not aside.is_symlink():  # an older attempt's images of a result no longer kept
         for q in aside.iterdir():
-            if q.name not in lent and run_folder.is_image_of(q.name, given):
+            if q.name not in lent and owned(q.name):
                 q.unlink(missing_ok=True)
     if found:
         aside.mkdir(exist_ok=True)
@@ -1381,13 +1409,16 @@ def _put_back(run_dir: str | Path, kept: set[str], ran: set[str]) -> None:
     ev, aside = run_folder.evidence_dir(run_dir), run_folder.prior_evidence(run_dir)
     if not (kept or ran) or not aside.is_dir() or aside.is_symlink() or not ev.is_dir() or ev.is_symlink():
         return
+    all_owners = tuple(dict.fromkeys([*kept, *ran, *_plan_case_ids(run_dir)]))
+    kept_low, ran_low = {c.lower() for c in kept}, {c.lower() for c in ran}
     for q in aside.iterdir():
         p = ev / q.name
-        if run_folder.is_image_of(q.name, kept) and not p.exists() and not p.is_symlink():
+        owner = (run_folder.image_owner(q.name, all_owners) or "").lower()
+        if owner in kept_low and not p.exists() and not p.is_symlink():
             # no link on this disk: the kept result shows no image, never a wrong one
             with contextlib.suppress(OSError):
                 os.link(q, p)
-        elif run_folder.is_image_of(q.name, ran) and _lent(p, aside):
+        elif owner in ran_low and _lent(p, aside):
             p.unlink()
 
 

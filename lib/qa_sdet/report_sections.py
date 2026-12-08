@@ -174,9 +174,10 @@ def build_evidence(run_dir, cases, bugs, names=None):
             seen.add(rel)
             out.append(EvidenceItem(label=label, desc=desc, rel=rel, case=case))
 
+    owners = tuple(dict.fromkeys(str(c.get("id") or "").strip() for c in cases if str(c.get("id") or "").strip()))
     for c in sorted(cases, key=case_sort_key):
         if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED"):
-            for rel in results.case_evidence_paths(run_dir, c, names):
+            for rel in results.case_evidence_paths(run_dir, c, names, owners):
                 label, desc = _case_desc(c["id"], c.get("status"), rel)
                 add(rel, label, desc, case=str(c["id"]))
     for b in bugs:

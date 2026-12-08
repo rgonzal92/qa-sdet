@@ -89,14 +89,24 @@ class Case(Closing):
                 self.assertEqual(self.doc()["cases"][0]["blocked_by"], reason)
 
     def test_a_blocked_case_with_no_reason_reads_as_other(self):
-        """A run file from before the reasons, or one `qa-mem record` wrote: its BLOCKED case reads `other`; a reason
-        that is none is refused."""
-        self.qa("record", json.dumps({"cases": [{"id": "TC-1", "status": "BLOCKED", "notes": "no page"}]}))
+        """A legacy run file from before the reasons reads BLOCKED without `blocked_by` as `other`; `qa-mem record`
+        now enforces `qa-mem case`'s rules (#145) and refuses both missing and unknown `blocked_by`."""
+        for bad in (
+            {"id": "TC-1", "status": "BLOCKED"},
+            {"id": "TC-1", "status": "BLOCKED", "notes": "no page"},
+            {"id": "TC-1", "status": "BLOCKED", "notes": "no page", "blocked_by": "x"},
+            {"id": "TC-1", "status": "PASS", "actual": "ok", "blocked_by": "bug"},
+        ):
+            with self.subTest(bad=bad):
+                code, out = self.qa("record", json.dumps({"cases": [bad]}))
+                self.assertEqual(code, 2, out)
+        # legacy run file on disk (written before the check) still reads blocked_by="other"
+        run_folder.save(
+            self.d, "form", {"run_id": RID, "cases": [{"id": "TC-1", "status": "BLOCKED", "notes": "no page"}]}
+        )
         loaded = results.load_run(self.d)
         case = next(c for c in results.merged_cases(loaded.plan, loaded.runs) if c["id"] == "TC-1")
         self.assertEqual(case["blocked_by"], "other")
-        code, out = self.qa("record", json.dumps({"cases": [{"id": "TC-1", "status": "BLOCKED", "blocked_by": "x"}]}))
-        self.assertEqual(code, 2, out)
 
     def test_a_fail_names_its_bug(self):
         code, out = self.qa("case", "TC-2", "FAIL", "--note", "131 saved")
@@ -115,9 +125,30 @@ class Case(Closing):
         for bug in ("BUG-1", "see BUG-2", "bug-3", "a1b2c3d4e5f6", "PROJ-9", "TC-12"):
             with self.subTest(bug=bug):
                 self.assertEqual(self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", bug)[0], 0)
-        # a file written another way (`qa-mem record`) is held to it by the stop check
-        self.qa("record", json.dumps({"cases": [{"id": "TC-2", "status": "FAIL", "actual": "x", "bug": "n/a"}]}))
+        # #145: qa-mem record enforces the same bug-reference rule as qa-mem case
+        code, out = self.qa(
+            "record", json.dumps({"cases": [{"id": "TC-2", "status": "FAIL", "actual": "x", "bug": "n/a"}]})
+        )
+        self.assertEqual(code, 2, out)
+        # a legacy file on disk is still held to it by the stop check
+        run_folder.save(
+            self.d, "form", {"run_id": RID, "cases": [{"id": "TC-2", "status": "FAIL", "actual": "x", "bug": "n/a"}]}
+        )
         self.assertTrue(any("TC-2 failed without a `bug`" in t for t in self.owed().todo))
+
+    def test_145_record_refuses_borrowed_or_outside_evidence_images(self):
+        ev = self.d / "evidence"
+        (ev / "TC-1.png").write_bytes(support.png(annotated=True))
+        (ev / "TC-2.png").write_bytes(support.png(annotated=True))
+        for bad_ev in ("evidence/TC-2.png", "../x.png", "/etc/hostname", "evidence/missing.png"):
+            with self.subTest(bad_ev=bad_ev):
+                frag = {"cases": [{"id": "TC-1", "status": "PASS", "actual": "ok", "evidence": [bad_ev]}]}
+                code, out = self.qa("record", json.dumps(frag))
+                self.assertEqual(code, 2, out)
+        ok = {"cases": [{"id": "TC-1", "status": "PASS", "actual": "ok", "evidence": ["evidence/TC-1.png"]}]}
+        code, out = self.qa("record", json.dumps(ok))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.doc()["cases"][0]["evidence_annotated"], {"evidence/TC-1.png": True})
 
     def test_bad_input_changes_nothing(self):
         for args in (

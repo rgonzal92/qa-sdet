@@ -38,7 +38,7 @@ def expand_keys(args, prefix=None):
                     f'set jiraKeyPrefix in {core.CONFIG} (e.g. "PROJ") to use bare numbers like {tok}, '
                     "or give full keys"
                 )
-            if not re.fullmatch(r"[A-Z][A-Z0-9]+", prefix, re.ASCII):
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]+", prefix, re.ASCII):
                 raise core.BadInput(
                     f'jiraKeyPrefix in {core.CONFIG} must be a Jira project key like "PROJ" (got '
                     f"{core.short(prefix, 40)!r}); fix it, or give full keys"

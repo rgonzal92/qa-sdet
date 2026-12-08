@@ -1502,6 +1502,20 @@ class StaleImages(RunCasesBase):
         case = {"id": "TC-1", "evidence_error": "screenshot failed"}
         self.assertEqual(results.case_evidence_paths(self.d, case), [])  # this run took no image of TC-1
 
+    def test_146_whitespace_normalization_matches_between_python_and_js(self):
+        """#146: U+FEFF, ASCII control separators \\x1c-\\x1f, U+0085 and NBSP normalize identically in Python and JS."""
+        for value, want in (
+            ("Saved\ufeff", "Saved"),
+            ("\ufeff  Saved \ufeff", "Saved"),
+            ("Order\x1f42", "Order 42"),
+            ("a\x1cb\x1dc\x1ed\u0085e\u00a0f", "a b c d e f"),
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(steps._matches("value", value, want))
+                self.assertTrue(steps._matches("text", f"prefix {value} suffix", want))
+        self.assertIn(r"[\s\x1c-\x1f\u0085]+", steps.BATCH_JS)
+        self.assertIn(r"[\s\x1c-\x1f\u0085]+", steps.READ_POLL_JS)
+
 
 class TornBatch(RunCasesBase):
     """#68 B6: a batch whose run-code call failed after a capture step's screenshot was written (a timeout, the
