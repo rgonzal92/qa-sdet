@@ -64,12 +64,13 @@ DATA_DIR = Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expa
 MAX_TEXT = 300
 MAX_FACTS, MAX_COVERAGE, MAX_RUNS = 100, 400, 2000  # per page, per page, total
 MAX_LOCATORS = 200  # confirmed locators kept per page: a crawl confirms every mapped one (about 90 on a busy page)
-MAX_TRACES, MAX_TRACE_HINTS, MAX_TRACE_FILES, TRACE_TTL_DAYS = (
+MAX_TRACES, MAX_TRACE_HINTS, MAX_PAGE_TRACE_HINTS, MAX_TRACE_FILES, TRACE_TTL_DAYS = (
     100,
     30,
+    120,
     30,
     30,
-)  # total traces, per page, per trace, days
+)  # total traces, per trace+page+kind, per page+kind, per trace files, days
 # a plan's confirmed affected locations kept per trace: a shared component on 20 pages, in two page states each
 MAX_TRACE_LOCATIONS = 40
 UNKNOWN = "unknown"
@@ -183,7 +184,7 @@ CREATE TABLE IF NOT EXISTS observed_endpoints(method TEXT NOT NULL, path TEXT NO
   route TEXT NOT NULL, build TEXT NOT NULL, ts TEXT, PRIMARY KEY(route, method, path, status_class, build));
 CREATE TABLE IF NOT EXISTS trace_knowledge(id INTEGER PRIMARY KEY, topic_key TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
   summary TEXT NOT NULL, routes TEXT NOT NULL, flow TEXT, consumers TEXT, repos TEXT NOT NULL, files TEXT NOT NULL,
-  source_kind TEXT NOT NULL, source_ref TEXT, ts TEXT NOT NULL);
+  source_kind TEXT NOT NULL, source_ref TEXT, ts TEXT NOT NULL, ingested_at TEXT);
 CREATE INDEX IF NOT EXISTS trace_knowledge_ts ON trace_knowledge(ts DESC);
 CREATE TABLE IF NOT EXISTS trace_hints(id INTEGER PRIMARY KEY, trace_id INTEGER NOT NULL, page TEXT NOT NULL,
   kind TEXT NOT NULL, text TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL, UNIQUE(page, kind, text));
@@ -213,7 +214,7 @@ DROP INDEX IF EXISTS codemap_page;
 FTS_VERSION = "3"  # porter-stemmed facts_fts, bugs_fts and trace_fts
 # what connect() checks to skip the upgrade: the SCHEMA text's hash, so editing SCHEMA re-runs it; bump the "2" when
 # the column migrations or backfills in connect() change
-SCHEMA_REV = "2." + hashlib.sha1(SCHEMA.encode(), usedforsecurity=False).hexdigest()[:8]
+SCHEMA_REV = "3." + hashlib.sha1(SCHEMA.encode(), usedforsecurity=False).hexdigest()[:8]
 # pragmas of the connection only (none writes the file): a crash loses no committed run with WAL and NORMAL, only an
 # OS crash may lose the last commits
 CONNECTION_PRAGMAS = (
@@ -409,6 +410,7 @@ def _upgrade(con: sqlite3.Connection, p: Path) -> None:
                 "bugs_found:INTEGER DEFAULT 0",
             ),
         ),
+        ("trace_knowledge", ("ingested_at",)),
     ):
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}  # columns added within 0.4: added in place
         for col in added:

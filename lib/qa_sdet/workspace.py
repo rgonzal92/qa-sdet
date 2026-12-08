@@ -81,7 +81,9 @@ def project_dir(project):
     """The project folder, or BadInput (a typo must not create a stray folder or report a silent no-op)."""
     project = Path(project).resolve()
     if not project.is_dir():
-        raise core.BadInput(f"not a folder: {project}")
+        raise core.BadInput(
+            f"not a folder: {project} (first argument is the project directory, e.g. '.', not a Jira project key)"
+        )
     return project
 
 

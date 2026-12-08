@@ -84,7 +84,9 @@ SPEC_VERSION_RE = re.compile(
 CONFIG_FILE_RE = re.compile(
     r"(?i)(^|/)(application|bootstrap)[\w.-]*\.(ya?ml|properties)$|(^|/)docker-compose[\w.-]*\.ya?ml$|"
     r"(^|/)values[\w.-]*\.ya?ml$|"
-    r"\.tfvars$|(^|/)config\.(json|ya?ml)$|(^|/)(next|nuxt|vite|vue|svelte|astro|remix|webpack)\.config\.\w+$|"
+    r"\.tfvars$|(^|/)config\.(json|ya?ml)$|(^|/)(next|nuxt|vite|vitest|vue|svelte|astro|remix|webpack|jest|eslint|"
+    r"tailwind|postcss|babel|prettier|rollup|esbuild|tsup|playwright|cypress|karma|stylelint|craco|rspack)"
+    r"\.config\.\w+$|"
     r"(^|/)environments?/environment[\w.-]*\.ts$|(^|/)(config|configuration|settings|secrets?|"
     r"credentials?)\.(js|ts|mjs|cjs)$|(^|/)config/(default|production|development|staging|local|test|"
     r"custom-environment-variables)[\w.-]*\.(js|ts|mjs|cjs)$"

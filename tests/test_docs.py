@@ -471,7 +471,8 @@ class Docs(unittest.TestCase):
             guide,  # its Memory DB section, moved from README
         )
         self.assertIn(
-            f"at most {core.MAX_TRACES} traces app-wide, {core.MAX_TRACE_HINTS} trace hints per page and kind, "
+            f"at most {core.MAX_TRACES} traces app-wide, {core.MAX_TRACE_HINTS} trace hints per trace, page and kind "
+            f"({core.MAX_PAGE_TRACE_HINTS} per page and kind), "
             f"{core.MAX_TRACE_FILES} tracked source files and {core.MAX_TRACE_LOCATIONS} affected locations per trace",
             guide,
         )

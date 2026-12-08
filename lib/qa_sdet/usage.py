@@ -112,11 +112,11 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "codemap-scan": "[--full] [--out DIR] <source folder>...",
     "init-status": "<init dir>",
     "codemap-forget": "<source folder>",
-    "rundir": "<project> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
+    "rundir": "<project-dir> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
     "[--prefix plan-]) [--init-explore [--title <text>] [--objective <text>] [--target <route>]...]",
-    "marker": "start <project> [--faults] | marker stop <project>",
+    "marker": "start <project-dir> [--faults] | marker stop <project-dir>",
     "browser-open": "[--session qa|qa-login] [--headed] [<url>]",
-    "session-check": "[--record] [--build] [--keep-open]",
+    "session-check": "[--record] [--build] [--keep-open]   (headless browser check; offline stamp: doctor)",
     "page-start": "<url>",
     "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark|keyboard | probe canary <typed text> | probe rows <css of a row>",
@@ -125,7 +125,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> ([--selector <css>]... [--locator <pw-locator>]... [--ref <ref>]... | --no-box) [--keep-raw] --label <text>",
-    "teardown": "<project> <run-folder> <slug> [--no-index]",
+    "teardown": "<project-dir> <run-folder> <slug> [--no-index]",
     "console-card": "<png> [--match <text>]",
     "report": "<run-folder> [--handoff]",
     "audit-bugs": "<run-folder>",
@@ -139,26 +139,26 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "record": "<run-folder> --slug <slug> '<json fragment>'",
     "finish": "<run-folder> --slug <slug> [--close]",
     "run-cases": "<run-folder> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",
-    "plan-find": "<project> (--keys K1,K2 | --run DIR)",
+    "plan-find": "<project-dir> (--keys K1,K2 | --run DIR)",
     "plan-lint": "<run-folder> [--cases TC-1,TC-2] [--json]",
-    "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]... [--workspace <dir>]...",
-    "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
+    "prep": "<project-dir> [<number|KEY>...] [--query <text>] [--repo <dir>]... [--workspace <dir>]...",
+    "trace-context": "<project-dir> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
     "consumers": "[<file|identifier>...] --repo <dir>... [--ticket <KEY>] [--workspace <dir>]... [--dirty] [--route <route>] [--down] [--save <run-folder>]   "
     "(read-only: the routes a change reaches through its importers or a handler's endpoints, and what the walk could not "
     "follow; --ticket: its commits seed it too; --route alone: the other pages sharing a page's components, GraphQL "
-    "operations or REST calls, hubs pruned, --repo optional; --down: hub-pruned downward FE component tree from a "
-    "seed or --route plus multi-hop backend & schema pointers across sourceRoots/--workspace)",
-    "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
-    "trace-save": "<project> (--stdin | '<json>')",
+    "operations or REST calls, hubs pruned, --repo optional; --down (separate call, never combined with --ticket/--save/--dirty): "
+    "hub-pruned downward FE component tree from a seed or --route plus multi-hop backend & schema pointers across sourceRoots/--workspace)",
+    "trace-out": "<project-dir> (--keys K1,K2 [--title <text>] | --label <text>)",
+    "trace-save": "<project-dir> (--stdin | '<json>')",
     "traces": "[route] [--json]",
-    "bug-context": "<project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) "
+    "bug-context": "<project-dir> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) "
     "[--route <route>] [--jira-project <KEY>] [--search <text>]... [--no-dup-check]   "
     "(read-only: what a Jira bug ticket rests on)",
-    "bug-stage": "<project> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... "
+    "bug-stage": "<project-dir> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... "
     "[--priority <name>] [--bug-hash <hash>] [--run <dir> --bug <BUG-n> [--allow-duplicate]] | "
-    "bug-stage <project> --discard <staged.json>",
-    "bug-submit": "<project> <staged.json> --confirm-hash <hash>   (creates the Jira ticket; the guard asks you first)",
-    "inbox": "<project> [--stdin]   (read-only acli: inbox search, local ticket archive/restore and bug-sync; --stdin: the search JSON piped in)",
+    "bug-stage <project-dir> --discard <staged.json>",
+    "bug-submit": "<project-dir> <staged.json> --confirm-hash <hash>   (creates the Jira ticket; the guard asks you first)",
+    "inbox": "<project-dir> [--stdin]   (read-only acli: inbox search, local ticket archive/restore and bug-sync; --stdin: the search JSON piped in)",
     "setup-permissions": "[--settings PATH] [--apply]",
     "plugin-log": "note [--kind bug|nuisance|idea] [--severity low|med|high] [--project DIR] <text> | "
     "analyze [--all] [--since <ISO|Nd>] [--json] [--project DIR] | "

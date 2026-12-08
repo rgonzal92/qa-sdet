@@ -723,6 +723,12 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     whole = approval_warnings(plan, run_dir)
     test_data = {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))}
     scoped_items = [i for i in a.items if want is None or not i.cases or want & set(i.cases)]
+    sa = plan.get("source_analysis")
+    trace_status = None
+    if isinstance(sa, dict) and str(sa.get("summary") or "").strip():
+        from . import ingest
+
+        trace_status = ingest.plan_trace_status(run_folder.plan(run_dir))
     return {
         "kind": plan_file.kind(plan),
         "run_dir": str(run_dir),
@@ -749,6 +755,7 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
             ],
         },
         "component_checks": _component_checks(plan, cases, test_data, scoped_items, want is not None),
+        "trace_status": trace_status,
         "gate_refusals": refused,
         "approval_warnings": [w for w in approval_warnings(plan, run_dir, ids) if "dispatch refuses" not in w],
         "other_warnings": [
@@ -795,12 +802,16 @@ def format_audit(summary: JsonObj) -> str:
                 out.append(f"  precondition: {p}{mark}")
             for g in c.get("compatibility") or ():
                 out.append(f"  compatibility: {g}")
+    ts = summary.get("trace_status")
+    if isinstance(ts, dict) and ts.get("detail"):
+        out += ["", f"TRACE MEMORY: {ts['detail']}"]
     parts = (
         ("DISPATCH GATE REFUSALS:", summary["gate_refusals"]),
         ("APPROVAL & RULE WARNINGS:", summary["approval_warnings"]),
         ("OTHER LINT WARNINGS:", summary["other_warnings"]),
     )
     has_unaddressed = any(c.get("unaddressed_preconditions") for c in checks)
+    trace_pending = isinstance(ts, dict) and ts.get("state") in ("pending", "held", "skipped")
     if not any(said for _, said in parts):
         if has_unaddressed:
             return "\n".join(
@@ -810,6 +821,8 @@ def format_audit(summary: JsonObj) -> str:
                     "plan-lint: unaddressed component preconditions above — confirm target state or add test_data/approvals before running (warning only)",
                 ]
             )
+        if trace_pending:
+            return "\n".join([*out, "", "plan-lint: clean (trace memory note above is warning only)"])
         return "\n".join([*out, "", "plan-lint: clean (no refusals or warnings)"])
     for head, said in parts:
         out += ["", head, *[f"- {w}" for w in said]] if said else []
@@ -1148,15 +1161,18 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
             return sorted(r for r, h in of.items() if (now := live.get(r, {}).get("head")) and now != h)
 
         # found by audit: of several routes' walks, the one to walk again is named (the joined heads are the oldest)
+        route_walk_path = run_folder.consumers_routes(Path()).as_posix()
+        change_walk_path = run_folder.consumers(Path()).as_posix()
         for route, own in walk.walks.items() if len(walk.walks) > 1 else []:
             if gone := moved(own):
                 out.append(
                     f"the saved walk of {route} is older than the HEAD of {', '.join(gone)}: run qa-mem consumers "
-                    "--route again with --save for it"
+                    f"--route again with --save for it (overwrites only {route_walk_path}; plan.json and run results stay intact)"
                 )
         if len(walk.walks) < 2 and (gone := moved(heads)):
             out.append(
-                f"the saved walk is older than the HEAD of {', '.join(gone)}: run qa-mem consumers again with --save"
+                f"the saved walk is older than the HEAD of {', '.join(gone)}: run qa-mem consumers again with --save "
+                f"(overwrites only {change_walk_path}; plan.json and run results stay intact)"
             )
     return out
 

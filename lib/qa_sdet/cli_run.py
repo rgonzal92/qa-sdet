@@ -433,7 +433,10 @@ def cmd_consumers(args: list[str]) -> int | None:
     o = usage.parse("consumers", args)
     if o.get("--down"):
         if {"--save", "--ticket", "--dirty"} & set(o):
-            raise core.BadInput("--down is a read-only component walk: no --save, --ticket or --dirty with it")
+            raise core.BadInput(
+                "--down is a separate read-only component walk (run --ticket --save separately for the impact walk; "
+                "no --save, --ticket or --dirty with --down)"
+            )
         route_arg = o.get("--route", "")
         if "--route" in o:
             if o["_"] or not route_arg.strip():

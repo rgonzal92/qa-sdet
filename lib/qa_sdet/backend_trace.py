@@ -41,6 +41,25 @@ _SKIP_JSON = {
     "omnisharp.json",
 }
 
+_MIGRATION_RE = re.compile(
+    r"(?i)(?:^|/)(?:migrations?|db/migrate|flyway|liquibase|seeds?|seeding)/|"
+    r"(?:migration|modelsnapshot|designer)\.cs$|\d{10,14}_[^/]+\.(?:cs|sql|java|py|rb|go)$"
+)
+_GENERIC_STEMS = frozenset(
+    "create update delete remove search status detail details items config configs values index list query health "
+    "users groups settings common shared default".split()
+)
+_KIND_RANK = {
+    "resolver": 0,
+    "controller": 1,
+    "validator": 2,
+    "capability": 3,
+    "schema": 3,
+    "service": 4,
+    "client": 5,
+    "backend": 6,
+}
+
 _GQL_SERVER_RE = re.compile(source_files.GRAPHQL_SERVER)
 _CTRL_ATTR_RE = re.compile(
     r"\[(?:Route|Http(?:Get|Post|Put|Patch|Delete))\s*\(\s*\"([^\"]+)\""
@@ -137,8 +156,10 @@ def _safe_backend_rel(repo: str, rel: str, forbidden: source_files.Roots) -> str
         return None
     if ext == ".json" and (low_name in _SKIP_JSON or "lock" in low_name):
         return None
+    if _MIGRATION_RE.search(rel):
+        return None
     cls = source_files.classes(rel)
-    if cls & {"secret", "generated", "test", "noise"}:
+    if cls & {"secret", "generated", "test-name", "test-path", "noise"}:
         return None
     if source_files.has_symlink_component(repo, rel):
         return None
@@ -196,10 +217,10 @@ def _python_grep(repo: str, terms: tuple[str, ...]) -> list[str]:
     matched: list[str] = []
     for rel in source_files.rel_files(repo):
         ext = os.path.splitext(rel)[1].lower()
-        if ext not in _ALLOWED_SUFFIXES:
+        if ext not in _ALLOWED_SUFFIXES or _MIGRATION_RE.search(rel):
             continue
         cls = source_files.classes(rel)
-        if cls & {"secret", "generated", "test", "noise"}:
+        if cls & {"secret", "generated", "test-name", "test-path", "noise"}:
             continue
         text = _read_text(repo, rel)
         if text and any(t in text for t in terms):
@@ -230,7 +251,7 @@ def _route_stems(path: str) -> list[str]:
     if len(segs) >= 2:
         stems.append("/".join(segs[-2:]))
     for s in segs:
-        if len(s) >= 5:
+        if len(s) >= 6 and s.lower() not in _GENERIC_STEMS:
             stems.append(s)
     return list(dict.fromkeys(stems))
 
@@ -322,32 +343,66 @@ def _extract_next_hops(
     return next_terms, cap_props
 
 
-def _seed_terms(query: ChaseQuery) -> list[tuple[str, str]]:
-    """Initial Hop-1 search terms from FE operations, root fields, REST endpoints, and capability fields."""
-    out: list[tuple[str, str]] = []
+def _seed_terms(query: ChaseQuery) -> list[tuple[str, str, int]]:
+    """Initial Hop-1 search terms as `(term, why, tier)` (tier 0 strongest, 2 fallback)."""
+    out: list[tuple[str, str, int]] = []
     for op, roots in query.operations.items():
         if len(op) >= 4:
-            out.append((op, f"GraphQL operation {op}"))
+            out.append((op, f"GraphQL operation {op}", 0))
         for rf in roots:
             if len(rf) >= 4:
-                out.append((rf, f"GraphQL field {rf}"))
-                out.append((_pascal(rf), f"GraphQL field {_pascal(rf)}"))
+                out.append((_pascal(rf), f"GraphQL field {_pascal(rf)}", 1))
+                out.append((rf, f"GraphQL field {rf}", 1))
     for ep in query.endpoints:
         for stem in _route_stems(ep):
-            out.append((stem, f"REST endpoint {ep}"))
+            out.append((stem, f"REST endpoint {ep}", 0 if "/" in stem else 1))
     for field in query.capability_fields:
         p = _pascal(field)
         if len(p) >= 5:
-            out.append((f"bool {p}", f"capability field {field}"))
-            out.append((field, f"capability/version field {field}"))
-    # Dedup keeping first reason
-    seen: set[str] = set()
-    uniq: list[tuple[str, str]] = []
-    for term, why in out:
-        if term not in seen:
-            seen.add(term)
-            uniq.append((term, why))
-    return uniq
+            out.append((f"bool {p}", f"capability field {field}", 0))
+            out.append((field, f"capability/version field {field}", 2))
+    # Dedup keeping strongest tier (lowest number) and first reason
+    best: dict[str, tuple[str, int]] = {}
+    for term, why, tier in out:
+        prev = best.get(term)
+        if prev is None or tier < prev[1]:
+            best[term] = (why, tier)
+    return [(term, why, tier) for term, (why, tier) in best.items()]
+
+
+def _rank_hop1(
+    hits: Sequence[tuple[str, str]],
+    seed_map: dict[str, tuple[str, int]],
+) -> list[tuple[str, str, str, str]]:
+    """Classify, filter out unanchored DTO/noise files, and rank Hop-1 candidates so real resolvers, controllers,
+    validators, capability entities and version schemas are always dequeued ahead of generic matches."""
+    scored: list[tuple[int, int, int, str, str, str, str]] = []
+    for repo, rel in hits:
+        text = _read_text(repo, rel)
+        if not text:
+            continue
+        matched = [t for t in seed_map if t in text]
+        if not matched:
+            continue
+        kind, signals = _classify(rel, text)
+        if kind == "schema" and not signals and not any(w in rel.lower() for w in ("schema", "version", "firmware")):
+            continue
+        # Drop plain un-annotated DTO/model files on Hop 1 so unrelated services never fill the 25-file cap
+        if kind == "backend" and not signals:
+            continue
+        matched.sort(key=lambda t: (seed_map[t][1], -len(t), t))
+        best_term = matched[0]
+        best_why, best_tier = seed_map[best_term]
+        # Tier-2 bare capability strings require a structural signal (version-schema, version-check, capability, etc.)
+        if (
+            best_tier >= 2
+            and not signals
+            and kind not in ("resolver", "controller", "validator", "capability", "schema")
+        ):
+            continue
+        scored.append((best_tier, _KIND_RANK.get(kind, 6), -len(matched), rel, repo, best_term, best_why))
+    scored.sort()
+    return [(repo, rel, term, why) for _, _, _, rel, repo, term, why in scored]
 
 
 def chase(
@@ -371,30 +426,20 @@ def chase(
     visited: set[tuple[str, str]] = set()
     searched_terms: set[str] = set()
     unresolved: list[JsonObj] = []
-    queue: deque[tuple[str, str, int, str]] = deque()  # (repo, rel, hop, via)
+    queue: deque[tuple[str, str, int, str, str]] = deque()  # (repo, rel, hop, via, matched_term)
     capped = False
 
-    # Hop 1 across all discovered repos
-    seed_map = dict(seeds)
+    # Hop 1 across all discovered repos, structurally filtered and ranked before enqueueing
+    seed_map = {t: (why, tier) for t, why, tier in seeds}
     searched_terms.update(seed_map)
-    for repo, rel in _search_repos(repos, seed_map.keys(), forbidden):
+    for repo, rel, hit_term, hit_why in _rank_hop1(_search_repos(repos, seed_map.keys(), forbidden), seed_map):
         if (repo, rel) in visited:
             continue
-        text = _read_text(repo, rel)
-        if not text:
-            continue
-        hit_term = next((t for t in seed_map if t in text), "")
-        if not hit_term:
-            continue
-        # Require a structural signal on Hop 1 JSON/C#/Java files so generic words don't flood hop 1
-        kind, signals = _classify(rel, text)
-        if kind == "schema" and not signals and not any(w in rel.lower() for w in ("schema", "version", "firmware")):
-            continue
         visited.add((repo, rel))
-        queue.append((repo, rel, 1, seed_map[hit_term]))
+        queue.append((repo, rel, 1, hit_why, hit_term))
 
     while queue:
-        repo, rel, hop, via = queue.popleft()
+        repo, rel, hop, via, matched_term = queue.popleft()
         if len(found_order) >= max_files:
             capped = True
             if len(unresolved) < MAX_UNRESOLVED:
@@ -418,6 +463,7 @@ def chase(
                 "hop": hop,
                 "kind": kind,
                 "via": via,
+                "matched_term": matched_term,
                 **({"signals": signals} if signals else {}),
             }
         )
@@ -450,7 +496,7 @@ def chase(
                 if (r2, f2) in visited:
                     continue
                 visited.add((r2, f2))
-                queue.append((r2, f2, next_hop, mapping[found_here[0]]))
+                queue.append((r2, f2, next_hop, mapping[found_here[0]], found_here[0]))
             return matched_terms
 
         if batch_same:

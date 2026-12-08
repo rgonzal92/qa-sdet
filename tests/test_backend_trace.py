@@ -294,6 +294,68 @@ class ConsumersDownCli(Base):
         code3, _, _ = cli("consumers", "QuickDialog", "--down", "--repo", str(fe), "--save", str(self.rundir("r")))
         self.assertEqual(code3, 2)
 
+    def test_hop1_skips_migrations_tests_and_unrelated_dtos_before_cap(self):
+        ws = self.t / "ws_noise"
+        noise = ws / "a-unrelated-svc"
+        gw = ws / "z-gateway"
+        sched = ws / "z-scheduling"
+        for d in (noise, gw, sched):
+            d.mkdir(parents=True)
+        # Migrations, model snapshots, C# test projects, and 30 plain DTOs alphabetically BEFORE z-gateway
+        _write(noise, "Migrations/20250101120000_AddQuickCmd.cs", "public class AddQuickCmd { string sendQuickCmd; }\n")
+        _write(noise, "Data/AppDbContextModelSnapshot.cs", "// sendQuickCmd snapshot\n")
+        _write(noise, "Unrelated.Tests/QuickCmdTests.cs", "public class QuickCmdTests { void SendQuickCmd() {} }\n")
+        for i in range(30):
+            _write(noise, f"Dtos/Item{i:02d}Dto.cs", f"public record Item{i:02d}Dto(string sendQuickCmd);\n")
+        # Real resolver + validator in z-* repos
+        _write(
+            gw,
+            "Resolvers/QuickCmdResolver.cs",
+            """
+            [ExtendObjectType(OperationTypeNames.Mutation)]
+            public class QuickCmdResolver {
+                private readonly IQuickCmdClient _client;
+                public Task<bool> SendQuickCmd(SendQuickCmdRequest req) => _client.SendAsync("/api/v1/quick/dispatch", req);
+            }
+            """,
+        )
+        _write(
+            sched,
+            "Controllers/QuickDispatchController.cs",
+            """
+            [Route("api/v1/quick/dispatch")]
+            public class QuickDispatchController {
+                public Task<bool> Dispatch([FromBody] SendQuickCmdRequest req) => Task.FromResult(true);
+            }
+            """,
+        )
+        _write(
+            sched,
+            "Validators/QuickDispatchValidator.cs",
+            """
+            public class QuickDispatchValidator : AbstractValidator<SendQuickCmdRequest> {
+                public QuickDispatchValidator() { RuleFor(x => x.TargetId).NotEmpty(); }
+            }
+            """,
+        )
+
+        res = backend_trace.chase(
+            [str(ws)],
+            backend_trace.ChaseQuery(operations={"SendQuickCmd": ("sendQuickCmd",)}),
+        )
+        files = [f["file"] for f in res["files"]]
+        self.assertIn("Resolvers/QuickCmdResolver.cs", files)
+        self.assertIn("Controllers/QuickDispatchController.cs", files)
+        self.assertIn("Validators/QuickDispatchValidator.cs", files)
+        for bad in files:
+            self.assertNotIn("Migrations/", bad)
+            self.assertNotIn("ModelSnapshot", bad)
+            self.assertNotIn(".Tests/", bad)
+            self.assertNotIn("Dtos/Item", bad)
+        resolver = next(f for f in res["files"] if f["file"] == "Resolvers/QuickCmdResolver.cs")
+        self.assertEqual(resolver["matched_term"], "SendQuickCmd")
+        self.assertFalse(res["capped"])
+
 
 if __name__ == "__main__":
     unittest.main()

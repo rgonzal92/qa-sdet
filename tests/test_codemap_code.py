@@ -24,6 +24,24 @@ class Code(CodeMapCase):
         self.assertIn("(none: no frontend routes mapped yet)", out)
         self.assertIn("TOTAL: 0 routes, 0 locators, 0 rules, 1 endpoints (1 backend", out)
 
+    def test_code_tags_router_vs_shell_routes_and_flags_unmatched_shell_entries(self):
+        rows = [
+            ("/zones", "route", "Zones", "ZonesPage", "src/routes.tsx:1"),
+            ("/app/zones", "route", "App Zones", "module m1 at /zones", "public/config.json:2"),
+            ("/app/legacy-report", "route", "Legacy Report", "module m2 at /old-print", "public/config.json:5"),
+        ]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(p, k, lab, v, f, "/repo", "frontend", "t", f.split(":")[0]) for p, k, lab, v, f in rows],
+            )
+        out = codemap.code(self.con)
+        self.assertIn("/zones  Zones  [router]  (src/routes.tsx:1)", out)
+        self.assertIn("/app/zones  App Zones  [shell -> /zones]  (public/config.json:2)", out)
+        self.assertIn(
+            "/app/legacy-report  Legacy Report  [shell -> /old-print; no router entry]  (public/config.json:5)", out
+        )
+
     def test_a_tab_route_finds_the_rows_of_the_route_pattern_it_matches(self):
         """Found live: a router defines a detail page as /x/y/:recordId/:tabId, the code map keeps its rows under
         /x/y/:id/:id, and the routes runs open (/x/y/:id/history, /x/y/:id) found none: `code`, the card and

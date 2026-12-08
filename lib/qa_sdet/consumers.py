@@ -941,6 +941,39 @@ def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], lis
     return {f: sorted(v) for f, v in by_file.items()}, sorted(routers), spots
 
 
+def source_routes(repos: Sequence[str]) -> list[JsonObj]:
+    """Live routes parsed directly from router files in `repos` (zero DB reads): used by `codemap-scan` to build the
+    shared route table every frontend and tests mapper receives."""
+    if not repos:
+        return []
+    idx = Index(repos)
+    out: list[JsonObj] = []
+    seen: set[tuple[str, str, str]] = set()
+    for path in sorted(idx.mods):
+        mod = idx.mods[path]
+        repo = idx._repo_of(path)
+        where = os.path.relpath(path, repo).replace(os.sep, "/")
+        if not (_ROUTER_NAME.search(where) or _ROUTER_MARK.search(mod.text)):
+            continue
+        for route, comp in _entries(mod):
+            key = (repo, route, comp)
+            if key in seen:
+                continue
+            seen.add(key)
+            files = [os.path.relpath(f, idx._repo_of(f)).replace(os.sep, "/") for f in _components(idx, comp, path)]
+            out.append(
+                {
+                    "route": route,
+                    "component": comp,
+                    "file": where,
+                    "files": files,
+                    "repo": repo,
+                    "source": "router",
+                }
+            )
+    return sorted(out, key=lambda r: (str(r["route"]), str(r["file"]), str(r["component"])))
+
+
 # ---------- the walk ----------
 def _match(names: tuple[str, ...] | None, taint: dict) -> str | None:
     """The key of a file's taint an import of `names` (None: every export) consumes, or None."""
@@ -2430,7 +2463,17 @@ def find_down(
     comps = [_component(idx, down, f, runs_by_file) for f in ordered[:DOWN_MAX_COMPONENTS]]
     omitted = max(0, len(ordered) - DOWN_MAX_COMPONENTS)
     gaps = _down_gaps(idx, mine, ())
-    spots = entry_spots + gaps
+    # Dedup repeated alias specs across the downward tree so one unmapped package doesn't flood unresolved
+    seen_alias: set[str] = set()
+    compact_gaps: list[Spot] = []
+    for sp in gaps:
+        if sp.kind == "alias":
+            spec = str(sp.extra.get("spec") or "")
+            if spec in seen_alias:
+                continue
+            seen_alias.add(spec)
+        compact_gaps.append(sp)
+    spots = entry_spots + compact_gaps[:25]
 
     backend = backend_trace.chase(
         roots,

@@ -32,7 +32,10 @@ class Classify(unittest.TestCase):
                 ("src/routes/zones/+page.ts", "export const load = async () => ({})"),
                 ("src/api/zones.ts", "export const save = (z) => api.post('/zones', z)"),
                 ("src/ApiDocs.tsx", "export const D = () => <SwaggerUI url='/openapi.json'/> // app.get('/x')"),
-                ("app/services/zoneService.ts", "export default class ZoneService { find(): Promise<Zone> {} }"),
+                (
+                    "app/services/zoneService.ts",
+                    "export default class ZoneService { find() { return fetch('/api/zones'); } }",
+                ),
                 ("routes/index.js", "module.exports = require('./zones')"),
                 ("src/pages/ZonePage.ts", "export class ZonePage { save = () => this.page.getByRole('button') }"),
                 ("app/models/zone.js", "const Zone = new Schema({ name: { type: String, required: true } })"),
@@ -220,8 +223,12 @@ class Classify(unittest.TestCase):
         form = "export const F = () => <form data-testid='f'/>"
         self.assertIsNone(scan_mod.classify_source("src/gql/zones.generated.ts", form))
         self.assertEqual(scan_mod.classify_source("tests/components/ZoneForm.tsx", form), "frontend")
-        self.assertEqual(scan_mod.classify_source("src/zones.ts", "export const z = 1", "web"), "frontend")
-        self.assertIsNone(scan_mod.classify_source("src/zones.ts", "export const z = 1", "e2e"))  # a test, no locator
+        self.assertEqual(
+            scan_mod.classify_source("src/zones.ts", "export const load = () => fetch('/api/zones')", "web"), "frontend"
+        )
+        self.assertIsNone(
+            scan_mod.classify_source("src/zones.ts", "export const load = () => fetch('/api/zones')", "e2e")
+        )  # a test, no locator
         self.assertEqual(scan_mod.classify_source("src/index.html", "<form></form>"), "frontend")
         self.assertIsNone(scan_mod.classify_source("src/n.mts", "export const n = 1"))
 
@@ -234,6 +241,53 @@ class Classify(unittest.TestCase):
             }
         )
         self.assertEqual(scan_mod.classify_source("api/openapi-config.json", spec), "backend")
+
+    def test_unit_tests_and_signal_free_frontend_files_are_filtered_out(self):
+        # DOM/mocked-store unit test under pages/ is skipped even though it uses getByRole + pages/
+        self.assertIsNone(
+            scan_mod.classify_source(
+                "src/pages/Zones.test.tsx",
+                "import { render, screen } from '@testing-library/react';\n"
+                "jest.mock('./store');\n"
+                "test('shows button', () => { render(<Zones />); expect(screen.getByRole('button')).toBeTruthy(); });",
+            )
+        )
+        # Playwright spec under pages/ still maps as tests
+        self.assertEqual(
+            scan_mod.classify_source(
+                "e2e/pages/zones.spec.ts",
+                "import { test } from '@playwright/test';\n"
+                "test('shows', async ({ page }) => { await page.goto('/zones'); await page.getByRole('button').click(); });",
+            ),
+            "tests",
+        )
+        # Pure stores, hooks, types, barrels, build configs, and pure Provider wrappers yield no code-map rows
+        self.areas(
+            [
+                ("src/index.ts", "export * from './store';\nexport { formatDate } from './util';\n"),
+                ("src/types.ts", "export interface Zone { id: string; name: string }\nexport type Mode = 'a' | 'b';\n"),
+                (
+                    "src/store/useZoneStore.ts",
+                    "export const useZoneStore = create((set) => ({ count: 0, inc: () => set((s) => ({ count: s.count + 1 })) }));\n",
+                ),
+                (
+                    "src/ThemeWrapper.tsx",
+                    "export const ThemeWrapper = ({ children }) => <ThemeProvider theme={t}><Suspense>{children}</Suspense></ThemeProvider>;\n",
+                ),
+                ("vitest.config.ts", "export default { test: { environment: 'jsdom' } };\n"),
+                ("tailwind.config.js", "module.exports = { content: ['./src/**/*.tsx'] };\n"),
+            ],
+            None,
+        )
+        # Real UI components, API clients, and validators stay frontend
+        self.areas(
+            [
+                ("src/ZoneButton.tsx", "export const ZoneButton = () => <Button>Save</Button>;\n"),
+                ("src/gql/zones.ts", "export const Q = gql`query GetZones { zones { id } }`;\n"),
+                ("src/validators/speed.ts", "export const schema = z.object({ speed: z.number().max(130) });\n"),
+            ],
+            "frontend",
+        )
 
 
 class SuffixFirst(unittest.TestCase):
@@ -318,6 +372,15 @@ class Scan(CodeMapCase):
         self.assertFalse(s["incremental"])
         self.assertGreater(s["tokens"], 0)
         self.assertTrue(s["areas"]["tests"]["needs_mapper"])
+        # Shared routes.json is written once and referenced by frontend & tests scan files
+        self.assertTrue(s.get("routes_file"))
+        routes_doc = json.loads(Path(s["routes_file"]).read_text())
+        self.assertTrue(any(r["source"] == "router" for r in routes_doc["router_routes"]))
+        for a in ("frontend", "tests"):
+            scan_doc = json.loads((self.out / f"scan-{a}.json").read_text())
+            self.assertEqual(scan_doc.get("routes_file"), s["routes_file"])
+        backend_doc = json.loads((self.out / "scan-backend.json").read_text())
+        self.assertNotIn("routes_file", backend_doc)
 
     def test_a_scan_drops_the_mock_and_dev_routes_mapped_before_and_says_which(self):
         """Rows a mapper stored on a mock or dev route before (an older plugin, or a segment added to the config since)

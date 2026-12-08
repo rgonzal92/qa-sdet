@@ -596,13 +596,15 @@ LOGS = "logs: "  # a run file's logs' stats (_logs_stamp)
 STAT = "stat: "  # the file's own stat once it had settled
 APPLIED = "corrections applied: "  # a plan's memory corrections applied, by digest (_apply_corrections)
 HEADS = "trace heads: "  # a held trace's repos' HEADs as the plan read them (JSON): moved, the trace is dropped
+TRACE_STATUS = "trace: "  # a plan's trace-ingest outcome (`stored #N (...)` or `skipped (<reason>)`)
 
 
 @core.record
 class Sentinel:
     """`<file>.ingested`, beside each file ingest read: what it read of it. Its lines, in the order every qa-mem
     version wrote them: the sha1, the time, then each optional line that has a value (TRACE_PENDING or DROPPED_ROWS,
-    LOGS, STAT, then APPLIED and HEADS). Its sha1 holds the content, so clock skew or copied mtimes can't cause loops."""
+    LOGS, STAT, APPLIED, HEADS and TRACE_STATUS). Its sha1 holds the content, so clock skew or copied mtimes can't
+    cause loops."""
 
     sha1: str  # the content's sha1 when it was ingested: the file is unchanged while it matches
     time: str  # when it was ingested
@@ -612,6 +614,7 @@ class Sentinel:
     stat: str = ""  # '<mtime_ns> <ctime_ns> <size>' once the file had settled, so it is not read again ('' not yet)
     applied: str = ""  # a plan's memory corrections applied, their digests space-separated ('' for none)
     heads: str = ""  # a held trace's {repo: HEAD} as the plan read them, JSON ('' for none)
+    trace: str = ""  # a plan's trace-ingest outcome (`stored #N (...)` or `skipped (<reason>)`, '' for none)
 
 
 def _sentinel_path(f):
@@ -636,13 +639,15 @@ def read_sentinel(f) -> Sentinel | None:
         stat=line(STAT) or "",
         applied=line(APPLIED) or "",
         heads=line(HEADS) or "",
+        trace=line(TRACE_STATUS) or "",
     )
 
 
 def write_sentinel(f, s: Sentinel) -> None:
     """Write file f's sentinel: its lines in their order, an optional one only when it has a value."""
     optional = ((TRACE_PENDING, s.held), (DROPPED_ROWS, s.dropped or None), (LOGS, s.logs or None),
-                (STAT, s.stat or None), (APPLIED, s.applied or None), (HEADS, s.heads or None))  # fmt: skip
+                (STAT, s.stat or None), (APPLIED, s.applied or None), (HEADS, s.heads or None),
+                (TRACE_STATUS, s.trace or None))  # fmt: skip
     core.write(
         _sentinel_path(Path(f)), f"{s.sha1}\n{s.time}\n" + "".join(f"{k}{v}\n" for k, v in optional if v is not None)
     )
@@ -652,6 +657,40 @@ def held_trace(plan) -> str:
     """Why a dirty repo held back the trace of this plan.json (its sentinel says), '' when none did."""
     s = read_sentinel(plan)
     return (s.held or "") if s else ""
+
+
+def skipped_trace(plan) -> str:
+    """Why trace ingest skipped a plan.json whose `source_analysis` listed files (non-dirty reason), else ''."""
+    s = read_sentinel(plan)
+    if not s or s.held or not s.trace.startswith("skipped ("):
+        return ""
+    reason = s.trace[len("skipped (") :].rstrip(")")
+    if reason in ("no source_analysis summary", "no source files in source_analysis"):
+        return ""
+    return reason
+
+
+def plan_trace_status(plan_path: str | Path) -> dict[str, str]:
+    """Read-only trace-ingest status of `plan_path` from its `.ingested` sentinel (never opens the DB)."""
+    p = Path(plan_path)
+    try:
+        digest = hashlib.sha1(p.read_bytes(), usedforsecurity=False).hexdigest()
+    except OSError:
+        return {"state": "missing", "detail": "plan.json unreadable"}
+    s = read_sentinel(p)
+    if s is None or s.sha1 != digest:
+        qa_out = core.qa_out_of(p.parent.parent)
+        return {
+            "state": "pending",
+            "detail": f"not ingested since last edit (run `qa-mem ingest '{qa_out}'` or edit with Write/Edit)",
+        }
+    if s.held:
+        return {"state": "held", "detail": f"held ({s.held}); retried automatically once clean", "ingested_at": s.time}
+    if s.trace:
+        state = "stored" if s.trace.startswith("stored ") else "skipped"
+        detail = f"{s.trace} at {s.time}" if state == "stored" and s.time else s.trace
+        return {"state": state, "detail": detail, "ingested_at": s.time}
+    return {"state": "ingested", "detail": f"ingested at {s.time}", "ingested_at": s.time}
 
 
 def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False, applied=None):
@@ -674,10 +713,18 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False, a
             out["corrected"] = _apply_corrections(con, plan, applied)
     if not isinstance(sa, dict):
         return out
+    cfg = core.config()
+    roots = core.strs(cfg, "sourceRoots")
+    root_repos: list[str] = []
+    if roots:
+        from . import backend_trace
+
+        root_repos = backend_trace.discover_repos(roots)
     fallbacks = [
-        *core.strs(core.config(), "sourcePaths"),
+        *core.strs(cfg, "sourcePaths"),
         *(r for r, _, _ in codemap.codemap_repos(con)),
         *([str(project)] if project else []),
+        *root_repos,
     ]
     try:
         out["trace"] = trace_memory.ingest_plan_trace(con, plan, ts, fallback_repos=fallbacks)
@@ -900,12 +947,57 @@ def init_status(init_dir):
         else:
             retry("not ingested (the memory DB was busy): run init-status again")
     out["remap"] = []
+    out["route_warnings"] = []
+    known_routes: set[str] = set()
+    routes_doc = d / "routes.json"
+    if routes_doc.is_file():
+        try:
+            rdata = json.loads(routes_doc.read_text(encoding="utf-8"))
+            for r in rdata.get("router_routes") or ():
+                if isinstance(r, dict) and r.get("route"):
+                    known_routes.add(core.norm_route(r["route"]))
+            for r in rdata.get("shell_routes") or ():
+                if isinstance(r, dict) and r.get("route") and (r.get("router_match") or not known_routes):
+                    known_routes.add(core.norm_route(r["route"]))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
     if core.db_path().exists():
         con = core.connect()
         try:
             out["remap"] = codemap.remap_notes(con)
+            if not known_routes:
+                for row in con.execute(
+                    "SELECT page, value FROM codemap WHERE kind='route' AND area='frontend' AND page!='*'"
+                ):
+                    if not codemap.MODULE_RE.fullmatch(str(row["value"] or "")):
+                        known_routes.add(core.norm_route(row["page"]))
+                if known_routes:
+                    for shell_route, (_, mod_route) in codemap.module_bindings(con).items():
+                        if mod_route in known_routes:
+                            known_routes.add(shell_route)
         finally:
             con.close()
+    if known_routes:
+        for stamp, f, data in scans:
+            if stamp != newest or data.get("area") != "frontend":
+                continue
+            cm = f.with_name("code-map-" + f.name[len("scan-") :])
+            try:
+                rows = json.loads(cm.read_text(encoding="utf-8")).get("rows") or []
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+            unknown: dict[str, int] = {}
+            for r in rows:
+                if not isinstance(r, dict) or r.get("kind") == "route":
+                    continue
+                pg = core.norm_route(str(r.get("page") or ""))
+                if not pg or pg == "*" or pg in known_routes:
+                    continue
+                if any(core.same_page(pg, kr) for kr in known_routes):
+                    continue
+                unknown[pg] = unknown.get(pg, 0) + 1
+            for pg, cnt in sorted(unknown.items()):
+                out["route_warnings"].append(f"{cm.name}: {cnt} row{'s' * (cnt != 1)} on '{pg}' (not in router routes)")
     return out
 
 
@@ -1022,18 +1114,26 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
         err = f.with_name(f.name + ".error")
         ts = finished(p.mtime)
         try:
-            held, dropped_note, was = None, "", read_sentinel(f) or Sentinel("", "")
+            held, dropped_note, trace_note, was = None, "", "", read_sentinel(f) or Sentinel("", "")
             applied, heads = set(was.applied.split()), was.heads
             if f.name == "plan.json" and p.trace_only and (moved := _moved(heads)):
                 print(f"qa-mem: trace of {f} not kept: {moved} moved since the plan read it", file=sys.stderr)
                 heads = ""  # given up: the files it would anchor are not the ones the plan read
+                trace_note = f"skipped ({moved} moved since the plan read it)"
             elif f.name == "plan.json":
                 plan = plan_file.parse(data)
                 project = core.project_of(f.parent.parent)
                 res = ingest_plan(con, plan, ts, project, f, p.trace_only, applied)
-                reason = str((res["trace"] or {}).get("reason") or "")
+                tr = res.get("trace") or {}
+                reason = str(tr.get("reason") or "")
                 held = reason if reason.startswith("dirty repo:") else None
-                heads = (heads or _heads(f.parent.parent, (res["trace"] or {}).get("repos"))) if held else ""
+                heads = (heads or _heads(f.parent.parent, tr.get("repos"))) if held else ""
+                if tr.get("stored"):
+                    ev = int(tr.get("evicted") or 0)
+                    ev_part = f", evicted {ev} older hint{'s' if ev != 1 else ''}" if ev else ""
+                    trace_note = f"stored #{tr['id']} ({tr.get('hints', 0)} hints, {tr.get('files', 0)} files{ev_part})"
+                elif reason:
+                    trace_note = f"skipped ({reason})"
             elif f.name.startswith("code-map-"):
                 cm = scrub.redact_json(json.loads(data))
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)
@@ -1046,7 +1146,10 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
                 _log_feedback(doc, f)
                 _store_extras(con, doc, f, ts, known)
             write_sentinel(
-                f, Sentinel(digest, core.now(), held, dropped_note, p.logs, p.stat, " ".join(sorted(applied)), heads)
+                f,
+                Sentinel(
+                    digest, core.now(), held, dropped_note, p.logs, p.stat, " ".join(sorted(applied)), heads, trace_note
+                ),
             )
             err.unlink(missing_ok=True)
             n += 1

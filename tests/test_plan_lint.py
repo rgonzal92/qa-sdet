@@ -598,6 +598,20 @@ class PlanLintCommand(Base):
         self.assertNotIn("[not in test_data or approvals]", clean_out)
         self.assertTrue(clean_out.rstrip().endswith("plan-lint: clean (no refusals or warnings)"), clean_out)
 
+    def test_plan_lint_surfaces_pending_and_stored_trace_memory_status(self):
+        plan = json.loads(json.dumps(self.clean))
+        plan["source_analysis"] = {"summary": "Speed form validates max 130.", "files": ["src/Form.tsx"]}
+        d = self.rundir("2026-12-07-PROJ-trace", plan=plan)
+        code, out, err = cli("plan-lint", str(d))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("TRACE MEMORY: not ingested since last edit", out)
+        self.assertIn("qa-mem ingest", out)
+        self.assertFalse(core.DATA_DIR.exists())  # still zero DB created
+        _, raw_json, _ = cli("plan-lint", str(d), "--json")
+        summary = json.loads(raw_json)
+        self.assertEqual(summary["trace_status"]["state"], "pending")
+        self.assertEqual(summary["gate_refusals"], [])
+
     def test_bad_input_exits_2(self):
         d = self.rundir("2026-12-07-PROJ-1")
         code, _, err = cli("plan-lint", str(d))
@@ -914,8 +928,13 @@ class Quality(Base):
             {"mode": "route", "route": "/b", "repo_heads": {r: now}, "routes": [], "unresolved": []}],
             "repo_heads": {r: old}, "routes": [], "unresolved": []}  # fmt: skip
         said = [w for w in self.lint(BVA, walk) if "older than the HEAD" in w]
-        self.assertEqual(said, [f"the saved walk of /a is older than the HEAD of {r}: run qa-mem consumers --route again "
-                                "with --save for it"])  # fmt: skip
+        self.assertEqual(
+            said,
+            [
+                f"the saved walk of /a is older than the HEAD of {r}: run qa-mem consumers --route again "
+                "with --save for it (overwrites only .data/consumers-routes.json; plan.json and run results stay intact)"
+            ],
+        )
 
     def test_a_page_named_by_its_module_route_is_told_its_shell_route(self):  # #59, behaviour change 2
         walk = {

@@ -227,15 +227,19 @@ def file_lint(data):
 
 
 def _trace_held(plan):
-    """The note for a plan whose trace a dirty repo held back (ingest.held_trace), else ''."""
+    """The note for a plan whose trace a dirty repo held back or that skipped anchoring files, else ''."""
     from qa_sdet import ingest
 
     why = ingest.held_trace(plan)
-    return (
-        f"qa-sdet: plan.json's trace was not kept in memory ({why}); it is kept at the next ingest once that repo is clean."
-        if why
-        else ""
-    )
+    if why:
+        return f"qa-sdet: plan.json's trace was not kept in memory ({why}); it is kept at the next ingest once that repo is clean."
+    skipped = ingest.skipped_trace(plan)
+    if skipped:
+        return (
+            f"qa-sdet: plan.json's trace was not stored in memory ({skipped}); use explicit "
+            '{"repo": "<abs>", "src": "<rel>"} entries for traced files.'
+        )
+    return ""
 
 
 def append_progress(path, expires, rec):

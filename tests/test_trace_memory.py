@@ -283,6 +283,81 @@ class TraceMemoryCore(MemBase):
         }
         self.assertEqual(tables, {"trace_knowledge", "trace_hints", "trace_fts"})
 
+    def test_per_trace_and_page_wide_hint_caps_eviction_and_ingested_at(self):
+        repo = self.make_repo("sharedpage", {"src/form.jsx": "export const f = 1;\n"})
+        # 4 traces on the same route with 25 behavior hints each (100 <= MAX_PAGE_TRACE_HINTS 120): none evicted
+        ids = []
+        for idx in range(4):
+            res = trace_memory.save_trace(
+                self.con,
+                {
+                    "title": f"Shared route trace {idx}",
+                    "summary": f"Behavior notes batch {idx}",
+                    "routes": ["/shared"],
+                    "files": [{"repo": str(repo), "src": "src/form.jsx"}],
+                    "hints": [
+                        {"page": "/shared", "kind": "behavior", "text": f"Batch {idx} behavior {j}"} for j in range(25)
+                    ],
+                },
+                ts=f"2026-01-10T00:0{idx}:00Z",
+            )
+            self.assertTrue(res["stored"])
+            self.assertNotIn("evicted", res)
+            ids.append(res["id"])
+        self.assertEqual(
+            self.con.execute("SELECT count(*) FROM trace_hints WHERE trace_id=?", (ids[0],)).fetchone()[0], 25
+        )
+        # 5th trace pushes total to 125 > 120 -> evicts 5 oldest hints and reports evicted count
+        res5 = trace_memory.save_trace(
+            self.con,
+            {
+                "title": "Shared route trace 4",
+                "summary": "Behavior notes batch 4",
+                "routes": ["/shared"],
+                "files": [{"repo": str(repo), "src": "src/form.jsx"}],
+                "hints": [{"page": "/shared", "kind": "behavior", "text": f"Batch 4 behavior {j}"} for j in range(25)],
+            },
+            ts="2026-01-10T00:04:00Z",
+        )
+        self.assertEqual(res5.get("evicted"), 5)
+        self.assertEqual(
+            self.con.execute("SELECT count(*) FROM trace_hints WHERE page='/shared' AND kind='behavior'").fetchone()[0],
+            core.MAX_PAGE_TRACE_HINTS,
+        )
+
+        # traced_at (passed ts) vs ingested_at (wall clock) in JSON and text output
+        listed_json = json.loads(trace_memory.list_traces(self.con, "/shared", as_json=True))
+        self.assertEqual(listed_json[0]["traced_at"], "2026-01-10T00:04:00Z")
+        ing_ts = listed_json[0]["ingested_at"]
+        self.assertTrue(ing_ts and ing_ts != "2026-01-10T00:04:00Z")
+        listed_text = trace_memory.list_traces(self.con, "/shared")
+        self.assertIn(f"(ingested {ing_ts[:10]})", listed_text)
+
+        # Pre-upgrade DB missing ingested_at column: read-only stays safe and connect() adds it cleanly
+        self.con.executescript(
+            "CREATE TABLE trace_knowledge_old (id INTEGER PRIMARY KEY, topic_key TEXT NOT NULL UNIQUE, title TEXT NOT NULL, "
+            "summary TEXT NOT NULL, routes TEXT NOT NULL, flow TEXT, consumers TEXT, repos TEXT NOT NULL, files TEXT NOT NULL, "
+            "source_kind TEXT NOT NULL, source_ref TEXT, ts TEXT NOT NULL);"
+            "INSERT INTO trace_knowledge_old SELECT id, topic_key, title, summary, routes, flow, consumers, repos, files, "
+            "source_kind, source_ref, ts FROM trace_knowledge;"
+            "DROP TRIGGER IF EXISTS trace_ai; DROP TRIGGER IF EXISTS trace_ad; DROP TRIGGER IF EXISTS trace_au;"
+            "DROP TABLE trace_knowledge;"
+            "ALTER TABLE trace_knowledge_old RENAME TO trace_knowledge;"
+            "DELETE FROM meta WHERE key='schema_sig';"
+        )
+        self.con.close()
+        ro = core.connect_ro()
+        self.assertIsNotNone(ro)
+        try:
+            old_items = json.loads(trace_memory.list_traces(ro, "/shared", as_json=True))
+            self.assertEqual(old_items[0]["ingested_at"], "2026-01-10T00:04:00Z")
+            self.assertNotIn("(ingested ", trace_memory.list_traces(ro, "/shared"))
+        finally:
+            ro.close()
+        self.con = core.connect()
+        cols = {r[1] for r in self.con.execute("PRAGMA table_info(trace_knowledge)")}
+        self.assertIn("ingested_at", cols)
+
 
 class PlanIngestAndLifecycle(MemBase):
     """TASK-002: auto-ingest from plan.json, PostToolUse integration, forget_page, forget_findings, codemap_forget."""
@@ -471,6 +546,80 @@ class PlanIngestAndLifecycle(MemBase):
         self.assertIn("[behavior] QuickCommandDialog: Picking a target", card)
         self.assertIn("[compatibility] QuickCommandDialog: Requires supportsQuickCommands", card)
 
+    def test_plan_ingest_records_trace_sentinel_and_uses_source_roots_fallback(self):
+        ws = self.t / "roots_ws"
+        ws.mkdir()
+        sib = git_repo(
+            ws / "inventory-svc", {"Models/Device.cs": "public class Device { public bool CanRun => true; }\n"}
+        )
+        self.config(sourcePaths=[], sourceRoots=[str(ws)])
+        plan = {
+            "kind": "plan",
+            "title": "PROJ-88 Device gate",
+            "tickets": [{"key": "PROJ-88", "summary": "Gate"}],
+            "cases": [],
+            "source_analysis": {
+                "summary": "Checks capability getter in inventory-svc.",
+                "files": ["Models/Device.cs"],
+                "compatibility": [{"route": "/devices", "text": "Requires CanRun capability"}],
+            },
+        }
+        d = self.rundir("tickets/PROJ-88-gate", plan=plan)
+        self.assertEqual(ingest.ingest_pending(self.home, only=run_folder.plan(d)), 1)
+        st = ingest.plan_trace_status(run_folder.plan(d))
+        self.assertEqual(st["state"], "stored")
+        self.assertIn("stored #", st["detail"])
+        self.assertIn("1 hints, 1 files", st["detail"])
+        self.assertIn(" at ", st["detail"])
+        stored = json.loads(self.con.execute("SELECT files FROM trace_knowledge").fetchone()[0])
+        self.assertEqual(stored[0]["repo"], os.path.realpath(sib))
+
+        # Evictions from page-wide cap are recorded on plan.json.ingested and surfaced in plan_trace_status
+        for idx in range(4):
+            trace_memory.save_trace(
+                self.con,
+                {
+                    "title": f"Older devices batch {idx}",
+                    "summary": f"Devices batch {idx}",
+                    "routes": ["/devices"],
+                    "files": [{"repo": str(sib), "src": "Models/Device.cs"}],
+                    "hints": [
+                        {"page": "/devices", "kind": "compatibility", "text": f"Older compat {idx}-{j}"}
+                        for j in range(30)
+                    ],
+                },
+                ts=f"2026-01-01T00:0{idx}:00Z",
+            )
+        ev_plan = {
+            **plan,
+            "title": "PROJ-90 Evict test",
+            "tickets": [{"key": "PROJ-90", "summary": "Evict"}],
+            "source_analysis": {
+                "summary": "Adds 3 more compatibility hints on /devices.",
+                "files": ["Models/Device.cs"],
+                "compatibility": [{"route": "/devices", "text": f"New compat {j}"} for j in range(3)],
+            },
+        }
+        d_ev = self.rundir("tickets/PROJ-90-evict", plan=ev_plan)
+        self.assertEqual(ingest.ingest_pending(self.home, only=run_folder.plan(d_ev)), 1)
+        st_ev = ingest.plan_trace_status(run_folder.plan(d_ev))
+        self.assertEqual(st_ev["state"], "stored")
+        self.assertIn("evicted 3 older hints", st_ev["detail"])
+
+        # Editing plan.json directly (simulating Bash/Python script write) flags pending status
+        plan["source_analysis"]["summary"] = "Updated summary outside Write tool."
+        run_folder.plan(d).write_text(json.dumps(plan))
+        self.assertEqual(ingest.plan_trace_status(run_folder.plan(d))["state"], "pending")
+
+        # Unanchored files record skipped reason and surface through skipped_trace
+        bad = {
+            **plan,
+            "source_analysis": {"summary": "Missing file", "files": ["does/not/exist.cs"]},
+        }
+        d2 = self.rundir("tickets/PROJ-89-missing", plan=bad)
+        ingest.ingest_pending(self.home, only=run_folder.plan(d2))
+        self.assertEqual(ingest.skipped_trace(run_folder.plan(d2)), "no valid source files anchored")
+
     def test_a_dirty_repo_trace_skip_is_shown_and_kept_once_the_repo_is_clean(self):
         """Roadmap 1.3.4: the skip was swallowed and the sentinel blocked every retry. The hook now says it, and the
         next ingest after the repo is clean at the commit the plan read keeps the trace, without asking the plan's
@@ -627,6 +776,7 @@ class TraceCLIAndRetrieval(MemBase):
         self.assertEqual(rc, 0, err)
         self.assertIn(f"#{tid} [fresh]", out)
         self.assertIn("Speed zone workflow", out)
+        self.assertIn("2 hints", out)
         rc, out_f, _ = cli("traces", "/form.html")
         self.assertEqual(rc, 0)
         self.assertIn("Speed zone workflow", out_f)
@@ -635,6 +785,7 @@ class TraceCLIAndRetrieval(MemBase):
         items = json.loads(out_j)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["freshness"], "fresh")
+        self.assertEqual(items[0]["hint_counts"], {"navigation": 1, "precondition": 1})
 
         # qa-mem forget trace <id>
         rc, out, err = cli("forget", "trace", f"#{tid}")

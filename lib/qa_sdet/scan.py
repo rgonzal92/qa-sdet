@@ -79,6 +79,32 @@ PAGE_SIGNAL_RE = re.compile(
     r"(?i:(^|/)(pages|pom|po|steps?|page-?objects?|e2e|cypress|playwright)/)|"
     r"\bfrom\s+['\"][^'\"]*\b(pom|fixtures?)\b[^'\"]*['\"]|\.extend\(\s*\{"  # a spec a fixture takes to its page
 )
+# DOM / unit-test runners (Testing Library, Vitest, Jest mocks) without a browser runner: skip even under pages/
+_UNIT_TEST_RE = re.compile(
+    r"@testing-library/|@vue/test-utils|from\s+['\"](?:vitest|enzyme|@angular/core/testing)['\"]|"
+    r"\b(?:jest|vi)\.mock\s*\(|\bscreen\.get(?:All)?By|\brender\s*\(\s*<"
+)
+_BROWSER_RUNNER_RE = re.compile(
+    r"@playwright/test|playwright|cypress|\bcy\.|selenium|webdriver|\.goto\(|GotoAsync\(|GoToUrl\(|"
+    r"cy\.visit\(|driver\.get\(|browser\.url\("
+)
+_ROUTER_FILE_RE = re.compile(r"(?i)(?:^|/)(?:routes?|router)/|rout(?:e|er|es|ing)\.\w+$|\+page\.")
+_FRONTEND_SIGNAL_RE = re.compile(
+    r"(?:data-testid|data-test|data-cy|aria-label|aria-labelledby|placeholder=|role=|getBy\w+\(|locator\(|"
+    r"fetch\s*\(|axios\b|\bapi\.\w+\s*\(|HttpClient\b|/api/|/graphql\b|gql`|useQuery\b|useMutation\b|"
+    r"useLazyQuery\b|useSubscription\b|https?://|createBrowserRouter|createHashRouter|useRoutes|RouteObject|"
+    r"<(?:Route|Routes|Switch|Router|form|input|button|select|textarea|table|dialog|a|label|nav)\b|"
+    r"\bpath\s*:\s*['\"`/]|(?:required|minLength|maxLength|min|max|pattern)\s*[:=]|"
+    r"\b(?:yup|zod|joi|AbstractValidator|Schema|validate\w*|validator|RegExp)\b|"
+    r"\b(?:z|yup|Joi)\.\w+\s*\(|\.(?:min|max|length|minLength|maxLength|required|regex|matches)\s*\(|"
+    r"\b(?:onClick|onSubmit|onChange|onBlur|onKeyDown|asp-action|href=)\b|"
+    rf"\b(?:{source_files.EXPRESS_RECEIVERS})\.(?:get|post|put|patch|delete|route|use)\s*\()"
+)
+_JSX_TAG_RE = re.compile(r"<([A-Za-z][A-Za-z0-9_.-]*)\b")
+_WRAPPER_TAG_RE = re.compile(
+    r"^(?:.*Provider|Suspense|Fragment|StrictMode|ErrorBoundary|React\.Fragment|Theme|Router|BrowserRouter|"
+    r"HashRouter|MemoryRouter)$"
+)
 SECRET_CONTENT_RE = re.compile(
     r"(?m)^\s*(SECRET_KEY|INSTALLED_APPS|DATABASES)\s*=|class\s+\w+\(\s*BaseSettings\s*\)|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[a-z][\w+.-]*://[^\s:/?#'\"@]+:[^\s@'\"/?#]+@"
@@ -213,6 +239,8 @@ def classify_source(rel, text, folder=""):
         return None  # a config module holding credentials (config/index.js with a jwt secret)
     ui_file = "ui" in classes
     if "test-name" in classes or (not ui_file and "test-path" in classes):
+        if _UNIT_TEST_RE.search(text) and not _BROWSER_RUNNER_RE.search(text):
+            return None  # DOM / mocked-store unit tests (even under pages/) open no browser page
         return (
             "tests" if TESTS_RE.search(text) and PAGE_SIGNAL_RE.search(f"{folder}/{rel}\n{text}") else None
         )  # specs and page objects; tests without locators, or that open no page (unit tests), teach nothing
@@ -222,7 +250,19 @@ def classify_source(rel, text, folder=""):
         return "backend" if SERVER_RE.search(text) else None
     if not ui_file and "server-path" in classes:
         return "backend"
-    return "frontend"
+    return "frontend" if _has_frontend_signal(rel, text, ui_file) else None
+
+
+def _has_frontend_signal(rel, text, ui_file):
+    """Whether a frontend file can yield routes, locators, rules or API calls: keeps routers, files with explicit
+    UI/API/rule/locator signals, and UI files that render non-wrapper tags; drops pure stores, utilities, types,
+    barrels and pure Provider/Context wrappers."""
+    if _ROUTER_FILE_RE.search(rel) or _FRONTEND_SIGNAL_RE.search(text):
+        return True
+    if ui_file:
+        tags = _JSX_TAG_RE.findall(text)
+        return bool(tags) and any(not _WRAPPER_TAG_RE.fullmatch(t) for t in tags)
+    return False
 
 
 # what one qa-mapper reads well (Haiku slows down well before 100K tokens of input); bigger areas are split evenly
@@ -233,10 +273,14 @@ def _clear_old_scans(out_dir):
     """A new scan: the scan and code-map files of older scans go (only files with our names: the folder may hold others).
     Returns whether any went."""
     own = re.compile(
-        rf"(scan-({'|'.join(codemap.CODEMAP_AREAS)})(-\d+)?\.json|code-map-({'|'.join(codemap.CODEMAP_AREAS)})(-\d+)?\.json(\..+)?)"
+        rf"(scan-({'|'.join(codemap.CODEMAP_AREAS)})(-\d+)?\.json|code-map-({'|'.join(codemap.CODEMAP_AREAS)})(-\d+)?\.json(\..+)?|routes\.json)"
     )
     # --out may be a folder holding the user's own files
-    stale = [f for f in [*out_dir.glob("scan-*.json"), *out_dir.glob("code-map-*.json*")] if own.fullmatch(f.name)]
+    stale = [
+        f
+        for f in [*out_dir.glob("scan-*.json"), *out_dir.glob("code-map-*.json*"), out_dir / "routes.json"]
+        if f.exists() and own.fullmatch(f.name)
+    ]
     for old in stale:  # a new scan: maps of older scans are stale (and the Write tool won't overwrite them)
         old.unlink(missing_ok=True)
     return bool(stale)
@@ -391,7 +435,51 @@ def _area_entries(con, repos, full, summary):
     return areas
 
 
-def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
+def _write_routes_file(repos, out_dir):
+    """Build and write `qa-out/init/routes.json`: deterministic router routes + shell menu routes across `repos`,
+    shared by every frontend and tests mapper so sibling chunks don't each grep for the router."""
+    from . import consumers
+
+    router_rows = consumers.source_routes([r[0] for r in repos])
+    router_paths = {core.norm_route(r["route"]) for r in router_rows}
+    shell_rows: list[dict[str, Any]] = []
+    for repo, _head, candidates in repos:
+        for rel, (area, _size, _h) in candidates.items():
+            if area != "shell":
+                continue
+            try:
+                text = source_files.decode_source((Path(repo) / rel).read_bytes())
+                found = _shell_routes(json.loads(text), text.splitlines(), rel)
+            except (OSError, ValueError, AttributeError, RecursionError):
+                continue
+            for page, label, mid, url, ln in found:
+                norm_url = core.norm_route(url)
+                shell_rows.append(
+                    {
+                        "route": page,
+                        "label": label,
+                        "module": mid,
+                        "module_url": url,
+                        "file": f"{rel}:{ln}",
+                        "repo": repo,
+                        "source": "shell",
+                        "router_match": bool(router_paths and norm_url in router_paths),
+                    }
+                )
+    if not router_rows and not shell_rows:
+        return ""
+    routes_path = out_dir / "routes.json"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "router_routes": router_rows,
+        "shell_routes": shell_rows,
+        "unmatched_shell_routes": [r["route"] for r in shell_rows if router_paths and not r["router_match"]],
+    }
+    core.write(routes_path, json.dumps(payload, indent=1))
+    return str(routes_path)
+
+
+def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary, routes_file=""):
     """Writes scan-<area>[-<n>].json, one per mapper (none for an area with nothing to read: it is settled, and
     out_dir is made only for a file), and adds each area's counts to the summary."""
     for a, entries in areas.items():
@@ -399,11 +487,13 @@ def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
         info = []
         for n, chunk in enumerate(chunks, 1):
             suffix = "" if len(chunks) == 1 else f"-{n}"
-            data = {
+            data: dict[str, Any] = {
                 "scan_id": f"{a}{suffix}-{stamp}",
                 "area": a,
                 "repos": [{k: v for k, v in r.items() if k not in ("sizes", "hashes")} for r in chunk],
             }
+            if routes_file and a in ("frontend", "tests"):
+                data["routes_file"] = routes_file
             scan_file = out_dir / f"scan-{a}{suffix}.json"
             files = sum(len(r["files"]) for r in chunk)
             if files:
@@ -462,7 +552,11 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     with con:
         summary["dev_routes_dropped"] = codemap.drop_dev_routes(con, core.config())
         codemap.drop_code_only_pages(con)
-    _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary)
+    need_routes = any(r["files"] for a in ("frontend", "tests") for r in areas[a])
+    routes_file = _write_routes_file(repos, out_dir) if need_routes else ""
+    if routes_file:
+        summary["routes_file"] = routes_file
+    _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary, routes_file)
     summary["remap"] = codemap.remap_notes(con, {r[0] for r in repos})  # routes moved as an area settled: scan again
     if cleared and not summary["total_files"]:  # nothing for a mapper: the folder the old files left empty goes
         try:

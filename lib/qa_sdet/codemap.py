@@ -1053,16 +1053,25 @@ def code(con, q="", kinds=None):
         return "no code map yet: run /qa-sdet:qa-init to map routes, locators, rules and endpoints from the source"
     if not q.strip():
         rows = con.execute(
-            "SELECT page,label,file FROM codemap WHERE kind='route' AND area='frontend' AND page!='*' ORDER BY page"
+            "SELECT page,label,value,file FROM codemap WHERE kind='route' AND area='frontend' AND page!='*' ORDER BY page"
         ).fetchall()
+        router_pages = {core.norm_route(x["page"]) for x in rows if not MODULE_RE.fullmatch(str(x["value"] or ""))}
+
+        def _route_line(x):
+            m = MODULE_RE.fullmatch(str(x["value"] or ""))
+            if m:
+                target = core.norm_route(m.group(2))
+                note = "; no router entry" if router_pages and target not in router_pages else ""
+                tag = f"[shell -> {target}{note}]"
+            else:
+                tag = "[router]"
+            return f"{x['page']}  {x['label']}  {tag}  ({x['file']})"
+
         n = dict(con.execute("SELECT kind, count(*) FROM codemap GROUP BY kind"))
         n_star = con.execute("SELECT count(*) FROM codemap WHERE page='*' AND kind='api'").fetchone()[0]
         return (
             "ROUTES FROM CODE:\n"
-            + (
-                "\n".join(f"{x['page']}  {x['label']}  ({x['file']})" for x in rows)
-                or "(none: no frontend routes mapped yet)"
-            )
+            + ("\n".join(_route_line(x) for x in rows) or "(none: no frontend routes mapped yet)")
             + f"\nTOTAL: {len(rows)} routes, {n.get('locator', 0)} locators, {n.get('rule', 0)} rules, "
             f"{n.get('api', 0)} endpoints ({n_star} backend: qa-mem code '*')"
         )

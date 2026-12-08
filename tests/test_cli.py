@@ -105,7 +105,7 @@ class Cli(Base):
     def test_rundir_usage_names_one_key(self):  # one folder per ticket: the usage must not invite K1,K2
         self.assertEqual(
             usage.COMMANDS["rundir"],
-            "<project> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
+            "<project-dir> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
             "[--prefix plan-]) [--init-explore [--title <text>] [--objective <text>] [--target <route>]...]",
         )
         self.config(jiraKeyPrefix="PROJ")
@@ -114,6 +114,9 @@ class Cli(Base):
         code, _, err = cli("rundir", str(self.proj), "--label", "x", "--prefix", "plan-", "--keys", "1,2")
         self.assertEqual(code, 2)
         self.assertIn("usage: qa-mem rundir", err)
+        code, _, err = cli("prep", "NOT_A_DIR", "PROJ-1")
+        self.assertEqual(code, 2)
+        self.assertIn("first argument is the project directory", err)
 
     def test_ingest_of_a_bad_file_is_a_message(self):
         code, _, err = cli("ingest", str(self.t / "missing.json"))

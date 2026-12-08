@@ -66,6 +66,16 @@ def _has_fts(con: sqlite3.Connection) -> bool:
     return bool(core.cached(con, "trace_fts", lambda: _count(con, sql) > 0))
 
 
+def _has_ingested_at(con: sqlite3.Connection) -> bool:
+    def check() -> bool:
+        try:
+            return any(r[1] == "ingested_at" for r in con.execute("PRAGMA table_info(trace_knowledge)").fetchall())
+        except sqlite3.Error:
+            return False
+
+    return bool(core.cached(con, "trace_ingested_at", check))
+
+
 # ---------- scrubbing, normalization & path guards ----------
 def _scrub_text(text: object, limit: int = core.MAX_TEXT) -> str:
     raw = core.as_text(text)
@@ -399,31 +409,59 @@ def save_trace(
         c["files"] = _location_files(c["files"], anchored)
 
     stamp = ts or core.now()
+    ingested_stamp = core.now()
     tkey = _topic_key(routes, title)
     touched_pages: set[tuple[str, str]] = set()
+    evicted_older = 0
     with con:
-        con.execute(
-            "INSERT INTO trace_knowledge("
-            "topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(topic_key) DO UPDATE SET "
-            "title=excluded.title, summary=excluded.summary, routes=excluded.routes, flow=excluded.flow, "
-            "consumers=excluded.consumers, repos=excluded.repos, files=excluded.files, "
-            "source_kind=excluded.source_kind, source_ref=excluded.source_ref, ts=excluded.ts",
-            (
-                tkey,
-                title,
-                summary,
-                json.dumps(routes, ensure_ascii=False),
-                flow,
-                json.dumps(consumers, ensure_ascii=False),
-                json.dumps(repos_meta, ensure_ascii=False, sort_keys=True),
-                json.dumps(anchored, ensure_ascii=False),
-                source_kind,
-                source_ref,
-                stamp,
-            ),
-        )
+        if _has_ingested_at(con):
+            con.execute(
+                "INSERT INTO trace_knowledge("
+                "topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts, ingested_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(topic_key) DO UPDATE SET "
+                "title=excluded.title, summary=excluded.summary, routes=excluded.routes, flow=excluded.flow, "
+                "consumers=excluded.consumers, repos=excluded.repos, files=excluded.files, "
+                "source_kind=excluded.source_kind, source_ref=excluded.source_ref, ts=excluded.ts, "
+                "ingested_at=excluded.ingested_at",
+                (
+                    tkey,
+                    title,
+                    summary,
+                    json.dumps(routes, ensure_ascii=False),
+                    flow,
+                    json.dumps(consumers, ensure_ascii=False),
+                    json.dumps(repos_meta, ensure_ascii=False, sort_keys=True),
+                    json.dumps(anchored, ensure_ascii=False),
+                    source_kind,
+                    source_ref,
+                    stamp,
+                    ingested_stamp,
+                ),
+            )
+        else:
+            con.execute(
+                "INSERT INTO trace_knowledge("
+                "topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(topic_key) DO UPDATE SET "
+                "title=excluded.title, summary=excluded.summary, routes=excluded.routes, flow=excluded.flow, "
+                "consumers=excluded.consumers, repos=excluded.repos, files=excluded.files, "
+                "source_kind=excluded.source_kind, source_ref=excluded.source_ref, ts=excluded.ts",
+                (
+                    tkey,
+                    title,
+                    summary,
+                    json.dumps(routes, ensure_ascii=False),
+                    flow,
+                    json.dumps(consumers, ensure_ascii=False),
+                    json.dumps(repos_meta, ensure_ascii=False, sort_keys=True),
+                    json.dumps(anchored, ensure_ascii=False),
+                    source_kind,
+                    source_ref,
+                    stamp,
+                ),
+            )
         tid = int(con.execute("SELECT id FROM trace_knowledge WHERE topic_key=?", (tkey,)).fetchone()[0])
         con.execute("DELETE FROM trace_hints WHERE trace_id=?", (tid,))
         for h in hints:
@@ -447,18 +485,34 @@ def save_trace(
         for eid in evicted:
             con.execute("DELETE FROM trace_hints WHERE trace_id=?", (eid,))
             con.execute("DELETE FROM trace_knowledge WHERE id=?", (eid,))
-        # Enforce MAX_TRACE_HINTS per touched page and kind: many consumer hints never push out its navigation
+        # Enforce MAX_TRACE_HINTS per (trace, page, kind) and MAX_PAGE_TRACE_HINTS per (page, kind) across traces
         for page, kind in touched_pages:
             if con.execute(
-                "SELECT 1 FROM trace_hints WHERE page=? AND kind=? LIMIT 1 OFFSET ?",
-                (page, kind, core.MAX_TRACE_HINTS),
+                "SELECT 1 FROM trace_hints WHERE trace_id=? AND page=? AND kind=? LIMIT 1 OFFSET ?",
+                (tid, page, kind, core.MAX_TRACE_HINTS),
             ).fetchone():
                 con.execute(
+                    "DELETE FROM trace_hints WHERE trace_id=? AND page=? AND kind=? AND id NOT IN ("
+                    "SELECT id FROM trace_hints WHERE trace_id=? AND page=? AND kind=? ORDER BY ts DESC, id DESC LIMIT ?)",
+                    (tid, page, kind, tid, page, kind, core.MAX_TRACE_HINTS),
+                )
+            if con.execute(
+                "SELECT 1 FROM trace_hints WHERE page=? AND kind=? LIMIT 1 OFFSET ?",
+                (page, kind, core.MAX_PAGE_TRACE_HINTS),
+            ).fetchone():
+                cur = con.execute(
                     "DELETE FROM trace_hints WHERE page=? AND kind=? AND id NOT IN ("
                     "SELECT id FROM trace_hints WHERE page=? AND kind=? ORDER BY ts DESC, id DESC LIMIT ?)",
-                    (page, kind, page, kind, core.MAX_TRACE_HINTS),
+                    (page, kind, page, kind, core.MAX_PAGE_TRACE_HINTS),
                 )
-    return {"stored": True, "id": tid, "hints": len(hints), "files": len(anchored)}
+                evicted_older += max(0, cur.rowcount)
+    return {
+        "stored": True,
+        "id": tid,
+        "hints": len(hints),
+        "files": len(anchored),
+        **({"evicted": evicted_older} if evicted_older else {}),
+    }
 
 
 def _plan_sa_repos(sa: Mapping[str, Any]) -> list[str]:
@@ -1139,7 +1193,7 @@ def card_trace_block(
     for page in group:
         rows = con.execute(
             "SELECT id, trace_id, page, kind, text, role, ts FROM trace_hints WHERE page=? ORDER BY ts DESC LIMIT ?",
-            (page, core.MAX_TRACE_HINTS * len(HINT_KINDS)),
+            (page, core.MAX_PAGE_TRACE_HINTS * len(HINT_KINDS)),
         ).fetchall()
         raw_rows.extend((False, x) for x in rows if x["kind"] in CARD_HINT_KINDS)
 
@@ -1147,7 +1201,7 @@ def card_trace_block(
     if focus_stems and "*" not in group:
         grows = con.execute(
             "SELECT id, trace_id, page, kind, text, role, ts FROM trace_hints WHERE page='*' ORDER BY ts DESC LIMIT ?",
-            (core.MAX_TRACE_HINTS * len(HINT_KINDS),),
+            (core.MAX_PAGE_TRACE_HINTS * len(HINT_KINDS),),
         ).fetchall()
         for x in grows:
             if x["kind"] in ("precondition", "compatibility"):
@@ -1268,10 +1322,15 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
     if not _has_tables(con):
         return "[]" if as_json else "no traces stored"
     group = codemap.code_group(con, core.norm_route(route)) if route and route.strip() else None
-    rows = con.execute(
-        "SELECT id, topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts "
+    has_ing = _has_ingested_at(con)
+    sql = (
+        "SELECT id, topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts, ingested_at "
         "FROM trace_knowledge ORDER BY ts DESC, id DESC"
-    ).fetchall()
+        if has_ing
+        else "SELECT id, topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts "
+        "FROM trace_knowledge ORDER BY ts DESC, id DESC"
+    )
+    rows = con.execute(sql).fetchall()
     matched: list[tuple[sqlite3.Row, list[str], list[JsonObj], JsonObj]] = []
     for r in rows:
         routes = _parse_json(r["routes"], [])
@@ -1299,6 +1358,11 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
                     "SELECT page, kind, text, role FROM trace_hints WHERE trace_id=? ORDER BY id", (r["id"],)
                 )
             ]
+            hint_counts: dict[str, int] = {}
+            for h in hints:
+                k = str(h["kind"])
+                hint_counts[k] = hint_counts.get(k, 0) + 1
+            ing_at = (r["ingested_at"] or "") if has_ing else ""
             items.append(
                 {
                     "id": r["id"],
@@ -1311,9 +1375,11 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
                     "repos": _parse_json(r["repos"], {}),
                     "files": files,
                     "hints": hints,
+                    "hint_counts": hint_counts,
                     "source_kind": r["source_kind"],
                     "source_ref": r["source_ref"] or "",
                     "traced_at": r["ts"],
+                    "ingested_at": ing_at or r["ts"],
                     "freshness": st["freshness"],
                     "changed_files": st["changed_files"],
                     "missing_repos": st["missing_repos"],
@@ -1325,11 +1391,19 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
 
     if not matched:
         return f"no traces for {core.norm_route(route)}" if route and route.strip() else "no traces stored"
-    lines = [
-        f"#{r['id']} [{st['freshness']}{', other branch' if st['branch_mismatch'] else ''}] {str(r['ts'])[:10]} {', '.join(routes) or '*'}  {r['title']} "
-        f"({len(files)} file{'s' if len(files) != 1 else ''})"
-        for r, routes, files, st in matched[:LIST_LIMIT]
-    ]
+    hint_totals = {
+        int(tid): int(cnt)
+        for tid, cnt in con.execute("SELECT trace_id, count(*) FROM trace_hints GROUP BY trace_id").fetchall()
+    }
+    lines = []
+    for r, routes, files, st in matched[:LIST_LIMIT]:
+        ing_at = (r["ingested_at"] or "") if has_ing else ""
+        ing_tag = f" (ingested {str(ing_at)[:10]})" if ing_at and str(ing_at)[:10] != str(r["ts"])[:10] else ""
+        nh = hint_totals.get(int(r["id"]), 0)
+        lines.append(
+            f"#{r['id']} [{st['freshness']}{', other branch' if st['branch_mismatch'] else ''}] {str(r['ts'])[:10]}{ing_tag} {', '.join(routes) or '*'}  {r['title']} "
+            f"({len(files)} file{'s' if len(files) != 1 else ''}, {nh} hint{'s' if nh != 1 else ''})"
+        )
     if len(matched) > LIST_LIMIT:
         lines.append(f"... {len(matched) - LIST_LIMIT} older trace(s) not shown")
     return "\n".join(lines)

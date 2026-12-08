@@ -703,6 +703,51 @@ class InitStatus(MemBase):
             ("backend", str(d / "scan-backend.json")),
         )
 
+    def test_init_status_warns_when_frontend_rows_use_route_absent_from_router(self):
+        import hashlib
+
+        d = Path(self.tmp.name) / "qa-out/init"
+        d.mkdir(parents=True)
+        stamp = "20261207-120000"
+        (d / "routes.json").write_text(
+            json.dumps(
+                {
+                    "router_routes": [
+                        {"route": "/zones", "component": "Zones", "file": "src/routes.tsx", "source": "router"}
+                    ],
+                    "shell_routes": [
+                        {"route": "/app/zones", "module_url": "/zones", "router_match": True, "source": "shell"},
+                        {"route": "/app/stale", "module_url": "/old", "router_match": False, "source": "shell"},
+                    ],
+                }
+            )
+        )
+        (d / "scan-frontend.json").write_text(
+            json.dumps(
+                {"scan_id": f"frontend-{stamp}", "area": "frontend", "repos": [{"path": "/r", "files": ["a.tsx"]}]}
+            )
+        )
+        cm = d / "code-map-frontend.json"
+        cm.write_text(
+            json.dumps(
+                {
+                    "scan_id": f"frontend-{stamp}",
+                    "area": "frontend",
+                    "rows": [
+                        {"page": "/zones", "kind": "locator", "label": "Save", "value": "#s", "file": "a.tsx:1"},
+                        {"page": "/app/stale", "kind": "locator", "label": "Old", "value": "#o", "file": "a.tsx:2"},
+                    ],
+                }
+            )
+        )
+        (d / "code-map-frontend.json.ingested").write_text(
+            f"{hashlib.sha1(cm.read_bytes(), usedforsecurity=False).hexdigest()}\n2026-12-07T12:00:00Z\n"
+        )
+        code, out, _ = qa_mem("init-status", str(d))
+        self.assertEqual(code, 0)
+        st = json.loads(out)
+        self.assertEqual(st["route_warnings"], ["code-map-frontend.json: 1 row on '/app/stale' (not in router routes)"])
+
 
 if __name__ == "__main__":
     unittest.main()
