@@ -111,10 +111,15 @@ def _original(t, i: TicketResult):
     return min(marked, key=report_blocks.case_sort_key) if marked else None
 
 
+def _ran_this_build(orig, i: TicketResult) -> bool:
+    """Whether `orig` ran on the current build (not carried from an earlier build in `i.prior` or `kept`)."""
+    return bool(orig and any(c is orig for c in i.mine) and not orig.get("kept"))
+
+
 def _summary(t, i: TicketResult, orig):
     """`**Test Summary**`: for a Defect fix with its original repro, that it was retested; what the testing did; then
     the ticket's changed requirements and, when it passed, its fix."""
-    retested = orig and orig["status"] in ("PASS", "FAIL")  # a blocked or unrun repro retested nothing
+    retested = _ran_this_build(orig, i) and orig["status"] in ("PASS", "FAIL")  # blocked, unrun, or prior-build: none
     out = [f"Retested the reported defect with its original steps ({plan_file.text(orig['id'])})." if retested else ""]
     out.append(_scope(i))
     # under any status: what failed or blocked was tested against the earlier requirements too
@@ -390,29 +395,62 @@ def _evidence(folder: Folder, t, i: TicketResult):
     return _labelled("Evidence", f"available locally for manual attachment (not attached): {', '.join(names)}.")
 
 
-def _conclusion(i: TicketResult, orig):
+def _conclusion(t, i: TicketResult, orig):
     """`**Conclusion**`: one fixed sentence per QA Status and ticket type, from what results decided."""
     v = i.verdict
     fails = sorted((c for c in i.mine if c["status"] == "FAIL"), key=report_blocks.case_sort_key)
     ids = _and([plan_file.text(c["id"]) for c in fails])
+    orig_now = _ran_this_build(orig, i)
     if v.qa_status == "PASSED":
+        all_met = any(r.id for r in v.acs) and all(r.status == "Met" for r in v.acs if r.id)
         lead = (
             "The original reported defect no longer reproduces and every case passed"
-            if orig and orig["status"] == "PASS"
+            if orig_now and orig["status"] == "PASS"
             else "Every acceptance criterion was met and every case passed"
-            if any(r.id for r in v.acs)
+            if all_met
             else "Every case passed"
         )
         said = f"{lead}. No defect preventing acceptance was found within the tested scope; the ticket can move on."
     elif v.qa_status == "FAILED":
-        bugs = _and(list(dict.fromkeys(results.bug_in_line(b) for b in i.bugs if results.bug_cases(b, fails))))
-        if orig and orig["status"] == "FAIL":
-            lead = f"The original reported defect still reproduces ({plan_file.text(orig['id'])})."
-        elif orig and orig["status"] == "PASS":
-            lead = f"The original reported defect no longer reproduces, but the fix fails {ids}."
+        if fails:
+            bugs = _and(list(dict.fromkeys(results.bug_in_line(b) for b in i.bugs if results.bug_cases(b, fails))))
+            if orig and orig["status"] == "FAIL":
+                lead = f"The original reported defect still reproduces ({plan_file.text(orig['id'])})."
+            elif orig_now and orig["status"] == "PASS":
+                lead = f"The original reported defect no longer reproduces, but the fix fails {ids}."
+            else:
+                lead = f"The ticket does not meet its requirements: {ids} failed."
+            said = f"{lead} Fix {bugs or 'the failures above'}, then retest {ids}."
         else:
-            lead = f"The ticket does not meet its requirements: {ids} failed."
-        said = f"{lead} Fix {bugs or 'the failures above'}, then retest {ids}."
+            own = results.own_bugs(t["key"], i.mine, i.bugs)
+            serious = [b for b in own if results.is_serious(b)] or own
+            bugs = _and(list(dict.fromkeys(results.bug_in_line(b) for b in serious)))
+            retest = sorted(
+                (c for c in i.mine if any(results.bug_cases(b, [c]) for b in serious)),
+                key=report_blocks.case_sort_key,
+            ) or sorted(
+                (
+                    c
+                    for c in i.mine
+                    if any(
+                        core.same_page(c.get("route"), p)
+                        for b in serious
+                        for p in (b.get("route"), b.get("target"))
+                        if p
+                    )
+                ),
+                key=report_blocks.case_sort_key,
+            )
+            retest_ids = _and([plan_file.text(c["id"]) for c in retest])
+            if orig_now and orig["status"] == "PASS":
+                lead = (
+                    f"The original reported defect no longer reproduces, but {bugs or 'a blocking defect'} "
+                    "prevents acceptance."
+                )
+            else:
+                lead = f"The ticket does not meet its requirements: {bugs or 'a blocking defect'} was found."
+            then = f"then retest {retest_ids}." if retest_ids else "then retest."
+            said = f"{lead} Fix {bugs or 'the defect above'}, {then}"
     else:
         said = "QA verification is incomplete. Testing resumes once the blocker above is resolved."
     return _labelled("Conclusion", said)
@@ -565,7 +603,7 @@ def comment(folder: Folder, t: JsonObj, i: TicketResult) -> str:
             _questions(i, "Open questions"),
             _evidence(folder, t, i),
             _not_tested(t, i),
-            _conclusion(i, orig),
+            _conclusion(t, i, orig),
         ]
     )
 

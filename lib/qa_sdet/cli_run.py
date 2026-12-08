@@ -172,9 +172,10 @@ def cmd_report(args: list[str]) -> int | None:
         print(report.write_report(o["_"][0]))
         return 0
     path, handoff = report.write_report_with_handoff(o["_"][0])
-    from . import approvals
+    from . import approvals, runstate
 
     approvals.reset_run_approvals(o["_"][0])  # after the handoff, which lists this run's (ADR 0007)
+    runstate.close_batch(o["_"][0])
     print(handoff + f"\nREPORT: {path}")
     return 0
 

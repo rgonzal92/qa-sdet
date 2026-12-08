@@ -48,8 +48,7 @@ def make_rundir(project, label, day=None, plan=False):
     """<YYYY-MM-DD>-<label>[-n]/ with its data folder (run_folder.EXPLORER_SUBDIRS come with an explorer: dispatch); a fresh
     folder every run: a text plan's in <project>/qa-out, every other run's in qa-out/runs (both git-excluded)."""
     project = project_dir(project)
-    root = core.ensure_qa_out(project) / ("" if plan else "runs")
-    root.mkdir(mode=0o700, exist_ok=True)
+    root = core.ensure_qa_out(project) if plan else core.ensure_runs_dir(project)
     base = f"{day or datetime.now().strftime('%Y-%m-%d')}-{label}"  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
     for n in range(1, 1000):
         run = root / (base if n == 1 else f"{base}-{n}")
@@ -398,13 +397,24 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
 
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """_dispatch under qa-out's lock: the inbox moves ticket folders under it, and must not move this one between the
-    live-run check and the marker that keeps it in place."""
+    live-run check and the marker that keeps it in place. Notices are written after the lock releases (plugin_log takes
+    qa-out's lock too)."""
     qa_out = core.qa_out_of(Path(run).resolve())
+    notices: list[tuple[Path, str, int, int, str]] = []
     with _locked(qa_out) if qa_out.is_dir() and not qa_out.is_symlink() else contextlib.nullcontext():
-        return _dispatch(con, run, route, order)
+        out = _dispatch(con, run, route, order, notices)
+    for args in notices:
+        _held_notice(*args)
+    return out
 
 
-def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None) -> dict[str, object]:
+def _dispatch(
+    con: sqlite3.Connection,
+    run: str | Path,
+    route: str,
+    order: Order | None,
+    notices: list[tuple[Path, str, int, int, str]] | None = None,
+) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes its brief (run_folder.brief: target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
     charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held, agent,
@@ -509,7 +519,10 @@ def _dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order
         f.unlink(missing_ok=True)  # browser is closed
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
-        _held_notice(run, slug, len(given), len(held), job.run_id)
+        if notices is not None:
+            notices.append((run, slug, len(given), len(held), job.run_id))
+        else:
+            _held_notice(run, slug, len(given), len(held), job.run_id)
     marker_start(core.qa_out_of(run).parent, order.faults, run_dir=run, slug=slug, mode=mode, run_id=job.run_id)
     return {
         "slug": slug,
@@ -650,7 +663,10 @@ def marker_stop(project: str | Path, reset: bool = False) -> None:
     for name in (".active", ".active.progress"):
         (root / name).unlink(missing_ok=True)
     if reset and run and run.run.is_dir():
+        from . import runstate
+
         approvals.reset_run_approvals(run.run)
+        runstate.close_batch(run.run)
 
 
 def _remove_tree(top):
@@ -895,7 +911,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     path, handoff = report.write_report_with_handoff(run, index=index, known=owed.known)  # its triage taken
     ingest.ingest_pending(run, known=owed.known)  # after the report, which reads the run once; never raises
     pruned = prune(project, run=run)
-    nxt = runstate.next_action(run, slug)
+    nxt = runstate.next_action(run, slug, batch_open=not index)
     if index or nxt.get("action") == "abort":  # the batch ended: its approvals are the next run's to ask (ADR 0007)
         approvals.reset_run_approvals(run)
     if not closed and nxt.get("action") == "recover_sso":  # a dead sign-in: qa-login starts from a closed browser

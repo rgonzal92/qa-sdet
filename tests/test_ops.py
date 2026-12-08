@@ -101,6 +101,22 @@ class RunDir(Base):
                     ("--label", "x", "--target", "/y")):  # fmt: skip
             self.assertEqual(cli("rundir", str(self.proj), *bad)[0], 2, bad)
 
+    def test_make_rundir_refuses_symlink_or_file_at_qa_out_runs(self):
+        """#93: qa-out/runs gets the same owner-only non-symlink check as tickets/ and archive/."""
+        qa_out = core.ensure_qa_out(self.proj)
+        outside = self.t / "outside-runs"
+        outside.mkdir()
+        (qa_out / "runs").symlink_to(outside)
+        code, _, err = cli("rundir", str(self.proj), "--route", "/zones")
+        self.assertEqual(code, 2)
+        self.assertIn("not a folder", err)
+        self.assertEqual(list(outside.iterdir()), [])
+        (qa_out / "runs").unlink()
+        (qa_out / "runs").write_text("not a dir")
+        code2, _, err2 = cli("rundir", str(self.proj), "--label", "smoke")
+        self.assertEqual(code2, 2)
+        self.assertIn("not a folder", err2)
+
     def test_init_explore_keeps_a_full_url_and_the_charter(self):  # found by audit: base + full URL, --focus lost
         self.config(qaBaseUrl="https://qa.example/app", browser="chrome")
         url = "https://qa.example/app/settings"

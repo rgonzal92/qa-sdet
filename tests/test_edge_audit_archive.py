@@ -114,5 +114,134 @@ class MovePaths(MemBase):
         self.assertTrue(bug_memory.move_paths(old, new, con=self.con))
 
 
+class ArchiveRunStateAudit(Base):
+    """#91, #92, #94: archived-folder hint, open-queue non-archiving, mid-batch protection, drift order, dispatch notice lock."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(
+            jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], browser="chrome"
+        )
+        self.qa_out = self.proj / "qa-out"
+
+    def test_require_dir_hints_restore_for_archived_folder(self):
+        """#91: commands refused on qa-out/archive/<KEY>-<slug> tell the caller the exact rundir restore command."""
+        d = self.rundir("archive/PROJ-1-login", plan=plan_of("PROJ-1"))
+        code, _, err = cli("report", str(d))
+        self.assertEqual(code, 2)
+        self.assertIn("archived ticket folder", err)
+        self.assertIn("qa-mem rundir", err)
+        self.assertIn("--keys PROJ-1", err)
+
+    def test_inbox_never_archives_ticket_listed_in_its_own_open_queue(self):
+        """#92: custom inboxJql listing a Done-category ticket keeps its folder, Last QA, and Next."""
+        from support import RUN1, done
+
+        folder = self.rundir("tickets/PROJ-1-login", plan=plan_of("PROJ-1"), runs=[("form", RUN1)])
+        listed = [
+            {
+                "key": "PROJ-1",
+                "fields": {
+                    "summary": "Login",
+                    "status": {"name": "Resolved", "statusCategory": {"key": "done"}},
+                    "priority": {"name": "High"},
+                },
+            }
+        ]
+
+        def fake(cmd, **_kw):
+            jql = cmd[cmd.index("--jql") + 1] if "--jql" in cmd else ""
+            if jql.startswith("key in ("):
+                return done(
+                    0,
+                    out=json.dumps(
+                        [
+                            {
+                                "key": "PROJ-1",
+                                "fields": {"status": {"name": "Resolved", "statusCategory": {"key": "done"}}},
+                            }
+                        ]
+                    ),
+                )
+            return done(0, out=json.dumps(listed))
+
+        with fake_acli(fake):
+            code, out, err = cli("inbox", str(self.proj))
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(folder.is_dir())
+        self.assertNotIn("archived 1", out)
+        self.assertIn("PASS", out)
+        self.assertIn("| Last QA |", out)
+
+    def test_mid_batch_teardown_no_index_blocks_archiving_until_batch_ends(self):
+        """#94(1): teardown --no-index keeps a folder from being archived between batch pages."""
+        from support import RUN1
+
+        from qa_sdet import runstate
+
+        folder = self.rundir("tickets/PROJ-1-login", plan=plan_of("PROJ-1"), runs=[("form", RUN1)])
+        runstate.next_action(folder, "form", batch_open=True)
+        with fake_acli(key_search({"PROJ-1": DONE})):
+            code, out, err = cli("inbox", str(self.proj))
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(folder.is_dir())
+        self.assertIn("skipped archive of tickets/PROJ-1-login (a run is active in it)", out)
+
+        # Final teardown (batch_open=False) ends the batch and allows archiving
+        runstate.next_action(folder, "form", batch_open=False)
+        with fake_acli(key_search({"PROJ-1": DONE})):
+            code2, out2, err2 = cli("inbox", str(self.proj))
+        self.assertEqual((code2, err2), (0, ""))
+        self.assertFalse(folder.exists())
+        self.assertIn("archived 1 to qa-out/archive/ (PROJ-1-login)", out2)
+
+    def test_with_drift_prefers_tickets_reusable_plan_over_older_dated_folder(self):
+        """#94(2): _with_drift compares Jira against tickets/ reusable_plan rather than an older dated latest_run."""
+        from qa_sdet import inbox, jira
+
+        fields = {"summary": "Login", "description": "New text"}
+        new_sha = jira.ticket_fingerprint(fields)
+        old_plan = {
+            **plan_of("PROJ-1"),
+            "tickets": [{**plan_of("PROJ-1")["tickets"][0], "source_snapshot": {"fields_sha1": "0" * 40}}],
+        }
+        new_plan = {
+            **plan_of("PROJ-1"),
+            "kind": "plan",
+            "tickets": [{**plan_of("PROJ-1")["tickets"][0], "source_snapshot": {"fields_sha1": new_sha}}],
+        }
+        old_dir = self.rundir("2026-11-01-PROJ-1", plan=old_plan)
+        new_dir = self.rundir("tickets/PROJ-1-login", plan=new_plan)
+        state = {
+            "latest_run": {"run_dir": str(old_dir), "passed_cases": [], "retest_cases": []},
+            "reusable_plan": {"run_dir": str(new_dir)},
+        }
+        tickets = [{"key": "PROJ-1", "fields": fields, "source_snapshot": {"fields_sha1": new_sha}}]
+        res = inbox._with_drift(state, tickets)
+        self.assertEqual(res["drift"], {})
+
+    def test_dispatch_held_notice_runs_outside_qa_out_lock(self):
+        """#94(3): re-dispatch holding cases does not stall 1 s on qa-out's lock inside plugin_log."""
+        import time
+        from pathlib import Path
+
+        from support import RUN1
+
+        from qa_sdet import brief
+
+        d = self.rundir("tickets/PROJ-1-login", plan=plan_of("PROJ-1"), runs=[("form", RUN1)])
+        con = core.connect()
+        try:
+            t0 = time.monotonic()
+            res = ops.dispatch(con, d, "/form", brief.Order(case_ids=["TC-1"]))
+            elapsed = time.monotonic() - t0
+            self.assertEqual(res["held"], 1)
+            self.assertLess(elapsed, 0.8)
+            ops.marker_stop(self.proj)
+            self.assertTrue(Path(str(res["brief"])).is_file())
+        finally:
+            con.close()
+
+
 if __name__ == "__main__":
     unittest.main()

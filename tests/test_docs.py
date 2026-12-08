@@ -547,8 +547,10 @@ class Docs(unittest.TestCase):
         from qa_sdet import core
 
         step5 = re.search(r"^   - BLOCKED:.*", text("agents/qa-explorer.md"), re.M).group(0)
+        guide_case = next(line for line in text("docs/GUIDE.md").splitlines() if line.startswith("| `qa-mem case "))
         for reason in core.BLOCK_REASONS:
             self.assertIn(f"`{reason}`", step5, reason)
+            self.assertRegex(guide_case, rf"\b{re.escape(reason)}\b", reason)
 
     def test_a_write_call_that_only_read_is_named_in_the_form_the_tool_reads(self):
         """A search sent as POST changed nothing: the explorer says so in `notes` on a `Read-only:` line, the one form

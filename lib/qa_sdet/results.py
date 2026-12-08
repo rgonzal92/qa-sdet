@@ -363,6 +363,8 @@ def merged_cases(
             "notes": core.as_text(res.get("notes")),
             "bug": core.as_text(res.get("bug")),
         }
+        if n < len(plan_cases):
+            merged["in_plan"] = True
         if merged["status"] == "BLOCKED":
             merged["blocked_by"] = core.block_reason(res.get("blocked_by"))
         if "annotated" in res:
@@ -536,8 +538,9 @@ def _ticket_bugs(key, cases, bugs, known=()):
 def own_bugs(key, cases, its_bugs):
     """Those of a ticket's bugs (_ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
     The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
-    refs = set().union(*(case_bugs(c) for c in cases if c.get("ticket") == key))
-    return [b for b in its_bugs if str(key).strip().upper() in bug_tags(b) or bug_refs(b) & refs]
+    want = str(key).strip().upper()
+    refs = set().union(*(case_bugs(c) for c in cases if str(c.get("ticket") or "").strip().upper() == want))
+    return [b for b in its_bugs if want in bug_tags(b) or refs_meet(bug_refs(b), refs)]
 
 
 def bug_owners(bugs, cases, tickets):
@@ -596,11 +599,20 @@ def ac_key(a):
     return re.sub(r"\s+", "", str(a)).upper()
 
 
-def case_acs(c):
-    """The AC ids a case covers, as ac_key gives them: "AC-1", "AC-1, AC-2" or a list of them."""
+def case_ac_tokens(c) -> list[tuple[str, str]]:
+    """[(as written, ac_key)] for each AC token a case names: "AC-1", "AC-1, AC-2" or a list of them."""
     ac = c.get("ac")
     ids = ac if isinstance(ac, list) else re.split(r"[,;]", str(ac or ""))
-    return {ac_key(a) for a in ids if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()}
+    return [
+        (str(a).strip(), ac_key(a))
+        for a in ids
+        if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()
+    ]
+
+
+def case_acs(c):
+    """The AC ids a case covers, as ac_key gives them: "AC-1", "AC-1, AC-2" or a list of them."""
+    return {k for _, k in case_ac_tokens(c)}
 
 
 def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
@@ -633,7 +645,7 @@ def pass_trust(cases, runs, tickets, unread):
     rechecked = set().union(*(case_bugs(c) for c in cases if c["status"] != "PASS"))
     tkey = lambda c: c.get("ticket") if isinstance(c.get("ticket"), str) else None  # a list ticket is no plan ticket's
     serious = {
-        t: [b for b in _ticket_bugs(t, cases, bugs, tickets) if is_serious(b) and not bug_refs(b) & rechecked]
+        t: [b for b in _ticket_bugs(t, cases, bugs, tickets) if is_serious(b) and not refs_meet(bug_refs(b), rechecked)]
         for t in {tkey(c) for c in cases}
     }
 
@@ -689,16 +701,16 @@ LOST_WORD = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUES
 
 
 def unowned(cases: list[JsonObj], known: Iterable[str]) -> list[JsonObj]:
-    """The cases that did not pass and whose ticket is no plan ticket's ('S1', 'S-1, S-2'): no verdict counts them, so
-    verdict() and the Jira comment name them."""
+    """The cases that did not pass and whose ticket is no plan ticket's ('S1', 'S-1, S-2', or a plan case with no
+    ticket in a multi-ticket plan): no verdict counts them, so verdict() and the Jira comment name them."""
     plan_keys = {str(k).strip().upper() for k in known}
     return [
         c
         for c in cases
         if plan_keys
         and (c.get("status") or "NOT_RUN") != "PASS"
-        and c.get("ticket")
-        and not (isinstance(c["ticket"], str) and c["ticket"].strip().upper() in plan_keys)
+        and (bool(c.get("ticket")) or (bool(c.get("in_plan")) and len(plan_keys) > 1))
+        and not (isinstance(c.get("ticket"), str) and c["ticket"].strip().upper() in plan_keys)
     ]
 
 

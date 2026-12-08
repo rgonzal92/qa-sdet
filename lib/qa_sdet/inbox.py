@@ -265,7 +265,7 @@ def _archive_done(qa_out: Path, done: dict[str, bool], res: ArchiveResult, moved
     departed = [p for p, ks in folders if ks and all(done.get(k) is True for k in ks)]  # every ticket in it done
     adir: Path | None = None
     for src in departed:
-        if run_folder.live_in(qa_out, src):
+        if run_folder.live_in(qa_out, src) or runstate.batch_active(src):
             res.skipped.append(f"archive of {core.TICKETS_DIR}/{src.name} (a run is active in it)")
             continue
         try:
@@ -360,8 +360,9 @@ def inbox_run(
     status: FolderStatus = STDIN,
 ) -> tuple[str, ArchiveResult]:
     """(INBOX.md Markdown with the Next line, ArchiveResult): reconcile qa-out/tickets/ <-> qa-out/archive/ by each
-    ticket's Jira status (`status`; none read, from --stdin: nothing moves), write INBOX.md (the table, no
-    Next line) and update meta inbox_seen."""
+    ticket's Jira status (`status`; from --stdin: restores archived folders of listed open tickets and archives
+    nothing; when no status is read: nothing moves; tickets listed in this inbox are never archived), write INBOX.md
+    (the table, no Next line) and update meta inbox_seen."""
     proj = workspace.project_dir(project)  # a typo must not create a stray folder
     parsed = data if isinstance(data, ParsedInbox) else parse_inbox(data, from_sync=from_sync)
     out = core.qa_out_of(proj)
@@ -370,10 +371,13 @@ def inbox_run(
     if status is STDIN:  # the tickets it lists open are known open: their archived folders come back, nothing goes
         why = "--stdin gives no Jira status of the tickets it does not list"
         status = FolderStatus(done=dict.fromkeys(parsed.open_keys, False), why=why, archive=False)
+    effective_done = (
+        {**status.done, **dict.fromkeys(active_keys, False)} if status.done is not None else None
+    )  # #92: a ticket listed in the inbox's own open queue is never archived (even under a Done-category custom JQL)
     if os.path.lexists(out):
         if out.is_symlink() or not out.is_dir():
             core.ensure_qa_out(proj)  # raises BadInput before touching anything
-        archive_res = reconcile_archive(out, status.done, skip_reason=status.why, con=con, archive=status.archive)
+        archive_res = reconcile_archive(out, effective_done, skip_reason=status.why, con=con, archive=status.archive)
     else:
         archive_res = ArchiveResult(archived=[], restored=[], skipped=[])
     seen = _seen_map(core.meta(con, "inbox_seen"))
@@ -462,14 +466,11 @@ def _with_drift(state, tickets, ac_field=""):
     """plan_state plus `drift` {KEY: {fields_changed, prior_captured_at}} for tickets whose Jira text changed since the
     plan's source_snapshot. A drifted ticket's carried passes move to retest_cases: they were checked against the old
     requirements."""
-    plan = next(
-        (
-            plan_file.load(x["run_dir"])
-            for x in (state.get("latest_run"), state.get("reusable_plan"))
-            if x and x.get("run_dir")
-        ),
-        None,
-    )
+    lr, rp = state.get("latest_run"), state.get("reusable_plan")
+    rp_is_ticket = bool(rp and rp.get("run_dir") and Path(rp["run_dir"]).parent.name == core.TICKETS_DIR)
+    lr_is_ticket = bool(lr and lr.get("run_dir") and Path(lr["run_dir"]).parent.name == core.TICKETS_DIR)
+    order = (rp, lr) if (rp_is_ticket and not lr_is_ticket) else (lr, rp)
+    plan = next((plan_file.load(x["run_dir"]) for x in order if x and x.get("run_dir")), None)
     before = {
         plan_file.key(t): t.get("source_snapshot")  # case and spaces ignored, as plan-find reads it
         for t in plan_file.tickets(plan)

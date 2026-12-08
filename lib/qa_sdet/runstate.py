@@ -300,7 +300,29 @@ def _sibling_states(run_dir):
     ]
 
 
-def next_action(run_dir, slug):
+BATCH_LEASE_SECONDS = 1800  # how long teardown --no-index keeps a folder protected from mid-batch archiving
+
+
+def batch_active(run_dir: str | Path) -> bool:
+    """Whether `run_dir` is between pages of an active batch (`teardown --no-index` ran recently and did not abort)."""
+    na = results.load_json(run_folder.next_action(run_dir), [])
+    if not isinstance(na, dict) or na.get("batch_open") is not True:
+        return False
+    at = na.get("at")
+    return isinstance(at, (int, float)) and not isinstance(at, bool) and time.time() - at < BATCH_LEASE_SECONDS
+
+
+def close_batch(run_dir: str | Path) -> None:
+    """Clear any open mid-batch lease in `next-action.json` when a batch ends by hand or on report --handoff."""
+    f = run_folder.next_action(run_dir)
+    if not f.is_file() or f.is_symlink():
+        return
+    na = results.load_json(f, [])
+    if isinstance(na, dict) and na.get("batch_open") is True:
+        core.write(f, json.dumps({**na, "batch_open": False}) + "\n")
+
+
+def next_action(run_dir, slug, *, batch_open: bool = False):
     """{action: continue | recover_sso | abort, block_scope, reason} for the coordinator after the explorer of the
     page's run file (this attempt's: run_folder.attempt): a page blocker doesn't stop the other routes (two in a row do: the app may be down), a sign-in
     blocker is recovered with qa-login (the skill does it once per batch), a browser one or a missing run file stops.
@@ -355,6 +377,7 @@ def next_action(run_dir, slug):
                     "streak": new_streak,
                     "action": out["action"],
                     "at": time.time(),
+                    **({"batch_open": True} if batch_open and out["action"] != "abort" else {}),
                 }
             )
             + "\n",

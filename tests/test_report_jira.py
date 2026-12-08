@@ -1847,6 +1847,101 @@ class FilingBundle(Rendering):
         code, out, _ = cli("bug-status", follow[0], "FILED", "PROJ-9")
         self.assertEqual((code, out.strip()), (0, f"updated {h} -> FILED (PROJ-9)"))
 
+    def test_jira_conclusion_on_bug_only_failure_partial_acs_and_prior_repro(self):
+        """#103 & #105: bug-only failure gets grammatical Conclusion; Partially Met ACs don't claim every AC met;
+        prior-build original-defect PASS is not called Retested."""
+        # #103: all cases PASS, ticket fails on its own CONFIRMED HIGH bug
+        bug = {
+            "title": "Save button crashes on reload",
+            "route": "/form",
+            "severity": "HIGH",
+            "classification": "CONFIRMED",
+            "ticket": "PROJ-1",
+        }
+        d1 = self.rundir("tickets/PROJ-1-bug-only", plan=PLAN1, runs=[("form", {**RUN1, "bugs": [bug]})])
+        report.write_report(d1)
+        c1 = (d1 / "jira-comment.txt").read_text()
+        self.assertIn("QA Status: FAILED", c1)
+        self.assertNotIn(":  failed.", c1)
+        self.assertNotIn("retest .", c1)
+        self.assertIn("Save button crashes on reload", c1.split("**Conclusion:**")[1])
+
+        # #105(1): PASSED ticket with Partially met ACs (carried pass from earlier build)
+        plan2 = {
+            **PLAN1,
+            "questions": [],
+            "tickets": [
+                PLAN1["tickets"][0],
+                {"key": "PROJ-2", "summary": "Other", "acs": [{"id": "AC-1", "text": "Other works"}]},
+            ],
+            "cases": [
+                *PLAN1["cases"],
+                {"id": "TC-3", "ticket": "PROJ-2", "ac": "AC-1", "title": "Other", "route": "/other", "expected": "ok"},
+            ],
+        }
+        d2 = self.rundir(
+            "tickets/PROJ-1-partial",
+            plan=plan2,
+            runs=[
+                ("form", {**RUN1, "build": "1.42"}),
+                (
+                    "other",
+                    {
+                        "run_id": "r2",
+                        "target": "/other",
+                        "build": "1.43",
+                        "status": "COMPLETED",
+                        "cases": [{"id": "TC-3", "status": "PASS", "actual": "ok"}],
+                    },
+                ),
+            ],
+        )
+        report.write_report(d2)
+        c2 = (d2 / "jira-comment-PROJ-1.txt").read_text()
+        self.assertIn("QA Status: PASSED", c2)
+        self.assertIn("Partially met", c2)
+        self.assertNotIn("Every acceptance criterion was met", c2)
+
+        # #105(2): Defect fix whose original-defect repro passed only on an earlier build (prior)
+        bug_plan = {
+            **PLAN1,
+            "tickets": [{**PLAN1["tickets"][0], "issue_type": "Bug"}],
+            "cases": [
+                {**PLAN1["cases"][0], "category": "original-defect"},
+                {**PLAN1["cases"][1], "route": "/other"},
+            ],
+        }
+        d3 = self.rundir(
+            "tickets/PROJ-1-defect",
+            plan=bug_plan,
+            runs=[
+                (
+                    "form",
+                    {
+                        "run_id": "r1",
+                        "target": "/form",
+                        "build": "1.42",
+                        "status": "COMPLETED",
+                        "cases": [{"id": "TC-1", "status": "PASS", "actual": "ok"}],
+                    },
+                ),
+                (
+                    "other",
+                    {
+                        "run_id": "r2",
+                        "target": "/other",
+                        "build": "1.43",
+                        "status": "COMPLETED",
+                        "cases": [{"id": "TC-2", "status": "FAIL", "actual": "broke"}],
+                    },
+                ),
+            ],
+        )
+        report.write_report(d3)
+        c3 = (d3 / "jira-comment.txt").read_text()
+        self.assertNotIn("Retested the reported defect", c3)
+        self.assertNotIn("no longer reproduces", c3)
+
 
 if __name__ == "__main__":
     unittest.main()

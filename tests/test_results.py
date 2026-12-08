@@ -1696,6 +1696,64 @@ class QuestionsAndStatuses(unittest.TestCase):
         )
         self.assertEqual((later[0]["assumption"], later[0]["resolution_impact"]), ("x", ""))  # filled in; 3 no text
 
+    def test_multi_ticket_ticketless_plan_case_and_prefix_bug_hash_matching(self):
+        """#102 & #104: ticketless failing/blocked/unrun plan cases in multi-ticket plans count as unowned;
+        own_bugs and pass_trust match hash prefixes via refs_meet."""
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "PROJ-1"}, {"key": "PROJ-2"}],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1", "title": "P1", "route": "/form", "expected": "ok"},
+                {"id": "TC-2", "ticket": "PROJ-2", "title": "P2", "route": "/form", "expected": "ok"},
+                {"id": "TC-3", "title": "No ticket", "route": "/form", "expected": "ok"},
+            ],
+        }
+        run = {
+            "run_id": "r1",
+            "target": "/form",
+            "build": "1.0",
+            "status": "COMPLETED",
+            "cases": [
+                {"id": "TC-1", "status": "PASS", "actual": "ok"},
+                {"id": "TC-2", "status": "PASS", "actual": "ok"},
+                {"id": "TC-3", "status": "FAIL", "actual": "broke"},
+            ],
+        }
+        cases = results.merged_cases(plan, [("run-form.json", run)])
+        self.assertEqual([c["id"] for c in results.unowned(cases, ("PROJ-1", "PROJ-2"))], ["TC-3"])
+        testing = results.Testing(known=("PROJ-1", "PROJ-2"))
+        v1 = results.verdict("PROJ-1", cases, [], testing)
+        self.assertEqual(v1[0], "PASS WITH NOTES")
+        self.assertIn("TC-3", v1[1])
+
+        # #104: own_bugs and pass_trust match full 12-char hash on case against 6-char prefix on bug
+        bug = {
+            "id": "",
+            "hash": "3f9a1c",
+            "title": "Crash on save",
+            "route": "/other",
+            "severity": "HIGH",
+            "classification": "CONFIRMED",
+        }
+        c_blocked = {
+            "id": "TC-2",
+            "ticket": "PROJ-1",
+            "status": "BLOCKED",
+            "blocked_by": "bug",
+            "bug": "3f9a1c2b4d5e",
+            "route": "/form",
+        }
+        self.assertEqual(len(results.own_bugs("PROJ-1", [c_blocked], [bug])), 1)
+        c_pass = {"id": "TC-1", "ticket": "PROJ-1", "status": "PASS", "route": "/other"}
+        trust = results.pass_trust(
+            [c_pass, c_blocked],
+            [("run-other.json", {"target": "/other", "status": "COMPLETED", "bugs": [bug]})],
+            ("PROJ-1",),
+            unread=[],
+        )
+        # TC-2 is already non-PASS and cites 3f9a1c2b4d5e (matching bug hash 3f9a1c), so c_pass stays trusted
+        self.assertTrue(trust(c_pass))
+
 
 if __name__ == "__main__":
     unittest.main()

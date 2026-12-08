@@ -1061,6 +1061,12 @@ def ensure_archive_dir(path: str | Path) -> Path:
     return _ensure_qa_subdir(path, ARCHIVE_DIR)
 
 
+def ensure_runs_dir(path: str | Path) -> Path:
+    """qa-out/runs of the qa-out `path` belongs to, made owner-only (with its qa-out) if missing. Refused when it is a
+    link or no folder: a planted link must not take run folders elsewhere."""
+    return _ensure_qa_subdir(path, "runs")
+
+
 def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".playwright-cli/")) -> None:
     """Keep run output out of commits: list `entries` in the repo's info/exclude (works in worktrees and submodules)."""
     out = git(project, "rev-parse", "--git-path", "info/exclude")

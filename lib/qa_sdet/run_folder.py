@@ -89,6 +89,16 @@ def require_dir(run: str | Path, what: str, *, need_data: bool = True) -> Path:
     folder; else BadInput naming `what`, the command. A folder made before the plan is written needs no data folder."""
     path = Path(run).resolve()
     if not core.is_run_dir(path) or not (data(path) if need_data else path).is_dir():
+        if (
+            path.is_dir()
+            and path.parent.name == core.ARCHIVE_DIR
+            and path.parent.parent.name == "qa-out"
+            and (key := workspace.ticket_folder_key(path.name))
+        ):
+            raise core.BadInput(
+                f"{what}: {run} is an archived ticket folder; restore it first with "
+                f"`qa-mem rundir '{path.parent.parent.parent}' --keys {key}`"
+            )
         raise core.BadInput(f"{what}: not a run folder ({core.RUN_DIR_HINT}): {run}")
     return path
 

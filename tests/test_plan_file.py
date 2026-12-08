@@ -358,6 +358,53 @@ class NoKind(Base):
         self.assertEqual(said(self.plan(kind="map")), ["`kind` 'map' is an older version's: read as `explore`"])
         self.assertEqual(said(self.plan(kind="ticket")), [])
 
+    def test_known_bugs_combines_plan_text_with_ticket_lists_and_tickets_merges_case_dups(self):
+        """#134(1) & #156: plan-level known_bugs text preserves ticket lists; case-duplicate tickets merge."""
+        from qa_sdet import brief, report
+
+        plan = {
+            "known_bugs": "PROJ-90 Typo in header",
+            "tickets": [
+                {"key": "PROJ-1", "known_bugs": [{"key": "PROJ-77", "status": "Open", "summary": "Sort wrong"}]}
+            ],
+        }
+        text, items = plan_file.known_bugs(plan)
+        self.assertEqual(text, "PROJ-90 Typo in header")
+        self.assertEqual(len(items), 1)
+        shown = brief._known_bugs(plan)
+        self.assertIn("PROJ-90 Typo in header", shown)
+        self.assertIn("PROJ-77 [Open] Sort wrong", shown)
+
+        # #156: duplicate ticket entries differing only in case merge into one ticket, one comment file, no false uncovered AC
+        dup_plan = {
+            "kind": "plan",
+            "tickets": [
+                {"key": "PROJ-1", "summary": "Speed form", "acs": [{"id": "AC-1", "text": "Saves 0-130"}]},
+                {"key": "proj-1", "acs": [{"id": "AC-2", "text": "Rejects 131"}]},
+            ],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save", "route": "/form", "expected": "ok"},
+                {
+                    "id": "TC-2",
+                    "ticket": "proj-1",
+                    "ac": "AC-2",
+                    "title": "Reject",
+                    "route": "/form",
+                    "expected": "err",
+                },
+            ],
+        }
+        ts = plan_file.tickets(dup_plan)
+        self.assertEqual(len(ts), 1)
+        self.assertEqual(ts[0]["key"], "PROJ-1")
+        self.assertEqual([a["id"] for a in ts[0]["acs"]], ["AC-1", "AC-2"])
+        d = self.rundir("tickets/PROJ-1-dup", plan=dup_plan)
+        report.write_report(d)
+        rep_text = (d / "REPORT.md").read_text()
+        self.assertNotIn("PROJ-1, proj-1", rep_text)
+        self.assertNotIn("has no case", rep_text)
+        self.assertEqual([p.name for p in d.glob("jira-comment*.txt")], ["jira-comment.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()

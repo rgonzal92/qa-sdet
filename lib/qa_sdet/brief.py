@@ -421,8 +421,6 @@ def _known_bugs(plan: JsonObj) -> str:
     lists there or on each ticket, one line an item (an object's key, [status] and summary), each line once. Found in
     the fixture runs: planners keep them as lists, often per ticket, and a remembered FIXED bug reached no explorer."""
     text, items = plan_file.known_bugs(plan)
-    if text:
-        return text
     lines = []
     for x in items:
         if isinstance(x, dict):
@@ -434,7 +432,9 @@ def _known_bugs(plan: JsonObj) -> str:
             )
         if (line := f"- {_flat(x)}") != "- " and line not in lines:
             lines.append(line)
-    return "\n".join(lines)
+    if text and lines:
+        return text + "\n" + "\n".join(lines)
+    return text or "\n".join(lines)
 
 
 def _questions_block(qs):

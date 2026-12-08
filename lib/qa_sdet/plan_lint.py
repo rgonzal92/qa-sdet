@@ -72,10 +72,11 @@ WRITE_STEP_RE = re.compile(  # a step that changes the app's data, or takes an a
     r"\bsetup:"
     r"|\bset\s+enabled\s+to\s+off\b|\bturn\s+(?:off|on)\b|\bopt[- ]out\b|\bexport(?:s|ed|ing)?\b"
     r"|\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|command|message|invite|test|report)s?\b"
+    r"|\b(?:click|press|tap|hit)\s+(?:the\s+|on\s+)?['\"]?(?:send|apply|confirm)\b"
     r"|\bclear\s+(?:the\s+|an?\s+|all\s+)?(?:alarm|alert|event|override|schedule|queue|notification|assignment|device"
     r"|record|rule|lock|data|history)s?\b"
     r"|\badd\b[^.;]{0,40}?\band\s+(?:save|submit|confirm|apply)\b"
-    r"|\badd\s+(?:a\s+)?new\s+(?!filter|column|tab\s+view)\w+"
+    r"|\badd\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?!filters?\b|columns?\b|tab\s+view\b|sorts?\b|search\b|to\s+view\b)[a-z]\w*"
     r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b"
     r"|\b(?:create|save|edit|update|modify|delete|remove|upload|import|submit|publish|archive|restore|reset|revoke"
     r"|invite|override|deactivate|disable|enable|toggle|assign|unassign|trigger|resync|synchronize|sync)\b",
@@ -134,7 +135,7 @@ SCRUBS = tuple(
 CLICK_RE = re.compile(r"\b(?:click|press|tap|hit|select|choose|use)\b", re.I)
 NAMED_CONTROL_RE = re.compile(  # `Save button` in a step that clicks nothing: a control it only looks at
     r"\b(?:create|save|edit|update|delete|remove|export|import|upload|submit|deactivate|disable|enable|assign|sync"
-    r"|send)\s+(?:button|icon|link|tab|menu|option|item)s?\b",
+    r"|send|apply|confirm)\s+(?:button|icon|link|tab|menu|option|item)s?\b",
     re.I,
 )
 ASSERT_RE = re.compile(r"\s*(?:verify|confirm|check|assert|ensure|observe|inspect|read|note|expect|see)\b", re.I)
@@ -300,7 +301,7 @@ def _write_cue(case: CaseRead) -> str:
     for act in case.acts:
         for m in WRITE_STEP_RE.finditer(act):
             cue = " ".join(m.group(0).lower().split())
-            if not (cancel_only and cue in SOFT_WRITES):
+            if not (cancel_only and (cue in SOFT_WRITES or cue.startswith("add "))):
                 return cue
     return ""
 
@@ -506,9 +507,9 @@ def approval_warnings(
         if not case.id or (want is not None and case.id not in want):
             continue
         out += _case_warnings_of(case, kinds)
-        steps = " ".join(case.steps)
         for name in dict.fromkeys(FIXTURE_RE.findall(plan_file.text(c.get("prerequisites")))):
-            if name in steps and re.search(r"\b(?:create|add|new)\b", steps, re.I):
+            tok = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
+            if any(tok.search(step) and _CREATE_STEP_RE.search(step) for step in case.steps):
                 out.append(
                     f"{case.id} lists {name} under `prerequisites` and creates it in its steps: prerequisites are what "
                     "exists before the case; drop it there"
@@ -611,8 +612,13 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     return warnings
 
 
+_CREATE_STEP_RE = re.compile(r"(?<!\bno\s)(?<!\bnot\s)\b(?:create|add|new)\b", re.I)
+
 _PRECOND_STOP = frozenset(
-    "the and for with that this from have must has are not before after when into onto over need needs only".split()
+    "the and for with that this from have must has are not before after when into onto over need needs only "
+    "role roles flag flags feature features require requires required enable enabled disable disabled "
+    "user users account accounts permission permissions capability capabilities license licensed "
+    "setting settings config configured active available exist exists existing present state target environment".split()
 )
 
 
@@ -917,11 +923,20 @@ def plan_shape_warnings(plan: JsonObj) -> list[str]:
     out += [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
             if k in plan and not isinstance(plan[k], list)]  # fmt: skip
     tickets = plan.get("tickets")
+    seen_keys: dict[str, str] = {}
     for n, t in enumerate(tickets if isinstance(tickets, list) else [], 1):
         key = t.get("key") if isinstance(t, dict) else None
         name = key if isinstance(key, str) and key.strip() else f"ticket {n}"
         if name != key:
             out.append(f"{name} needs a text `key`: without one it gets no verdict and its ACs are not checked")
+        else:
+            canon = str(key).strip().upper()
+            if canon in seen_keys:
+                out.append(
+                    f"`tickets` repeats {key} (already listed as {seen_keys[canon]}): merge into one ticket entry"
+                )
+            else:
+                seen_keys[canon] = str(key)
         acs = t.get("acs") if isinstance(t, dict) else None
         if acs is not None and not isinstance(acs, list):
             out.append(f"{name}: `acs` must be a list of objects, each with its `id`: none is checked as it is")
@@ -934,6 +949,12 @@ def plan_shape_warnings(plan: JsonObj) -> list[str]:
             elif results.ac_key(aid) in seen:
                 out.append(f"{name} repeats AC id {aid}")
             seen.add(results.ac_key(aid))
+    if len(seen_keys) > 1:
+        for c in plan_file.entries(plan, "cases"):
+            cid = workspace.flat(c.get("id")) or "a case"
+            tk = c.get("ticket")
+            if not isinstance(tk, str) or not tk.strip():
+                out.append(f"{cid} has no `ticket`: in a multi-ticket plan, name the ticket key it belongs to")
     return out
 
 
@@ -944,10 +965,13 @@ def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[st
     for t in tickets:
         have = {results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)}
         for c in (c for c in cases if have and _ticket_of(c) == plan_file.key(t)):
-            out += [
-                f"{c['id']} names {a}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
-                for a in sorted(results.case_acs(c) - have)
-            ]
+            seen_bad: set[str] = set()
+            for raw, k in sorted(results.case_ac_tokens(c), key=lambda p: p[1]):
+                if k not in have and k not in seen_bad:
+                    seen_bad.add(k)
+                    out.append(
+                        f"{c['id']} names {raw}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
+                    )
     return out
 
 
@@ -1147,10 +1171,10 @@ def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) 
     if walk.state != "saved":  # the impact map says an unreadable one is refused
         return out
     out += _module_routes(plan, walk.routes, tickets)
-    keys = [t["key"] for t in tickets]
-    if walk.ticket and keys and walk.ticket not in keys:
+    keys = [plan_file.key(t) for t in tickets]
+    if walk.ticket and keys and str(walk.ticket).strip().upper() not in keys:
         out.append(
-            f"the saved walk was made for {walk.ticket}, not {', '.join(keys)}: run qa-mem consumers again with --save"
+            f"the saved walk was made for {walk.ticket}, not {', '.join(t['key'] for t in tickets)}: run qa-mem consumers again with --save"
         )
     if heads := walk.repo_heads:
         from . import trace_memory

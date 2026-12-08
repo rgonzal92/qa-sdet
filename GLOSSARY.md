@@ -197,11 +197,11 @@ The folder that holds everything for one ticket or one exploration: its plan, it
 _Avoid_: run, run dir
 
 **Archived run folder**:
-A ticket's run folder set aside in `qa-out/archive/` because its ticket is done in Jira, whoever it is assigned to; it returns when the ticket reopens, or when `qa-mem rundir` asks for the ticket's folder (`plan-find` names it, `bug-context` reads it where it is).
+A ticket's run folder set aside in `qa-out/archive/` because its ticket is done in Jira and outside the inbox's open queue, whoever it is assigned to; it returns when the ticket reopens, or when `qa-mem rundir` asks for the ticket's folder (`plan-find` names it, `bug-context` reads it where it is).
 _Avoid_: departed folder
 
 **Inbox**:
-The open tickets the user's inbox search lists, each with its last QA result. A ticket's absence from it decides nothing about its run folder.
+The open tickets the user's inbox search lists, each with its last QA result. A ticket's absence from it decides nothing about its run folder; a ticket listed in it is never archived.
 
 **Exploration**:
 A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict. It explores its target pages in explore mode, and it may verify affected components on secondary pages with spot-checks.

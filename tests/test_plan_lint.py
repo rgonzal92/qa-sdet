@@ -978,3 +978,104 @@ class Quality(Base):
         self.assertEqual(sum("has no priority" in w for w in said), 3)
         self.assertTrue(all(w.endswith(".") for w in said))
         self.assertEqual(plan_lint.refusals(plan, d), [])  # ADR 0013: the gate is unchanged
+
+    def test_prereq_write_precond_walk_case_raw_ac_and_duplicate_ticket_lint(self):
+        """#102, #133, #134(2), #135, #156: exact-token same-step prereq check, Send/Apply/Add writes, expanded
+        precondition stopwords, case-insensitive walk.ticket, raw AC token in unknown_acs, and duplicate/missing ticket warnings."""
+        # #133: no false positive on unrelated 'new' in another step or on substring qa-sdet-zone-1 vs qa-sdet-zone-10
+        no_fp = {
+            "kind": "plan",
+            "tickets": [{"key": "PROJ-1"}],
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "ticket": "PROJ-1",
+                    "route": "/zones",
+                    "prerequisites": "Zone qa-sdet-zone-10 exists with speed 50",
+                    "steps": [
+                        "Open zone qa-sdet-zone-10",
+                        "Type 131 in Speed limit",
+                        "Verify no new row appears in the list",
+                    ],
+                },
+                {
+                    "id": "TC-2",
+                    "ticket": "PROJ-1",
+                    "route": "/zones",
+                    "prerequisites": "Zone qa-sdet-zone-1 exists",
+                    "steps": ["Setup: create zone qa-sdet-zone-10 with speed 50", "Verify it lists"],
+                },
+                {
+                    "id": "TC-3",
+                    "ticket": "PROJ-1",
+                    "route": "/zones",
+                    "prerequisites": "Zone qa-sdet-zone-5 exists",
+                    "steps": ["Create zone qa-sdet-zone-5 with speed 50"],
+                },
+            ],
+        }
+        w_prereq = [w for w in plan_lint.approval_warnings(no_fp) if "under `prerequisites` and creates it" in w]
+        self.assertEqual(len(w_prereq), 1, w_prereq)
+        self.assertIn("TC-3 lists qa-sdet-zone-5", w_prereq[0])
+
+        # #134(2a): Click Send, Click Apply, Click Add zone + Click OK each trigger write warnings
+        for cid, steps in (
+            ("TC-1", ["Type hello in Message", "Click Send"]),
+            ("TC-2", ["Type hello in Name", "Click Apply"]),
+            ("TC-3", ["Click Add zone", "Type Z in Name", "Click OK"]),
+        ):
+            p = {
+                "kind": "plan",
+                "tickets": [{"key": "PROJ-1"}],
+                "cases": [{"id": cid, "ticket": "PROJ-1", "route": "/z", "steps": steps}],
+            }
+            ws = plan_lint.approval_warnings(p)
+            self.assertTrue(any("change data" in w for w in ws), (steps, ws))
+
+        # #134(2b): generic words 'role' and 'flag' alone must not satisfy a precondition
+        p_pre = {
+            "kind": "plan",
+            "tickets": [{"key": "PROJ-1", "plan": {"test_data": "role editor; feature flag DARK_MODE on"}}],
+            "cases": [{"id": "TC-1", "ticket": "PROJ-1", "route": "/zones"}],
+            "source_analysis": {
+                "components": [
+                    {
+                        "component": "ZoneForm",
+                        "route": "/zones",
+                        "preconditions": ["Requires admin role and SPEED_ZONES flag"],
+                    }
+                ]
+            },
+        }
+        d_pre = self.rundir("tickets/PROJ-1-pre", plan=p_pre)
+        checks = plan_lint.audit_summary(p_pre, d_pre)["component_checks"]
+        self.assertEqual(checks[0]["unaddressed_preconditions"], ["Requires admin role and SPEED_ZONES flag"])
+
+        # #135(1): case-insensitive walk.ticket comparison
+        p_case = {
+            "kind": "plan",
+            "tickets": [{"key": "proj-1"}],
+            "cases": [{"id": "TC-1", "ticket": "proj-1", "route": "/zones"}],
+        }
+        w_walk = self.lint(p_case, {"ticket": {"key": "PROJ-1"}, "routes": [], "unresolved": []})
+        self.assertFalse(any("saved walk was made for" in w for w in w_walk), w_walk)
+
+        # #135(2): unknown_acs reports raw token ("AC-1 and AC-2"), not "AC-1ANDAC-2"
+        p_ac = {
+            "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1", "text": "a"}, {"id": "AC-2", "text": "b"}]}],
+            "cases": [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1 and AC-2"}],
+        }
+        uac = plan_lint.unknown_acs(plan_file.tickets(p_ac), p_ac["cases"])
+        self.assertEqual(len(uac), 1)
+        self.assertIn("TC-1 names AC-1 and AC-2", uac[0])
+        self.assertNotIn("AC-1ANDAC-2", uac[0])
+
+        # #102 & #156: plan_shape_warnings catches case-duplicate tickets and ticketless cases in multi-ticket plans
+        p_dup = {
+            "kind": "plan",
+            "tickets": [{"key": "PROJ-1"}, {"key": "proj-1"}, {"key": "PROJ-2"}],
+            "cases": [{"id": "TC-1", "route": "/zones"}],
+        }
+        sw = plan_lint.plan_shape_warnings(p_dup)
+        self.assertTrue(any("repeats proj-1" in w for w in sw), sw)
+        self.assertTrue(any("TC-1 has no `ticket`" in w for w in sw), sw)

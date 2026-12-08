@@ -78,21 +78,61 @@ def corrections(plan: object) -> list[object]:
 
 def known_bugs(plan: object) -> tuple[str, list[object]]:
     """(the plan's `known_bugs` text as written, '' for none; the known bugs listed on the plan and on each ticket,
-    each a text or a {key, status, summary} object). One object written alone is a list of one; a ticket's text is
-    not read."""
+    each a text or a {key, status, summary} object). One object written alone is a list of one; a plan-level text
+    still combines with tickets' lists, while a ticket's text is not read."""
     said = plan.get("known_bugs") if isinstance(plan, dict) else None
-    if isinstance(said, str):
-        return said, []
+    plan_text = said if isinstance(said, str) else ""
     items = [*_listed(said)] if isinstance(said, (list, dict)) else []  # a copy: the plan's list stays as it is
     for t in entries(plan, "tickets"):
         if isinstance(own := t.get("known_bugs"), (list, dict)):
             items += _listed(own)
-    return "", items
+    return plan_text, items
+
+
+def _merge_ticket(base: JsonObj, extra: JsonObj) -> JsonObj:
+    """Merge a duplicate-key ticket entry `extra` into `base` (case-duplicate keys in `tickets`, #156)."""
+    merged = dict(base)
+    if isinstance(extra.get("acs"), list):
+        base_acs = list(merged["acs"]) if isinstance(merged.get("acs"), list) else []
+        seen_ids = {
+            str(a["id"]).strip().upper()
+            for a in base_acs
+            if isinstance(a, dict) and isinstance(a.get("id"), (str, int)) and not isinstance(a["id"], bool)
+        }
+        for a in extra["acs"]:
+            aid = (
+                str(a["id"]).strip().upper()
+                if isinstance(a, dict) and isinstance(a.get("id"), (str, int)) and not isinstance(a["id"], bool)
+                else ""
+            )
+            if not aid or aid not in seen_ids:
+                base_acs.append(a)
+                if aid:
+                    seen_ids.add(aid)
+        merged["acs"] = base_acs
+    for k, v in extra.items():
+        if k in ("key", "acs"):
+            continue
+        if k not in merged or merged[k] in (None, "", [], {}):
+            merged[k] = v
+    return merged
 
 
 def tickets(plan: object) -> list[JsonObj]:
-    """The plan's tickets that have a key: a text that is not blank. Only these get a verdict."""
-    return [t for t in entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"].strip()]
+    """The plan's tickets that have a key: a text that is not blank. Only these get a verdict. Duplicate entries for
+    the same key (ignoring case and spaces) are merged into the first entry (#156)."""
+    out: list[JsonObj] = []
+    by_key: dict[str, int] = {}
+    for t in entries(plan, "tickets"):
+        if not (isinstance(t.get("key"), str) and t["key"].strip()):
+            continue
+        k = key(t)
+        if k in by_key:
+            out[by_key[k]] = _merge_ticket(out[by_key[k]], t)
+        else:
+            by_key[k] = len(out)
+            out.append(t)
+    return out
 
 
 DEFECT_TYPES = ("bug", "defect")  # a ticket's Jira issue_type that makes it a Defect fix (GLOSSARY)
