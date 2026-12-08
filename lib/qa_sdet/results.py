@@ -377,6 +377,12 @@ def merged_cases(
             merged["evidence"] = [str(x) for x in res["evidence"] if isinstance(x, str) and x.strip()]
         if isinstance(res.get("evidence_error"), str) and res["evidence_error"].strip():
             merged["evidence_error"] = res["evidence_error"].strip()
+        # recorded execution checks come only from the run file, never from plan.json
+        merged.pop("checks", None)
+        if isinstance(res.get("checks"), list):
+            checks = [" ".join(str(x).split()) for x in res["checks"] if isinstance(x, str) and x.strip()]
+            if checks:
+                merged["checks"] = checks
         ran_on = core.norm_build(res["build"] if isinstance(res.get("build"), str) else run_build.get(cid))
         if (
             tk in keys

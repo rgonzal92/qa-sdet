@@ -387,11 +387,14 @@ def _dup_entry(folder: Folder, bid: str) -> jira_dups.DupSearchResult | None:
     return folder.dups.get(bid) if bid else None
 
 
-def _assessment(folder: Folder, bid: str, b: JsonObj | None = None) -> jira_dups.DupAssessment | None:
+def bug_assessment(folder: Folder, bid: str, b: JsonObj | None = None) -> jira_dups.DupAssessment | None:
     """The duplicate verdict recorded for bug `bid` (dup-check --assess), if any; none for a BUG-n two bugs share
     (`id_collision` on `b`): which one it judged can't be told, so neither's filing is held back."""
     entry = None if b and b.get("id_collision") else _dup_entry(folder, bid)
     return entry.assessment if entry else None
+
+
+_assessment = bug_assessment
 
 
 def _unfinished(folder: Folder, bid: str) -> bool:
@@ -605,15 +608,15 @@ def post_checks(t, i: TicketResult):
         fix = fix_version(t)
         fix = fix + ".0" if re.fullmatch(r"\d+\.\d+", fix) else fix
         out.append(
-            f"The build is unknown in this run: confirm the QA app runs {md.one_line(fix)}, and name the build in the comment."
+            f"The build is unknown in this run: confirm the QA app runs {md.one_line(fix)} (see REPORT.md)."
             if fix
-            else "The build is unknown in this run: confirm which build the QA app runs, and name it in the comment."
+            else "The build is unknown in this run: confirm which build the QA app runs (see REPORT.md)."
         )
     if prior := caveat.get("prior"):
         out.append(
             dot_line([f"{', '.join(prior.ids)} passed on build {prior.detail}"])
             + f" and {'was' if len(prior.ids) == 1 else 'were'} not re-run here"
-            + ": the comment says so."
+            + ": see Not checked in REPORT.md."
         )
     if gaps := caveat.get("no evidence"):
         out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in gaps.ids]

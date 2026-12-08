@@ -940,8 +940,8 @@ class MergedCases(Base):
         self.assertIn(f"- AA-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn(f"- BB-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn("- CC-1: ✅ PASS — ", r)  # a ticket with ids of its own is untouched
-        passes = sorted(p.name for p in d.glob("jira-comment-*.txt") if "**QA Status: PASSED** " in p.read_text())
-        self.assertEqual(passes, ["jira-comment-CC-1.txt"])  # the others get a BLOCKED comment, never a pass
+        passes = sorted(p.name for p in d.glob("JIRA-*.md") if "**QA Status: PASS** " in p.read_text())
+        self.assertEqual(passes, ["JIRA-CC-1.md"])  # the others get a BLOCKED comment, never a pass
         self.assertIn(
             "AA-1 ⛔ BLOCKED, BB-1 ⛔ BLOCKED, CC-1 ✅ PASS", (d.parent / "README.md").read_text()
         )  # index agrees
@@ -1380,7 +1380,7 @@ class CarryPrior(Rendering):
         run = {**RUN1, "build": "1.43", "cases": [{**RUN1["cases"][0], "build": "1.42", "ran": "2026-11-20"}]}
         run["cases"].append(RUN1["cases"][1])
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        draft = (d / "jira-comment.txt").read_text()
+        draft = (d / "JIRA.md").read_text()
         st = run_state(d)  # a --retest of this folder carries TC-1 on the build it passed on
         self.assertEqual([(c["id"], c["build"]) for c in st["passed_cases"]], [("TC-1", "1.42"), ("TC-2", "1.43")])
         verdict = lambda d: report.render_handoff(d).split("\n\n")[1:3]  # the status line and why
@@ -1394,11 +1394,9 @@ class CarryPrior(Rendering):
         self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed (build 1.42) |", r)
         self.assertEqual(sum(ln.startswith("| TC-1 ") for ln in r.splitlines()), 1)  # not also a current pass
         self.assertIn("- TC-1 passed on build 1.42 and was not re-run on this build.\n", section(r, "Not checked"))
-        # the comment counts it with the build it passed on, and its AC says so; a pass is never listed
-        self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)  # its notes said, never against it
-        self.assertIn("- Total: 2\n- Passed: 2\n", draft)
-        self.assertIn("\n- ⚠️ AC-1 Saves 0-130 — Partially met: TC-1 passed on an earlier build only\n", draft)
-        self.assertIn("\n- ✅ TC-1 Save 130 — Saved. (verified on build 1.42, not re-run on 1.43)\n", draft)
+        self.assertTrue(draft.startswith("**QA Status: PASS** ✅\n"), draft)
+        self.assertIn("\n- ⚠️ AC-1 Saves 0-130\n", draft)
+        self.assertIn("\n- ✅ TC-1 Save 130\n", draft)
 
     def stopped_before_list(self, build="1.42", **list_run):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""
@@ -1416,12 +1414,10 @@ class CarryPrior(Rendering):
                 "the run on /list ended BLOCKED: session expired",
             ],
         )
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(  # which build it is from
-            draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft
-        )
-        self.assertIn("\n**Build:** 1.43 (", draft)
-        self.assertIn("\n**Blocker**\n\n- The run on /list ended BLOCKED: session expired.\n", draft)
+        draft = (d / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
+        self.assertNotIn("1.43", draft)  # tested build stays in REPORT.md, never substituted into latest releases
+        self.assertIn("Build 1.43", (d / "REPORT.md").read_text())
 
     def test_a_pass_of_an_attempt_that_ended_blocked_does_not_stand_for_a_case_not_run_again(self):  # a false PASS
         # after a BLOCKED run dispatch gives every case again: its passes aren't trusted
@@ -1476,12 +1472,10 @@ class CarryPrior(Rendering):
                 "1 case verified on prior build 1.42; not re-run here",
             ],
         )
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(
-            draft.startswith("**QA Status: PASSED** ✅\n") and "\n**Build:** 1.43 (" in draft,
-            draft,
-        )
-        self.assertIn("\n- ⚠️ AC-2 Rejects 131 — Partially met: TC-2 passed on an earlier build only\n", draft)
+        draft = (d / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: PASS** ✅\n"), draft)
+        self.assertIn("\n- ⚠️ AC-2 Rejects 131\n", draft)
+        self.assertIn("Build 1.43", (d / "REPORT.md").read_text())
         _, r = self.stopped_before_list("unknown")
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
 
@@ -1503,7 +1497,7 @@ class CarryPrior(Rendering):
                 listed["cases"] = [{**RUN1["cases"][1], "build": "1.42", "ran": "2026-11-20"}]
             form = {**RUN1, "build": "1.43", "cases": [RUN1["cases"][0], blocked]}
             d, report_md = self.render_run([("list", listed), ("form", form)], plan=plan)
-            draft = (d / "jira-comment.txt").read_text()
+            draft = (d / "JIRA.md").read_text()
             r = report.render_handoff(d)
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
             self.assertIn("| TC-2 Reject 131 (AC-2) | ⛔ Blocked | No zone to edit. |", report_md)
@@ -1511,8 +1505,7 @@ class CarryPrior(Rendering):
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
             self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
-            self.assertIn("- Total: 2\n- Passed: 1\n", draft)
-            self.assertIn("\n- ⚠️ TC-2 Reject 131 — No zone to edit.\n", draft)
+            self.assertIn("\n- ⚠️ TC-2 Reject 131\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 
@@ -1535,7 +1528,7 @@ class ReSightedDraft(Rendering):
         d, r = self.render_run([("form", a), ("form-2", b)])
         self.assertNotIn(f"known bug {h}", r)
         self.assertIn("known bug abc123def456", r)
-        comment = (d / "jira-comment.txt").read_text()
+        comment = (d / "JIRA.md").read_text()
         self.assertEqual(comment.count("Save crashes"), 1, comment)
         bugs = results.run_bugs(
             [("form", a), ("listed", {**b, "target": "/list", "bugs": [{**seen, "route": "/list"}]})]
@@ -1601,10 +1594,19 @@ class ReSightedDraft(Rendering):
         self.assertEqual(r.count(f"Check the bug: known bug {h}"), 1, r)
         self.assertIn("### known bug abc123def456 Older crash", r)
         self.assertIn(" · 2 bugs", r)
-        comment = (d / "jira-comment.txt").read_text()
-        # once under each failure that names it, never again under Defects
-        self.assertEqual(comment.count("- Defect: Speed accepts 131 (HIGH) — known bug 61e2ff0fb387"), 2, comment)
+        comment = (d / "JIRA.md").read_text()
+        # unconfirmed re-sightings (no classification) are omitted from Defects; confirmed ones are listed once
         self.assertNotIn("**Defects**", comment)
+        confirmed = {
+            **form,
+            "bugs": [seen("/form", classification="CONFIRMED")],
+        }
+        d2, _ = self.render_run(
+            [("form", confirmed), ("list", {**lst, "bugs": [seen("/list", classification="CONFIRMED")]})], plan=plan
+        )
+        c2 = (d2 / "JIRA.md").read_text()
+        self.assertEqual(c2.count("Speed accepts 131"), 1, c2)
+        self.assertIn("- Known issue: Speed accepts 131 (HIGH)\n", c2)
         bugs = results.run_bugs(
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
         )

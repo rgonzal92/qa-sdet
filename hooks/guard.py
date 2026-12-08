@@ -43,13 +43,13 @@ OUTSIDE += "file goes in <run-folder>/scratch/"
 # comments, the run marker, the plugin log, and the data folder's files dispatch, the consumer finder, the duplicate
 # check, the report, the teardown and body-check write (lib's run_folder names them: LibMirrorsGuard)
 OWNED = re.compile(
-    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|INBOX\.md|jira-comment[^/]*\.txt|\.active|"
-    r"plugin-log\.jsonl|prior-[^/]*\.json|consumers(?:-routes)?\.json|jira-dups\.json|history\.jsonl|"
-    r"next-action\.json|bodies-[^/]*\.json|[^/]+\.(?:ingested|error)"
+    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|INBOX\.md|JIRA(?:-[^/]*)?\.md|"
+    r"jira-comment[^/]*\.txt|\.active|plugin-log\.jsonl|prior-[^/]*\.json|consumers(?:-routes)?\.json|"
+    r"jira-dups\.json|releases\.json|history\.jsonl|next-action\.json|bodies-[^/]*\.json|[^/]+\.(?:ingested|error)"
 )
-OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, INBOX.md, jira-comment*.txt, the run marker, "
+OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, INBOX.md, JIRA*.md, jira-comment*.txt, the run marker, "
 OWNED_FILE += "plugin-log.jsonl, *.ingested/*.error sentinels and the data folder's prior-*, consumers*, "
-OWNED_FILE += "jira-dups, history, next-action and bodies-* files are qa-mem's (a folder holding one too): "
+OWNED_FILE += "jira-dups, releases, history, next-action and bodies-* files are qa-mem's (a folder holding one too): "
 OWNED_FILE += "the explorer's results go through qa-mem case, record and finish"
 DRAFTS = "bug-drafts"  # qa-bug's folder in qa-out (lib's bug_ticket.BUG_DRAFTS_DIR)
 DRAFTS_FILE = "qa-out/bug-drafts/ is qa-bug's (tickets staged for the user's approval): the explorer's draft goes in "

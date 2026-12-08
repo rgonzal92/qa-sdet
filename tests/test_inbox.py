@@ -778,7 +778,7 @@ class InboxArchive(Base):
         self.assertTrue(ran.with_name(ran.name + ".ingested").is_file())
         data = [run_folder.plan(t1), ran, ran.with_name(ran.name + ".ingested"), run_folder.history(t1)]
         data += [run_folder.jira_dups(t1), run_folder.browser_file(t1, "form", "requests")]
-        tracked = ["REPORT.md", "jira-comment.txt", "bugs/BUG-1.md", "evidence/BUG-1.png", "repro/BUG-1.spec.ts"]
+        tracked = ["REPORT.md", "JIRA.md", "bugs/BUG-1.md", "evidence/BUG-1.png", "repro/BUG-1.spec.ts"]
         tracked += [str(f.relative_to(t1)) for f in data]
         snap = {rel: ((t1 / rel).read_bytes(), (t1 / rel).stat().st_mtime_ns) for rel in tracked}
 

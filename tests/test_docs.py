@@ -82,7 +82,7 @@ class Docs(unittest.TestCase):
             for span, name in re.findall(
                 r"`([^`\s]*?([\w-]+\.md))`", body
             ):  # run outputs and the user's qa-rules.md are not plugin files
-                if name not in ("REPORT.md", "INBOX.md", "qa-rules.md", "plugin-digest-YYYY-MM-DD.md"):
+                if name not in ("REPORT.md", "INBOX.md", "JIRA.md", "qa-rules.md", "plugin-digest-YYYY-MM-DD.md"):
                     self.assertTrue(
                         any((ROOT / d / name).exists() for d in ("references", "agents", ".", ".claude"))
                         or any(ROOT.glob(re.sub(r"<[^<>]+>", "*", span))),  # a repo path: `skills/*/SKILL.md`

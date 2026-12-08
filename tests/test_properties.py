@@ -382,6 +382,8 @@ else:
                         f"'{o}/.data/history.jsonl'",
                         f"'{p}/qa-out/bug-drafts/x.json'",
                         f"'{o}/REPORT.md'",
+                        f"'{o}/JIRA.md'",
+                        f"'{o}/JIRA-T-9.md'",
                         f"'{o}/jira-comment-T-9.txt'",
                         f"'{p}/qa-out/.active'",
                         f"'{p}/qa-out/plugin-log.jsonl'",

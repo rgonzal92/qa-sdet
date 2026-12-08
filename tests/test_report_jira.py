@@ -1,6 +1,5 @@
 """The Jira comment, and the filing blocks of the handoff (`qa-mem report --handoff`) (qa_sdet.report)."""
 
-import copy
 import json
 import re
 import unittest
@@ -16,7 +15,6 @@ from qa_sdet import (
     md,
     report,
     report_blocks,
-    report_jira,
     results,
     run_folder,
     runstate,
@@ -24,9 +22,9 @@ from qa_sdet import (
 
 
 class JiraDraft(Rendering):
-    """jira-comment.txt: the ticket's Jira comment, for every verdict, and what to check before posting it."""
+    """JIRA.md: the ticket's Jira comment, for every verdict, and what to check before posting it."""
 
-    def test_a_fail_gets_a_failed_comment_and_stale_drafts_are_removed(self):
+    def test_a_fail_gets_a_fail_comment_and_stale_jira_drafts_are_removed_while_legacy_files_stay(self):
         runs = [
             (
                 "form",
@@ -40,25 +38,31 @@ class JiraDraft(Rendering):
             )
         ]
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=runs)
-        for old in ("jira-comment-PROJ-1.md", "jira-comment-PROJ-1.txt", "jira-comment-PROJ-9.md", "jira-comment.md"):
-            (d / old).write_text("old draft")  # the .md twin and the old per-key name, or a ticket gone from the plan
+        for old in ("JIRA-PROJ-1.md", "JIRA-PROJ-9.md"):
+            (d / old).write_text("old draft")  # stale per-key JIRA drafts removed
+        for legacy in ("jira-comment.txt", "jira-comment-PROJ-1.txt"):
+            (d / legacy).write_text("legacy draft")  # previously generated files left alone
         report.write_report(d)
-        draft = (d / "jira-comment.txt").read_text()  # a FAILED comment now, never the old or a pass one
-        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
-        self.assertIn("\n- ❌ TC-2 Reject 131 — Failed; see Failure details.\n", draft)
-        self.assertIn("\n- Expected: Error shown.\n- Actual: 131 saved.\n", draft)
-        self.assertEqual(sorted(p.name for p in d.glob("jira-comment*")), ["jira-comment.txt"])  # stale: removed
+        draft = (d / "JIRA.md").read_text()  # a FAIL comment now, never the old or a pass one
+        self.assertTrue(draft.startswith("**QA Status: FAIL** ❌\n"), draft)
+        self.assertIn("\n- ❌ TC-2 Reject 131\n", draft)
+        self.assertEqual(sorted(p.name for p in d.glob("JIRA*.md")), ["JIRA.md"])  # stale: removed
+        self.assertEqual((d / "jira-comment.txt").read_text(), "legacy draft")
+        self.assertEqual((d / "jira-comment-PROJ-1.txt").read_text(), "legacy draft")
         self.assertIn("\n\n❌ FAIL · ", self.handoff(d))
         self.assertIn("\n**FAILED** · ", (d / "REPORT.md").read_text())
 
     def test_a_failed_render_leaves_no_earlier_pass_draft(self):  # "Passed on …" stayed postable after a FAIL
         d, _ = self.render_run([("form", RUN1)])
-        self.assertIn("**QA Status: BLOCKED** ⚠️", (d / "jira-comment.txt").read_text())  # PLAN1's open Q1
+        self.assertIn("**QA Status: BLOCKED** ⚠️", (d / "JIRA.md").read_text())  # PLAN1's open Q1
+        legacy = d / "jira-comment.txt"
+        legacy.write_text("legacy comment")
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
         run_folder.run_file(d, "form").write_text(json.dumps(failed))
         with mock.patch.object(report, "render_report_bundle", side_effect=TypeError("boom")):
             report.write_report(d)
-        self.assertEqual(sorted(p.name for p in d.glob("jira-comment-*")), [])  # no verdict vouches for them now
+        self.assertEqual(sorted(p.name for p in d.glob("JIRA*.md")), [])  # no verdict vouches for them now
+        self.assertEqual(legacy.read_text(), "legacy comment")  # previously generated file stays untouched
         r = (d / "REPORT.md").read_text()
         self.assertIn("Could not render this report: TypeError: boom", r)
         self.assertIn("Jira comment drafts", r)  # says they are gone and why
@@ -79,16 +83,14 @@ class JiraDraft(Rendering):
                     section(report_md, "What to do next"),
                 )
                 self.assertIn("\n\nrun-form-resume.json unreadable: its results are not counted\n\n", r)
-                draft = (d / "jira-comment.txt").read_text()
+                draft = (d / "JIRA.md").read_text()
                 self.assertIn("**QA Status: BLOCKED** ⚠️", draft)  # never a pass
-                self.assertIn("\n**Blocker**\n\n- The results of one test run could not be read.\n", draft)
-                self.assertIn("- Re-run the test run whose results could not be read.\n", draft)
                 self.assertNotIn(".json", draft)  # by no file name
-                if not runs:  # no run file read gave a build: REPORT.md, the comment and the handoff all say so
+                if not runs:  # no run file read gave a build: REPORT.md and the handoff say so
                     self.assertIn(
                         "- The build under test is unknown: no run could read it.\n", (d / "REPORT.md").read_text()
                     )
-                    self.assertIn("\n**Build:** could not be determined\n", draft)
+                    self.assertIn("could not be verified", draft)
                     self.assertIn("The build is unknown in this run: confirm", r)
                 self.assertIn("PROJ-1 ⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
                 # a partial --retest must not carry a pass this verdict didn't trust
@@ -108,23 +110,13 @@ class JiraDraft(Rendering):
         self.assertIn("Clear what stopped the run on /form, then run it again.", section(report_md, "What to do next"))
         self.assertIn("- The run on /form ended blocked: session expired.\n", report_md)
         self.assertIn("\n\nthe run on /form ended BLOCKED: session expired\n\n", r)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(  # every case passed: the reason says why it is no pass
-            draft.startswith(
-                "**QA Status: BLOCKED** ⚠️\n\n**Environment:** qa.example\n\n**Build:** 1.42 (Release-A-3."
-            ),
-            draft,
-        )
-        self.assertIn("- Total: 2\n- Passed: 2\n", draft)
-        self.assertIn("\n**Blocker**\n\n- The run on /form ended BLOCKED: session expired.\n", draft)
-        self.assertIn("\n**Required resolution**\n\n- Clear what stopped the run, then re-run it.\n", draft)
-        self.assertIn("\n**Conclusion:** QA verification is incomplete. Testing resumes once the blocker", draft)
+        draft = (d / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
+        self.assertNotIn("1.42", draft)  # tested build stays in REPORT.md
+        self.assertIn("Build 1.42", report_md)
         self.assertIn("⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
 
-    def test_a_blocked_comment_gives_every_reason_its_verdict_has(self):
-        """Found in an audit: a BLOCKED comment whose ACs all passed said nothing of why. It gives the verdict's reason
-        as REPORT.md does, but whole and naming no file: REPORT.md's line keeps two and counts the rest. A blocked or
-        unrun case's reason is its own line's."""
+    def test_a_blocked_ticket_with_duplicate_and_unrun_cases_stays_blocked(self):
         more = [
             {**PLAN1["cases"][1], "title": "Reject 132"},  # TC-2 again
             {**PLAN1["cases"][0], "id": "TC-3", "ac": "", "title": "List", "route": "/list"},
@@ -134,60 +126,45 @@ class JiraDraft(Rendering):
         r = self.handoff(d)
         why = "TC-2 repeats an id in plan.json: its result can't be told apart; TC-3 not run: no result reported for /list"
         self.assertIn(f"\n\n{why}; +1 more\n\n", r)
-        draft = (d / "jira-comment.txt").read_text()
+        draft = (d / "JIRA.md").read_text()
         self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
-        self.assertIn(
-            "\n**Blocker**\n\n- TC-2 repeats an id in the test plan: its result can't be told apart.\n"
-            "- The run on /form ended BLOCKED: session expired.\n- TC-3 not executed.\n",
-            draft,
-        )
-        self.assertIn("\n- ⏭️ TC-3 List — No result reported for /list.\n", draft)
-        self.assertIn("\n- Run TC-3.\n", draft)
+        self.assertIn("\n- ⏭️ TC-3 List\n", draft)
+        self.assertNotIn("Open form", draft)  # unexecuted plan step is never claimed
         nameless = {k: v for k, v in RUN1.items() if k != "target"} | {"status": "BLOCKED"}  # its file names it
         d, _ = self.render_run([("form", nameless)], plan=PLAN1_ANSWERED)
         self.assertIn("\n\nthe run on run-form.json ended BLOCKED\n\n", self.handoff(d))
-        self.assertIn("\n**Blocker**\n\n- A run ended BLOCKED.\n", (d / "jira-comment.txt").read_text())
+        self.assertTrue((d / "JIRA.md").read_text().startswith("**QA Status: BLOCKED** ⚠️\n"))
 
-    def test_a_comment_says_the_requirements_changed_since_the_plan(self):
-        """Found in an audit: REPORT.md's PASS WITH NOTES said `requirements changed: …` and the comment, every AC
-        passed, said nothing of why. Any verdict's comment says it after the result, whole and naming no file: what
-        failed or blocked was tested against the earlier requirements too."""
+    def test_requirements_drift_blocks_pass_in_both_report_and_jira_md(self):
         drifted = lambda drift: {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "drift": drift}]}
         plan = drifted("description changed in Jira\nsince 2026-11-20")
-        said = (
-            ", covering 2 of 2 acceptance criteria. Requirements changed: description changed in Jira since 2026-11-20."
-        )
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
         blocked = {**RUN1, "status": "BLOCKED", "summary": "session expired"}
-        changed = "- The requirements changed after the test plan was made.\n"
-        for run, head, reason in (
-            (RUN1, "BLOCKED", changed),  # every case passed against requirements that changed: unverified
-            (failed, "FAILED", changed),
-            (blocked, "BLOCKED", "- The run on /form ended BLOCKED: session expired.\n"),
+        for run, report_head, jira_head in (
+            (RUN1, "BLOCKED", "BLOCKED"),  # every case passed against requirements that changed: unverified
+            (failed, "FAILED", "FAIL"),
+            (blocked, "BLOCKED", "BLOCKED"),
         ):
-            with self.subTest(head):
+            with self.subTest(jira_head):
                 d, report_md = self.render_run([("form", run)], plan=plan)
                 r = self.handoff(d)
-                draft = (d / "jira-comment.txt").read_text()
-                self.assertTrue(draft.startswith(f"**QA Status: {head}** "), draft)
-                self.assertIn(f"\n**{head}** · ", report_md)  # the comment's QA Status
-                self.assertIn(said, draft)
-                self.assertIn(reason, draft)
-                if run is RUN1:  # REPORT.md says it in the PASS WITH NOTES reason, in the same words
+                draft = (d / "JIRA.md").read_text()
+                self.assertTrue(draft.startswith(f"**QA Status: {jira_head}** "), draft)
+                self.assertIn(f"\n**{report_head}** · ", report_md)
+                if run is RUN1:  # REPORT.md says it in the PASS WITH NOTES reason
                     self.assertIn("\n\nrequirements changed: description changed in Jira since 2026-11-20\n\n", r)
         for odd in (True, ["AC-1 reworded"]):  # drift that is not text: REPORT.md points to plan.json, Jira can't
             with self.subTest(odd):
                 d, _ = self.render_run([("form", RUN1)], plan=drifted(odd))
                 self.assertIn("requirements changed: see `drift` in plan.json", self.handoff(d))
-                draft = (d / "jira-comment.txt").read_text()
-                self.assertIn(" Requirements changed: the ticket changed in Jira after its test plan was made.", draft)
+                draft = (d / "JIRA.md").read_text()
+                self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
                 self.assertNotIn("plan.json", draft)
-        for none in (False, "", " \n"):  # control: no drift, no line, and a plain pass
+        for none in (False, "", " \n"):  # control: no drift, plain pass
             with self.subTest(none=none):
                 d, _ = self.render_run([("form", RUN1)], plan=drifted(none))
-                draft = (d / "jira-comment.txt").read_text()
-                self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)
-                self.assertNotIn("Requirements changed", draft)
+                draft = (d / "JIRA.md").read_text()
+                self.assertTrue(draft.startswith("**QA Status: PASS** ✅\n"), draft)
 
     def test_build_check_uses_the_builds_of_the_tickets_own_runs(self):  # another ticket's build hid it
         plan = {
@@ -201,14 +178,21 @@ class JiraDraft(Rendering):
                 ("form", {**RUN1, "build": unk}),
                 ("list", {**RUN1, "target": "/list", "build": "3.4.0", "cases": [{"id": "TC-3", "status": "PASS"}]}),
             ]
-            d, _ = self.render_run(runs, plan=plan)
+            d, rep = self.render_run(runs, plan=plan)
             one, two = (
                 self.handoff(d).split("Post the Jira comment for PROJ-1")[1].split("Post the Jira comment for PROJ-2")
             )
-            self.assertIn("- The build is unknown in this run: confirm the QA app runs 3.5.0,", one, unk)
+            self.assertIn(
+                "- The build is unknown in this run: confirm the QA app runs 3.5.0 (see REPORT.md).", one, unk
+            )
             self.assertNotIn("build is unknown", two.split("\n## ")[0], unk)
-            self.assertIn("\n**Build:** could not be determined\n", (d / "jira-comment-PROJ-1.txt").read_text())
-            self.assertIn("\n**Build:** 3.4.0 (Release-A-3.4.0, ", (d / "jira-comment-PROJ-2.txt").read_text())
+            # Tested builds stay in REPORT.md; JIRA-*.md never substitutes tested build or guessed releaseTemplates
+            self.assertIn("Build 3.4.0", rep)
+            for key in ("PROJ-1", "PROJ-2"):
+                c = (d / f"JIRA-{key}.md").read_text()
+                self.assertIn("Latest releases could not be verified", c)
+                self.assertNotIn("Release-A-", c)
+                self.assertNotIn("3.4.0", c)
 
     def test_a_passing_ticket_asks_for_no_image_before_posting(self):
         """Only a failed case needs its image (changed 2026-12-02: a pass asked for one passing image per page, and
@@ -241,9 +225,7 @@ class JiraDraft(Rendering):
                 r = self.handoff(d)
                 rep = (d / "REPORT.md").read_text()
                 if images:
-                    self.assertIn(
-                        "Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", r
-                    )
+                    self.assertIn("Post the Jira comment: [JIRA.md](JIRA.md) — run the block below.\n", r)
                     self.assertNotIn("has no evidence image", r + rep)
                     for cid in ("TC-1", "TC-2", "TC-3"):
                         self.assertIn(f"evidence/{cid}.png", rep)
@@ -265,19 +247,21 @@ class JiraDraft(Rendering):
         )
         (d / "evidence/TC-1.png").write_bytes(b"png")
         report.write_report(d)
-        r, draft = (d / "REPORT.md").read_text(), (d / "jira-comment.txt").read_text()
-        self.assertIn("\n**Build:** 1.42\n\n**Browser:** Chrome\n", draft)  # JSON true is no fix version: no release
-        self.assertNotIn("\ninjected", r)
+        r, draft = (d / "REPORT.md").read_text(), (d / "JIRA.md").read_text()
+        self.assertIn("Build 1.42 ·", r)  # JSON true is no fix version: no release on REPORT.md either
+        self.assertNotIn("Release-A-", r + draft)
+        self.assertNotIn("\ninjected", r + draft)
         self.assertNotIn("Add TC-1's image", r)
         self.assertNotIn("- True", r)
         self.assertIn("Real gap", r)
         self.config(releaseTemplates=["Rel-\n{version}"])
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
         report.write_report(d)
-        self.assertIn("\n**Build:** 1.42 (Rel- 3.5.0)\n", (d / "jira-comment.txt").read_text())
+        self.assertIn("Build 1.42 (Rel- 3.5.0)", (d / "REPORT.md").read_text())
+        self.assertNotIn("Rel-", (d / "JIRA.md").read_text())  # JIRA.md never guesses tags from releaseTemplates
 
     def test_draft_is_paste_ready_markdown_and_asks_for_no_passing_image(self):
-        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         (d / "evidence").mkdir(exist_ok=True)
         (d / "evidence" / "TC-1.png").write_bytes(b"png")
         (d / "evidence" / "TC-2.png").write_bytes(b"png")
@@ -286,16 +270,18 @@ class JiraDraft(Rendering):
         r = (d / "REPORT.md").read_text()
         self.assertNotIn("'s image (", r)  # both cases passed: no image to add
         self.assertNotIn("No screenshot", r)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertRegex(  # Jira Cloud's paste: blocks a blank line apart, bold labels, one-level bullets
+        draft = (d / "JIRA.md").read_text()
+        self.assertRegex(
             draft,
-            r"\A\*\*QA Status: \w+\*\* \S+\n(\n\*\*[\w ]+:\*\* [^\n]+\n)+\n\*\*Test Summary\*\*\n\n[^\n]+\n"
-            r"(\n\*\*[^\n]+\*\*\n\n(- [^\n]+\n)+)+(\n\*\*[\w ]+:\*\* [^\n]+\n)+\Z",
+            r"\A\*\*QA Status: PASS\*\* ✅\n\n"
+            r"\*\*Build \(latest releases\)\*\*\n\n(?:- [^\n]+\n)+\n"
+            r"\*\*Acceptance Criteria\*\*\n\n(?:- [^\n]+\n)+\n"
+            r"\*\*Test Cases / Results\*\*\n\n(?:- [^\n]+\n)+\Z",
         )
-        self.assertEqual(re.findall(r"(?m)^- ✅ (TC-\d) ", draft), ["TC-1", "TC-2"])  # what QA did, passes too
+        self.assertEqual(re.findall(r"(?m)^- ✅ (TC-\d) ", draft), ["TC-1", "TC-2"])
         self.assertNotRegex(draft, r"BUG-\d|/qa-out/|plan\.json|run-[\w-]*\.json|&lt;|<[A-Za-z]|!\[")
 
-    def test_missing_templates_or_fix_version_leave_no_line_and_no_placeholder(self):
+    def test_missing_templates_or_fix_version_leave_no_placeholder_and_report_keeps_tested_build(self):
         d = self.rundir(
             "2026-11-23-PROJ-1",
             plan={**PLAN1, "tickets": [{**PLAN1["tickets"][0], "fix_version": None, "fixed_note": ""}]},
@@ -303,15 +289,14 @@ class JiraDraft(Rendering):
         )
         self.config()  # no releaseTemplates at all
         report.write_report(d)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(
-            draft.startswith("**QA Status: BLOCKED** ⚠️\n\n**Environment:** qa.example\n\n**Build:** 1.42\n\n**Browser"),
-            draft,
-        )
-        for absent in ("Release", "Fixed", "<"):
+        rep, draft = (d / "REPORT.md").read_text(), (d / "JIRA.md").read_text()
+        self.assertIn("Build 1.42 ·", rep)
+        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n\n**Build (latest releases)**\n"), draft)
+        self.assertIn("Latest releases could not be verified (no release metadata supplied).", draft)
+        for absent in ("1.42", "Release-A", "<"):
             self.assertNotIn(absent, draft)
 
-    def test_pass_with_notes_comment_says_what_is_open(self):
+    def test_pass_with_notes_open_question_renders_blocked_in_jira_md(self):
         runs = [
             (
                 "form",
@@ -326,51 +311,48 @@ class JiraDraft(Rendering):
         ]
         d, _ = self.render_run(runs)
         self.assertIn("\n\n⚠️ PASS WITH NOTES · ", self.handoff(d))
-        draft = (d / "jira-comment.txt").read_text()
+        draft = (d / "JIRA.md").read_text()
         self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
-        self.assertIn("\n\nRan 2 cases on /form, covering 2 of 2 acceptance criteria.\n", draft)  # no Fixed: unverified
-        self.assertIn("\n\n**Test Results**\n\n- ✅ TC-1 Save 130\n- ⚠️ TC-2 Reject 131 — Order unclear.\n\n", draft)
-        self.assertIn(
-            "\n- ⚠️ AC-1 Saves 0-130 — Needs answer: Q1\n- ⚠️ AC-2 Rejects 131 — Needs answer: Q3 (TC-2)\n", draft
-        )
-        self.assertIn(  # PLAN1's Q1, still open, and TC-2's question, as REPORT.md numbers them (Q2 is resolved)
-            "\n\n**Open questions**\n\n- Q1 (Blocking) Is 0 a valid speed?\n- Q3 What should TC-2 (Reject 131) expect?\n",
-            draft,
-        )
-        self.assertIn(
-            "\n**Blocker**\n\n- TC-2 inconclusive: the requirement is unclear.\n- Open blocking question Q1.\n", draft
-        )
+        self.assertIn("\n- ⚠️ AC-1 Saves 0-130\n- ⚠️ AC-2 Rejects 131\n", draft)
+        self.assertIn("\n\n**Test Cases / Results**\n\n- ✅ TC-1 Save 130\n- ⚠️ TC-2 Reject 131\n", draft)
 
-    def test_the_comment_lists_every_blocking_question_its_verdict_counts(self):
-        """docs/GUIDE.md, PASS WITH NOTES: an open [BLOCKING] question is the ticket's when its `ticket` names it or names no
-        plan ticket. The comment lists the same ones its verdict counts."""
+    def test_plan_comment_lists_every_blocking_or_high_question_its_verdict_counts(self):
+        """Before a run, plan_comment lists blocking and high questions (never low), respecting ticket ownership."""
         q = {"text": "Q1 [BLOCKING] Is 0 a valid speed?", "ticket": "PROJ-9"}  # a key outside the plan
-        d, _ = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [q]})
-        self.assertIn("\n\nQ1 open blocking question\n\n", self.handoff(d))  # the verdict's reason
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n**Open questions**\n\n- Q1 (Blocking) Is 0 a valid speed?\n\n", draft)
-        two = {**PLAN1, "tickets": [*PLAN1["tickets"], {"key": "PROJ-2"}], "questions": [{**q, "ticket": " proj-2"}]}
-        d, _ = self.render_run([("form", RUN1)], plan=two)  # control: another plan ticket's question
-        self.assertNotIn("Open questions", (d / "jira-comment-PROJ-1.txt").read_text())
-        self.assertIn("\n- Q1 (Blocking) Is 0 a valid speed?\n", (d / "jira-comment-PROJ-2.txt").read_text())
+        d, _ = self.render_run([], plan={**PLAN1, "kind": "plan", "questions": [q]})
+        draft = (d / "JIRA.md").read_text()
+        self.assertIn("\n**Questions before testing**\n\n- Q1 (Blocking) Is 0 a valid speed?\n", draft)
+        two = {
+            **PLAN1,
+            "kind": "plan",
+            "tickets": [*PLAN1["tickets"], {"key": "PROJ-2"}],
+            "questions": [{**q, "ticket": " proj-2"}],
+        }
+        d, _ = self.render_run([], plan=two)  # control: another plan ticket's question
+        self.assertNotIn("Questions before testing", (d / "JIRA-PROJ-1.md").read_text())
+        self.assertIn("\n- Q1 (Blocking) Is 0 a valid speed?\n", (d / "JIRA-PROJ-2.md").read_text())
         high = {"text": "Q1 [HIGH] Is 0 a valid speed?", "assumption": "0 is valid"}
         low = "Q2 [LOW] Units?"
-        d, _ = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [high, low]})  # a high one too, not low
+        d, _ = self.render_run([], plan={**PLAN1, "kind": "plan", "questions": [high, low]})
         self.assertIn(
-            "\n**Open questions**\n\n- Q1 (High) Is 0 a valid speed? Tested as: 0 is valid.\n\n",
-            (d / "jira-comment.txt").read_text(),
+            "\n**Questions before testing**\n\n- Q1 (High) Is 0 a valid speed? Until answered: 0 is valid.\n",
+            (d / "JIRA.md").read_text(),
         )
+        # After a run, blocking question still blocks verdict and JIRA.md QA Status
+        d_run, _ = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [q]})
+        self.assertIn("\n\nQ1 open blocking question\n\n", self.handoff(d_run))
+        self.assertTrue((d_run / "JIRA.md").read_text().startswith("**QA Status: BLOCKED** ⚠️\n"))
 
     def test_a_question_is_quoted_without_its_id_and_tags_however_they_are_punctuated(self):
         """The plan writes `Q1 [BLOCKING] text`; `Q1: [BLOCKING] text`, `q1 [blocking] …` and `[BLOCKING] Q1 …` are the
-        same question (results.QUESTION_TAG reads them so): the Jira comment quoted the leftover tag and colon."""
+        same question (results.QUESTION_TAG reads them so)."""
         for said in ("Q1 [BLOCKING] Is 0 a valid speed?", "Q1: [BLOCKING] Is 0 a valid speed?",
                      "q1. [blocking] Is 0 a valid speed?", "[BLOCKING] Q1 Is 0 a valid speed?",
                      "Q1 - [BLOCKING] [HIGH] Is 0 a valid speed?"):  # fmt: skip
             with self.subTest(said):
-                d, _ = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [said]})
-                draft = (d / "jira-comment.txt").read_text()
-                self.assertIn("\n**Open questions**\n\n- Q1 (Blocking) Is 0 a valid speed?\n\n", draft)
+                d, _ = self.render_run([], plan={**PLAN1, "kind": "plan", "questions": [said]})
+                draft = (d / "JIRA.md").read_text()
+                self.assertIn("\n**Questions before testing**\n\n- Q1 (Blocking) Is 0 a valid speed?\n", draft)
 
     def test_release_names_fill_the_version(self):
         self.assertEqual(report_blocks.release_names(["A-{version}"], "3.5"), (["A-3.5.0"], ""))
@@ -420,7 +402,7 @@ class JiraDraft(Rendering):
         finally:
             con.close()
 
-    def test_a_bug_on_the_page_of_a_pass_not_re_run_is_in_the_comment(self):  # its verdict named it; the comment didn't
+    def test_a_confirmed_bug_on_the_page_of_a_pass_not_re_run_is_in_defects(self):
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
         bug = {"route": "/list", "title": "Header misaligned", "severity": "HIGH", "classification": "CONFIRMED"}
         run_list = {"mode": "ticket", "target": "/list", "build": "1.42", "status": "COMPLETED"}
@@ -431,39 +413,19 @@ class JiraDraft(Rendering):
         self.assertIn("Header misaligned HIGH found on its page, not by its cases", r)  # the verdict counts it
         self.assertIn(" · 1 bug", r)
         self.assertNotIn("no ticket's verdict counts it", r + report_md)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn(  # found on its page, not by its cases: listed, never counted against the ticket
-            "\n**Other defects found (not counted against this ticket)**\n\n"
-            "- Header misaligned (HIGH) — not filed yet; its link to this change was not established\n",
-            draft,
-        )
+        draft = (d / "JIRA.md").read_text()
+        self.assertIn("\n**Defects**\n\n- New finding: (HIGH) Header misaligned\n", draft)
 
-    def test_a_bug_not_confirmed_names_its_classification_in_the_comment(self):  # as REPORT.md's What to do does
+    def test_a_suspected_bug_is_omitted_from_defects(self):
+        """Only confirmed defects appear under Defects; a suspected bug alone omits the Defects section."""
         bug = {"route": "/form", "title": "Odd thing", "severity": "HIGH", "classification": "suspected"}
         run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}], "bugs": [bug]}
-        d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        txt = (d / "jira-comment.txt").read_text()
-        self.assertIn(
-            "\n- Odd thing (HIGH, SUSPECTED) — not filed yet; its link to this change was not established\n", txt
-        )
+        d, _ = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
+        txt = (d / "JIRA.md").read_text()
+        self.assertNotIn("**Defects**", txt)
+        self.assertNotIn("Odd thing", txt)
 
-    def test_a_kept_pass_is_not_said_to_be_un_run_on_its_build(self):  # "passed on 1.42, not re-run on 1.42"
-        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
-        run_form = {**RUN1, "build": "1.42", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
-        kept = {"id": "TC-2", "status": "PASS", "actual": "Error shown", "build": "1.42", "ran": "2026-11-22"}
-        run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "BLOCKED", "cases": [kept]}  # sign-in lost
-        d, _ = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
-        self.assertIn("\n**Build:** 1.42, 1.43 (Release-A-", draft)
-        self.assertIn("\n- Total: 2\n- Passed: 2\n", draft)  # the passes are counted
-        self.assertIn("\n\nKept 2 results from an earlier build, covering 2 of 2 acceptance criteria", draft)
-        self.assertIn("\n- ✅ TC-1 Save 130 — Saved. (verified on build 1.42, not re-run on 1.43)\n", draft)
-        self.assertNotIn("not re-run on 1.42", draft)
-
-    def test_a_fail_kept_from_an_earlier_build_says_its_build(self):
-        """A FAIL the new build's run never reached is the earlier build's: REPORT.md and the comment say so, as for a
-        kept pass, so nobody reads it as seen on the new build."""
+    def test_kept_and_multi_build_results_stay_in_report_md_while_jira_md_preserves_ids_and_status(self):
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
         run_form = {**RUN1, "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
         kept = {
@@ -477,18 +439,17 @@ class JiraDraft(Rendering):
         run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "INCOMPLETE", "cases": [kept]}
         d, r = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
         self.assertIn("| ❌ Failed (build 1.42) | 131 saved. (BUG-1) |", r)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn(
-            "- ❌ TC-2 Reject 131 — Failed (BUG-1); see Failure details. (observed on build 1.42, not re-run on 1.43)\n",
-            draft,
-        )
+        draft = (d / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: FAIL** ❌\n"), draft)
+        self.assertIn("\n- ✅ TC-1 Save 130\n- ❌ TC-2 Reject 131\n", draft)
+        self.assertNotIn("1.42", draft)
+        self.assertNotIn("1.43", draft)
         now = {**kept, "build": "1.43"}  # control: failed on the build run here
         d, r = self.render_run([("form", run_form), ("list", {**run_list, "cases": [now]})], plan=plan)
-        self.assertNotIn("not re-run", r + (d / "jira-comment.txt").read_text())
+        self.assertNotIn("not re-run", r)
         self.assertIn("| ❌ Failed | 131 saved. (BUG-1) |", r)
 
-    def test_passes_kept_from_two_builds_each_name_their_own(self):  # REPORT.md said "1.40, 1.41", the comment "1.40"
-        """REPORT.md names each kept pass's build; the comment counts them, and its AC line says which passed earlier."""
+    def test_passes_kept_from_two_builds_each_name_their_own_in_report_md(self):
         old = {"ticket": "PROJ-1", "ac": "AC-1", "route": "/form"}
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][1], {**old, "id": "TC-7"}, {**old, "id": "TC-8"}]}
         kept = [{"id": "TC-7", "status": "PASS", "build": "1.40"}, {"id": "TC-8", "status": "PASS", "build": "1.41"}]
@@ -500,141 +461,48 @@ class JiraDraft(Rendering):
             "- TC-8 passed on build 1.41 and was not re-run on this build.\n",
             section(r, "Not checked"),
         )
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n- ⚠️ AC-1 Saves 0-130 — Partially met: TC-7, TC-8 passed on an earlier build only\n", draft)
-        self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)
-        self.assertIn("\n- Total: 3\n- Passed: 3\n", draft)
-        self.assertIn("\n\nRan 1 case on /form and kept 2 results from an earlier build, covering 2 of 2 ", draft)
-        self.assertIn(  # each listed, with the build it passed on, so the list adds up to the count
-            "\n- ✅ TC-7 — (verified on build 1.40, not re-run on 1.42)\n"
-            "- ✅ TC-8 — (verified on build 1.41, not re-run on 1.42)\n",
-            draft,
-        )
-
-    def test_a_result_kept_from_an_earlier_build_is_not_said_to_have_run_on_this_one(self):
-        """Found by the audit of the new comment: a FAIL carried from build 1.42 (its page's 1.43 run ended BLOCKED
-        before reaching it) was counted in `Ran 2 cases on /form and /list`, as if it had run on 1.43."""
-        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
-        run_form = {**RUN1, "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
-        kept = {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "build": "1.42"}
-        run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "BLOCKED", "cases": [kept]}
-        d, _ = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n\nRan 1 case on /form and kept 1 result from an earlier build, covering 2 of 2 ", draft)
-
-    def test_a_long_ticket_stays_under_jiras_comment_limit_and_a_failure_stays_whole(self):
-        """Found by the audit of the new comment: 80 passing cases, each with a 400-character actual, made a 34,429-
-        character comment, over Jira Cloud's 32,767. A pass's actual is cut to PASS_SAID characters; a failure, block
-        or question keeps its whole text."""
-        long = "The page saved the record and showed the banner with the new values in every field. " * 5
-        cases = [{**PLAN1["cases"][0], "id": f"TC-{n}", "title": f"Check {n} of the form"} for n in range(1, 81)]
-        ran = [{"id": f"TC-{n}", "status": "PASS", "actual": long} for n in range(1, 80)]
-        ran.append({"id": "TC-80", "status": "FAIL", "actual": long})
-        d, _ = self.render_run([("form", {**RUN1, "cases": ran})], plan={**PLAN1, "questions": [], "cases": cases})
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertLess(len(draft), 32_767)
-        self.assertIn("\n- Total: 80\n- Passed: 79\n- Failed: 1\n", draft)  # each counted
-        self.assertIn("\n- ✅ AC-1 Saves 0-130 — TC-1, TC-2, ", draft)  # 79 passes, said by their AC
-        self.assertNotRegex(draft, r"(?m)^- ✅ TC-1 ")
-        cases = [{**c, "ac": ""} for c in cases]  # tied to no AC, they are still said by their ids, once
-        d, _ = self.render_run([("form", {**RUN1, "cases": ran})], plan={**PLAN1, "questions": [], "cases": cases})
-        self.assertIn("\n- ✅ TC-1, TC-2, ", (d / "jira-comment.txt").read_text())
-        few = [{"id": f"TC-{n}", "status": "PASS", "actual": long} for n in range(1, 16)]  # at the line: each its own
-        d, _ = self.render_run([("form", {**RUN1, "cases": few})], plan={**PLAN1, "questions": [], "cases": cases[:15]})
-        draft = (d / "jira-comment.txt").read_text()
-        (one,) = re.findall(r"(?m)^- ✅ TC-1 .*", draft)
-        self.assertLessEqual(len(one.split(" — ", 1)[1]), report_jira.PASS_SAID)
-        self.assertTrue(one.endswith("…"), one)
-        d, _ = self.render_run([("form", {**RUN1, "cases": ran})], plan={**PLAN1, "questions": [], "cases": cases})
-        self.assertIn(md.jira_text(long.strip()), (d / "jira-comment.txt").read_text())  # the failure, whole
-
-    def test_a_comment_says_what_was_not_tested(self):
-        """Not tested: the ticket's out of scope, the runs' checks left out (for safety, or not reached) and each AC no
-        case covers, the comment's last part; a run problem stays under Why blocked, a left-out place under Affected
-        locations."""
-        plan = copy.deepcopy(PLAN1_ANSWERED)
-        plan["tickets"][0]["acs"].append({"id": "AC-3", "text": "Shows km/h"})
-        plan["tickets"][0]["plan"] = {"out_of_scope": ["mobile"]}
-        left = [
-            {"category": "safety", "text": "Delete all zones"},
-            {"category": "not_reached", "text": "History tab"},
-            "Keyboard only: out of time",
-        ]
-        d, _ = self.render_run([("form", {**RUN1, "not_tested": left})], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n\nRan 2 cases on /form, covering 2 of 3 acceptance criteria.\n", draft)  # BLOCKED: no Fixed
-        self.assertIn(
-            "\n\n**Not tested**\n\n"
-            "- Out of scope: mobile\n"
-            "- Not done on purpose (safety): Delete all zones\n"
-            "- Not reached: History tab\n"
-            "- Keyboard only: out of time\n"
-            "- AC-3 has no case.\n\n**Conclusion:** ",
-            draft,
-        )
-        self.assertIn("\n**Blocker**\n\n- AC-3 has no test case.\n", draft)
-        self.assertIn("\n**Required resolution**\n\n- Add a test case for AC-3.\n", draft)
+        draft = (d / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: PASS** ✅\n"), draft)
+        self.assertIn("\n- ⚠️ AC-1 Saves 0-130\n- ✅ AC-2 Rejects 131\n", draft)
+        self.assertIn("\n- ✅ TC-2 Reject 131\n- ✅ TC-7\n- ✅ TC-8\n", draft)
 
     def test_a_case_under_two_acs_is_listed_once(self):
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "ac": "AC-1, AC-2"}]}
         d, _ = self.render_run([("form", RUN1)], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n- ✅ AC-1 Saves 0-130 — Met\n- ✅ AC-2 Rejects 131 — Met\n", draft)
+        draft = (d / "JIRA.md").read_text()
+        self.assertIn("\n- ✅ AC-1 Saves 0-130\n- ✅ AC-2 Rejects 131\n", draft)
         self.assertEqual(draft.count(" TC-2 "), 1, draft)
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
         d, _ = self.render_run([("form", failed)], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertEqual(
-            re.findall(r"(?m)^- ❌ TC-2 .*", draft), ["- ❌ TC-2 Reject 131 — Failed; see Failure details."]
-        )
-        self.assertEqual(draft.count("131 saved"), 1, draft)
-        self.assertIn("\n- Acceptance criterion: AC-1 Saves 0-130; AC-2 Rejects 131\n", draft)  # its details name both
-        self.assertIn(
-            "- ❌ AC-1 Saves 0-130 — Not met: TC-2 failed\n- ❌ AC-2 Rejects 131 — Not met: TC-2 failed\n", draft
-        )
+        draft = (d / "JIRA.md").read_text()
+        self.assertEqual(re.findall(r"(?m)^- ❌ TC-2 .*", draft), ["- ❌ TC-2 Reject 131"])
+        self.assertIn("\n- ❌ AC-1 Saves 0-130\n- ❌ AC-2 Rejects 131\n", draft)
 
-    def test_a_kept_pass_beside_a_case_run_here_says_its_build_on_its_own_line(self):
-        old = {"id": "TC-7", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save 0", "route": "/form"}
-        plan = {**PLAN1, "questions": [], "cases": [*PLAN1["cases"], old]}
-        kept = {"id": "TC-7", "status": "PASS", "build": "1.40"}  # carry_prior kept it from build 1.40
-        d, _ = self.render_run([("form", {**RUN1, "cases": [*RUN1["cases"], kept]})], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n- Total: 3\n- Passed: 3\n", draft)
-        self.assertIn("\n- ✅ TC-7 Save 0 — (verified on build 1.40, not re-run on 1.42)\n", draft)
-        self.assertIn("\n- ⚠️ AC-1 Saves 0-130 — Partially met: TC-7 passed on an earlier build only\n", draft)
-
-    def test_a_case_of_no_plan_ticket_that_did_not_pass_is_named(self):
-        """No verdict counts a case whose `ticket` is no plan ticket's ('PROJ-1, PROJ-2', a typo): REPORT.md's reason
-        says so, and a comment that said only PASSED WITH NOTES hid a failure from its Jira reader."""
+    def test_a_case_of_no_plan_ticket_is_flagged_in_report_and_handoff_only(self):
         stray = {**PLAN1["cases"][0], "id": "TC-3", "ticket": "PROJ-1, PROJ-2", "ac": "AC-1", "title": "Both"}
         plan = {**PLAN1, "questions": [], "cases": PLAN1["cases"] + [stray]}
         ran = RUN1["cases"] + [{"id": "TC-3", "status": "FAIL", "actual": "boom"}]
         d, r = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
         self.assertIn("TC-3 failed and names no plan ticket", self.handoff(d))
         self.assertIn("- TC-3 failed but belongs to no ticket of the plan, so no verdict counts it.\n", r)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)  # its own cases all passed
-        self.assertIn(
-            "\n**Other defects found (not counted against this ticket)**\n\n- TC-3 Both — Expected Saved, got boom. Not counted: its ticket is not in this plan; its link to this change was not"
-            " established.\n",
-            draft,
-        )
-        ran[-1]["status"] = "PASS"  # control: it passed, nothing to say
-        d, _ = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
-        self.assertNotIn("Not counted", (d / "jira-comment.txt").read_text())
+        draft = (d / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: PASS** ✅\n"), draft)
+        self.assertNotIn("TC-3", draft)
 
-    def test_a_case_of_no_ac_is_in_the_one_list(self):
+    def test_a_case_of_no_ac_is_in_test_cases_results(self):
         more = [
             {**PLAN1["cases"][0], "id": i, "ac": "", "title": t} for i, t in (("TC-3", "Tab order"), ("TC-4", "Paste"))
         ]
         ran = [
-            {"id": "TC-3", "status": "PASS", "actual": "In order"},
+            {"id": "TC-3", "status": "PASS", "checks": ["Pressed Tab across all fields in the speed form"]},
             {"id": "TC-4", "status": "BLOCKED", "notes": "No clipboard"},
         ]
         plan = {**PLAN1, "questions": [], "cases": PLAN1["cases"] + more}
         d, _ = self.render_run([("form", {**RUN1, "cases": RUN1["cases"] + ran})], plan=plan)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n- ✅ TC-3 Tab order — In order.\n- ⚠️ TC-4 Paste — No clipboard.\n", draft)
+        draft = (d / "JIRA.md").read_text()
+        self.assertIn(
+            "\n- ✅ TC-3 Tab order\n  - Pressed Tab across all fields in the speed form\n- ⚠️ TC-4 Paste\n", draft
+        )
 
 
 NO_FIX = {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "fixed_note": ""}]}  # nothing for the notes
@@ -663,172 +531,394 @@ PASS1 = {"id": "TC-1", "status": "PASS", "actual": "Error shown: max 130"}
 PASS2 = {"id": "TC-2", "status": "PASS", "actual": "Saved"}
 
 
-class JiraTemplate(Rendering):
-    """jira-comment.txt for Jira Cloud's paste: one layout for a story and a Defect fix, worded for each, every part
-    from the plan and run files (no agent writes any of it), a part with nothing to say left out. Its goldens are the
-    five templates: a story PASSED (A) or FAILED (B, test_report_sample), a Defect fix PASSED (C) or FAILED (D), and
-    BLOCKED (E). Text from a ticket or a page is escaped so it can't turn into a link or italics."""
+FICTIONAL_RELEASES = [
+    {
+        "label": "Product Alpha",
+        "tag": "v2.4.0",
+        "url": "https://releases.example.test/product-alpha/releases/tag/v2.4.0",
+    },
+    {
+        "label": "Product Beta",
+        "tag": "beta_2026.12.1",
+        "url": "https://releases.example.test/product-beta/releases/tag/beta_2026.12.1",
+    },
+]
 
-    def comment(self, runs, plan=NO_FIX, files=None):
+
+class JiraTemplate(Rendering):
+    """JIRA.md five-section layout:
+    1. QA Status
+    2. Build (latest releases)
+    3. Acceptance Criteria
+    4. Test Cases / Results
+    5. Defects (omitted when none)."""
+
+    def comment(self, runs, plan=NO_FIX, files=None, releases=None, cfg=None):
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=runs)
         for name, data in (files or {}).items():
             (d / name).write_bytes(data) if isinstance(data, bytes) else (d / name).write_text(data)
-        self.config(releaseTemplates=[])
-        report.write_report(d)
+        self.config(releaseTemplates=[], **(cfg or {}))
+        report.write_report(d, releases=releases)
         import report_invariants  # imports support: here, not at the top
 
         self.assertEqual(report_invariants.written(d), [])
-        return (d / "jira-comment.txt").read_text()
+        return (d / "JIRA.md").read_text()
 
-    def test_template_a_a_story_that_passed(self):
+    def test_pass_renders_four_sections_in_order_and_omits_defects(self):
+        run = {
+            **RUN1,
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "status": "PASS",
+                    "actual": "Saved",
+                    "checks": [
+                        "Opened the speed limit form for the active zone",
+                        "Entered boundary value 130 and clicked Save",
+                        "Reloaded the page to verify the saved speed limit",
+                    ],
+                },
+                {
+                    "id": "TC-2",
+                    "status": "PASS",
+                    "actual": "Error shown",
+                    "checks": [
+                        "Entered out-of-range boundary value 131 and clicked Save",
+                        "Reloaded the page to confirm the prior limit remained unchanged",
+                    ],
+                },
+            ],
+        }
+        got = self.comment([("form", run)], releases=FICTIONAL_RELEASES)
         self.assertEqual(
-            self.comment([("form", RUN1)]),
-            "**QA Status: PASSED** ✅\n\n"
-            "**Environment:** qa.example\n\n"
-            "**Build:** 1.42\n\n"
-            "**Browser:** Chrome\n\n"
-            "**Date:** 2026-11-23\n\n"
-            "**Test Summary**\n\n"
-            "Ran 2 cases on /form, covering 2 of 2 acceptance criteria.\n\n"
-            "**Test Execution Summary**\n\n"
-            "- Total: 2\n"
-            "- Passed: 2\n"
-            "- Failed: 0\n"
-            "- Blocked: 0\n"
-            "- Not Executed: 0\n\n"
-            "**Acceptance criteria**\n\n"
-            "- ✅ AC-1 Saves 0-130 — Met\n"
-            "- ✅ AC-2 Rejects 131 — Met\n\n"
-            "**Test Results**\n\n"
-            "- ✅ TC-1 Save 130 — Saved.\n"
-            "- ✅ TC-2 Reject 131 — Error shown.\n\n"
-            "**Conclusion:** Every acceptance criterion was met and every case passed. No defect preventing acceptance was found within the tested scope; the ticket can move on.\n",
+            got,
+            "**QA Status: PASS** ✅\n\n"
+            "**Build (latest releases)**\n\n"
+            "- Product Alpha: [v2.4.0](https://releases.example.test/product-alpha/releases/tag/v2.4.0)\n"
+            "- Product Beta: [beta_2026.12.1](https://releases.example.test/product-beta/releases/tag/beta_2026.12.1)\n\n"
+            "**Acceptance Criteria**\n\n"
+            "- ✅ AC-1 Saves 0-130\n"
+            "- ✅ AC-2 Rejects 131\n\n"
+            "**Test Cases / Results**\n\n"
+            "- ✅ TC-1 Save 130\n"
+            "  - Opened the speed limit form for the active zone\n"
+            "  - Entered boundary value 130 and clicked Save\n"
+            "  - Reloaded the page to verify the saved speed limit\n"
+            "- ✅ TC-2 Reject 131\n"
+            "  - Entered out-of-range boundary value 131 and clicked Save\n"
+            "  - Reloaded the page to confirm the prior limit remained unchanged\n",
         )
+        self.assertNotIn("**Defects**", got)
+        self.assertNotIn("— Met", got)
+        self.assertNotIn("1.42", got)  # tested build stays in REPORT.md
 
-    def test_template_c_a_defect_fix_that_passed(self):
-        self.assertEqual(
-            self.comment([("form", {**RUN1, "cases": [PASS1, PASS2]})], DEFECT),
-            "**QA Status: PASSED** ✅\n\n"
-            "**Environment:** qa.example\n\n"
-            "**Build:** 1.42\n\n"
-            "**Browser:** Chrome\n\n"
-            "**Date:** 2026-11-23\n\n"
-            "**Test Summary**\n\n"
-            "Retested the reported defect with its original steps (TC-1). Ran 2 cases on /form, covering 1 of 1 acceptance criterion.\n\n"
-            "**Test Execution Summary**\n\n"
-            "- Total: 2\n"
-            "- Passed: 2\n"
-            "- Failed: 0\n"
-            "- Blocked: 0\n"
-            "- Not Executed: 0\n\n"
-            "**Acceptance criteria**\n\n"
-            "- ✅ AC-1 Rejects 131 with an error — Met\n\n"
-            "**Test Results**\n\n"
-            "- ✅ Original reported defect is no longer reproducible (TC-1) — Error shown: max 130.\n"
-            "- ✅ TC-2 Save 130 still works — Saved.\n\n"
-            "**Conclusion:** The original reported defect no longer reproduces and every case passed. No defect preventing acceptance was found within the tested scope; the ticket can move on.\n",
-        )
-
-    def test_template_d_a_defect_fix_whose_defect_still_reproduces(self):
-        failed = {"id": "TC-1", "status": "FAIL", "actual": "131 saved, no error", "bug": "BUG-1"}
+    def test_fail_renders_all_five_sections_in_order_with_confirmed_defects(self):
+        failed = {
+            "id": "TC-1",
+            "status": "FAIL",
+            "actual": "131 saved, no error",
+            "bug": "BUG-1",
+            "checks": [
+                "Opened the speed limit form and entered 131",
+                "Submitted the form and reloaded to check persistence",
+            ],
+        }
         h = core.bug_hash("/form", "131 saved")
-        files = {"bugs/BUG-1.md": good_draft(h), "evidence/BUG-1.png": b"png", "evidence/TC-1.png": b"png"}
+        files = {"bugs/BUG-1.md": good_draft(h)}
+        got = self.comment([("form", {**RUN1, "cases": [failed, PASS2], "bugs": [STILL]})], DEFECT, files)
         self.assertEqual(
-            self.comment([("form", {**RUN1, "cases": [failed, PASS2], "bugs": [STILL]})], DEFECT, files),
-            "**QA Status: FAILED** ❌\n\n"
-            "**Environment:** qa.example\n\n"
-            "**Build:** 1.42\n\n"
-            "**Browser:** Chrome\n\n"
-            "**Date:** 2026-11-23\n\n"
-            "**Test Summary**\n\n"
-            "Retested the reported defect with its original steps (TC-1). Ran 2 cases on /form, covering 1 of 1 acceptance criterion.\n\n"
-            "**Test Execution Summary**\n\n"
-            "- Total: 2\n"
-            "- Passed: 1\n"
-            "- Failed: 1\n"
-            "- Blocked: 0\n"
-            "- Not Executed: 0\n\n"
-            "**Acceptance criteria**\n\n"
-            "- ❌ AC-1 Rejects 131 with an error — Not met: TC-1 failed (BUG-1)\n\n"
-            "**Test Results**\n\n"
-            "- ❌ Original reported defect still reproduces (TC-1) — Failed (BUG-1); see Failure details.\n"
-            "- ✅ TC-2 Save 130 still works — Saved.\n\n"
-            "**Failure details**\n\n"
-            "**Failure: TC-1 Reported repro: save 131**\n\n"
-            "- Affected component: /form\n"
-            "- Acceptance criterion: AC-1 Rejects 131 with an error\n"
-            "- Expected: Error shown.\n"
-            "- Actual: 131 saved, no error.\n"
-            "- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n"
-            "- Evidence: TC-1.png, BUG-1.png\n\n"
-            "Steps to reproduce:\n\n"
-            "1. Open /form\n"
-            "2. Type 131 in Speed\n"
-            "3. Click Save\n\n"
-            "**Evidence:** available locally for manual attachment (not attached): TC-1.png, BUG-1.png.\n\n"
-            "**Conclusion:** The original reported defect still reproduces (TC-1). Fix BUG-1, then retest TC-1.\n",
+            got,
+            "**QA Status: FAIL** ❌\n\n"
+            "**Build (latest releases)**\n\n"
+            "- Latest releases could not be verified (no release metadata supplied).\n\n"
+            "**Acceptance Criteria**\n\n"
+            "- ❌ AC-1 Rejects 131 with an error\n\n"
+            "**Test Cases / Results**\n\n"
+            "- ❌ TC-1 Reported repro: save 131\n"
+            "  - Opened the speed limit form and entered 131\n"
+            "  - Submitted the form and reloaded to check persistence\n"
+            "- ✅ TC-2 Save 130 still works\n\n"
+            "**Defects**\n\n"
+            "- New finding: BUG-1 (HIGH) Speed accepts 131\n",
         )
+        heads = [
+            "**QA Status: FAIL** ❌",
+            "**Build (latest releases)**",
+            "**Acceptance Criteria**",
+            "**Test Cases / Results**",
+            "**Defects**",
+        ]
+        self.assertEqual([got.index(x) for x in heads], sorted(got.index(x) for x in heads))
 
-    def test_template_e_a_defect_fix_blocked_before_its_repro_ran(self):
-        stuck = {"id": "TC-1", "status": "BLOCKED", "notes": "The form would not load: 503 from the server"}
-        run = {**RUN1, "status": "BLOCKED", "summary": "the form returned 503", "cases": [stuck]}
-        self.assertEqual(
-            self.comment([("form", run)], DEFECT),
-            "**QA Status: BLOCKED** ⚠️\n\n"
-            "**Environment:** qa.example\n\n"
-            "**Build:** 1.42\n\n"
-            "**Browser:** Chrome\n\n"
-            "**Date:** 2026-11-23\n\n"
-            "**Test Summary**\n\n"
-            "No case ran to a result.\n\n"
-            "**Test Execution Summary**\n\n"
-            "- Total: 2\n"
-            "- Passed: 0\n"
-            "- Failed: 0\n"
-            "- Blocked: 1\n"
-            "- Not Executed: 1\n\n"
-            "**Acceptance criteria**\n\n"
-            "- ⚠️ AC-1 Rejects 131 with an error — Not verified: TC-1 blocked, TC-2 not run\n\n"
-            "**Test Results**\n\n"
-            "- ⚠️ Original reported defect could not be retested (TC-1) — The form would not load: 503 from the server.\n"
-            "- ⏭️ TC-2 Save 130 still works — No result reported for /form.\n\n"
-            "**Blocker**\n\n"
-            "- The run on /form ended BLOCKED: the form returned 503.\n"
-            "- TC-1 blocked: The form would not load: 503 from the server.\n"
-            "- TC-2 not executed.\n\n"
-            "**Affected scope**\n\n"
-            "- AC-1 Rejects 131 with an error (not verified)\n"
-            "- Cases not verified: TC-1 and TC-2\n\n"
-            "**Required resolution**\n\n"
-            "- Clear what stopped the run, then re-run it.\n"
-            "- Resolve what blocked TC-1, then retest TC-1.\n"
-            "- Run TC-2.\n\n"
-            "**Conclusion:** QA verification is incomplete. Testing resumes once the blocker above is resolved.\n",
-        )
-
-    def test_a_fix_that_breaks_something_else_fails_and_says_the_defect_is_gone(self):
-        broke = {"id": "TC-2", "status": "FAIL", "actual": "Error shown for 130"}
-        draft = self.comment([("form", {**RUN1, "cases": [PASS1, broke]})], DEFECT)
-        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
-        self.assertIn(
-            "\n- ✅ Original reported defect is no longer reproducible (TC-1) — Error shown: max 130.\n", draft
-        )
-        self.assertIn(
-            "\n**Conclusion:** The original reported defect no longer reproduces, but the fix fails TC-2. Fix the "
-            "failures above, then retest TC-2.\n",
-            draft,
-        )
-
-    def test_a_defect_fix_with_no_repro_marked_guesses_none(self):
-        plan = {**DEFECT, "cases": [{k: v for k, v in c.items() if k != "category"} for c in DEFECT["cases"]]}
-        draft = self.comment([("form", {**RUN1, "cases": [PASS1, PASS2]})], plan)
-        self.assertNotIn("reported defect", draft)
-        self.assertIn("\n**Conclusion:** Every acceptance criterion was met and every case passed.", draft)
-        story = {
+    def test_non_final_blocked_status_preserves_label_and_icon_and_never_claims_unexecuted_steps(self):
+        plan = {
             **DEFECT,
-            "tickets": [{**DEFECT["tickets"][0], "issue_type": "Story"}],
-        }  # a story: never the repro line
-        self.assertNotIn("reported defect", self.comment([("form", {**RUN1, "cases": [PASS1, PASS2]})], story))
+            "cases": [
+                {
+                    **DEFECT["cases"][0],
+                    "steps": ["PLAN_STEP_OPEN_FORM", "PLAN_STEP_TYPE_131", "PLAN_STEP_CLICK_SAVE"],
+                },
+                {
+                    **DEFECT["cases"][1],
+                    "steps": ["PLAN_STEP_SHOULD_NEVER_APPEAR"],
+                    "checks": ["PLAN_INJECTED_CHECK_MUST_BE_IGNORED"],
+                },
+            ],
+        }
+        stuck = {
+            "id": "TC-1",
+            "status": "BLOCKED",
+            "notes": "The form would not load: 503 from the server",
+            "checks": ["Navigated to the speed limit form"],
+        }
+        run = {**RUN1, "status": "BLOCKED", "summary": "the form returned 503", "cases": [stuck]}
+        got = self.comment([("form", run)], plan)
+        self.assertEqual(
+            got,
+            "**QA Status: BLOCKED** ⚠️\n\n"
+            "**Build (latest releases)**\n\n"
+            "- Latest releases could not be verified (no release metadata supplied).\n\n"
+            "**Acceptance Criteria**\n\n"
+            "- ⚠️ AC-1 Rejects 131 with an error\n\n"
+            "**Test Cases / Results**\n\n"
+            "- ⚠️ TC-1 Reported repro: save 131\n"
+            "  - Navigated to the speed limit form\n"
+            "- ⏭️ TC-2 Save 130 still works\n",
+        )
+        for never in (
+            "PLAN_STEP_OPEN_FORM",
+            "PLAN_STEP_TYPE_131",
+            "PLAN_STEP_CLICK_SAVE",
+            "PLAN_STEP_SHOULD_NEVER_APPEAR",
+            "PLAN_INJECTED_CHECK_MUST_BE_IGNORED",
+        ):
+            self.assertNotIn(never, got)
+
+    def test_release_metadata_inputs_unverified_entries_and_no_fallback_to_tested_build(self):
+        # 1. Mixed verified + unverified (with and without index_url) via .data/releases.json
+        mixed = {
+            "index_url": "https://releases.example.test/all",
+            "releases": [
+                {
+                    "label": "Product Alpha",
+                    "tag": "v2.4.0",
+                    "url": "https://releases.example.test/alpha/v2.4.0",
+                },
+                {
+                    "label": "Product Beta",
+                    "verified": False,
+                    "index_url": "https://releases.example.test/beta",
+                },
+                {
+                    "label": "Product Gamma",
+                    "status": "unverified",
+                },
+                {
+                    "label": "Product Delta",
+                    "tag": "v9.9.9",  # missing URL -> unverified, never guessed
+                },
+            ],
+        }
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
+        self.config(releaseTemplates=TEMPLATES)
+        run_folder.releases(d).write_text(json.dumps(mixed))
+        report.write_report(d)
+        jira_md = (d / "JIRA.md").read_text()
+        report_md = (d / "REPORT.md").read_text()
+        self.assertIn(
+            "**Build (latest releases)**\n\n"
+            "- Product Alpha: [v2.4.0](https://releases.example.test/alpha/v2.4.0)\n"
+            "- Product Beta: could not be verified ([release index](https://releases.example.test/beta))\n"
+            "- Product Gamma: could not be verified ([release index](https://releases.example.test/all))\n"
+            "- Product Delta: could not be verified ([release index](https://releases.example.test/all))\n",
+            jira_md,
+        )
+        self.assertNotIn("v9.9.9", jira_md)
+        self.assertNotIn("1.42", jira_md)
+        self.assertNotIn("Release-A-3.5.0", jira_md)
+        self.assertIn("Build 1.42 (Release-A-3.5.0, Release-B-3.5.0)", report_md)  # REPORT.md keeps tested build
+
+        # 2. Missing metadata with only top-level release index
+        only_index = {"index_url": "https://releases.example.test/releases"}
+        got_idx = self.comment([("form", RUN1)], releases=only_index)
+        self.assertIn(
+            "- Latest releases could not be verified ([release index](https://releases.example.test/releases)).\n",
+            got_idx,
+        )
+
+        # 3. Unverified single item without any index URL
+        got_no_idx = self.comment([("form", RUN1)], releases=[{"label": "Product Omega", "verified": False}])
+        self.assertIn("- Product Omega: could not be verified\n", got_no_idx)
+        self.assertNotIn("release index", got_no_idx)
+
+        # 4. Unsafe URLs (javascript:, credentials, spaces) are rejected -> unverified
+        got_unsafe = self.comment(
+            [("form", RUN1)],
+            releases=[
+                {"label": "Bad Link", "tag": "v1.0.0", "url": "javascript:alert(1)"},
+                {"label": "Cred Link", "tag": "v1.0.1", "url": "https://user:pass@releases.example.test/v1.0.1"},
+            ],
+        )
+        self.assertIn("- Bad Link: could not be verified\n- Cred Link: could not be verified\n", got_unsafe)
+        self.assertNotIn("javascript:", got_unsafe)
+        self.assertNotIn("user:pass", got_unsafe)
+
+        # 5. CLI `--releases <file>` overrides .data/releases.json and validates bad paths
+        rel_file = self.t / "releases-input.json"
+        rel_file.write_text(json.dumps(FICTIONAL_RELEASES))
+        code, out, err = cli("report", str(d), "--releases", str(rel_file), "--handoff")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"--key PROJ-1 --body-file {d.resolve() / 'JIRA.md'}", out)
+        self.assertIn(
+            "- Product Alpha: [v2.4.0](https://releases.example.test/product-alpha/releases/tag/v2.4.0)\n",
+            (d / "JIRA.md").read_text(),
+        )
+        self.assertEqual(cli("report", str(d), "--releases", str(self.t / "missing.json"))[0], 2)
+        sym = self.t / "rel-link.json"
+        sym.symlink_to(rel_file)
+        self.assertEqual(cli("report", str(d), "--releases", str(sym))[0], 2)
+
+        # 6. Multi-ticket per-ticket release map
+        per_ticket = {
+            "PROJ-1": [{"label": "Web App", "tag": "web-3.1.0", "url": "https://releases.example.test/web/3.1.0"}],
+            "PROJ-2": [{"label": "List API", "tag": "api-1.8.0", "url": "https://releases.example.test/api/1.8.0"}],
+        }
+        d_multi = self.rundir("2026-11-23-multi", plan=PLAN, runs=[("form", RUN_FORM)])
+        report.write_report(d_multi, releases=per_ticket)
+        self.assertIn(
+            "- Web App: [web-3.1.0](https://releases.example.test/web/3.1.0)\n",
+            (d_multi / "JIRA-PROJ-1.md").read_text(),
+        )
+        self.assertIn(
+            "- List API: [api-1.8.0](https://releases.example.test/api/1.8.0)\n",
+            (d_multi / "JIRA-PROJ-2.md").read_text(),
+        )
+
+    def test_case_bullets_omit_fixtures_incidental_dates_and_outcomes_and_cap_at_four(self):
+        run = {
+            **RUN1,
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "status": "PASS",
+                    "actual": "Saved",
+                    "checks": [
+                        "PASS: Created zone qa-sdet-zone-1 on 2026-11-23 using fixture_alpha_01",
+                        "Uploaded references/upload-fixtures/sample.png and compared date column sorting on Nov 23, 2026",
+                        "Entered boundary values 0 and 130, clicked Save, and reloaded — Passed",
+                        "Cleaned up qa-sdet-zone-1 after reload (2026-11-23T14:30:00Z)",
+                        "Fifth check beyond the four-bullet cap",
+                        "Expected 200, got 200",
+                        "Saved",
+                    ],
+                },
+                {
+                    "id": "TC-2",
+                    "status": "PASS",
+                    # Fallback when explicit checks are omitted: extracts action clauses from recorded actual, drops outcomes
+                    "actual": "Opened /form and entered 131; clicked Save and reloaded; Error shown",
+                },
+            ],
+        }
+        got = self.comment([("form", run)])
+        tc_section = got.split("**Test Cases / Results**\n\n", 1)[1]
+        self.assertIn(
+            "- ✅ TC-1 Save 130\n"
+            "  - Created zone using test data\n"
+            "  - Uploaded a sample file and compared date column sorting\n"
+            "  - Entered boundary values 0 and 130, clicked Save, and reloaded\n"
+            "  - Cleaned up the temporary test record after reload\n",
+            tc_section,
+        )
+        self.assertIn(
+            "- ✅ TC-2 Reject 131\n  - Opened /form and entered 131\n  - Clicked Save and reloaded\n",
+            tc_section,
+        )
+        for omitted in (
+            "qa-sdet-zone-1",
+            "fixture_alpha_01",
+            "upload-fixtures",
+            "2026-11-23",
+            "Nov 23, 2026",
+            "Fifth check",
+            "Expected 200",
+            "— Passed",
+            "Error shown",
+        ):
+            self.assertNotIn(omitted, tc_section)
+
+    def test_qa_mem_case_check_flag_records_checks_and_refuses_not_run(self):
+        self.config(qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], browser="chrome")
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED)
+        code, out, err = cli("dispatch", str(d), "--route", "/form", "--mode", "ticket")
+        self.assertEqual((code, err), (0, ""))
+        slug = json.loads(out)["slug"]
+        code, _, err = cli(
+            "case",
+            str(d),
+            "--slug",
+            slug,
+            "TC-1",
+            "PASS",
+            "--note",
+            "Saved",
+            "--check",
+            "Opened speed form and entered 130",
+            "--check",
+            "Saved and reloaded to confirm value persisted",
+        )
+        self.assertEqual((code, err), (0, ""))
+        # NOT_RUN with --check is refused so unexecuted cases cannot claim execution steps
+        bad_code, _, bad_err = cli(
+            "case", str(d), "--slug", slug, "TC-2", "NOT_RUN", "--note", "Skipped", "--check", "Never ran this"
+        )
+        self.assertEqual(bad_code, 2)
+        self.assertIn("NOT_RUN", bad_err)
+        self.assertEqual(cli("case", str(d), "--slug", slug, "TC-2", "PASS", "--note", "Error shown")[0], 0)
+        # qa-mem record also refuses checks on NOT_RUN and accepts checks on executed cases
+        bad_rec = cli(
+            "record",
+            str(d),
+            "--slug",
+            slug,
+            json.dumps({"cases": [{"id": "TC-2", "status": "NOT_RUN", "notes": "skipped", "checks": ["Not run"]}]}),
+        )
+        self.assertEqual(bad_rec[0], 2)
+        self.assertIn("NOT_RUN", bad_rec[2])
+        self.assertEqual(
+            cli(
+                "record",
+                str(d),
+                "--slug",
+                slug,
+                json.dumps(
+                    {
+                        "build": "1.42",
+                        "cases": [
+                            {
+                                "id": "TC-2",
+                                "status": "PASS",
+                                "actual": "Error shown",
+                                "checks": ["Submitted boundary value 131 and inspected validation error"],
+                            }
+                        ],
+                    }
+                ),
+            )[0],
+            0,
+        )
+        rf = run_folder.run_file(d, slug)
+        rf.write_text(json.dumps({**json.loads(rf.read_text()), "status": "COMPLETED"}))
+        report.write_report(d)
+        jira_md = (d / "JIRA.md").read_text()
+        self.assertIn(
+            "- ✅ TC-1 Save 130\n"
+            "  - Opened speed form and entered 130\n"
+            "  - Saved and reloaded to confirm value persisted\n"
+            "- ✅ TC-2 Reject 131\n"
+            "  - Submitted boundary value 131 and inspected validation error\n",
+            jira_md,
+        )
 
     def test_each_verdict_maps_to_one_qa_status(self):
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
@@ -837,146 +927,21 @@ class JiraTemplate(Rendering):
         drifted = {**NO_FIX, "tickets": [{**NO_FIX["tickets"][0], "drift": "AC-2 reworded"}]}
         text_acs = {**NO_FIX, "tickets": [{**NO_FIX["tickets"][0], "acs": ["Saves 0-130", "Rejects 131"]}]}
         minor = {"route": "/form", "title": "Label clipped", "severity": "LOW", "classification": "CONFIRMED"}
-        for runs, plan, status, why in (
-            ([("form", failed)], NO_FIX, "FAILED", ""),
-            ([("form", asked)], NO_FIX, "BLOCKED", "- TC-2 inconclusive: the requirement is unclear.\n"),
-            ([("form", RUN1)], open_q, "BLOCKED", "- Open blocking question Q1.\n"),
-            ([("form", RUN1)], drifted, "BLOCKED", "- The requirements changed after the test plan was made.\n"),
-            ([("form", RUN1)], text_acs, "BLOCKED", "- 2 acceptance criteria with no id.\n"),  # none numbered
-            ([("form", {**RUN1, "bugs": [minor]})], NO_FIX, "PASSED", ""),  # a bug beside the change: listed
+        for runs, plan, status in (
+            ([("form", failed)], NO_FIX, "**QA Status: FAIL** ❌"),
+            ([("form", asked)], NO_FIX, "**QA Status: BLOCKED** ⚠️"),
+            ([("form", RUN1)], open_q, "**QA Status: BLOCKED** ⚠️"),
+            ([("form", RUN1)], drifted, "**QA Status: BLOCKED** ⚠️"),
+            ([("form", RUN1)], text_acs, "**QA Status: BLOCKED** ⚠️"),
+            ([("form", {**RUN1, "bugs": [minor]})], NO_FIX, "**QA Status: PASS** ✅"),
         ):
-            with self.subTest(status=status, why=why):
+            with self.subTest(status=status, plan_keys=list(plan)):
                 draft = self.comment(runs, plan)
-                self.assertTrue(draft.startswith(f"**QA Status: {status}** "), draft)
-                self.assertEqual("\n**Blocker**\n\n" in draft, bool(why), draft)
-                self.assertIn(why, draft)
+                self.assertTrue(draft.startswith(f"{status}\n"), draft)
         draft = self.comment([("form", {**RUN1, "cases": []})], {**NO_FIX, "cases": []})
         self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
-        self.assertIn("\n- ⏭️ AC-1 Saves 0-130 — Not verified: no case\n", draft)
-        self.assertIn("\n\nNo case ran.\n\n", draft)
-        self.assertNotIn("Test Execution Summary", draft)  # no case: no counts to give
-        self.assertIn("\n**Blocker**\n\n- No test cases.\n- AC-1 and AC-2 have no test case.\n", draft)
-        self.assertIn("\n**Required resolution**\n\n- Plan and run test cases for this ticket.\n", draft)
-
-    def test_a_failure_beside_a_block_shows_both(self):
-        """A blocker never hides a failure, nor a failure a blocker: FAILED, its failure's details, and what is still
-        unverified with what it needs."""
-        run = {**RUN1, "cases": [{"id": "TC-1", "status": "BLOCKED", "notes": "No zone"}, RUN1["cases"][1]]}
-        run["cases"][1] = {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}
-        draft = self.comment([("form", run)])
-        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
-        self.assertIn("\n**Failure details**\n\n**Failure: TC-2 Reject 131**\n\n", draft)
-        self.assertIn("\n**Blocker**\n\n- TC-1 blocked: No zone.\n", draft)
-        self.assertIn("\n**Affected scope**\n\n- AC-1 Saves 0-130 (not verified)\n- Cases not verified: TC-1\n", draft)
-        self.assertIn("\n**Required resolution**\n\n- Resolve what blocked TC-1, then retest TC-1.\n", draft)
-        self.assertIn("- Total: 2\n- Passed: 0\n- Failed: 1\n- Blocked: 1\n- Not Executed: 0\n", draft)
-
-    def test_a_blocked_case_needs_what_its_reason_says(self):
-        """GLOSSARY, Block reason: Required resolution says what each reason's cases need, one line per reason."""
-        cases = [
-            {"id": "TC-1", "status": "BLOCKED", "notes": "create a zone", "blocked_by": "approval"},
-            {"id": "TC-2", "status": "BLOCKED", "notes": "no zone with signals", "blocked_by": "setup"},
-        ]
-        draft = self.comment([("form", {**RUN1, "cases": cases})])
-        self.assertIn(
-            "\n**Blocker**\n\n- TC-1 blocked: Needs your approval: create a zone.\n"
-            "- TC-2 blocked: Needs test data or setup first: no zone with signals.\n",
-            draft,
-        )
-        self.assertIn(
-            "\n**Required resolution**\n\n- Approve the change TC-1 needs, then retest TC-1.\n"
-            "- Set up the test data TC-2 needs, then retest TC-2.\n",
-            draft,
-        )
-
-    def test_a_failure_beside_a_run_that_ended_blocked_says_both(self):
-        """A run that ended BLOCKED on another page is said beside a failure: its cases may have passed, yet the run
-        stopped before it was done (found in the review of the new comment: FAILED hid it)."""
-        plan = {**NO_FIX, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
-        form = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "Nothing saved"}]}
-        stopped = {**RUN1, "target": "/list", "status": "BLOCKED", "summary": "signed out"}
-        stopped["cases"] = [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]
-        draft = self.comment([("form", form), ("list", stopped)], plan)
-        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
-        self.assertIn("\n**Blocker**\n\n- The run on /list ended BLOCKED: signed out.\n", draft)
-        self.assertIn("\n**Required resolution**\n\n- Clear what stopped the run, then re-run it.\n", draft)
-        draft = self.comment([("form", form), ("list", {**stopped, "status": "COMPLETED"})], plan)  # control
-        self.assertNotIn("**Blocker**", draft)
-
-    def test_each_failure_has_its_own_details(self):
-        two = [{"id": "TC-1", "status": "FAIL", "actual": "Nothing saved"}, {"id": "TC-2", "status": "FAIL"}]
-        draft = self.comment([("form", {**RUN1, "cases": two})])
-        self.assertEqual(re.findall(r"(?m)^\*\*Failure: (TC-\d)", draft), ["TC-1", "TC-2"])
-        self.assertIn("\n- Expected: Saved.\n- Actual: Nothing saved.\n", draft)
-        self.assertIn(
-            "\n**Failure: TC-2 Reject 131**\n\n- Affected component: /form\n- Acceptance criterion: AC-2", draft
-        )
-        self.assertNotIn("- Actual: \n", draft)  # TC-2 said nothing: no Actual line, never a blank one
-        self.assertIn("Fix the failures above, then retest TC-1 and TC-2.", draft)
-
-    def test_what_is_unknown_is_left_out_or_said_so(self):
-        """No environment, browser or build recorded: no line invented for the first two, the build said unknown; no
-        evidence file: no Evidence part; never a reproduction count (no run records one) or a `[…]` or `<…>` to fill."""
-        plan = {k: v for k, v in NO_FIX.items() if k != "env"}
-        run = {k: v for k, v in RUN1.items() if k not in ("build", "env")}
-        draft = self.comment([("form", run)], plan)
-        for absent in ("**Environment:**", "**Browser:**", "**Evidence", "Reproducib", "<", "[", "TBD"):
-            self.assertNotIn(absent, draft)
-        self.assertIn("\n**Build:** could not be determined\n", draft)
-
-    def test_evidence_is_named_as_local_files_never_as_attached(self):
-        files = {"evidence/TC-1.png": b"png", "evidence/TC-2-error.png": b"png"}
-        draft = self.comment([("form", RUN1)], files=files)
-        self.assertIn(
-            "\n**Evidence:** available locally for manual attachment (not attached): TC-1.png, TC-2-error.png.\n", draft
-        )
-        self.assertNotIn("evidence/", draft)  # a file's name, never its path
-
-    def test_a_retest_after_a_block_says_what_was_blocked_before(self):
-        blocked = {**RUN1, "status": "BLOCKED", "summary": "signed out", "cases": [RUN1["cases"][0]]}
-        d = self.rundir("2026-11-23-PROJ-1", plan=NO_FIX, runs=[("form", blocked)])
-        self.config(releaseTemplates=[])
-        report.write_report(d)
-        self.assertIn("**QA Status: BLOCKED**", (d / "jira-comment.txt").read_text())
-        self.assertNotIn("**Retest:**", (d / "jira-comment.txt").read_text())  # its own build: no earlier QA
-        run_folder.run_file(d, "form").write_text(json.dumps({**RUN1, "build": "1.43"}))
-        report.write_report(d)
-        draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(draft.startswith("**QA Status: PASSED** ✅\n"), draft)
-        day = json.loads(run_folder.history(d).read_text().splitlines()[0])["date"]
-        self.assertIn(
-            f"\n**Retest:** QA was BLOCKED on build 1.42 ({day}); TC-2 did not pass then, passed now.\n", draft
-        )
-
-    def test_every_case_status_has_its_symbol_and_says_what_it_saw(self):
-        line = lambda c, builds=("1.42",): report_jira._case_line({"id": "TC-1", "title": "Save 130", **c}, builds)
-        for c, want in (
-            ({"status": "PASS", "actual": "Saved"}, "Save 130 — Saved."),
-            ({"status": "FAIL", "notes": "Saved anyway", "bug": "BUG-2"}, "Save 130 — Failed (BUG-2); see Failure details."),
-            ({"status": "FAIL", "title": ""}, "— Failed; see Failure details."),
-            ({"status": "BLOCKED", "notes": "No clipboard"}, "Save 130 — No clipboard."),
-            ({"status": "BLOCKED"}, "Save 130 — No reason recorded."),
-            ({"status": "BLOCKED", "blocked_by": "approval", "notes": "create a zone"}, "Save 130 — Needs your approval: create a zone."),
-            ({"status": "BLOCKED", "blocked_by": "setup"}, "Save 130 — Needs test data or setup first."),
-            ({"status": "BLOCKED", "blocked_by": "bug", "bug": "BUG-3", "notes": "Save crashed"}, "Save 130 — Another bug stopped it: BUG-3. Save crashed."),
-            ({"status": "NOT_RUN", "route": "/list"}, "Save 130 — No result reported for /list."),
-            ({"status": "NOT_RUN"}, "Save 130 — Not executed."),
-            ({"status": "QUESTION"}, "Save 130 — Needs clarification."),
-            ({"status": "QUESTION", "notes": "Order?"}, "Save 130 — Order?"),
-        ):  # fmt: skip
-            with self.subTest(c):
-                self.assertEqual(line(c), f"TC-1 {want}")
-        expected_got = lambda c: report_jira._expected_got({"id": "TC-1", **c})
-        self.assertEqual(
-            expected_got({"expected": "Error shown.", "notes": "Saved anyway"}),
-            "Expected Error shown, got Saved anyway.",
-        )
-        self.assertEqual(expected_got({"actual": "x" * 400}), f"{'x' * 400}.")  # whole
-        self.assertEqual(expected_got({"expected": "Error shown"}), "Expected Error shown.")
-        kept = {"status": "BLOCKED", "kept": True, "build": "1.42", "notes": "Signed out"}
-        self.assertEqual(
-            line(kept, ["1.42", "unknown", "1.43"]), "TC-1 Save 130 — Signed out. (blocked on build 1.42, not re-run on 1.43)"
-        )  # fmt: skip
+        self.assertIn("\n- ⏭️ AC-1 Saves 0-130\n- ⏭️ AC-2 Rejects 131\n", draft)
+        self.assertNotIn("**Test Cases / Results**", draft)
 
     def test_cases_are_listed_once_in_id_order_as_the_plan_numbers_them(self):
         tenth = {**PLAN1["cases"][0], "id": "TC-10", "title": "Save 10"}
@@ -984,8 +949,7 @@ class JiraTemplate(Rendering):
         ran = [{"id": "TC-10", "status": "FAIL"}, {"id": "TC-2", "status": "BLOCKED"}, {"id": "TC-1", "status": "PASS"}]
         draft = self.comment([("form", {**RUN1, "cases": ran})], plan)
         self.assertIn(
-            "\n\n**Test Results**\n\n- ✅ TC-1 Save 130\n- ⚠️ TC-2 Reject 131 — No reason recorded.\n"
-            "- ❌ TC-10 Save 10 — Failed; see Failure details.\n",
+            "\n\n**Test Cases / Results**\n\n- ✅ TC-1 Save 130\n- ⚠️ TC-2 Reject 131\n- ❌ TC-10 Save 10\n",
             draft,
         )
 
@@ -1003,15 +967,115 @@ class JiraTemplate(Rendering):
         ):
             with self.subTest(builds=builds, names=names):
                 self.assertEqual(report_blocks.build_said(builds, names), want)
-        draft = self.comment([("form", {**RUN1, "build": "1.43.0+2.7.1"})])
-        self.assertIn("\n**Build:** 1.43.0+2.7.1\n", draft)
+        d = self.rundir("2026-11-23-PROJ-1", plan=NO_FIX, runs=[("form", {**RUN1, "build": "1.43.0+2.7.1"})])
+        report.write_report(d)
+        self.assertIn("Build 1.43.0+2.7.1", (d / "REPORT.md").read_text())
+        self.assertNotIn("1.43.0+2.7.1", (d / "JIRA.md").read_text())
 
-    def test_an_ac_no_case_covers_is_not_verified(self):
+    def test_an_ac_no_case_covers_renders_with_skip_icon_and_no_verdict_suffix(self):
         acs = [*PLAN1["tickets"][0]["acs"], {"id": "AC-3", "text": "Shows units"}]
         plan = {**NO_FIX, "tickets": [{**NO_FIX["tickets"][0], "acs": acs}]}
         draft = self.comment([("form", RUN1)], plan)
-        self.assertIn("\n- ✅ AC-2 Rejects 131 — Met\n- ⏭️ AC-3 Shows units — Not verified: no case\n", draft)
-        self.assertIn("\n**Not tested**\n\n- AC-3 has no case.\n", draft)
+        self.assertIn("\n- ✅ AC-2 Rejects 131\n- ⏭️ AC-3 Shows units\n", draft)
+        self.assertNotIn("Not verified", draft)
+
+    def test_defects_distinguish_known_issues_from_new_findings_and_link_jira_keys(self):
+        con = core.connect()
+        try:
+            ingest.ingest(
+                con,
+                {
+                    **RUN1,
+                    "run_id": "earlier",
+                    "bugs": [{"route": "/form", "title": "Old crash", "symptom": "old crash"}],
+                },
+            )
+            h_known = core.bug_hash("/form", "old crash")
+            con.execute("UPDATE bugs SET status='FILED', jira_key='PROJ-55' WHERE hash=?", (h_known,))
+            con.commit()
+        finally:
+            con.close()
+        plan = {
+            **NO_FIX,
+            "known_bugs": [{"key": "PROJ-99", "summary": "Export times out on large zones"}],
+        }
+        bugs = [
+            {
+                "route": "/form",
+                "title": "Old crash",
+                "symptom": "old crash",
+                "hash": h_known,
+                "severity": "HIGH",
+                "classification": "CONFIRMED",
+                "draft_path": "bugs/BUG-1.md",
+            },
+            {
+                "route": "/form",
+                "title": "Duplicate form bug",
+                "symptom": "dup form",
+                "severity": "MEDIUM",
+                "classification": "CONFIRMED",
+                "draft_path": "bugs/BUG-2.md",
+            },
+            {
+                "route": "/form",
+                "title": "Brand new defect",
+                "symptom": "new defect",
+                "severity": "HIGH",
+                "classification": "CONFIRMED",
+                "draft_path": "bugs/BUG-3.md",
+            },
+            {
+                "route": "/form",
+                "title": "Unconfirmed glitch",
+                "symptom": "glitch",
+                "severity": "LOW",
+                "classification": "SUSPECTED",
+                "draft_path": "bugs/BUG-4.md",
+            },
+        ]
+        run = {
+            **RUN1,
+            "cases": [
+                {"id": "TC-1", "status": "PASS"},
+                {"id": "TC-2", "status": "FAIL", "bug": "PROJ-99"},
+            ],
+            "bugs": bugs,
+        }
+        d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", run)])
+        for n, b in enumerate(bugs, 1):
+            (d / f"bugs/BUG-{n}.md").write_text(f"# {b['title']}\n")
+        jira_dups.save_dups_v2(
+            d,
+            {
+                "BUG-2": jira_dups.DupSearchResult(
+                    status="complete",
+                    assessment=jira_dups.DupAssessment(
+                        verdict="confirmed_duplicate", match="PROJ-77", reason="same root cause"
+                    ),
+                )
+            },
+        )
+        self.config(jiraBaseUrl="https://jira.example.test")
+        report.write_report(d)
+        draft = (d / "JIRA.md").read_text()
+        self.assertIn(
+            "**Defects**\n\n"
+            "- Known issue: [PROJ-55](https://jira.example.test/browse/PROJ-55) (HIGH) Old crash\n"
+            "- Known issue: [PROJ-77](https://jira.example.test/browse/PROJ-77) (MEDIUM) Duplicate form bug\n"
+            "- New finding: BUG-3 (HIGH) Brand new defect\n"
+            "- Known issue: [PROJ-99](https://jira.example.test/browse/PROJ-99) — Export times out on large zones\n",
+            draft,
+        )
+        self.assertNotIn("Unconfirmed glitch", draft)
+
+        # Without jiraBaseUrl: keys render plainly, never broken links
+        self.config()
+        report.write_report(d)
+        plain = (d / "JIRA.md").read_text()
+        self.assertIn("- Known issue: PROJ-55 (HIGH) Old crash\n", plain)
+        self.assertIn("- Known issue: PROJ-77 (MEDIUM) Duplicate form bug\n", plain)
+        self.assertIn("- Known issue: PROJ-99 — Export times out on large zones\n", plain)
 
     def test_text_from_a_ticket_or_a_page_is_escaped_for_jira_cloud(self):
         for raw, want in (
@@ -1031,11 +1095,17 @@ class JiraTemplate(Rendering):
                 self.assertEqual(md.jira_text(raw), want)
         plan = {**NO_FIX, "cases": [{**PLAN1["cases"][0], "title": "Check foo_bar * 2"}, PLAN1["cases"][1]]}
         bug = {"route": "/form", "title": "Saves *all*", "severity": "LOW", "classification": "CONFIRMED"}
-        cases = [{"id": "TC-1", "status": "FAIL", "actual": "Saw [link](https://qa.example.com)\nand `err`"}]
+        cases = [
+            {
+                "id": "TC-1",
+                "status": "FAIL",
+                "checks": ["Opened [link](https://qa.example.com)\nand typed `err`"],
+            }
+        ]
         draft = self.comment([("form", {**RUN1, "cases": cases + RUN1["cases"][1:], "bugs": [bug]})], plan)
-        self.assertIn("\n**Failure: TC-1 Check foo\\_bar \\* 2**\n", draft)
-        self.assertIn(r"- Actual: Saw [link]\(https://qa.example.com) and \`err\`." "\n", draft)
-        self.assertIn(r"- Saves \*all\* (LOW) — not filed yet; its link to this change was not established" "\n", draft)
+        self.assertIn("\n- ❌ TC-1 Check foo\\_bar \\* 2\n", draft)
+        self.assertIn(r"  - Opened [link]\(https://qa.example.com) and typed \`err\`" "\n", draft)
+        self.assertIn(r"- New finding: (LOW) Saves \*all\*" "\n", draft)
 
 
 class JiraBundles(Rendering):
@@ -1060,19 +1130,18 @@ class JiraBundles(Rendering):
             ],
         }
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        txt = (d / "jira-comment.txt").read_text()
-        self.assertTrue(txt.startswith("**QA Status: FAILED** ❌\n"), txt)
-        self.assertIn("\n- ❌ TC-2 Reject 131 — Failed (BUG-1); see Failure details.\n", txt)
-        self.assertIn("\n- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n", txt)
-        self.assertNotIn("**Defects**", txt)  # said under the failure it caused, once
+        txt = (d / "JIRA.md").read_text()
+        self.assertTrue(txt.startswith("**QA Status: FAIL** ❌\n"), txt)
+        self.assertIn("\n- ❌ TC-2 Reject 131\n", txt)
+        self.assertIn("\n**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131\n", txt)
         self.assertNotIn("bugs/", txt)  # by REPORT.md's id, never its draft's path
         self.assertIn(
-            f"\n\n```sh\nacli jira workitem comment create --key PROJ-1 --body-file {d / 'jira-comment.txt'}\n```\n\n",
+            f"\n\n```sh\nacli jira workitem comment create --key PROJ-1 --body-file {d / 'JIRA.md'}\n```\n\n",
             self.handoff(d),
         )
         self.assertNotIn("acli", r)  # never in REPORT.md
         d2, _ = self.render_run([("form", {**RUN1})], plan=PLAN1_ANSWERED)
-        self.assertTrue((d2 / "jira-comment.txt").read_text().startswith("**QA Status: PASSED** ✅\n"))
+        self.assertTrue((d2 / "JIRA.md").read_text().startswith("**QA Status: PASS** ✅\n"))
 
     def test_an_untitled_bug_goes_by_its_id_or_as_untitled(self):
         """A bug whose draft has no title and whose run file gives none has no name: each output says so its own way,
@@ -1085,8 +1154,8 @@ class JiraBundles(Rendering):
         self.assertIn("\n### BUG-1 untitled · HIGH\n", rep)
         self.assertIn("1. Fix BUG-1.\n", section(rep, "What to do next"))
         self.assertIn(
-            "\n- BUG-1 (HIGH) untitled — not filed yet; its link to this change was not established\n",
-            (d / "jira-comment.txt").read_text(),
+            "\n**Defects**\n\n- New finding: BUG-1 (HIGH) untitled\n",
+            (d / "JIRA.md").read_text(),
         )
         self.assertIn("1. File the bug: [BUG-1](bugs/BUG-1.md) (HIGH)\n", r)
         self.assertIn("\n### BUG-1 (HIGH, CONFIRMED)\n", r)
@@ -1148,9 +1217,10 @@ class JiraBundles(Rendering):
         self.assertNotIn("Speed accepts 131", r)
         self.assertIn("--summary t2 --description-file", r)
         self.assertIn(
-            "\n**Defects**\n\n- BUG-2 (LOW) t2 — not filed yet\n\n**Other defects found (not counted against this ticket)**"
-            "\n\n- BUG-1 (HIGH) t1 — PROJ-55; its link to this change was not established\n",  # the draft's title, as REPORT.md says it
-            (d / "jira-comment.txt").read_text(),
+            "\n**Defects**\n\n"
+            "- Known issue: PROJ-55 (HIGH) t1\n"
+            "- New finding: BUG-2 (LOW) t2\n",  # the draft's title, as REPORT.md says it
+            (d / "JIRA.md").read_text(),
         )
         one, two = r.split("\n## Bugs\n")[1].split("### BUG-2 ")
         self.assertIn(
@@ -1179,7 +1249,7 @@ class JiraBundles(Rendering):
         self.assertNotIn("--key PROJ-77", r)
         self.assertNotIn("workitem create --project", r)  # filed: no second filing either
         self.assertIn("- filed in Jira as PROJ-77 (FILED)", r)
-        self.assertIn("- Defect: BUG-1 (HIGH) Speed accepts 131 — PROJ-77\n", (d / "jira-comment.txt").read_text())
+        self.assertIn("- New finding: BUG-1 (HIGH) Speed accepts 131 (PROJ-77)\n", (d / "JIRA.md").read_text())
         again = {**run, "run_id": "ticket-form-2", "build": "1.43"}  # a later run sees it again
         run_folder.run_file(d, "form").write_text(json.dumps(again))
         self.assertEqual(cli("ingest", str(run_folder.run_file(d, "form")))[0], 0)
@@ -1847,9 +1917,7 @@ class FilingBundle(Rendering):
         code, out, _ = cli("bug-status", follow[0], "FILED", "PROJ-9")
         self.assertEqual((code, out.strip()), (0, f"updated {h} -> FILED (PROJ-9)"))
 
-    def test_jira_conclusion_on_bug_only_failure_partial_acs_and_prior_repro(self):
-        """#103 & #105: bug-only failure gets grammatical Conclusion; Partially Met ACs don't claim every AC met;
-        prior-build original-defect PASS is not called Retested."""
+    def test_bug_only_failure_partial_acs_and_prior_repro_in_jira_md(self):
         # #103: all cases PASS, ticket fails on its own CONFIRMED HIGH bug
         bug = {
             "title": "Save button crashes on reload",
@@ -1860,13 +1928,11 @@ class FilingBundle(Rendering):
         }
         d1 = self.rundir("tickets/PROJ-1-bug-only", plan=PLAN1, runs=[("form", {**RUN1, "bugs": [bug]})])
         report.write_report(d1)
-        c1 = (d1 / "jira-comment.txt").read_text()
-        self.assertIn("QA Status: FAILED", c1)
-        self.assertNotIn(":  failed.", c1)
-        self.assertNotIn("retest .", c1)
-        self.assertIn("Save button crashes on reload", c1.split("**Conclusion:**")[1])
+        c1 = (d1 / "JIRA.md").read_text()
+        self.assertTrue(c1.startswith("**QA Status: FAIL** ❌\n"), c1)
+        self.assertIn("\n**Defects**\n\n- New finding: (HIGH) Save button crashes on reload\n", c1)
 
-        # #105(1): PASSED ticket with Partially met ACs (carried pass from earlier build)
+        # #105(1): PASS ticket with Partially met ACs (carried pass from earlier build)
         plan2 = {
             **PLAN1,
             "questions": [],
@@ -1897,12 +1963,12 @@ class FilingBundle(Rendering):
             ],
         )
         report.write_report(d2)
-        c2 = (d2 / "jira-comment-PROJ-1.txt").read_text()
-        self.assertIn("QA Status: PASSED", c2)
-        self.assertIn("Partially met", c2)
-        self.assertNotIn("Every acceptance criterion was met", c2)
+        c2 = (d2 / "JIRA-PROJ-1.md").read_text()
+        self.assertTrue(c2.startswith("**QA Status: PASS** ✅\n"), c2)
+        self.assertIn("- ⚠️ AC-1 Saves 0-130\n", c2)
+        self.assertNotIn("— Met", c2)
 
-        # #105(2): Defect fix whose original-defect repro passed only on an earlier build (prior)
+        # #105(2): Defect fix whose original-defect repro passed on an earlier build while TC-2 failed here
         bug_plan = {
             **PLAN1,
             "tickets": [{**PLAN1["tickets"][0], "issue_type": "Bug"}],
@@ -1938,9 +2004,9 @@ class FilingBundle(Rendering):
             ],
         )
         report.write_report(d3)
-        c3 = (d3 / "jira-comment.txt").read_text()
-        self.assertNotIn("Retested the reported defect", c3)
-        self.assertNotIn("no longer reproduces", c3)
+        c3 = (d3 / "JIRA.md").read_text()
+        self.assertTrue(c3.startswith("**QA Status: FAIL** ❌\n"), c3)
+        self.assertIn("- ✅ TC-1 Save 130\n- ❌ TC-2 Reject 131\n", c3)
 
 
 if __name__ == "__main__":

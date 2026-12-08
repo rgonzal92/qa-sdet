@@ -76,13 +76,11 @@ class LeftoverNotes(Base):
 
 class CommentFiles(Base):
     def test_a_render_keeps_a_users_numbered_copy_of_the_comment(self):
-        """Found by the follow-up pass (1ac4674): _COMMENT_FILE_RE takes `jira-comment-<KEY>.txt` with re.I, so any
-        `jira-comment-<word>-<n>.txt` reads as a render's: a copy the user saved to edit before posting,
-        `jira-comment-draft-2.txt`, is deleted by the next `qa-mem report`, the very loss the fix was for
-        (`jira-comment-edited.txt`)."""
+        """_COMMENT_FILE_RE matches uppercase `JIRA-<KEY>.md` only, so a user's numbered copy (`JIRA-draft-2.md`) and
+        any previously generated `jira-comment-draft-2.txt` are left alone."""
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         report.write_report(d)
-        mine = d / "jira-comment-draft-2.txt"
+        mine = d / "JIRA-draft-2.md"
         mine.write_text("my edited comment")
         report.write_report(d)
         self.assertTrue(mine.is_file())

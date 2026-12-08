@@ -226,11 +226,18 @@ class ListedText(Base):
     def test_the_jira_comment_joins_a_list(self):
         from support import RUN1
 
+        plan = self.plan()
+        plan["tickets"] = [
+            {
+                **plan["tickets"][0],
+                "acs": [{"id": "AC-1", "text": ["Saves 0-130", "rejects negatives"]}, plan["tickets"][0]["acs"][1]],
+            }
+        ]
         run = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "Nothing"}, RUN1["cases"][1]]}
-        d = self.rundir("2026-11-23-PROJ-1", plan=self.plan(), runs=[("form", run)])
+        d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", run)])
         self.assertEqual(cli("report", str(d))[0], 0)
-        comment = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n- Expected: Saved; toast shows.\n- Actual: Nothing.\n", comment)
+        comment = (d / "JIRA.md").read_text()
+        self.assertIn("- ❌ AC-1 Saves 0-130; rejects negatives\n", comment)
         self.assertNotIn("['", comment + (d / "REPORT.md").read_text())
 
 
@@ -403,7 +410,7 @@ class NoKind(Base):
         rep_text = (d / "REPORT.md").read_text()
         self.assertNotIn("PROJ-1, proj-1", rep_text)
         self.assertNotIn("has no case", rep_text)
-        self.assertEqual([p.name for p in d.glob("jira-comment*.txt")], ["jira-comment.txt"])
+        self.assertEqual([p.name for p in d.glob("JIRA*.md")], ["JIRA.md"])
 
 
 if __name__ == "__main__":

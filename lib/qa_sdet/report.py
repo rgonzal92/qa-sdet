@@ -95,10 +95,10 @@ def _db_report_context():
         return {}, {}
 
 
-# a Jira comment file as a render names it: jira-comment.txt, jira-comment-<KEY>.txt, and each one's older .md twin;
+# a Jira comment file as a render names it: JIRA.md and JIRA-<KEY>.md;
 # a key in upper case (one the plan spells another way is its own ticket's: write_report), so the user's own
-# jira-comment-draft-2.txt is none
-_COMMENT_FILE_RE = re.compile(rf"jira-comment(-{workspace.KEY_RE.pattern})?\.(txt|md)", re.ASCII)
+# JIRA-draft-2.md is none, and previously generated jira-comment*.txt files are left alone
+_COMMENT_FILE_RE = re.compile(rf"JIRA(-{workspace.KEY_RE.pattern})?\.md", re.ASCII)
 # a leftover note that names nothing, a closed list: `none`, `nothing`, `n/a`, alone or before punctuation and a remark
 # that names no test record (`none. Browser closed.`); `nothing left behind`, `no old records seen`, alone; `-`. Any
 # other wording names something (`none of the zones went: qa-sdet-9 is left`, `nothing left behind, except zone 9`)
@@ -406,7 +406,26 @@ def _folder(run_dir, cfg, cases, bugs, d, got: Judged):
     )
 
 
-def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
+def _load_releases(run_dir: Path, given: object, warnings: list[str]) -> object:
+    """Optional externally resolved release metadata for JIRA.md: explicit caller input first, else .data/releases.json
+    (never written by qa-mem; scrubbed on read). Returns None when absent or unreadable."""
+    if given is not None:
+        return scrub.redact_json(given)
+    rel_file = run_folder.releases(run_dir)
+    if rel_file.is_symlink() or not rel_file.is_file():
+        return None
+    doc, why = run_folder.read(rel_file)
+    if why:
+        warnings.append(f"{rel_file.name} unreadable ({why})")
+        return None
+    try:
+        return scrub.redact_json(doc)
+    except RecursionError:
+        warnings.append(f"{rel_file.name} unreadable (RecursionError)")
+        return None
+
+
+def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict], external_releases: object = None):
     """Each ticket's results (rep.info), then its Jira comment (rep.drafts): after a run, for one with a verdict; before
     one, a plan's or a ticket folder's plan-stage comment (an analysis has none)."""
     cases, runs, triaged = rep.folder.cases, rep.runs, rep.triaged
@@ -419,7 +438,7 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
             bugs=got[key].bugs,
             verdict=got[key],
             signals=[(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]],  # its pages' unexplained signals
-            name="jira-comment.txt" if rep.single else f"jira-comment-{key}.txt",
+            name="JIRA.md" if rep.single else f"JIRA-{key}.md",
             runs=[runs[k] for k in tested],
         )
     unrun = report_sections.unrun(rep)
@@ -432,7 +451,14 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
         if unrun and rep.kind in ("plan", "ticket"):
             rep.drafts[i.name] = report_jira.plan_comment(t, i)
         elif not unrun and i.verdict.v != "NOT STARTED":
-            rep.drafts[i.name] = report_jira.comment(rep.folder, t, i)
+            rel_meta = (
+                external_releases
+                if external_releases is not None
+                else t.get("releases")
+                if t.get("releases") is not None
+                else rep.folder.plan.get("releases")
+            )
+            rep.drafts[i.name] = report_jira.comment(rep.folder, t, i, releases=rel_meta)
 
 
 def _triage(run_dir, runs, cfg, baseline, known=None):
@@ -497,12 +523,16 @@ def judged_read(
     return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr, evidence=names)
 
 
-def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None) -> Report:
+def _gather(
+    run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None, releases: object = None
+) -> Report:
     """The Report record of a folder `d` (results.load_run's read of it), built from its judged read (judged_read)."""
     got = judged_read(run_dir, cfg, d, known)
     fr, runs, triaged, changed = got.fr, d.runs, got.triaged, got.changed
     kind, bugs, tickets = fr.kind, fr.bugs, plan_file.tickets(d.plan)
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
+    warnings = list(fr.warnings)
+    ext_releases = _load_releases(run_dir, releases, warnings)
     rep = Report(
         folder=_folder(run_dir, cfg, cases, bugs, d, got),
         runs=runs,
@@ -517,7 +547,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | N
         triaged=triaged,
         changed=changed,
         run_abs=run_dir.resolve(),
-        warnings=fr.warnings,
+        warnings=warnings,
         unread=list(d.unread),
         prior_all=fr.prior,
         questions=fr.questions,
@@ -527,7 +557,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | N
         evidence=report_sections.build_evidence(run_dir, cases + fr.prior, bugs, got.evidence),
         impact=fr.impact,
     )
-    _fill_tickets(rep, fr.tickets)
+    _fill_tickets(rep, fr.tickets, ext_releases)
     return rep
 
 
@@ -615,14 +645,15 @@ def render_report_bundle(
     cfg: JsonObj | None = None,
     loaded: results.FolderRead | None = None,
     known: Known | None = None,
+    releases: object = None,
 ) -> tuple[str, dict[str, str], str]:
     """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: one
     results.load_run (none when the caller passes `loaded`), one triage of each run file's signals (none for one in
     `known`: _triage) and at most one read-only open of the memory DB. Each ticket with a verdict gets one Jira comment,
-    Markdown for Jira Cloud's paste: jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets."""
+    Markdown for Jira Cloud's paste: JIRA.md, or JIRA-<KEY>.md beside other tickets."""
     run_dir = Path(run_dir)
     d = results.load_run(run_dir) if loaded is None else loaded
-    rep = _gather(run_dir, core.config() if cfg is None else cfg, d, known)
+    rep = _gather(run_dir, core.config() if cfg is None else cfg, d, known, releases)
     text = render_markdown(rep)
     issues = validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
     handoff = _handoff(rep, issues)
@@ -632,10 +663,10 @@ def render_report_bundle(
 
 
 def render_report_parts(
-    run_dir: str | Path, cfg: JsonObj | None = None, loaded: results.FolderRead | None = None
+    run_dir: str | Path, cfg: JsonObj | None = None, loaded: results.FolderRead | None = None, releases: object = None
 ) -> tuple[str, dict[str, str]]:
     """(REPORT.md text, {Jira comment file name: text}): render_report_bundle without the handoff."""
-    text, drafts, _ = render_report_bundle(run_dir, cfg, loaded)
+    text, drafts, _ = render_report_bundle(run_dir, cfg, loaded, releases=releases)
     return text, drafts
 
 
@@ -773,11 +804,11 @@ def _error_notice(run_dir, kind, e):
     return kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)}
 
 
-def _render_or_notice(run_dir, loaded, notices, known=None):
+def _render_or_notice(run_dir, loaded, notices, known=None, releases=None):
     """render_report_bundle's three texts; on a crash, a REPORT.md and a handoff that say what went wrong, and no Jira
     comment (no verdict stands behind one), its notice added to `notices`."""
     try:
-        return render_report_bundle(run_dir, loaded=loaded, known=known)
+        return render_report_bundle(run_dir, loaded=loaded, known=known, releases=releases)
     except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
         notices.append(_error_notice(run_dir, "report_error", e))
         said = (
@@ -791,7 +822,9 @@ def _render_or_notice(run_dir, loaded, notices, known=None):
         )
 
 
-def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Known | None = None) -> tuple[Path, str]:
+def write_report_with_handoff(
+    run_dir: str | Path, index: bool = True, known: Known | None = None, releases: object = None
+) -> tuple[Path, str]:
     """(<run-folder>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
     a file). Validation issues go in the handoff and in the plugin log (`report_validation`). `known`: _triage's
     (teardown's, made after its scrub)."""
@@ -815,15 +848,16 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
             loaded = None
         if loaded is not None:
             _write_history(run_dir, loaded, notices)
-        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices, known)
+        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices, known, releases)
         core.write(run_dir / "REPORT.md", text)
-        # Jira comments: written with the report; one no longer due is removed. A failed render removes them all: an
-        # earlier pass would stay postable after the run turned FAIL. A .md twin is from before the plain-text comment.
+        # Jira comments: written with the report; a stale JIRA*.md no longer due is removed. A failed render removes
+        # them all so an earlier pass does not stay postable after the run turned FAIL. Previously generated
+        # jira-comment*.txt files are left alone.
         for name, body in drafts.items():
             core.write(run_dir / name, body)
-        # only a name a render writes (found by the code audit: the user's own jira-comment-edited.txt was deleted)
-        theirs = {f"jira-comment-{t['key']}" for t in plan_file.tickets(loaded.plan)} if loaded else set()
-        for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
+        # only a name a render writes (the user's own JIRA-edited.md or JIRA-draft-2.md is untouched)
+        theirs = {f"JIRA-{t['key']}" for t in plan_file.tickets(loaded.plan)} if loaded else set()
+        for old in run_dir.glob("JIRA*.md"):
             mine = (_COMMENT_FILE_RE.fullmatch(old.name) or old.stem in theirs) and old.name not in drafts
             if mine and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
@@ -839,11 +873,11 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
     return run_dir / "REPORT.md", handoff
 
 
-def write_report(run_dir: str | Path, index: bool = True) -> Path:
+def write_report(run_dir: str | Path, index: bool = True, releases: object = None) -> Path:
     """<run-folder>/REPORT.md and its Jira comments, the run's history line and, for a folder in qa-out with `index`, the
     qa-out/README.md index. The folder is read once (results.load_run) and each run file's signals triaged once, for
     the history, the render and the audit alike."""
-    return write_report_with_handoff(run_dir, index)[0]
+    return write_report_with_handoff(run_dir, index, releases=releases)[0]
 
 
 DIGEST_CHARS = 3000  # teardown's digest (ops.teardown prints them) of REPORT.md (its Summary) and of the handoff

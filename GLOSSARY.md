@@ -277,7 +277,7 @@ The stakeholder document for one run folder, problems first: the outcome, what t
 _Avoid_: summary
 
 **Jira comment**:
-A report's short form for the ticket's readers, posted by the user: what QA did and found. After a run: the QA Status with the build, browser and date, what the testing covered, each acceptance criterion's result, the affected locations by name, every case run with its result, bugs, open questions and what was not tested. Before a run it says the plan is ready and what must be answered first, never a verdict.
+A report's short form (`JIRA.md`) for the ticket's readers, posted by the user: after a run, five sections in order — QA Status (`PASS` ✅, `FAIL` ❌, or a preserved non-final label/icon such as `BLOCKED` ⚠️), Build (latest releases) from optional externally resolved release metadata (never substituting the tested build or guessing tags), Acceptance Criteria (icon, AC ID, plain-language summary), Test Cases / Results (icon, case ID, short title, and 2–4 bullets from recorded execution only), and Defects (confirmed defects, distinguishing known issues from new findings with Jira links when available; omitted when none). Before a run it says the plan is ready and what must be answered first, never a verdict.
 
 **Handoff**:
 The user's own to-do list after a report: bugs to file, the Jira comment to post, what to check first.

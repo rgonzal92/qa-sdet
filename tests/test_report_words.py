@@ -48,13 +48,18 @@ class EscapedOnce(Rendering):
     def test_a_jira_comment_escapes_page_and_ticket_text_once(self):
         t = {**PLAN1["tickets"][0], "summary": "Form " + self.HOSTILE}
         cases = [{**c, "title": c["title"] + " " + self.HOSTILE} for c in PLAN1["cases"]]
-        run = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": self.HOSTILE}]}
+        run = {
+            **RUN1,
+            "cases": [
+                RUN1["cases"][0],
+                {"id": "TC-2", "status": "FAIL", "actual": "Failed", "checks": [f"Checked {self.HOSTILE}"]},
+            ],
+        }
         d, _ = self.render_run([("form", run)], plan={**PLAN1, "tickets": [t], "cases": cases})
-        draft = (d / "jira-comment.txt").read_text()
+        draft = (d / "JIRA.md").read_text()
         said = r"a\_b \*c\* \`d\` [e]\(f) \~g\~"
-        self.assertIn(f"\n- ❌ TC-2 Reject 131 {said} — Failed; see Failure details.\n", draft)
-        self.assertIn(f"\n**Failure: TC-2 Reject 131 {said}**\n\n", draft)
-        self.assertIn(f"\n- Actual: {said}.\n", draft)
+        self.assertIn(f"\n- ❌ TC-2 Reject 131 {said}\n", draft)
+        self.assertIn(f"\n  - Checked {said}\n", draft)
         for raw in ("a_b", "*c*", "`d`", "](", "~g~", "\\\\"):
             self.assertNotIn(raw, draft.replace(said, ""), raw)
 
@@ -64,16 +69,15 @@ class EscapedOnce(Rendering):
         run = {**RUN1, "cases": [*RUN1["cases"], {"id": "TC-3", "status": "FAIL", "actual": "Saved"}]}
         plan = {**PLAN1_ANSWERED, "tickets": [PLAN1["tickets"][0], t2], "cases": [*PLAN1["cases"], case]}
         d, _ = self.render_run([("form", run)], plan=plan)
-        one, two = ((d / f"jira-comment-PROJ-{n}.txt").read_text() for n in (1, 2))
-        rel = " (Release-A-3.5.0, Release-B-3.5.0)"  # each ticket's own fix version
-        self.assertTrue(
-            one.startswith("**QA Status: PASSED** ✅\n") and f"\n**Build:** 1.42{rel}\n" in one,
-            one,
-        )
-        self.assertTrue(two.startswith("**QA Status: FAILED** ❌\n") and f"\n**Build:** 1.42{rel}\n" in two, two)
-        self.assertIn("\nRan 1 case on /form.\n", two)  # its own cases only
-        self.assertIn("\nRan 2 cases on /form, covering 2 of 2 acceptance criteria. Fixed: Speed no longer ", one)
+        one, two = ((d / f"JIRA-PROJ-{n}.md").read_text() for n in (1, 2))
+        self.assertTrue(one.startswith("**QA Status: PASS** ✅\n"), one)
+        self.assertTrue(two.startswith("**QA Status: FAIL** ❌\n"), two)
+        self.assertIn("- ❌ TC-3 Reject 131\n", two)  # its own cases only
+        self.assertIn("- ✅ TC-1 Save 130\n", one)
         self.assertNotIn("TC-3", one)
+        # tested build and releaseTemplates are never substituted into JIRA.md
+        self.assertNotIn("1.42", one + two)
+        self.assertNotIn("Release-A-3.5.0", one + two)
 
 
 if __name__ == "__main__":

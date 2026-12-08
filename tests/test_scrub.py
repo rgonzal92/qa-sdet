@@ -367,7 +367,7 @@ class ScrubFiles(MemBase):
             ".data/requests-form.log": masked,
             ".data/console-form.log": masked,
             "bugs/BUG-1.md": line,  # a draft: redact as it was
-            "jira-comment.txt": line,  # rendered from the plan and the run files: not evidence
+            "JIRA.md": line,  # rendered from the plan and the run files: not evidence
             "notes.txt": line,
         }
         for rel in files:

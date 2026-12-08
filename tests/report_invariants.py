@@ -77,35 +77,42 @@ def _check_cases(text, found):
     return issues
 
 
-# an AC status (results.AC_STATUSES) as the Jira comment's AC line starts it
-AC_SAID_JIRA = {
-    "Met": "Met",
-    "Partially Met": "Partially met",
-    "Not Met": "Not met",
-    "Not Verified": "Not verified",
-    "Requires Clarification": "Needs answer",
-}
+# an AC status (results.AC_STATUSES) -> expected symbol in JIRA.md's Acceptance Criteria
+def _ac_symbol(r):
+    if r.status == "Met":
+        return "✅"
+    if r.status == "Not Met":
+        return "❌"
+    if r.status == "Not Verified" and (r.gap or all(st == "NOT_RUN" for _, st in r.stuck)):
+        return "⏭️"
+    return "⚠️"
+
+
+_DUP_VERDICT_RE = re.compile(r" — (?:Met|Not met|Partially met|Not verified|Needs answer)\b")
 
 
 def _check_acs(rep, found, drafts):
-    """After a run, each ticket's Jira comment's AC line says the AC status results decided."""
+    """After a run, each ticket's JIRA.md AC line keeps its icon and AC ID, and omits duplicate verdict text."""
     issues = []
     for t in rep.tickets:
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""
+        if not draft:
+            continue
         for r in rep.fr.tickets[t["key"]].acs:
             if not r.id:
                 continue
-            said = re.search(rf"(?m)^- \S+ {re.escape(r.id)} .* — ([^:\n]+)", draft)  # after its symbol
-            if draft and (said is None or said.group(1) != AC_SAID_JIRA[r.status]):
-                issues.append(
-                    f"{rep.names[t['key']]} says {r.id} is {said and said.group(1)}; results decided {r.status}"
-                )
+            sym = _ac_symbol(r)
+            m = re.search(rf"(?m)^- {re.escape(sym)} {re.escape(r.id)}(?: .+)?$", draft)
+            if m is None:
+                issues.append(f"{rep.names[t['key']]} missing {sym} {r.id} for AC status {r.status}")
+            elif _DUP_VERDICT_RE.search(m.group(0)):
+                issues.append(f"{rep.names[t['key']]} repeats verdict text on {r.id}: {m.group(0)}")
     return issues
 
 
 def _check_questions(rep, found, drafts):
-    """REPORT.md's Questions lists every question entry with the id, rank and tickets results gave it, and each Jira
-    comment the ticket's own open blocking and high ones and its inconclusive cases', by the same ids."""
+    """REPORT.md's Questions lists every question entry with the id, rank and tickets results gave it; before a run,
+    plan-stage JIRA.md lists the ticket's open blocking and high questions by the same ids."""
     want = []
     for x in rep.fr.questions:
         tag = [] if x.question is None else ["resolved" if x.question["resolved"] else RANK_SAID[x.rank]]
@@ -113,18 +120,19 @@ def _check_questions(rep, found, drafts):
         want.append(f"{x.id} ({', '.join(tag)})" if tag else x.id)
     got = re.findall(r"(?m)^- \*\*(.+?)\*\*", _body(found, "Questions"))
     issues = [f"Questions lists {got}; results decided {want}"] if got != want else []
-    for t in rep.tickets:
-        draft = drafts.get(rep.names[t["key"]], "")
-        if not draft:
-            continue
-        mine = [
-            x.id
-            for x in rep.fr.tickets[t["key"]].questions
-            if x.case is not None or (x.question is not None and not x.question["resolved"] and x.rank < 2)
-        ]
-        said = re.findall(r"(?m)^- (Q\d+) ", draft)
-        if said != mine:
-            issues.append(f"{rep.names[t['key']]} asks {said}; results gave {t['key']} {mine}")
+    if not rep.ran:
+        for t in rep.tickets:
+            draft = drafts.get(rep.names[t["key"]], "")
+            if not draft:
+                continue
+            mine = [
+                x.id
+                for x in rep.fr.tickets[t["key"]].questions
+                if x.case is not None or (x.question is not None and not x.question["resolved"] and x.rank < 2)
+            ]
+            said = re.findall(r"(?m)^- (Q\d+) ", draft)
+            if said != mine:
+                issues.append(f"{rep.names[t['key']]} asks {said}; results gave {t['key']} {mine}")
     return issues
 
 
@@ -134,7 +142,7 @@ CAVEAT_SAID = {
     "uncovered ac": ("Not checked", "- {} has no case."),
     "no evidence": ("Not checked", "- {} has no screenshot."),
     "unknown build": ("Not checked", "- The build under test is unknown"),
-    "partly unknown build": ("", ""),  # the handoff's check before posting; each Jira comment's build, below
+    "partly unknown build": ("", ""),  # the handoff's check before posting
     "severe signal": ("Not checked", "- Browser errors no bug explains:\n"),
     "discovery gap": ("Not checked", "- Could not confirm: "),
     "unexplained question": ("Questions", "What should {} "),
@@ -142,8 +150,7 @@ CAVEAT_SAID = {
 
 
 def _check_caveats(rep, text, found, drafts):
-    """Each caveat results decided is printed as decided: each caveat of the folder is said where CAVEAT_SAID puts it,
-    and each Jira comment counts its ticket's kept passes, names its unknown build and says each AC no case covers."""
+    """Each caveat results decided is printed as decided in REPORT.md, and JIRA.md shows uncovered ACs as ⏭️."""
     issues = []
     for r in rep.fr.reasons if rep.ran else []:
         if r.kind not in results.CAVEATS:
@@ -155,26 +162,14 @@ def _check_caveats(rep, text, found, drafts):
     for t in rep.tickets:
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""
         caveat = {r.kind: r for r in rep.fr.tickets[t["key"]].caveats}
-        build = next((x for x in draft.splitlines() if x.startswith("**Build:** ")), "")
-        said = {
-            "unknown build": "**Build:** could not be determined",
-            "partly unknown build": " (plus an unknown build)",
-        }
-        issues += [
-            f"{rep.names[t['key']]}'s Build line does not say {said[k]!r}"
-            for k in said
-            if draft and k in caveat and said[k] not in build
-        ]
-        for x in caveat["prior"].ids if draft and "prior" in caveat else []:
-            if not re.search(rf"(?m)^- ✅ {re.escape(md.jira_text(x))} .*\(\w+ on build ", draft):
-                issues.append(f"{rep.names[t['key']]} does not say {x} is kept from an earlier build")
         for x in caveat["uncovered ac"].ids if draft and "uncovered ac" in caveat else []:
-            if not re.search(rf"(?m)^- ⏭️ {re.escape(x)} .* — Not verified: no case$", draft):
-                issues.append(f"{rep.names[t['key']]} does not say {x} is Not verified: no case")
+            if not re.search(rf"(?m)^- ⏭️ {re.escape(x)}(?: |$)", draft):
+                issues.append(f"{rep.names[t['key']]} does not mark uncovered {x} with ⏭️")
     return issues
 
 
 RANK_SAID = ("Blocking", "High", "Low")  # a question's rank (results.question_rank) as REPORT.md says it
+JIRA_QA_LABEL = {"PASSED": "PASS", "FAILED": "FAIL", "BLOCKED": "BLOCKED"}
 
 
 def _status(text):
@@ -184,8 +179,8 @@ def _status(text):
 
 
 def _check_parity(rep, text, drafts):
-    """Each Jira comment's QA Status and passed/total are the verdict's, and REPORT.md states that outcome for it;
-    before a run, the comment and REPORT.md both say Not tested yet."""
+    """Each JIRA.md's QA Status matches results' verdict (PASS/FAIL/BLOCKED) and lists every ticket case ID, and
+    REPORT.md states its outcome; before a run, both say Not tested yet."""
     issues = []
     for t in rep.tickets:
         name = rep.names[t["key"]]
@@ -197,27 +192,29 @@ def _check_parity(rep, text, drafts):
             elif _status(text) != report_sections.NOT_TESTED_YET:
                 issues.append(f"REPORT.md's status line is not {report_sections.NOT_TESTED_YET}, as {name} says")
             continue
-        m = re.match(r"\*\*QA Status: (\w+)\*\* ", drafts[name])
-        n = re.search(r"\*\*Test Execution Summary\*\*\n\n- Total: (\d+)\n- Passed: (\d+)\n", drafts[name])
+        m = re.match(r"\*\*QA Status: ([A-Z ]+)\*\* ", drafts[name])
         got = rep.fr.tickets[t["key"]]
-        outcome, passed, total = got.qa_status, got.passed, got.total
-        counted = (int(n.group(2)), int(n.group(1))) if n else (0, 0)
-        if m is None or (m.group(1), *counted) != (outcome, passed, total):
+        outcome = got.qa_status
+        want_jira = JIRA_QA_LABEL.get(outcome, outcome)
+        if m is None or m.group(1) != want_jira:
             issues.append(
-                f"{name} says {m.group(1) if m else 'no QA Status'} ({counted[0]}/{counted[1]}); "
-                f"REPORT.md says {outcome} ({passed}/{total})"
+                f"{name} says {m.group(1) if m else 'no QA Status'}; expected {want_jira} (REPORT.md: {outcome})"
             )
         elif not rep.multi and _status(text) != outcome:
             issues.append(f"REPORT.md's status line is not {outcome}, as {name} says")
         elif rep.multi and f"\n**{outcome}** · " not in _body(_sections(rep, text)[0], "Tests", t["key"]):
             issues.append(f"REPORT.md does not state {t['key']}'s outcome {outcome}")
+        if "\n**Build (latest releases)**\n" not in drafts[name]:
+            issues.append(f"{name} missing Build (latest releases) section")
+        mine = [c["id"] for c in rep.fr.cases if c.get("ticket") == t["key"]]
+        for cid in mine:
+            if not re.search(rf"(?m)^- \S+ {re.escape(md.jira_text(cid))}(?: |$)", drafts[name]):
+                issues.append(f"{name} missing case {cid}")
     return issues
 
 
 def _check_locations(rep, found, drafts):
-    """REPORT.md and the Jira comments print what the impact map decided, read again from the plan, the cases and the
-    saved walk: after a run Not checked counts the places verified and names each one blocked or not verified; each
-    comment's count of verified locations (after a run) or covered ones (before) is the map's."""
+    """REPORT.md prints what the impact map decided; before a run, plan-stage JIRA.md counts covered locations."""
     ran = rep.ran
     m = impact_map.read(rep.d.plan, rep.fr.cases if ran else None, rep.run_dir)
     decided, issues = {x.id: x for x in m.locations}, []
@@ -234,20 +231,15 @@ def _check_locations(rep, found, drafts):
                 and f"- {report_sections.place(x.entry)}: not checked" not in body
             ):
                 issues.append(f"Not checked does not name {x.id}, which the impact map left {x.status}")
-    for t in rep.tickets:
-        items = [decided[x.id] for x in rep.fr.tickets[t["key"]].locations]
-        verified = sum(x.status == "verified" for x in items)
-        draft = drafts.get(rep.names[t["key"]], "")
-        if not (draft and items):
-            continue
-        if ran:  # the count, then the verified places by name
-            said = f"**Affected locations:** {verified} of {len(items)} verified{':' if verified else '.'}"
-        elif "No cases are planned yet." in draft:
-            continue
-        else:
+    if not ran:
+        for t in rep.tickets:
+            items = [decided[x.id] for x in rep.fr.tickets[t["key"]].locations]
+            draft = drafts.get(rep.names[t["key"]], "")
+            if not (draft and items) or "No cases are planned yet." in draft:
+                continue
             said = f"{sum(x.status == 'covered' for x in items)} of {len(items)} affected locations"
-        if said not in draft:
-            issues.append(f"{rep.names[t['key']]} does not say {said!r}, as the impact map")
+            if said not in draft:
+                issues.append(f"{rep.names[t['key']]} does not say {said!r}, as the impact map")
     return issues
 
 
@@ -270,7 +262,7 @@ def _check_outcome(rep, text, statuses):
 
 def drafts_of(run_dir):
     """The Jira comments `report` wrote into the run folder, by file name."""
-    return {p.name: p.read_text() for p in run_dir.glob("jira-comment*.txt")}
+    return {p.name: p.read_text() for p in run_dir.glob("JIRA*.md") if report._COMMENT_FILE_RE.fullmatch(p.name)}
 
 
 def written(run_dir):
@@ -283,7 +275,7 @@ def _read(run_dir):
     load, signals, audit and results, the unknown-AC warnings included), its tickets and each one's Jira comment file."""
     got = report.judged_read(run_dir, core.config())
     tickets = plan_file.tickets(got.d.plan)
-    names = {t["key"]: "jira-comment.txt" if len(tickets) == 1 else f"jira-comment-{t['key']}.txt" for t in tickets}
+    names = {t["key"]: "JIRA.md" if len(tickets) == 1 else f"JIRA-{t['key']}.md" for t in tickets}
     return SimpleNamespace(
         d=got.d,
         fr=got.fr,

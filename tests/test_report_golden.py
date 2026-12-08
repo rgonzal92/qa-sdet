@@ -1,6 +1,5 @@
-"""REPORT.md, the handoff and jira-comment.txt ignore the plan's internal planning fields: a plan rendered with them is
-byte-identical to the same plan without them (ADR 0010: the renderer decides; these fields only steer planning). A
-ticket's `issue_type` is no such field: it words its Jira comment (test_report_jira)."""
+"""REPORT.md, the handoff and JIRA.md ignore the plan's internal planning fields: a plan rendered with them is
+byte-identical to the same plan without them (ADR 0010: the renderer decides; these fields only steer planning)."""
 
 import copy
 import json
@@ -50,7 +49,7 @@ class InternalFieldsAreInvisible(Rendering):
         ):
             d, text = self.folder(key, runs, extra, plan=plans[key])
             out[name] = {"REPORT.md": text, "handoff": report.render_handoff(d)}
-            out[name].update({f.name: f.read_text() for f in sorted(d.glob("jira-comment*.txt"))})
+            out[name].update({f.name: f.read_text() for f in sorted(d.glob("JIRA*.md"))})
             shutil.rmtree(d)
         return out
 

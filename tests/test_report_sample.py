@@ -30,7 +30,7 @@ from qa_sdet import core, md, report, report_blocks, report_sections, results, r
 
 
 class Sample(Rendering):
-    """The two-ticket fixture as two ticket folders: REPORT.md, the handoff and jira-comment.txt; each fact once."""
+    """The two-ticket fixture as two ticket folders: REPORT.md, the handoff and JIRA.md; each fact once."""
 
     PLANS = {
         "PROJ-1": {**PLAN, "title": "PROJ-1", "tickets": PLAN["tickets"][:1], "cases": PLAN["cases"][:2]},
@@ -110,7 +110,7 @@ class Sample(Rendering):
         self.assertEqual(h1.split("\n\n")[1], "❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug")
         todo = h1.split("## What to do")[1].split("## Bugs")[0]
         self.assertLess(todo.index("File the bug: [BUG-1](bugs/BUG-1.md)"), todo.index("Post the Jira comment"))
-        self.assertIn(f"--key PROJ-1 --body-file {d1.resolve()}/jira-comment.txt", todo)
+        self.assertIn(f"--key PROJ-1 --body-file {d1.resolve()}/JIRA.md", todo)
         # the filing block names the bug's hash for bug-status
         self.assertIn(f"qa-mem bug-status {core.bug_hash('/form', 'Speed accepts 131')} FILED <JIRA-KEY>", h1)
         self.assertEqual(
@@ -120,78 +120,36 @@ class Sample(Rendering):
         for r in (r1, r2):
             for absent in ("acli", "qa-mem", "## What to do\n", "possible duplicate", "## History"):
                 self.assertNotIn(absent, r)
-        c1, c2 = ((d / "jira-comment.txt").read_text() for d in (d1, d2))
-        self.assertEqual(  # Template B: a story that failed, its failure's details and what QA did not test
+        c1, c2 = ((d / "JIRA.md").read_text() for d in (d1, d2))
+        self.assertEqual(
             c1,
-            "**QA Status: FAILED** ❌\n\n"
-            "**Environment:** qa.example\n\n"
-            "**Build:** 1.42\n\n"
-            "**Browser:** Chrome\n\n"
-            "**Date:** 2026-11-23\n\n"
-            "**Test Summary**\n\n"
-            "Ran 2 cases on /form, covering 2 of 2 acceptance criteria.\n\n"
-            "**Test Execution Summary**\n\n"
-            "- Total: 2\n"
-            "- Passed: 1\n"
-            "- Failed: 1\n"
-            "- Blocked: 0\n"
-            "- Not Executed: 0\n\n"
-            "**Acceptance criteria**\n\n"
-            "- ✅ AC-1 Saves 0-130 — Met\n"
-            "- ❌ AC-2 Rejects 131 — Not met: TC-2 failed (BUG-1)\n\n"
-            "**Test Results**\n\n"
-            "- ✅ TC-1 Save 130 — Saved.\n"
-            "- ❌ TC-2 Reject 131 — Failed (BUG-1); see Failure details.\n\n"
-            "**Failure details**\n\n"
-            "**Failure: TC-2 Reject 131**\n\n"
-            "- Affected component: /form\n"
-            "- Acceptance criterion: AC-2 Rejects 131\n"
-            "- Expected: Error shown.\n"
-            "- Actual: 131 saved.\n"
-            "- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n"
-            "- Evidence: TC-2.png, BUG-1.png\n\n"
-            "Steps to reproduce:\n\n"
-            "1. Type 131\n\n"
-            "**Evidence:** available locally for manual attachment (not attached): TC-2.png, BUG-1.png.\n\n"
-            "**Not tested**\n\n"
-            "- Out of scope: mobile\n"
-            "- Keyboard only: out of time\n\n"
-            "**Conclusion:** The ticket does not meet its requirements: TC-2 failed. Fix BUG-1, then retest TC-2.\n",
+            "**QA Status: FAIL** ❌\n\n"
+            "**Build (latest releases)**\n\n"
+            "- Latest releases could not be verified (no release metadata supplied).\n\n"
+            "**Acceptance Criteria**\n\n"
+            "- ✅ AC-1 Saves 0-130\n"
+            "- ❌ AC-2 Rejects 131\n\n"
+            "**Test Cases / Results**\n\n"
+            "- ✅ TC-1 Save 130\n"
+            "- ❌ TC-2 Reject 131\n\n"
+            "**Defects**\n\n"
+            "- New finding: BUG-1 (HIGH) Speed accepts 131\n",
         )
-        self.assertEqual(  # Template E: blocked by an inconclusive case, as REPORT.md's Questions numbers it
+        self.assertEqual(
             c2,
             "**QA Status: BLOCKED** ⚠️\n\n"
-            "**Environment:** qa.example\n\n"
-            "**Build:** 1.42\n\n"
-            "**Browser:** Chrome\n\n"
-            "**Date:** 2026-11-23\n\n"
-            "**Test Summary**\n\n"
-            "Ran 2 cases on /list, covering 1 of 1 acceptance criterion.\n\n"
-            "**Test Execution Summary**\n\n"
-            "- Total: 2\n"
-            "- Passed: 1\n"
-            "- Failed: 0\n"
-            "- Blocked: 1\n"
-            "- Not Executed: 0\n\n"
-            "**Acceptance criteria**\n\n"
-            "- ⚠️ AC-1 Sorted by date — Needs answer: Q1 (TC-4)\n\n"
-            "**Test Results**\n\n"
+            "**Build (latest releases)**\n\n"
+            "- Latest releases could not be verified (no release metadata supplied).\n\n"
+            "**Acceptance Criteria**\n\n"
+            "- ⚠️ AC-1 Sorted by date\n\n"
+            "**Test Cases / Results**\n\n"
             "- ✅ TC-3 Sort\n"
-            "- ⚠️ TC-4 Ties — Order of ties unspecified.\n\n"
-            "**Blocker**\n\n"
-            "- TC-4 inconclusive: the requirement is unclear.\n\n"
-            "**Affected scope**\n\n"
-            "- AC-1 Sorted by date (requires clarification)\n"
-            "- Cases not verified: TC-4\n\n"
-            "**Required resolution**\n\n"
-            "- Answer the questions below, then retest TC-4.\n\n"
-            "**Other defects found (not counted against this ticket)**\n\n"
-            "- BUG-2 (LOW) Header misaligned — not filed yet; its link to this change was not established\n\n"
-            "**Open questions**\n\n"
-            "- Q1 What should TC-4 (Ties) expect?\n\n"
-            "**Conclusion:** QA verification is incomplete. Testing resumes once the blocker above is resolved.\n",
+            "- ⚠️ TC-4 Ties\n\n"
+            "**Defects**\n\n"
+            "- New finding: BUG-2 (LOW) Header misaligned\n",
         )
-        self.assertEqual(sorted(p.name for p in d1.glob("jira-comment*")), ["jira-comment.txt"])  # no .md twin
+        self.assertEqual(sorted(p.name for p in d1.glob("JIRA*.md")), ["JIRA.md"])
+        self.assertEqual(list(d1.glob("jira-comment*")), [])
         idx = (self.proj / "qa-out/README.md").read_text()
         self.assertIn("| [PROJ-1 — Speed limit form](PROJ-1/REPORT.md) | ticket | PROJ-1 ❌ FAIL | 1 |", idx)
 
@@ -221,7 +179,7 @@ class Sample(Rendering):
         """`TC-1`, `AC-1`, `Q1`, `IMP-1`, `BUG-1` wherever a person reads one: no zero-padded id, no `E-nnn` evidence
         id and no `F-nnn` finding id in REPORT.md, the handoff or a Jira comment."""
         texts = [t for pair in self.every_kind() for t in pair]
-        comments = list((self.proj / "qa-out").rglob("jira-comment*.txt"))
+        comments = list((self.proj / "qa-out").rglob("JIRA*.md"))
         self.assertGreaterEqual(len(comments), 5)  # the plan's too
         for text in texts + [p.read_text() for p in comments]:
             self.assertNotRegex(text, r"\b(?:TC|AC|IMP)-0|\bQ-\d|\b[EF]-\d")
@@ -275,41 +233,37 @@ class Sample(Rendering):
             self.skipTest("markdown-it-py is not installed (a dev-only package)")
         self.assertEqual(loose, [[]] * len(texts))
 
-    def test_a_long_actual_is_shown_whole_once_in_the_report_and_once_in_the_comment(self):
+    def test_a_long_actual_is_shown_whole_once_in_the_report(self):
         long = "The form saved 131 km/h and showed 'Saved'; " * 9 + "after a reload the field still shows 131."
         self.assertGreater(len(long), 400)
         run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "actual": long}]}
         d, r = self.folder("PROJ-1", [("form", run)])
-        comment = (d / "jira-comment.txt").read_text()
-        self.assertEqual((section(r, "Tests").count(long), comment.count(long)), (1, 1))
-        self.assertIn(f"\n- Actual: {long}\n", comment)  # never cut
-        self.assertNotIn("…", r + comment)
+        comment = (d / "JIRA.md").read_text()
+        self.assertEqual(section(r, "Tests").count(long), 1)
+        self.assertNotIn("…", r)
+        self.assertIn("- ❌ TC-2 Reject 131\n", comment)
 
     def test_the_comment_lists_a_bug_once_by_its_report_id_and_no_path(self):
         (d1, _), (d2, _) = self.sample()
-        for d, n, where in (
-            (d1, 1, "- Defect: "),
-            (d2, 2, "**Other defects found (not counted against this ticket)**\n\n- "),
-        ):
-            comment = (d / "jira-comment.txt").read_text()
+        for d, n in ((d1, 1), (d2, 2)):
+            comment = (d / "JIRA.md").read_text()
             self.assertEqual(comment.count(f"BUG-{n} ("), 1, comment)  # a case's BUG-1 is no Jira key
             self.assertRegex(comment, r"\n- \S+ TC-[1-9] ")  # a case goes by the id the plan gives it
-            self.assertIn(f"{where}BUG-{n} (", comment)  # a bug by REPORT.md's id: under its failure, or found beside
+            self.assertIn(f"**Defects**\n\n- New finding: BUG-{n} (", comment)
             self.assertNotRegex(comment, r"bugs/|/qa-out/|&lt;|<[A-Za-z]")
         jira = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, PROJ-55"}]}
         d, r = self.folder("PROJ-1", [("form", jira)])
         self.assertIn(
-            "\n- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n- Defect: PROJ-55\n",
-            (d / "jira-comment.txt").read_text(),
+            "**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131\n- Known issue: PROJ-55\n",
+            (d / "JIRA.md").read_text(),
         )
         self.assertIn("(BUG-1, PROJ-55) | [screenshot](evidence/TC-2.png) |", r)  # its bug and the Jira key it names
         # a Jira key as written: `proj-55` is none (the reports upper-cased it into one)
         lower = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, proj-55"}]}
         d, r = self.folder("PROJ-1", [("form", lower)])
-        self.assertIn(
-            "\n- Defect: BUG-1 (HIGH) Speed accepts 131 — not filed yet\n- Evidence: ",
-            (d / "jira-comment.txt").read_text(),
-        )
+        c_lower = (d / "JIRA.md").read_text()
+        self.assertIn("**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131\n", c_lower)
+        self.assertNotIn("PROJ-55", c_lower)
         self.assertIn("| ❌ Failed | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", r)
 
     def test_a_case_names_its_draft_in_any_case(self):
@@ -328,23 +282,21 @@ class Sample(Rendering):
         for raw, label in (("61e2ff0fb387", "known bug 61e2ff0fb387"), ("CAFE-12", "CAFE-12 (Jira)"), ("n/a", "")):
             with self.subTest(raw=raw):
                 d, r = self.folder("PROJ-1", [("form", {**RUN_FORM, "bugs": [{**known, "hash": raw}]})])
-                comment, h = (d / "jira-comment.txt").read_text(), self.handoff(d)
+                comment, h = (d / "JIRA.md").read_text(), self.handoff(d)
                 self.assertIn("### " + " ".join(x for x in (label, "Speed accepts 131 (HIGH, CONFIRMED)") if x), h)
                 self.assertNotRegex(r + comment + h, r"known bug (n/a|CAFE|cafe)|\bcafe\b")
                 if raw == "CAFE-12":  # in Jira already: nothing to file, and the news goes on that key
-                    self.assertIn("\n- Speed accepts 131 (HIGH) — CAFE-12\n", comment)
+                    self.assertIn("\n- Known issue: CAFE-12 (HIGH) Speed accepts 131\n", comment)
                     self.assertIn("Comment on CAFE-12 (already in Jira): CAFE-12 (Jira) Speed accepts 131 (HIGH)", h)
                     self.assertIn("On /form, in Jira as CAFE-12.", r)
+                elif raw == "61e2ff0fb387":
+                    self.assertIn("\n- Known issue: Speed accepts 131 (HIGH)\n", comment)
+                    self.assertIn("### Speed accepts 131 · HIGH\n\nOn /form, seen before.", r)
                 else:
-                    ref = f"{label}, " if label else ""
-                    self.assertIn(f"\n- Speed accepts 131 (HIGH) — {ref}not filed yet\n", comment)
-                    self.assertIn(
-                        "### Speed accepts 131 · HIGH\n\nOn /form" + (", seen before." if label else ".\n"), r
-                    )
+                    self.assertIn("\n- New finding: (HIGH) Speed accepts 131\n", comment)
+                    self.assertIn("### Speed accepts 131 · HIGH\n\nOn /form.\n", r)
 
-    def test_the_comment_names_a_known_bug_by_its_hash(self):
-        """Found live: a case said "Known bug 61e2ff0fb387" and the Bug line gave a title only: nothing tied the two,
-        or the line to REPORT.md's `known bug 61e2ff0fb387`."""
+    def test_the_comment_marks_a_resighted_hash_bug_as_known_issue(self):
         known = {k: v for k, v in RUN_FORM["bugs"][0].items() if k not in ("draft_path", "evidence", "annotated")}
         run = {
             **RUN_FORM,
@@ -353,8 +305,8 @@ class Sample(Rendering):
         }
         d, r = self.folder("PROJ-1", [("form", run)])
         self.assertIn("known bug 61e2ff0fb387", r)
-        comment = (d / "jira-comment.txt").read_text()
-        self.assertIn("\n- Defect: Speed accepts 131 (HIGH) — known bug 61e2ff0fb387, not filed yet\n", comment)
+        comment = (d / "JIRA.md").read_text()
+        self.assertIn("\n**Defects**\n\n- Known issue: Speed accepts 131 (HIGH)\n", comment)
 
     def test_a_question_case_whose_question_is_listed_is_one_thing_to_do(self):
         """Found live: an explorer marked a case QUESTION and wrote its question in `questions`: What to do said twice
@@ -379,7 +331,7 @@ class Sample(Rendering):
         self.assertEqual(re.findall(r"(?m)^- \*\*(Q\d+)", section(r, "Questions")), ["Q1", "Q2"])
 
     def test_no_comment_holds_a_placeholder(self):
-        """Release names and the Fixed note only when known; an unknown build said in words; never `<…>` to fill in."""
+        """Tested build and optional releaseTemplates stay in REPORT.md; JIRA.md never guesses tags or holds `<…>`."""
         quiet = json.loads(json.dumps(self.PLANS["PROJ-1"]))
         quiet["tickets"][0].pop("plan")
         for templates, fix, build in ((None, None, "unknown"), (TEMPLATES, None, ""), (TEMPLATES, "3.5", "1.42")):
@@ -392,13 +344,13 @@ class Sample(Rendering):
                 for cases in (RUN1["cases"], RUN_FORM["cases"]):
                     run = {**RUN_FORM, "build": build, "cases": cases, "bugs": []}
                     d, r = self.folder("PROJ-1", [("form", run)], plan=plan)
-                    comment = (d / "jira-comment.txt").read_text()
+                    comment = (d / "JIRA.md").read_text()
                     self.assertNotRegex(comment, r"<[A-Za-z]", comment)
-                    self.assertEqual(" (Release-A-3.5.0, Release-B-3.5.0)\n" in comment, bool(fix), comment)
-                    self.assertEqual(" Fixed: No 131.\n" in comment, bool(fix) and cases is RUN1["cases"], comment)
+                    self.assertNotIn("Release-A-3.5.0", comment)
+                    self.assertIn("Latest releases could not be verified", comment)
+                    self.assertEqual(" (Release-A-3.5.0, Release-B-3.5.0)" in r, bool(fix), r)
                     if build != "1.42":
                         self.assertTrue(comment.startswith("**QA Status: "), comment)
-                        self.assertIn("\n**Build:** could not be determined\n", comment)
                         self.assertIn("The build is unknown in this run: confirm", self.handoff(d))
                         self.assertIn("\nBuild Unknown · ", r)
                         self.assertIn("The build under test is unknown", r)
@@ -585,7 +537,7 @@ class Sample(Rendering):
         self.every_kind()
         out = []
         for d in sorted(p.parent for p in (self.proj / "qa-out").rglob("REPORT.md")):
-            drafts = {p.name: p.read_text() for p in d.glob("jira-comment*.txt")}
+            drafts = {p.name: p.read_text() for p in d.glob("JIRA*.md")}
             if drafts:
                 out.append(((d / "REPORT.md").read_text(), drafts, bool(list(run_folder.run_files(d)))))
         for d, r in (self.impact(), self.impact_run()):
@@ -595,7 +547,7 @@ class Sample(Rendering):
 
     def test_a_plan_gets_a_comment_with_no_verdict(self):
         d, _ = self.impact()
-        comment = (d / "jira-comment.txt").read_text()
+        comment = (d / "JIRA.md").read_text()
         self.assertTrue(
             comment.startswith("**QA Status:** Not tested yet — test plan ready\n\n9 cases cover "), comment
         )
@@ -607,14 +559,16 @@ class Sample(Rendering):
         self.assertEqual([ln[:9] for ln in qs.splitlines()], ["- Q1 (Hig", "- Q2 (Hig"])  # blocking and high only
         self.assertIn(" Until answered: Role comes from ?role=; admin is the default.\n", qs)
         self.assertNotIn("Q3", comment)
-        self.assertEqual((self.proj / "qa-out" / "impact-plan-0" / "jira-comment.txt").read_text(), comment)
+        self.assertEqual((self.proj / "qa-out" / "impact-plan-0" / "JIRA.md").read_text(), comment)
         h = self.handoff(self.proj / "qa-out" / "impact-plan-0")
         self.assertNotIn("Post the Jira comment", h)  # no verdict to post
-        self.assertIn("Optional: the test plan's Jira comment, [jira-comment.txt](jira-comment.txt),", h)
+        self.assertIn("Optional: the test plan's Jira comment, [JIRA.md](JIRA.md),", h)
         self.assertIn("acli jira workitem comment create --key PROJ-1234 --body-file ", h)
+        self.assertIn("/JIRA.md", h)
         analysis = self.rundir("PROJ-1", plan={**self.PLANS["PROJ-1"], "kind": "analysis", "cases": []})
         report.write_report(analysis)
-        self.assertEqual(list(analysis.glob("jira-comment*")), [])  # an analysis has no plan to announce
+        self.assertEqual(list(analysis.glob("JIRA*.md")), [])  # an analysis has no plan to announce
+        self.assertEqual(list(analysis.glob("jira-comment*")), [])
         self.assertNotIn("acli", self.handoff(analysis))
 
     def test_a_plan_comment_holds_no_verdict_word(self):
@@ -624,20 +578,18 @@ class Sample(Rendering):
                     self.assertRegex(text, r"\A\*\*QA Status:\*\* Not tested yet — test plan ready\n", name)
                     self.assertNotRegex(text, r"\b(?:Passed|Failed|Blocked|Inconclusive|PASS|FAIL)\b", text)
 
-    def test_a_comment_lists_every_case_it_ran_and_names_the_places_it_verified(self):
-        """What QA did, not only what failed: each case of the ticket is a line of Tested, passes too, and the verified
-        affected locations are named, not only counted."""
+    def test_a_comment_lists_every_case_it_ran_with_its_id_and_icon(self):
+        """What QA did, not only what failed: each case of the ticket appears in Test Cases / Results in id order."""
         d, _ = self.impact_run()
         cases = results.folder_results(d, results.load_run(d)).cases
         self.assertGreater(sum(c["status"] == "PASS" for c in cases), 1)
-        comment = (d / "jira-comment.txt").read_text()
-        tested = comment.split("\n**Test Results**\n\n", 1)[1].split("\n\n", 1)[0]
+        comment = (d / "JIRA.md").read_text()
+        tested = comment.split("\n**Test Cases / Results**\n\n", 1)[1].split("\n\n", 1)[0]
+        top_lines = [ln for ln in tested.splitlines() if ln.startswith("- ")]
         self.assertEqual(
-            [x.split(" ", 3)[2] for x in tested.splitlines()],
+            [x.split(" ", 3)[2] for x in top_lines],
             [c["id"] for c in sorted(cases, key=report_blocks.case_sort_key)],
         )
-        self.assertRegex(comment, r"\*\*Affected locations:\*\* 1 of 7 verified: [^.\n]+\. Failed: ")
-        self.assertIn("Blocked: Schedule, Weekday schedule list (TC-5 blocked)", comment)
 
     def test_a_comment_asks_no_question_report_md_lacks(self):
         """Every blocking or high question a comment lists is REPORT.md's, by the same Qn and text; no low one."""

@@ -122,7 +122,7 @@ class PlanFindAndRetest(Rendering):
         report.write_report(d)
         self.assertIn("\n- PROJ-1: ⛔ BLOCKED — ", report.render_handoff(d))
         self.assertIn("\n## Tests: PROJ-1\n\n**BLOCKED** · ", (d / "REPORT.md").read_text())
-        self.assertIn("**QA Status: BLOCKED** ⚠️", (d / "jira-comment-PROJ-1.txt").read_text())
+        self.assertIn("**QA Status: BLOCKED** ⚠️", (d / "JIRA-PROJ-1.md").read_text())
 
     def test_retest_trusts_a_pass_exactly_when_the_verdict_does(self):  # one rule for "a run that ended BLOCKED"
         blocked = lambda **kw: {"status": "BLOCKED", "summary": "session expired", "cases": [], **kw}
@@ -206,9 +206,7 @@ class PlanFindAndRetest(Rendering):
         for asked in ("No screenshot", "Add ", "evidence/"):  # a pass needs no image (changed 2026-12-02)
             self.assertNotIn(asked, checks)
         self.assertTrue(
-            (d / "jira-comment-PROJ-2.txt")
-            .read_text()
-            .startswith("**QA Status: PASSED** ✅\n\n**Environment:** qa.example\n\n**Build:** 1.42, 1.43\n")
+            (d / "JIRA-PROJ-2.md").read_text().startswith("**QA Status: PASS** ✅\n\n**Build (latest releases)**\n")
         )
 
     def test_partial_retest_verdict_is_pass_with_notes_and_honest_draft(self):
@@ -224,21 +222,20 @@ class PlanFindAndRetest(Rendering):
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
         self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed (build 1.42) |  |  |", report_md)
         self.assertIn(
-            "   - TC-1 passed on build 1.42 and was not re-run here: the comment says so.\n",
+            "   - TC-1 passed on build 1.42 and was not re-run here: see Not checked in REPORT.md.\n",
             r,
         )
-        draft = (d / "jira-comment.txt").read_text()
+        draft = (d / "JIRA.md").read_text()
         self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)  # its open blocking question
-        self.assertIn("\n- Total: 2\n- Passed: 2\n", draft)
-        self.assertIn("\n- ✅ TC-1 Save 130 — (verified on build 1.42, not re-run on 1.43)\n", draft)
+        self.assertIn("\n- ✅ TC-1 Save 130\n- ✅ TC-2 Reject 131\n", draft)
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
         d2, r2 = self.render_run([old, ("form", run_fail)], plan=plan)
         self.assertIn("\n\n❌ FAIL · ", report.render_handoff(d2))
         self.assertIn("\n**FAILED** · ", r2)
-        draft = (d2 / "jira-comment.txt").read_text()
-        self.assertTrue(draft.startswith("**QA Status: FAILED** ❌\n"), draft)
-        self.assertIn("\n- Total: 2\n- Passed: 1\n- Failed: 1\n", draft)
+        draft = (d2 / "JIRA.md").read_text()
+        self.assertTrue(draft.startswith("**QA Status: FAIL** ❌\n"), draft)
+        self.assertIn("\n- ✅ TC-1 Save 130\n- ❌ TC-2 Reject 131\n", draft)
 
 
 class NewestRun(Rendering):
@@ -505,7 +502,7 @@ class TicketFolder(Rendering):
         run_folder.plan(d).write_text(json.dumps({**PLAN1, "kind": "plan"}))
         report.write_report(d)
         self.assertIn("PROJ-1 ❌ FAIL", report.run_summary(d)[2])
-        self.assertTrue((d / "jira-comment.txt").is_file())
+        self.assertTrue((d / "JIRA.md").is_file())
         self.assertIn("\n**FAILED** · ", (d / "REPORT.md").read_text())
         self.assertIn("❌ FAIL", report.render_handoff(d).splitlines()[2])
         self.assertIn("kind `plan`", (d / "REPORT.md").read_text())  # said, not hidden: in Not covered
@@ -531,7 +528,7 @@ class TicketFolder(Rendering):
         report.write_report(t)
         self.assertEqual(report.run_summary(t)[2], verdict)
         self.assertIn("kind `analysis`", (t / "REPORT.md").read_text())
-        self.assertTrue((t / "jira-comment.txt").is_file())
+        self.assertTrue((t / "JIRA.md").is_file())
         self.assertIsNone(runstate.plan_find(self.proj, keys=["PROJ-2"])["reusable_plan"])
 
     def test_history_one_line_per_date_build_and_ticket(self):
@@ -567,11 +564,7 @@ class TicketFolder(Rendering):
                 "bugs": 0,
             },
         )
-        # a retest's comment says what QA said on the earlier build, and what became of the case that failed there
-        self.assertIn(
-            f"\n**Retest:** QA was FAILED on build 1.42 ({day}); TC-2 failed then, blocked now.\n",
-            (d / "jira-comment.txt").read_text(),
-        )
+        self.assertTrue((d / "JIRA.md").read_text().startswith("**QA Status: BLOCKED** ⚠️\n"))
 
     def test_history_only_for_a_ticket_run_and_never_through_a_link(self):
         plan_only = self.rundir("PROJ-1", plan=PLAN1)

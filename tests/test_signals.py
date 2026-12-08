@@ -1381,7 +1381,7 @@ class Signals(Rendering):
             (d / f"evidence/{c['id']}.png").write_bytes(b"png")
         report.write_report(d)
         h = report.render_handoff(d)
-        return d, h.split("## What to do")[1].split("\n## ")[0], (d / "jira-comment.txt").read_text()
+        return d, h.split("## What to do")[1].split("\n## ")[0], (d / "JIRA.md").read_text()
 
     def test_a_pass_draft_warns_about_unexplained_severe_signals_and_the_verdict_stays(self):
         d, check, txt = self.pass_draft(

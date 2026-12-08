@@ -166,12 +166,21 @@ def cmd_report(args: list[str]) -> int | None:
     o = usage.parse("report", args)
     if len(o["_"]) != 1:
         raise core.BadInput(f"usage: qa-mem report {usage.COMMANDS['report']}")
-    from . import report
+    from . import report, scrub
 
+    releases: object = None
+    if "--releases" in o:
+        rel_path = Path(o["--releases"])
+        if rel_path.is_symlink() or not rel_path.is_file():
+            raise core.BadInput(f"report: --releases file not found: {rel_path}")
+        raw, why = run_folder.read(rel_path)
+        if why:
+            raise core.BadInput(f"report: --releases {rel_path} unreadable ({why})")
+        releases = scrub.redact_json(raw)
     if not o.get("--handoff"):
-        print(report.write_report(o["_"][0]))
+        print(report.write_report(o["_"][0], releases=releases))
         return 0
-    path, handoff = report.write_report_with_handoff(o["_"][0])
+    path, handoff = report.write_report_with_handoff(o["_"][0], releases=releases)
     from . import approvals, runstate
 
     approvals.reset_run_approvals(o["_"][0])  # after the handoff, which lists this run's (ADR 0007)
@@ -250,6 +259,7 @@ def cmd_case(args: list[str]) -> int | None:
         o.get("--unannotated", False),
         o.get("--evidence-error") or "",
         o.get("--blocked-by") or "",
+        tuple(o.get("--check") or ()),
     )
     print(runfile.set_case(o["_"][0], o["--slug"], said))
     return 0

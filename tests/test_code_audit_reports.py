@@ -108,16 +108,19 @@ class AuditReports(Base):
         self.assertEqual(h.count("## Report validation warnings"), 1)
         self.assertEqual(report.handoff_digest(h).count("## Report validation warnings"), 1)
 
-    def test_a_render_removes_a_users_own_jira_comment_file(self):
-        """Found by the code audit: `write_report_with_handoff` removes every `jira-comment*.txt` the render did not
-        write, so a copy the user saved beside it to edit before posting (`jira-comment-edited.txt`) is deleted by the
-        next `qa-mem report`, though no render ever wrote that name."""
+    def test_a_render_keeps_a_users_own_jira_comment_file_and_legacy_file(self):
+        """`write_report_with_handoff` leaves user-edited copies (`JIRA-edited.md`) and previously generated
+        `jira-comment.txt` files untouched."""
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         report.write_report(d)
-        mine = d / "jira-comment-edited.txt"
+        mine = d / "JIRA-edited.md"
         mine.write_text("my edited comment")
+        legacy = d / "jira-comment.txt"
+        legacy.write_text("older comment")
         report.write_report(d)
         self.assertTrue(mine.is_file())
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(legacy.read_text(), "older comment")
 
 
 if __name__ == "__main__":

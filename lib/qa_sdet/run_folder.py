@@ -130,6 +130,11 @@ def jira_dups(run: str | Path) -> Path:
     return data(run) / "jira-dups.json"
 
 
+def releases(run: str | Path) -> Path:
+    """Optional externally resolved release metadata for JIRA.md (never written by qa-mem)."""
+    return data(run) / "releases.json"
+
+
 def raw(run: str | Path) -> Path:
     """Where `qa-mem evidence` keeps an image as the browser took it (every BUG-* one, or --keep-raw)."""
     return data(run) / "raw"
@@ -676,6 +681,10 @@ def check_report_fields(run: JsonObj) -> None:
             not isinstance(c["evidence"], list) or not all(isinstance(x, str) for x in c["evidence"])
         ):
             raise ValueError("'cases.evidence' must be a list of strings")
+        if c.get("checks") is not None and (
+            not isinstance(c["checks"], list) or not all(isinstance(x, str) for x in c["checks"])
+        ):
+            raise ValueError("'cases.checks' must be a list of strings")
         for f in ("annotated", "prior"):
             if c.get(f) is not None and not isinstance(c[f], bool):
                 raise ValueError(f"'cases.{f}' must be true or false")

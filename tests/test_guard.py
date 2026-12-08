@@ -335,9 +335,16 @@ class LibMirrorsGuard(unittest.TestCase):
 
         owned = [run_folder.run_file("r", "form"), run_folder.plan("r"), run_folder.brief("r", "form")]
         owned += [run_folder.prior("r", "form"), run_folder.consumers("r"), run_folder.consumers_routes("r")]
-        owned += [run_folder.jira_dups("r")]
+        owned += [run_folder.jira_dups("r"), run_folder.releases("r")]
         owned += [run_folder.history("r"), run_folder.next_action("r"), run_folder.browser_file("r", "form", "bodies")]
-        names = [p.name for p in owned] + ["REPORT.md", "jira-comment.txt", "jira-comment-PROJ-1.txt", ".active"]
+        names = [p.name for p in owned] + [
+            "REPORT.md",
+            "JIRA.md",
+            "JIRA-PROJ-1.md",
+            "jira-comment.txt",
+            "jira-comment-PROJ-1.txt",
+            ".active",
+        ]
         for name in [*names, plugin_log.LOG_NAME]:
             self.assertTrue(g.OWNED.fullmatch(name), name)
         for kind in ("requests", "console"):  # the logs the explorer saves itself

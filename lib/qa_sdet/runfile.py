@@ -55,6 +55,7 @@ class CaseResult:
     unannotated: bool = False  # the image is a plain screenshot (qa-mem evidence failed): REPORT.md says so
     evidence_error: str = ""  # why screenshot capture failed (kept separate from app FAIL)
     blocked_by: str = ""  # a BLOCKED case's reason, one of core.BLOCK_REASONS (GLOSSARY, Block reason); '' otherwise
+    checks: tuple[str, ...] = ()  # concise recorded execution bullets (setup, controls, inputs, save/reload/cleanup)
 
 
 # ---------- the file ----------
@@ -139,6 +140,8 @@ def _validate_case(
     ev_raw = (result.evidence,) if isinstance(result.evidence, str) else tuple(result.evidence)
     ev_given = [x for x in ev_raw if str(x).strip()]
     ev_err = " ".join(str(result.evidence_error or "").split())
+    chk_raw = (result.checks,) if isinstance(result.checks, str) else tuple(result.checks)
+    checks = [" ".join(str(x).split()) for x in chk_raw if str(x).strip()]
     if not run_folder.NAMED_ID_RE.fullmatch(cid):
         raise core.BadInput(f"{what}: give the case's id as the brief does (TC-1)")
     if status is None:
@@ -160,6 +163,8 @@ def _validate_case(
         raise core.BadInput(
             f"{what}: --unannotated says the --evidence image is a plain screenshot; give its --evidence"
         )
+    if checks and status == "NOT_RUN":
+        raise core.BadInput(f"{what}: --check is only for executed cases (PASS, FAIL, QUESTION, BLOCKED), not NOT_RUN")
     ev_list: list[str] = []
     if ev_given:
         if status == "NOT_RUN":
@@ -180,6 +185,7 @@ def _validate_case(
         **({"evidence": ev_list} if ev_list else {}),
         **({"evidence_annotated": ev_ann} if ev_ann else {}),
         **({"evidence_error": ev_err} if ev_err else {}),
+        **({"checks": checks} if checks else {}),
         **({"annotated": False} if all_plain else {}),
     }
     return entry, ev_ann
@@ -196,6 +202,9 @@ def _record_cases(run: Path, raw_cases: list[JsonObj]) -> list[JsonObj]:
         ev = c.get("evidence")
         if ev is not None and (not isinstance(ev, list) or not all(isinstance(x, str) and x.strip() for x in ev)):
             raise core.BadInput("record: `cases.evidence` must be a list of non-empty paths")
+        chk = c.get("checks")
+        if chk is not None and (not isinstance(chk, list) or not all(isinstance(x, str) and x.strip() for x in chk)):
+            raise core.BadInput("record: `cases.checks` must be a list of non-empty strings")
         if c.get("annotated") is not None and not isinstance(c["annotated"], bool):
             raise core.BadInput("record: `cases.annotated` must be true or false")
         status_raw = str(c.get("status") or "")
@@ -215,6 +224,7 @@ def _record_cases(run: Path, raw_cases: list[JsonObj]) -> list[JsonObj]:
                 blocked_by=str(c.get("blocked_by") or ""),
                 unannotated=bool(ev_tuple and c.get("annotated") is False),
                 evidence_error=str(c.get("evidence_error") or ""),
+                checks=tuple(chk) if chk else (),
             ),
             what="record",
             owners=owners,

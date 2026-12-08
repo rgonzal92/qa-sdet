@@ -69,7 +69,7 @@ class Order(Base):
 
 
 class Rendered(Base):
-    def test_a_kept_result_says_its_build_in_the_report_and_the_comment(self):
+    def test_a_kept_result_says_its_build_in_the_report_and_not_in_jira(self):
         self.config(app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
         d = self.rundir(
             "tickets/PROJ-1-form",
@@ -82,7 +82,10 @@ class Rendered(Base):
         code, _, err = cli("report", str(d))
         self.assertIn(code, (0, 1), err)
         self.assertIn("build 1.42", (d / "REPORT.md").read_text())
-        self.assertIn("kept 1 result", (d / "jira-comment.txt").read_text())
+        jira_md = (d / "JIRA.md").read_text()
+        self.assertTrue(jira_md.startswith("**QA Status: FAIL** ❌\n"), jira_md)
+        self.assertNotIn("1.42", jira_md)
+        self.assertNotIn("1.43", jira_md)
 
 
 if __name__ == "__main__":
