@@ -28,16 +28,48 @@ SECRET_HEADERS = (
 )
 # Any name ending in one of these (PRIVATE_TOKEN, secret_key, bearerToken); not 'sid': site/segment IDs.
 SECRET_KEYS = (
-    "[A-Za-z0-9_-]{0,40}?(?:password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|secret[ _-]?key|"  # noqa: S105 - a pattern of secret names, not a secret
-    "access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
-    "password[ _-]?(?:confirm(?:ation)?|repeat))"  # a form posts the password twice: password_confirmation
-)  # also 'API key', 'Session ID'
-SECRET_NAMES = rf"{SECRET_HEADERS}|{SECRET_KEYS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|bearer"
+    "[A-Za-z0-9_-]{0,40}?(?:password(?:[0-9]{1,2}|[ _-]?(?:confirm(?:ation)?|repeat))?|"  # noqa: S105 - a pattern of secret names, not a secret
+    "passwd|pwd|passcode|passphrase|secret(?:[ _-]?string)?|token|api[ _-]?key|private[ _-]?key|secret[ _-]?key|"
+    "access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id)"
+)  # also 'API key', 'Session ID', numbered Django password1/new_password2, SecretString
+_EXACT_SECRET_WORDS = "pass|otp|pin|tokens|credentials|auth"  # noqa: S105 - pattern of key names, not a secret
+SECRET_NAMES = (
+    rf"{SECRET_HEADERS}|{SECRET_KEYS}|{_EXACT_SECRET_WORDS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|bearer"
+)
 SECRET_NAME_RE = re.compile(rf"(?i)^({SECRET_NAMES})$")  # a JSON key or header name (evidence text: NAMED_VALUE_RE)
+# Keys that also appear in non-secret structured records (counts like {"pass": 5, "tokens": 1200}, Fetch credentials)
+_STRING_ONLY_SECRET_KEYS = frozenset({"pass", "tokens", "auth", "credentials"})
+_FETCH_CRED_MODES = frozenset({"include", "same-origin", "omit"})
+# Connection-string prefix detector (ADO.NET / Azure Storage): only lines with a connection-string attribute mask
+# Password=/Pwd=/AccountKey=/SharedAccessKey= in plain redact(), keeping prose rules like "password=Welcome1" intact.
+_CONN_PREFIX_RE = re.compile(
+    r"(?i)\b(?:Server|Data Source|Database|Initial Catalog|User Id|Uid|"
+    r"DefaultEndpointsProtocol|AccountName|Endpoint|SharedAccessKeyName)\s*="
+)
+_CONN_SECRET_RE = re.compile(
+    r"(?i)((?:^|;)\s*(?:Password|Pwd|AccountKey|SharedAccessKey)\s*=\s*)(?!\[REDACTED)[^;'\n\"`\s]+"
+)
+
+
+def _redact_conn_strings(text: str) -> str:
+    if not _CONN_PREFIX_RE.search(text):
+        return text
+    return "\n".join(
+        _CONN_SECRET_RE.sub(r"\1[REDACTED]", line) if _CONN_PREFIX_RE.search(line) else line
+        for line in text.split("\n")
+    )
+
+
 # Literal tokens: safe to replace anywhere, including inside code and JSON strings.
 LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED-AWS-KEY]"),
+    (
+        re.compile(
+            r"(?i)(\baws[ _-]?secret[ _-]?(?:access[ _-]?)?key\s*[:=]\s*['\"]?)(?!\[REDACTED)[A-Za-z0-9/+=]{20,}"
+        ),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"), "[REDACTED-GITHUB-TOKEN]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}"), "[REDACTED-GITHUB-TOKEN]"),
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "[REDACTED-SLACK-TOKEN]"),
@@ -47,99 +79,231 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
         lambda m: "[REDACTED-API-KEY]" if re.search(r"\d", m.group(0)) else m.group(0),
     ),
+    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b"), "[REDACTED-API-KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED-API-KEY]"),
+    (re.compile(r"\bnpm_[0-9A-Za-z]{30,}\b"), "[REDACTED-NPM-TOKEN]"),
+    (re.compile(r"\bSG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b"), "[REDACTED-API-KEY]"),
     (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"), "[REDACTED-GITLAB-TOKEN]"),
     # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`); a placeholder is
     # none, as in a query (`;jsessionid=${sid}` of a repro spec stays runnable)
     (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),
     (
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"
-            r"(?:\s*[A-Za-z0-9+/=]{16,})*)"
+            r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?"
+            r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:\s*[A-Za-z0-9+/=]{16,})*)"
         ),
         "[REDACTED-PRIVATE-KEY]",
     ),
-    # a token, not a word: "Bearer acknowledgements" in prose stays
+    # a token, not a word: "Bearer acknowledgements" in prose stays; short tokens with digits/symbols (6+ chars) mask
     (
-        re.compile(r"(?i)\b(bearer)(\s+)(?!\[REDACTED)(?=[A-Za-z0-9\-._~+/]*[0-9._~+/-])[A-Za-z0-9\-._~+/]{16,}=*"),
+        re.compile(r"(?i)\b(bearer)(\s+)(?!\[REDACTED)(?=[A-Za-z0-9\-._~+/]*[0-9._~+/-])[A-Za-z0-9\-._~+/]{6,}=*"),
         r"\1\2[REDACTED]",
     ),
+    # user:pass@host (allowing `@` inside the password up to the final `@` before the host)
     (
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]*:[^/\s?#@\"'`]+@"),
+        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]+:[^/\s?#\"'`]+@"),
         r"\1[REDACTED]@",
-    ),  # user:pass@host
+    ),
+    # curl -u / --user credentials
+    (re.compile(r"(\s(?:-u|--user)(?:\s+|=)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[REDACTED]"),
     # a fragment's too (`#access_token=…`: an OAuth implicit flow's redirect). Not ?code=: usually an ordinary value (road/segment codes); an OAuth code is single-use and short-lived
     (
         re.compile(
             # a name masked as a JSON key is masked as a parameter too (reset_token, authToken, client_secret)
-            rf"(?i)([?&#](?:{SECRET_KEYS}|sig|signature|"
-            r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)=|"
-            r"\b(?:access_token|id_token|api_key|apikey)=)"  # also outside a URL: `GET /x api_key=…`, `export API_KEY=…`
+            rf"(?i)([?&#](?:{SECRET_KEYS}|pass|auth|sig|signature|"
+            r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|jwt|bearer|"
+            r"phpsessid)=|\b(?:access_token|id_token|api_key|apikey)=)"
             r"(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+"
         ),
         r"\1[REDACTED]",
     ),
+    # `?key=` when the value is credential-shaped (has a digit, uppercase, symbol, or >=12 chars); plain `?key=password` stays
+    (
+        re.compile(
+            r"(?i)([?&#]key=)(?!\[REDACTED|<|\$\{|\{|:\w)"
+            r"(?=[^&\s\"'`#]*(?:[0-9_./+=-]|[^&\s\"'`#]{12}))[^&\s\"'`#]+"
+        ),
+        r"\1[REDACTED]",
+    ),
 ]
-# `Authorization: <anything>`: up to the end of the line or the next quote, the value is the credential
+# List-valued headers in JSON/dict text (`"Cookie": ["sid=..."]`): keep valid JSON array syntax
+_HEADER_LIST_RE = re.compile(rf'(?im)(["\']?(?:{SECRET_HEADERS})["\']?[ \t]*:[ \t]*\[)([^\]\n]*)(\])')
+_QUOTED_ITEM_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
+
+
+def _redact_header_lists(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        inner = _QUOTED_ITEM_RE.sub(lambda q: f"{q.group(0)[0]}[REDACTED]{q.group(0)[-1]}", m.group(2))
+        return m.group(1) + inner + m.group(3)
+
+    return _HEADER_LIST_RE.sub(repl, text)
+
+
+# `Authorization: <anything>`: quoted values consume up to their closing unescaped quote; plain headers run to EOL/quote
+HEADER_QUOTED_RE = re.compile(
+    rf'(?im)\b((?:{SECRET_HEADERS}))\b(["\']?[ \t]*:[ \t]*)(?:("(?:[^"\\\n]|\\.)*")|(\'(?:[^\'\\\n]|\\.)*\')|(\\"(?:[^"\\\n]|\\[^"\n])*\\"))'
+)
 HEADER_RE = re.compile(
-    rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*\\?[\"']?)(?!\[REDACTED)([^\s\"'\\][^\n\"'\\]*)"
+    rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*)(?!\[REDACTED|[\"'\[\\])([^\s\"'\\\[][^\n\"'\\]*)"
 )
 # A secret name's value in text, outside a URL (the query rule has those): `password=hunter2`, `token: 9f8c…`,
-# `{password: 'x'}`, `**Password:** x`, up to a space, quote, `&`, `#`, `,`, `;` or closing bracket, an auth scheme
-# with it (`authorization=Token <credential>`). Not a placeholder (`<…>`, `${…}`, `[…]`, `:id`), an operator
-# (`token == null`, `token => …`) or `***`; after a colon, a space or quote first (`#password:nth-child(2)` is a
-# locator) and not a word or a dotted name: prose and code ("Password: required", "password: this.form.value.password").
-# Not a name inside a longer one (password_hint) or a path's (/oauth/token).
+# `{password: 'correct horse'}`, `PASSWORD='my secret'`, `password: \"hunter2\"`, `**Password:** x`.
+# Quoted values run to their closing unescaped quote (so multi-word passphrases and escaped quotes don't leak tails).
 _SCHEME = r"(?:bearer|basic|token)[ \t]+"
 _COLON_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]+|[A-Za-z]+(?:\.[A-Za-z]+)+)[.,;:!?)]*(?![^\s\"'`&#,;)}\]])"
+NAMED_QUOTED_RE = re.compile(
+    rf"(?i)(?<![\w/-])((?:{SECRET_NAMES})[\"'`*]{{0,2}}(?:[ \t]*=[ \t]*|[ \t]*:\*{{0,2}}[ \t]*))"
+    r'(?:("(?:[^"\\\n]|\\.)+")|(\'(?:[^\'\\\n]|\\.)+\')|(`(?:[^`\\\n]|\\.)+`)|(\\"(?:[^"\\\n]|\\[^"\n])+\\"))'
+)
 NAMED_VALUE_RE = re.compile(
     rf"(?i)(?<![\w/-])((?:{SECRET_NAMES})[\"'`*]{{0,2}}"
     r"(?:[ \t]*=[ \t]*[\"'`]?|"
     rf"[ \t]*:\*{{0,2}}(?:[ \t]+[\"'`*]{{0,2}}|[\"'`]\*{{0,2}})(?:(?={_SCHEME}[^\s\[])|(?!(?-i:{_COLON_WORD})))))"
     rf"(?!(?:{_SCHEME})?(?:[\[<{{(=>]|\$\{{|:\w))((?:{_SCHEME})?[^\s\"'`&#,;)}}\]*][^\s\"'`&#,;)}}\]]*)"
 )
+XML_SECRET_RE = re.compile(
+    rf"(?i)(<(?:[A-Za-z0-9_-]+:)?(?:{SECRET_NAMES})(?:\s[^>]*)?>)(?!\[REDACTED)([^<\n]+)(</(?:[A-Za-z0-9_-]+:)?(?:{SECRET_NAMES})\s*>)"
+)
+MULTIPART_SECRET_RE = re.compile(
+    rf'(?i)(Content-Disposition:[ \t]*form-data[^\n]*\bname="(?:{SECRET_NAMES})"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)(?!\[REDACTED)([^\r\n]+)'
+)
+
+
+def _redact_named_quoted(m: re.Match[str]) -> str:
+    prefix = m.group(1)
+    qval = m.group(2) or m.group(3) or m.group(4) or m.group(5) or ""
+    if qval.startswith('\\"'):
+        inner = qval[2:-2]
+        if not inner or inner == "[REDACTED]" or inner.startswith(("<", "${", ":")):
+            return m.group(0)
+        return f'{prefix}\\"[REDACTED]\\"'
+    q = qval[0]
+    inner = qval[1:-1]
+    if not inner or inner == "[REDACTED]" or inner.startswith(("<", "${", ":")):
+        return m.group(0)
+    # Keep Fetch API credentials modes and single-word prose like password: 'required' only when non-secret
+    if inner in _FETCH_CRED_MODES and prefix.strip().lower().startswith("credentials"):
+        return m.group(0)
+    return f"{prefix}{q}[REDACTED]{q}"
+
+
+def _redact_header_quoted(m: re.Match[str]) -> str:
+    prefix = m.group(1) + m.group(2)
+    qval = m.group(3) or m.group(4) or m.group(5) or ""
+    if qval.startswith('\\"'):
+        return m.group(0) if qval in ('\\"\\"', '\\"[REDACTED]\\"') else f'{prefix}\\"[REDACTED]\\"'
+    q = qval[0]
+    return m.group(0) if qval in (f"{q}{q}", f"{q}[REDACTED]{q}") else f"{prefix}{q}[REDACTED]{q}"
 
 
 def redact_literals(text: str) -> str:
     for pattern, repl in LITERAL_REDACTIONS:
         text = pattern.sub(repl, text)
-    return text
+    return _redact_conn_strings(text)
 
 
 def redact(text: str) -> str:
     """Prose and log text: literal tokens, then the value of an Authorization / Cookie / X-Api-Key style header."""
-    return HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", redact_literals(text))
+    out = _redact_header_lists(redact_literals(text))
+    out = HEADER_QUOTED_RE.sub(_redact_header_quoted, out)
+    return HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", out)
 
 
 def redact_evidence(text: str) -> str:
     """Evidence and log text (a console card, an evidence label, a network capture, a signal log, the plugin log):
-    redact, then a secret name's value (`password=…`, NAMED_VALUE_RE). Plans, briefs, memory and a bug's symptom keep
-    redact alone: a rule there ("Password: 8-64 characters") is the app's, and a bug's hash must not change."""
-    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", redact(text))
+    redact, JSON key/value & HAR header pairs, quoted/unquoted secret names, XML tags and multipart form fields."""
+    out = redact_json_text(redact(text))
+    out = XML_SECRET_RE.sub(r"\1[REDACTED]\3", out)
+    out = MULTIPART_SECRET_RE.sub(r"\1[REDACTED]", out)
+    out = NAMED_QUOTED_RE.sub(_redact_named_quoted, out)
+    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", out)
 
 
 # `"key": "value"` (or a number) anywhere in text: a JSON body embedded in a request log, even a truncated one
 JSON_PAIR_RE = re.compile(r'("([^"\\\n]{1,60})"[ \t]*:[ \t]*)("(?:[^"\\\n]|\\.)*"?|-?\d[\w.+-]*)')
+# Escaped JSON pair inside a JSON string (`\"password\": \"hunter2\"`)
+ESCAPED_JSON_PAIR_RE = re.compile(r'(\\"([^"\\\n]{1,60})\\"[ \t]*:[ \t]*)(\\"(?:[^"\\\n]|\\[^"\n])*\\"|-?\d[\w.+-]*)')
+# HAR/header text objects `{"name": "Cookie", "value": "sid=..."}`
+HAR_TEXT_PAIR_RE = re.compile(
+    r'(\{"(?:name|key)"[ \t]*:[ \t]*"([^"\\\n]{1,60})"[ \t]*,[ \t]*"value"[ \t]*:[ \t]*)("(?:[^"\\\n]|\\.)*")'
+)
 
 
 def redact_json_text(text: str) -> str:
-    """Text that embeds JSON (`requests` output plus request/response bodies): values of secret-named keys, as
-    redact_json does for parsed JSON. An object or array under a secret key is left; its own keys are still checked."""
+    """Text that embeds JSON (`requests` output plus request/response bodies): values of secret-named keys, escaped
+    JSON-in-string pairs, and HAR `{name, value}` objects, as redact_json does for parsed JSON."""
 
     def mask(m: re.Match[str]) -> str:
-        v = m.group(3)
-        if not SECRET_NAME_RE.match(m.group(2)) or v in ('""', '"[REDACTED]"'):
+        k, v = m.group(2), m.group(3)
+        if not SECRET_NAME_RE.match(k) or v in ('""', '"[REDACTED]"'):
+            return m.group(0)
+        if k.lower() in _STRING_ONLY_SECRET_KEYS and not v.startswith('"'):
+            return m.group(0)
+        if k.lower() == "credentials" and v.strip('"') in _FETCH_CRED_MODES:
+            return m.group(0)
+        if k.lower() == "pass" and v.strip('"').lower() in ("pass", "passed"):
             return m.group(0)
         return m.group(1) + '"[REDACTED]"'
 
-    return JSON_PAIR_RE.sub(mask, text)
+    def mask_esc(m: re.Match[str]) -> str:
+        k, v = m.group(2), m.group(3)
+        if not SECRET_NAME_RE.match(k) or v in ('\\"\\"', '\\"[REDACTED]\\"'):
+            return m.group(0)
+        if k.lower() in _STRING_ONLY_SECRET_KEYS and not v.startswith('\\"'):
+            return m.group(0)
+        return m.group(1) + '\\"[REDACTED]\\"'
+
+    def mask_har(m: re.Match[str]) -> str:
+        if not SECRET_NAME_RE.match(m.group(2)) or m.group(3) in ('""', '"[REDACTED]"'):
+            return m.group(0)
+        return m.group(1) + '"[REDACTED]"'
+
+    out = HAR_TEXT_PAIR_RE.sub(mask_har, text)
+    out = ESCAPED_JSON_PAIR_RE.sub(mask_esc, out)
+    return JSON_PAIR_RE.sub(mask, out)
 
 
-def _redactable(v: object) -> bool:
-    return not (v is None or isinstance(v, bool) or v == "")
+def _redactable(v: object, key: str = "") -> bool:
+    if v is None or isinstance(v, bool) or v == "":
+        return False
+    kl = key.lower()
+    if kl in _STRING_ONLY_SECRET_KEYS:
+        if isinstance(v, (int, float, dict)):
+            return False
+        if isinstance(v, list):
+            return False  # list elements handled selectively below or via recursion
+        if isinstance(v, str):
+            if kl == "credentials" and v in _FETCH_CRED_MODES:
+                return False
+            if kl == "pass" and v.lower() in ("pass", "passed"):
+                return False
+    return True
+
+
+def _redact_json_str(s: str) -> str:
+    """Scrub a JSON string value; if it is itself a JSON-encoded object/array (HAR postData/response text, `"body"`),
+    recursively scrub its parsed JSON structure and re-serialize if anything changed."""
+    stripped = s.strip()
+    if len(stripped) >= 2 and (
+        (stripped[0] == "{" and stripped[-1] == "}") or (stripped[0] == "[" and stripped[-1] == "]")
+    ):
+        try:
+            inner = json.loads(stripped)
+        except (ValueError, RecursionError):
+            inner = None
+        if isinstance(inner, (dict, list)):
+            clean_inner = redact_json(inner)
+            if clean_inner != inner:
+                try:
+                    return json.dumps(clean_inner, ensure_ascii=False, allow_nan=False)
+                except ValueError:
+                    pass
+    return redact(s)
 
 
 def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
-    """Structured: values of secret-named keys (and HAR-style {name, value} headers) become "[REDACTED]"."""
+    """Structured: values of secret-named keys (and HAR-style {name, value} headers, plus JSON-encoded string bodies)
+    become "[REDACTED]"."""
     if isinstance(obj, dict):
         label = obj.get("name") if isinstance(obj.get("name"), str) else obj.get("key")  # {name|key: …, value: …}
         named = isinstance(label, str) and "value" in obj and SECRET_NAME_RE.match(label)
@@ -160,8 +324,19 @@ def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
                     ]
                 )
                 continue
+            if (
+                isinstance(k, str)
+                and k.lower() == "tokens"
+                and isinstance(v, list)
+                and all(isinstance(x, str) for x in v)
+            ):
+                out[k] = ["[REDACTED]" if x else x for x in v]
+                continue
             secret = (isinstance(k, str) and SECRET_NAME_RE.match(k)) or (named and k == "value")
-            out[k] = "[REDACTED]" if secret and _redactable(v) else redact_json(v)
+            if secret and isinstance(k, str) and _redactable(v, k if not named else (label or "")):
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = redact_json(v)
         return out
     if isinstance(obj, list):
         if (
@@ -170,15 +345,31 @@ def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
             and isinstance(obj[1], str)
             and obj[1]
             and SECRET_NAME_RE.match(obj[0])
+            and _redactable(obj[1], obj[0])
         ):
             return [obj[0], "[REDACTED]"]  # a header as a [name, value] pair
         return [redact_json(v) for v in obj]
-    return redact(obj.encode("utf-8", "surrogatepass").decode("utf-8", "replace")) if isinstance(obj, str) else obj
+    return _redact_json_str(obj) if isinstance(obj, str) else obj
 
 
 PROSE_SUFFIXES = {".md", ".txt", ".log", ".html", ".htm", ".yml", ".yaml", ".csv"}
 JSON_SUFFIXES = {".json", ".har"}
 CODE_SUFFIXES = {".ts", ".js", ".mjs", ".cjs", ".py"}
+BINARY_MEDIA_SUFFIXES = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".webm",
+    ".mp4",
+    ".mov",
+    ".avi",
+    ".mkv",
+    ".ico",
+    ".bmp",
+}
+SCRUBBABLE_SUFFIXES = PROSE_SUFFIXES | JSON_SUFFIXES | CODE_SUFFIXES
 
 
 def scrub_file(f: Path, held: Held | None = None) -> None:
@@ -205,12 +396,14 @@ def _read(f: Path) -> str:
 
 
 def scrubbable(f: Path) -> bool:
-    """Whether scrub_file can read `f` as its kind, so what it sends on is scrubbed: False for a text file it leaves as
-    it is (not UTF-8, JSON that doesn't parse, unreadable); True for a file of another kind (an image, a video), which
-    is not the scrub's."""
+    """Whether scrub_file can read `f` as its kind, so what it sends on is scrubbed: True for known binary media
+    (images/videos) and readable files of PROSE/JSON/CODE suffixes; False for unknown suffixes (.xml, .tsv, no suffix)
+    and unreadable/malformed text or JSON files so unscrubbed text is never offered as a Jira attachment (#153)."""
     suf = f.suffix.lower()
-    if suf not in PROSE_SUFFIXES | JSON_SUFFIXES | CODE_SUFFIXES:
+    if suf in BINARY_MEDIA_SUFFIXES:
         return True
+    if suf not in SCRUBBABLE_SUFFIXES:
+        return False
     try:
         text = _read(f)
         if suf in JSON_SUFFIXES:
@@ -244,14 +437,21 @@ def _scrub_file(f: Path) -> None:
         clean_obj = redact_json(obj)
         # a repeated key's earlier value is in the text alone, unseen by the scrub: the file as every reader parses it
         same_text = clean_obj == obj and not repeated
-        clean = text if same_text else json.dumps(clean_obj, indent=2, ensure_ascii=False) + "\n"
+        if same_text:
+            clean = text
+        else:
+            has_surrogate = any(0xD800 <= ord(c) <= 0xDFFF for c in json.dumps(clean_obj, ensure_ascii=False))
+            try:
+                clean = json.dumps(clean_obj, indent=2, ensure_ascii=has_surrogate, allow_nan=False) + "\n"
+            except ValueError:  # non-finite float (e.g. 1e400): scrub in place as JSON text so strict JSON stays valid
+                clean = redact_json_text(redact(text))
     elif suf in CODE_SUFFIXES:
         clean = redact_literals(text)  # repro specs must stay runnable
     else:
-        # a signal log, or a network capture in evidence/ (not a Jira comment, a draft or a report): redact_evidence
-        evidence_text = suf == ".log" or (suf == ".txt" and f.parent.name == "evidence")
+        # a signal log, or a text capture in evidence/ (not a Jira comment, a draft or a report): redact_evidence
+        evidence_text = suf == ".log" or (f.parent.name == "evidence" and suf in PROSE_SUFFIXES)
         clean = redact_evidence(text) if evidence_text else redact(text)
-        if suf in {".txt", ".log", ".md"}:  # a bug draft (the Jira description) may quote a request body too
+        if suf in {".txt", ".log", ".md"} or evidence_text:  # a bug draft or evidence text may quote a request body too
             clean = redact_json_text(clean)
     if clean != text:
         st = f.stat()

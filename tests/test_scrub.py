@@ -262,7 +262,7 @@ class Redact(unittest.TestCase):
             ("token=1.42.0 released", "token=[REDACTED] released"),  # name=value: what it holds is not guessed
             ("password=required", "password=[REDACTED]"),
             ("curl -d 'authorization=Token dXNlcjpwYXNz'", "curl -d 'authorization=[REDACTED]'"),  # the scheme's too
-            ("token: Bearer abc123def", "token: [REDACTED]"),
+            ("token: Bearer abc123def", "token: Bearer [REDACTED]"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(scrub.redact_evidence(text), want)
@@ -413,6 +413,93 @@ class ScrubFiles(MemBase):
             (t / name).write_bytes(body)
             self.assertTrue(scrub.scrubbable(t / name), name)  # an image or a video is not the scrub's
         self.assertFalse(scrub.scrubbable(t / "gone.txt"))
+        # #153: unknown text suffixes (.xml, .tsv, no suffix) are NOT scrubbable (not treated as binary media)
+        for name, body in (("resp.xml", b"<password>x</password>"), ("curl-out", b"password=x")):
+            (t / name).write_bytes(body)
+            self.assertFalse(scrub.scrubbable(t / name), name)
+
+    def test_95_96_97_100_148_audit_redaction_shapes(self):
+        # #95: numbered passwords (Django), additional secret keys, PGP block, XML, multipart, HAR text, @ in URL pass, short Bearer
+        sec = "hunterFAKE1"
+        got = scrub.redact_json(
+            {
+                "old_password": sec,
+                "new_password1": sec,
+                "new_password2": sec,
+                "SecretString": sec,
+                "passcode": sec,
+                "passphrase": sec,
+                "otp": "123456",
+                "pin": "4321",
+                "pass": sec,
+                "auth": sec,
+                "credentials": sec,
+                "tokens": [sec],
+            }
+        )
+        for k, v in got.items():
+            self.assertNotIn(sec, json.dumps(v), k)
+        # Non-secret counts & Fetch mode must stay untouched
+        keep = {"pass": 5, "tokens": 1200, "auth": {"ok": True}, "credentials": "include"}
+        self.assertEqual(scrub.redact_json(keep), keep)
+        self.assertNotIn(sec, scrub.redact_evidence(f"username=bob&password1={sec}&password2={sec}"))
+        self.assertNotIn(sec, scrub.redact("GET /a?pass=s3cr3t1&auth=s3cr3t1&key=Abc123456"))
+        self.assertIn(
+            "[REDACTED-PRIVATE-KEY]",
+            scrub.redact(
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIEowIBAAKCAQEAu1SU1LfV\n-----END PGP PRIVATE KEY BLOCK-----"
+            ),
+        )
+        self.assertNotIn(sec, scrub.redact_evidence(f"<wsse:Password>{sec}</wsse:Password><password>{sec}</password>"))
+        self.assertNotIn(
+            sec, scrub.redact_evidence(f'Content-Disposition: form-data; name="password"\r\n\r\n{sec}\r\n')
+        )
+        self.assertNotIn(sec, scrub.redact_evidence(f'{{"name": "Cookie", "value": "sid={sec}"}}'))
+        self.assertEqual(scrub.redact("postgres://bob:p@ss123@host/db"), "postgres://[REDACTED]@host/db")
+        self.assertEqual(scrub.redact("Bearer abc123def"), "Bearer [REDACTED]")
+        # #96: escaped quotes, GraphQL inline, list headers, multi-word quoted values keep JSON valid and leave no tail
+        j1 = scrub.redact_json_text(scrub.redact_evidence('{"password": "ab\\"chunter2FAKE"}'))
+        self.assertEqual(json.loads(j1), {"password": "[REDACTED]"})
+        self.assertNotIn("hunter2FAKE", scrub.redact_evidence('password: \\"hunter2FAKE\\"'))
+        j2 = scrub.redact_json_text(
+            scrub.redact_evidence('{"headers": {"Cookie": ["sid=hunter2FAKE"], "X-Api-Key": ["hunter2FAKE"]}}')
+        )
+        self.assertEqual(json.loads(j2), {"headers": {"Cookie": ["[REDACTED]"], "X-Api-Key": ["[REDACTED]"]}})
+        self.assertEqual(scrub.redact_evidence("{password: 'correct horse hunter2FAKE'}"), "{password: '[REDACTED]'}")
+        self.assertEqual(scrub.redact_evidence("PASSWORD='my secret FAKEsecret0000'"), "PASSWORD='[REDACTED]'")
+        # #97: JSON-encoded string bodies (HAR postData/response text, "body" string)
+        har = {
+            "postData": {"text": '{"username": "bob", "password": "hunter2FAKE"}'},
+            "response": {"content": {"text": '{"token": "hunter2FAKE"}'}},
+        }
+        cleaned_har = scrub.redact_json(har)
+        self.assertNotIn("hunter2FAKE", json.dumps(cleaned_har))
+        self.assertEqual(json.loads(cleaned_har["postData"]["text"]), {"username": "bob", "password": "[REDACTED]"})
+        self.assertNotIn(
+            "hunter2FAKE",
+            scrub.redact_json_text('"body": "{\\"username\\": \\"bob\\", \\"password\\": \\"hunter2FAKE\\"}"'),
+        )
+        # #148: AWS secret access key, ADO.NET Password=, Azure AccountKey=, curl -u, extra token prefixes
+        aws_sec = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
+        self.assertNotIn(aws_sec, scrub.redact(f"aws_secret_access_key = {aws_sec}"))
+        self.assertNotIn("MsSqlPw123!", scrub.redact("Server=db;Database=app;User Id=sa;Password=MsSqlPw123!;"))
+        self.assertNotIn(
+            "abcd1234abcd1234",
+            scrub.redact("DefaultEndpointsProtocol=https;AccountName=x;AccountKey=abcd1234abcd1234abcd1234abcd1234==;"),
+        )
+        self.assertNotIn("CurlPw123", scrub.redact("curl -u admin:CurlPw123 https://qa.example.com"))
+        # #100(2): JSON file rewrite preserves strict JSON on 1e400 and keeps lone surrogates as JSON escapes
+        f_big = Path(self.tmp.name) / "big.json"
+        f_big.write_text('{"big": 1e400, "token": "hunter2FAKE"}', encoding="utf-8")
+        scrub.scrub_file(f_big)
+        txt = f_big.read_text(encoding="utf-8")
+        self.assertNotIn("hunter2FAKE", txt)
+        self.assertNotIn("Infinity", txt)
+        f_sur = Path(self.tmp.name) / "sur.json"
+        f_sur.write_text('{"x": "\\ud83d", "token": "hunter2FAKE"}', encoding="utf-8")
+        scrub.scrub_file(f_sur)
+        self.assertIn("\\ud83d", f_sur.read_text(encoding="utf-8"))
+        self.assertNotIn("\ufffd", f_sur.read_text(encoding="utf-8"))
 
     def test_a_bug_draft_loses_the_json_secret_values_of_a_body_it_quotes(self):
         # the draft is filed as the Jira description; the explorer quotes the request body it bypassed the page with

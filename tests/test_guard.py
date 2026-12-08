@@ -437,6 +437,33 @@ class LibMirrorsGuard(unittest.TestCase):
         ):
             self.assertEqual(gl.mask(text), text)  # an ordinary parameter, a placeholder
 
+    def test_98_guard_log_mirrors_lib_on_full_secret_corpus(self):
+        """#98: guard_log.mask covers every secret shape lib/plugin_log masks (no drift)."""
+        from qa_sdet import plugin_log as pl
+
+        sec = "S3cr3tFAKEvalue42"
+        corpus = (
+            f"https://other.example.net/orders;jsessionid={sec}",
+            f"https://other.example.net/cb?jwt={sec}",
+            f"{{headers: {{'Authorization': 'Token {sec}'}}}}",
+            f'{{"Authorization": "{sec}"}}',
+            f'{{"proxy-authorization": "Basic {sec}"}}',
+            f"X-Session-Id: {sec}",
+            f"https://other.example.net/cb#sig={sec}",
+            f"https://other.example.net/cb?bearer={sec}&phpsessid={sec}",
+            f"export JWT={sec}",
+            f"export SESSION_ID={sec}",
+            f'{{"session_id": "{sec}"}}',
+            f'document.cookie="sid={sec}"',
+            f"new_password1={sec}&new_password2={sec}",
+            f"PASSWORD='my secret {sec}'",
+            f"Server=db;User Id=sa;Password={sec};",
+        )
+        for text in corpus:
+            with self.subTest(text=text):
+                self.assertNotIn(sec, pl.scrub_text(text, 0), "lib mask")
+                self.assertNotIn(sec, gl.mask(text), "guard_log mask")
+
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl
 

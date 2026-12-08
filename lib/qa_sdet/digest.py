@@ -27,7 +27,6 @@ _TECH_PREFIXES = {
     "UTF",
     "ASCII",
     "SHA",
-    "MD",
     "TLS",
     "SSL",
     "ISO",
@@ -35,25 +34,12 @@ _TECH_PREFIXES = {
     "RFC",
     "CVE",
     "ECMA",
-    "ES",
     "ERR",
     "EXIT",
     "UUID",
     "TICKET",
     "HOST",
     "SRC",
-    "CSS",
-    "DOM",
-    "API",
-    "SQL",
-    "HTML",
-    "JSON",
-    "YAML",
-    "XML",
-    "JWT",
-    "SSO",
-    "MFA",
-    "URL",
 }
 # the credential of a URL is masked before this runs (`[REDACTED]@`, the guard's `[masked]@`): it stays in the host part,
 # which _replace_url cuts at its last `@`
@@ -66,9 +52,13 @@ _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
 # digest's 202 lines held real route words), so each becomes an alias: Anonymizer._path
 _PATH_RE = re.compile(
     # `%+~` in a segment: a route's escaped space (`/zones/North%20Depot`); none of them before the path, where one
-    # would hide the `/` a path starts at (`~/zones/new` is `~` and `/zones/new`)
+    # would hide the `/` a path starts at (`~/zones/new` is `~` and `/zones/new`); optional `?query` on bare routes
     r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)"
-    r"((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!%+~-]+)+)"
+    r"((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!%+~-]+)+(?:\?[^\s'\"`)\]>]+)?)"
+)
+_HOST_PORT_PATH_RE = re.compile(r"((?:<host-\d+>|localhost|127\.0\.0\.1|\[::1\]):\d+)(/[^\s'\"`)\]>]*)")
+_COLON_PATH_RE = re.compile(
+    r"((?:<email>|[A-Za-z][A-Za-z0-9_-]{0,24}):)(?!//)((?:/?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.:#!%+~-]+)+|/[A-Za-z0-9_.:#!%+~-]+)(?:\?[^\s'\"`)\]>]+)?)"
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {
@@ -165,7 +155,9 @@ _QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
 # Playwright names the element a call hit by its markup, its text with it (`<span>…</span> intercepts pointer events`),
 # and playwright-cli's output the page's title: app text no quote marks (found in an audit)
 _MARKUP_TEXT_RE = re.compile(r"(<[A-Za-z][^<>]*>)[^<>]+(?=</)")
-_PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
+_PAGE_TITLE_RE = re.compile(
+    r"(Page Title:)[^\n]*?(?=\s+(?:- (?:Page URL:|Console:|Network:|Snapshot:|Events:|Error)|### )|$)"
+)
 # a run folder or a CSS selector by id or class named alone (found in an audit): its words are a route's or the app's
 _DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_.<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
 # a ticket's folder named alone, or in a path text() leaves whole (`tickets/<KEY>-<slug>`: one slash, no extension)
@@ -374,22 +366,25 @@ class Anonymizer:
         return f"{self._word(stem)}.{ext}" if stem and ext.lower() in _FILE_TYPES else self._word(seg)
 
     def _path(self, path, label=""):
-        """A route or a file path with its ids masked and its words aliased; the plugin's and the machine's kept."""
-        segs, rel = core.mask_ids(path).split("/")[1:], not path.startswith("/")
+        """A route or a file path with its ids masked, its words aliased and any bare query masked; the plugin's and
+        the machine's kept."""
+        path_only, q_sep, _q = path.partition("?")
+        segs, rel = core.mask_ids(path_only).split("/")[1:], not path_only.startswith("/")
         if label == "<plugin>" or (
-            not label and segs[:1] and segs[0] in _SYS_DIRS and not path.startswith(self._beside)
+            not label and segs[:1] and segs[0] in _SYS_DIRS and not path_only.startswith(self._beside)
         ):
-            return path
+            return path_only + ("?<query>" if q_sep else "")
         if (
             rel
+            and not q_sep
             and (  # `src/zones/Zone.tsx` is a source path; `PASS/FAIL`, `and/or`, `3/4` and the plugin's files are not
-                path.startswith(_PLUGIN_DIRS)
-                or not re.search(r"[A-Za-z]", "".join(path.split("/")[:-1]))
-                or (path.count("/") < 2 and not re.search(r"\.[A-Za-z0-9]{1,5}$", path))
+                path_only.startswith(_PLUGIN_DIRS)
+                or not re.search(r"[A-Za-z]", "".join(path_only.split("/")[:-1]))
+                or (path_only.count("/") < 2 and not re.search(r"\.[A-Za-z0-9]{1,5}$", path_only))
             )
         ):
             return path
-        return "".join("/" + self._seg(x) for x in segs)[rel:]
+        return "".join("/" + self._seg(x) for x in segs)[rel:] + ("?<query>" if q_sep else "")
 
     def _file(self, m):
         if self._own is None:
@@ -468,6 +463,8 @@ class Anonymizer:
         out = _SLUG_NAMED_RE.sub(lambda m: m.group(1) + self._word(m.group(2)), out)
         for slug in slugs:
             out = re.sub(rf"'{re.escape(slug)}'", f"'{self._word(slug)}'", out)
+        out = _HOST_PORT_PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2)), out)
+        out = _COLON_PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2)), out)
         out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
         for named in (_BARE_RUN_RE, _RUN_ID_RE):
             out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)
@@ -505,6 +502,8 @@ class Anonymizer:
             return self._cmd_word(name, vocab) + eq + (self._cmd_word(value, vocab) if value else "")
         if re.fullmatch(r"\d[\d.,:x]*%?", w) and re.search(r"\d{4}", w):
             return "<n>"  # a long number may be a ticket's, a record's, a phone's: the plugin's own are short
+        if re.fullmatch(r"\d+(?:/\d+)+", w) and sum(c.isdigit() for c in w) >= 4:
+            return "<n>"  # slash-separated date or phone/code (12/31/1985, 555/1234)
         if w.startswith("--") and not _safe_word(w, vocab):
             return "--" + self._word(w[2:])
         if "/" in w and "://" not in w and not w.startswith(("/", "./", "../", "~", "<", *_PLUGIN_DIRS)):
@@ -801,7 +800,7 @@ def _model_usage(events):
     """Token use per agent role: an agent's last line only (a bounced explorer stops again, with the totals so far)."""
     last = {}
     for e in events:
-        last[(e.get("role"), e.get("agent"))] = e
+        last[(str(e.get("role") or ""), str(e.get("agent") or ""))] = e
     if not last:
         return []
     num = lambda e, k: e.get(k) if isinstance(e.get(k), int) and not isinstance(e.get(k), bool) else 0
@@ -809,7 +808,7 @@ def _model_usage(events):
     for role in sorted({str(r) for r, _ in last}):
         mine = [e for (r, _), e in last.items() if str(r) == role]
         tot = lambda k, mine=mine: sum(num(e, k) for e in mine)
-        models = sorted({str(m) for e in mine for m in (e.get("models") or []) if isinstance(e.get("models"), list)})
+        models = sorted({str(m) for e in mine for m in (e.get("models") if isinstance(e.get("models"), list) else ())})
         peaks = [num(e, "peak_prompt") for e in mine]
         span = f"{min(peaks):,}" if min(peaks) == max(peaks) else f"{min(peaks):,} to {max(peaks):,}"
         lines.append(
@@ -908,7 +907,11 @@ def _notes(notes, said, anon):
     """## User Notes (bugs first, then by severity), then ## Agent Notes when there are any."""
     kind_rank, sev_rank = {"bug": 0, "nuisance": 1, "idea": 2}, {"high": 0, "med": 1, "low": 2, "": 3}
     lines = ["", f"## User Notes ({len(notes)})"] + ([] if notes else ["- None."])
-    order = lambda n: (kind_rank.get(n.get("kind"), 9), sev_rank.get(n.get("severity") or "", 9), n.get("ts") or "")
+    order = lambda n: (
+        kind_rank.get(n.get("kind") if isinstance(n.get("kind"), str) else "", 9),
+        sev_rank.get(n.get("severity") if isinstance(n.get("severity"), str) else "", 9),
+        str(n.get("ts") or ""),
+    )
     for n in sorted(notes, key=order):
         tag = f"{n.get('kind', 'nuisance')}" + (f" / {n['severity']}" if n.get("severity") else "")
         ctx_parts = [anon.name(n["run"]) if n.get("run") else "", anon.route(n["route"]) if n.get("route") else ""]
@@ -923,7 +926,7 @@ def _notes(notes, said, anon):
         ] + [
             f"- `{n.get('ts', '?')}` ({anon.name(str(n.get('run') or '?'))}, {anon.name(str(n.get('slug') or '?'))}): "
             f"{anon.text(n.get('text', ''))}"
-            for n in sorted(said, key=lambda n: n.get("ts") or "")
+            for n in sorted(said, key=lambda n: str(n.get("ts") or ""))
         ]
     return lines
 

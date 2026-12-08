@@ -561,14 +561,79 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertEqual(anon.command("grep -c FAIL qa-out/plan.json"), "grep -c FAIL qa-out/plan.json")
 
     def test_a_jira_project_key_that_is_also_a_tech_prefix_is_still_masked(self):
-        """`API-123`, `ES-5` and `SSO-9` pass as tech tokens (HTTP-500, UTF-8) unless the config names the key as the
-        project's: then they are the user's tickets, whatever else the prefix reads as."""
+        """#99(4): Overbroad prefixes (`API-123`, `ES-5`, `SSO-9`) are masked even when not configured; true standards
+        (`HTTP-500`, `UTF-8`) stay unless named as the project's key."""
         text = "API-123 failed after ES-5 and SSO-9 (HTTP-500, UTF-8)"
-        self.config(jiraKeyPrefix="API", jiraProject="ES")
+        self.config(jiraKeyPrefix="PROJ", jiraProject="PROJ")
         out = digest.Anonymizer(self.proj, core.config()).text(text)
-        self.assertEqual(out, "TICKET-1 failed after TICKET-2 and SSO-9 (HTTP-500, UTF-8)")
-        self.config()  # no project key named: the old reading
-        self.assertEqual(digest.Anonymizer(self.proj, core.config()).text(text), text)
+        self.assertEqual(out, "TICKET-1 failed after TICKET-2 and TICKET-3 (HTTP-500, UTF-8)")
+        self.config(jiraKeyPrefix="HTTP")
+        self.assertIn("TICKET-4", digest.Anonymizer(self.proj, core.config()).text(text))
+
+    def test_99_100_139_digest_leaks_malformed_events_and_db_fail_wording(self):
+        # #99(1): page title containing ' - ' masked completely up to '- Console:'
+        anon = digest.Anonymizer(self.proj, {"jiraProject": "PROJ"})
+        t1 = anon.excerpt("Page Title: Zones - Acmecorp Portal - Console: 1 errors")
+        self.assertNotIn("Acmecorp", t1)
+        self.assertIn("Console: 1 errors", t1)
+        # #99(2): host:port, localhost:port, label:/route, bare-route query, git@host:org/repo.git
+        for raw, leak in (
+            ("could not reach intra.acmecorp.com:8443/zones/north-depot", "north-depot"),
+            ("localhost:3000/zones/north-depot", "north-depot"),
+            ("route:/zones/north-depot", "north-depot"),
+            ("GET /api/zones?owner=jdoe&name=NorthDepot returned 500", "NorthDepot"),
+            ("git@github.com:acmecorp/zones-portal.git", "acmecorp"),
+        ):
+            out = anon.text(raw)
+            self.assertNotIn(leak, out, raw)
+        # #99(3): slash-separated dates/numbers in commands
+        for raw, leak in (
+            ("playwright-cli -s=qa fill e7 12/31/1985", "1985"),
+            ("playwright-cli -s=qa fill e7 '555/1234'", "555/1234"),
+        ):
+            self.assertNotIn(leak, anon.command(raw), raw)
+        # #100(1): hand-edited events with non-string/non-list fields don't traceback
+        bad_events = [
+            {"type": "user_note", "ts": "2026-12-08T10:00:00Z", "kind": ["bug"], "severity": {"a": 1}, "text": "hi"},
+            {
+                "type": "agent_usage",
+                "ts": "2026-12-08T10:00:00Z",
+                "role": ["qa-explorer"],
+                "agent": {"x": 1},
+                "models": 42,
+            },
+        ]
+        md = digest.render_digest(bad_events, anon)
+        self.assertIn("# qa-sdet Plugin Digest", md)
+        # #139: single usage error whose echoed route contains 'database' is NOT a confirmed DB failure
+        from qa_sdet import diagnostics
+
+        res = diagnostics.analyze(
+            [
+                {
+                    "ts": "2026-12-01T10:00:01Z",
+                    "v": "0.92.0",
+                    "type": "cli_error",
+                    "cmd": "dispatch",
+                    "exit_code": 2,
+                    "reason": "dispatch: '/admin/database/7' names no record; open one from its list page with --open-record",
+                }
+            ]
+        )
+        self.assertEqual([f.code for f in res.findings], [])
+        res_real = diagnostics.analyze(
+            [
+                {
+                    "ts": "2026-12-01T10:00:01Z",
+                    "v": "0.92.0",
+                    "type": "cli_error",
+                    "cmd": "card",
+                    "exit_code": 1,
+                    "reason": "sqlite3.OperationalError: database is locked",
+                }
+            ]
+        )
+        self.assertEqual([f.code for f in res_real.findings], ["recurring_cli_errors"])
 
     def test_a_command_keeps_only_what_is_known_safe(self):
         """Found in an audit: the mask of a command hid the shapes it knew (a `fill` value, a `--jql`), so every other

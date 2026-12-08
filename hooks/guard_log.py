@@ -14,53 +14,106 @@ import guard_paths
 
 @functools.cache
 def _masks():
-    """The secret shapes mask() hides, compiled on first use: an approved call writes no log and never needs them."""
+    """The secret shapes mask() hides, compiled on first use: an approved call writes no log and never needs them.
+    Kept in lockstep with lib/qa_sdet/scrub.py and plugin_log.py (tests/test_guard.py LibMirrorsGuard)."""
+    header_names = (
+        "authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|"
+        "x-xsrf-token|x-amz-security-token|x-session-id"
+    )
+    key_names = (
+        r"[A-Za-z0-9_-]{0,40}?(?:password(?:[0-9]{1,2}|[ _-]?(?:confirm(?:ation)?|repeat))?|"
+        r"passwd|pwd|passcode|passphrase|secret(?:[ _-]?string)?|token|api[ _-]?key|private[ _-]?key|"
+        r"secret[ _-]?key|access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id)"
+    )
+    exact_names = r"pass|otp|pin|tokens|credentials|auth|jsessionid|phpsessid|asp\.net_sessionid|jwt|bearer"
+    all_names = rf"{header_names}|{key_names}|{exact_names}"
     return [
-        (re.compile(r"(?i)(authorization\s*[:=]\s*)(\S+\s+)?[^\s'\"]+"), r"\1[masked]"),
-        (
-            re.compile(r"(?i)\b((?:set-)?cookie|x-api-key|x-auth-token)(\\?['\"]?\s*:\s*\\?['\"]?)[^'\"\\\n]+"),
-            r"\1\2[masked]",
-        ),  # header values (plain, quoted, or JSON-escaped)
-        (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]+"), r"\1 [masked]"),
-        # anywhere in a name (JIRA_API_TOKEN=, accessToken:), also as a JSON key ("password": "…", escaped in a dumped string)
+        # Headers (quoted or unquoted, including `'Authorization': 'Token ...'`, `proxy-authorization`, `X-Session-Id`)
         (
             re.compile(
-                r"(?i)(token|password|passwd|pwd|secret|(?:api|secret|access|private)[_-]?key)"
-                r"(\\?['\"]?\s*[=:]\s*\\?['\"]?)[^\s'\"&\\]+"
+                rf'(?i)\b({header_names})\b(["\']?\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)+"|\'(?:[^\'\\\n]|\\.)+\'|\\"(?:[^"\\\n]|\\[^"\n])+\\")'
+            ),
+            lambda m: (
+                m.group(1)
+                + m.group(2)
+                + ('\\"[masked]\\"' if m.group(0).endswith('\\"') else f"{m.group(0)[-1]}[masked]{m.group(0)[-1]}")
+            ),
+        ),
+        (
+            re.compile(
+                rf"(?i)\b({header_names})\b(\\?['\"]?\s*[:=]\s*\\?['\"]?)(?!\[masked)(?:(?:bearer|basic|token)\s+)?[^'\"\\\n&;]+"
             ),
             r"\1\2[masked]",
+        ),
+        (re.compile(r"(?i)\b(bearer|basic)\s+(?!\[masked)[\w.~+/=-]+"), r"\1 [masked]"),
+        # Quoted values for any secret name (handles multi-word passphrases and escaped quotes: PASSWORD='my secret ...')
+        (
+            re.compile(
+                rf'(?i)(?<![\w/-])((?:{all_names})["\'`*]{{0,2}}\s*[=:]\s*)'
+                r'(?:"(?:[^"\\\n]|\\.)+"|\'(?:[^\'\\\n]|\\.)+\'|\\"(?:[^"\\\n]|\\[^"\n])+\\")'
+            ),
+            lambda m: (
+                m.group(0)
+                if "[masked]" in m.group(0)
+                else m.group(1)
+                + ('\\"[masked]\\"' if m.group(0).endswith('\\"') else f"{m.group(0)[-1]}[masked]{m.group(0)[-1]}")
+            ),
+        ),
+        # Unquoted values for secret names (`export JWT=...`, `export SESSION_ID=...`, `password1=...`, `document.cookie=...`)
+        (
+            re.compile(
+                rf"(?i)(?<![\w/-])((?:{key_names}|jwt|session[_-]?id|document\.cookie|pass|passcode|passphrase|otp|credentials)"
+                r"\\?['\"]?\s*[=:]\s*\\?['\"]?)(?!\[masked|<|\$\{|\{|:\w)[^\s'\"&\\;]+"
+            ),
+            r"\1[masked]",
         ),
         (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?['\"]?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[masked]"),  # curl -b 'sid=…'
         (
             re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"),
             r"\1[masked]",
         ),  # --password x
-        (re.compile(r"(\s(?:-u|--user)\s*['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[masked]"),  # curl -u user:password
-        (re.compile(r"://[^\s/?#:@'\"]+:[^\s/?#@'\"]+@"), "://[masked]@"),
-        # a token by its own shape, anywhere (a clone URL, a header of any name): lib/qa_sdet/scrub.py LITERAL_REDACTIONS
+        (re.compile(r"(\s(?:-u|--user)(?:\s+|=)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[masked]"),  # curl -u user:password
+        # URL credentials (including `@` inside the password)
+        (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]+:[^/\s?#\"'`]+@"), r"\1[masked]@"),
+        # Java URL-rewritten `;jsessionid=...`
+        (re.compile(r"(?i)(;jsessionid=)(?!\[masked|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[masked]"),
+        # AWS secret access key
+        (
+            re.compile(
+                r"(?i)(\baws[ _-]?secret[ _-]?(?:access[ _-]?)?key\s*[:=]\s*['\"]?)(?!\[masked)[A-Za-z0-9/+=]{20,}"
+            ),
+            r"\1[masked]",
+        ),
+        # Known token shapes anywhere (lib/qa_sdet/scrub.py LITERAL_REDACTIONS)
         (
             re.compile(
                 r"\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_\w{30,}"
-                r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,})"
+                r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,}"
+                r"|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b|AIza[0-9A-Za-z_-]{35}\b|npm_[0-9A-Za-z]{30,}\b"
+                r"|SG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b)"
             ),
             "[masked]",
         ),
-        # the rest of LITERAL_REDACTIONS: a private key, and a secret URL parameter (a presigned link's X-Amz-Signature)
+        # Private key blocks (including PGP PRIVATE KEY BLOCK)
         (
             re.compile(
-                r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"
-                r"(?:\s*[A-Za-z0-9+/=]{16,})*)"
+                r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?"
+                r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:\s*[A-Za-z0-9+/=]{16,})*)"
             ),
             "[masked]",
         ),
+        # Secret query and fragment parameters (`?jwt=`, `#sig=`, `?bearer=`, `?phpsessid=`, `?pass=`, `?auth=`, …)
         (
             re.compile(
-                r"(?i)([?&](?:[A-Za-z0-9_-]{0,40}?(?:password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|"
-                r"secret[ _-]?key|access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
-                r"password[ _-]?(?:confirm(?:ation)?|repeat))|sig|signature|x-amz-signature|x-amz-credential|"
-                r"x-amz-security-token|x-goog-signature|x-goog-credential)=|\b(?:access_token|id_token|api_key|apikey)=)"
-                r"(?!\[masked|<|\$\{|\{|:\w)[^&\s\"'`#]+"
+                rf"(?i)([?&#](?:{key_names}|pass|auth|sig|signature|x-amz-signature|x-amz-credential|"
+                r"x-amz-security-token|x-goog-signature|x-goog-credential|jwt|bearer|phpsessid)=|"
+                r"\b(?:access_token|id_token|api_key|apikey)=)(?!\[masked|<|\$\{|\{|:\w)[^&\s\"'`#]+"
             ),
+            r"\1[masked]",
+        ),
+        # ADO.NET / Azure Storage connection strings
+        (
+            re.compile(r"(?i)((?:^|;)\s*(?:Password|Pwd|AccountKey|SharedAccessKey)\s*=\s*)(?!\[masked)[^;'\n\"`\s]+"),
             r"\1[masked]",
         ),
     ]

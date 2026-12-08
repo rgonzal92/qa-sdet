@@ -60,7 +60,10 @@ _MCP = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__\w")
 _BARE_QA_MEM = re.compile(r"\s*(?:\S*/)?qa-mem[\"']?\s+([a-z][a-z-]*)\b")
 _CHAINED = re.compile(r";|&&|\|\||\||playwright-cli")
 _QA_TOOL = re.compile(r"(?<![\w.-])(?:qa-mem|playwright-cli)(?![\w-])")
-_DB_FAIL = re.compile(r"(?i)memory DB|database|sqlite|traceback")
+_DB_FAIL = re.compile(
+    r"(?i)\bmemory DB\b|\bsqlite3?\b|\bdatabase (?:is locked|disk image is malformed|error|locked|corrupt)\b|"
+    r"\b(?:OperationalError|DatabaseError)\b|Traceback \(most recent call last\)"
+)
 _LOCKED = re.compile(r"(?i)locked|busy")
 _SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
@@ -849,7 +852,7 @@ def _slow_or_flaky_verbs(w: Window) -> Finding | None:
 
 
 def _token_price_cliff(w: Window) -> Finding | None:
-    last = {(e.get("role"), e.get("agent")): e for e in w.by_type["agent_usage"]}.values()
+    last = {(str(e.get("role") or ""), str(e.get("agent") or "")): e for e in w.by_type["agent_usage"]}.values()
     over = sum(int(_num(e.get("over_100k"))) for e in last)
     reqs = sum(int(_num(e.get("requests"))) for e in last)
     cached = sum(_num(e.get("cache_read")) for e in last)

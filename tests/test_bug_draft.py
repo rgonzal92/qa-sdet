@@ -266,6 +266,24 @@ class Evidence(Base):
         )
         self.assertEqual(bug_draft.unscrubbable(self.run, b), ["evidence/calls.json", "repro/BUG-1.spec.ts"])
         self.assertEqual(bug_draft.unscrubbable(self.run, {"id": "BUG-2"}), [])
+        # #153: unknown suffixes (.xml, no suffix) reported unscrubbable; .har and .log scrubbed by audit.scrub_run
+        from qa_sdet import audit
+
+        ev = self.run / "evidence"
+        (ev / "resp.xml").write_text("<password>hunter2hunter2</password>")
+        (ev / "curl-out").write_text("password=hunter2hunter2")
+        (ev / "BUG-3-network.log").write_text("password=hunter2hunter2")
+        (ev / "BUG-3.har").write_text('{"postData": {"text": "{\\"password\\": \\"hunter2hunter2\\"}"}}')
+        audit.scrub_run(self.run)
+        self.assertNotIn("hunter2hunter2", (ev / "BUG-3-network.log").read_text())
+        self.assertNotIn("hunter2hunter2", (ev / "BUG-3.har").read_text())
+        self.assertEqual(
+            bug_draft.unscrubbable(self.run, {"id": "BUG-4", "evidence": "evidence/resp.xml"}), ["evidence/resp.xml"]
+        )
+        self.assertEqual(
+            bug_draft.unscrubbable(self.run, {"id": "BUG-5", "evidence": "evidence/curl-out"}), ["evidence/curl-out"]
+        )
+        self.assertEqual(bug_draft.evidence(self.run, {"id": "BUG-4", "evidence": "evidence/resp.xml"}), [])
 
     def test_a_linked_extra_is_left_out(self):
         self.files("evidence/BUG-1.png")
