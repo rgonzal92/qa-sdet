@@ -329,7 +329,7 @@ def _ingest_pending(args: list[str]) -> int:
             roots=roots,
             page=(str(explorer["run_dir"]), str(explorer["slug"])) if explorer else None,
             ctx=_run_ctx(explorer),
-            who=role or "main",
+            who=role or ("subagent" if stops else "main"),
             mapper_out=_mapper_out(hin) if stops and role == "qa-mapper" else None,
             active=bool(hin.get("stop_hook_active")),
         )

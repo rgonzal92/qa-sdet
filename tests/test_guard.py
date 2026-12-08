@@ -352,6 +352,7 @@ class LibMirrorsGuard(unittest.TestCase):
         from qa_sdet import source_files
 
         self.assertEqual(source_files.SECRET_HOME_PATHS, g.SECRET_HOME_PATHS)
+        self.assertEqual(source_files.SECRET_DIRS, g.SECRET_DIRS)
 
     def test_lib_plugin_log_keeps_out_the_secrets_the_guard_masks(self):  # a Basic credential reached the log
         from qa_sdet import plugin_log as pl

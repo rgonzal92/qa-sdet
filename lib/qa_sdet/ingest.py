@@ -746,12 +746,12 @@ def _tree(root):
     return core.qa_out_of(root)
 
 
-def ingest_pending(root, only=None, known: Known | None = None):
-    """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and code map that changed
-    since its last ingest; `only`: that one file of the tree (a plan.json as it is written), scrubbed and ingested alone.
-    `known` (Known): the triages of run files made already, taken for the same run; each made here is added to it.
-    Never raises. Touches nothing when root doesn't exist, and no DB when there is nothing new (the hook runs
-    everywhere)."""
+def ingest_pending(root, only=None, known: Known | None = None, include_codemaps: bool = True):
+    """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and (when
+    `include_codemaps` is True: qa-mapper stop or manual CLI ingest) code map that changed since its last ingest;
+    `only`: that one file of the tree (a plan.json as it is written), scrubbed and ingested alone. `known` (Known): the
+    triages of run files made already, taken for the same run; each made here is added to it. Never raises. Touches
+    nothing when root doesn't exist, and no DB when there is nothing new (the hook runs everywhere)."""
     root = _tree(root)
     if not root.is_dir() or root.is_symlink():
         return 0
@@ -759,7 +759,9 @@ def ingest_pending(root, only=None, known: Known | None = None):
         scrub.scrub_tree(root, held=run_folder.write_lock)
     else:
         scrub.scrub_file(Path(only), run_folder.write_lock)
-    if not pending(root, only):  # the common case on every stop: nothing new, so no DB, no lock
+    if not pending(
+        root, only, include_codemaps=include_codemaps
+    ):  # the common case on every stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
         try:  # default.db and never reach the app's once it is fixed; they wait for the next hook run instead
@@ -774,7 +776,9 @@ def ingest_pending(root, only=None, known: Known | None = None):
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(db.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # Stop and SubagentStop may fire together
-        todo = pending(root, only)  # re-read under the lock: another hook may have ingested or the agent rewritten
+        todo = pending(
+            root, only, include_codemaps=include_codemaps
+        )  # re-read under the lock: another hook may have ingested or the agent rewritten
         if not todo:
             return 0
         con = core.connect()
@@ -815,21 +819,21 @@ class Pending:
     trace_only: bool  # the same plan, its trace a dirty repo held back: retry the trace alone
 
 
-def pending(root, only=None) -> list[Pending]:
-    """The run files, plan.json and code-map-*.json whose content changed since their last ingest, or a run file whose
-    logs did (_logs_stamp), or a plan whose trace a dirty repo held back (trace only: Sentinel.held), oldest first.
-    A file whose sentinel has its stat, unchanged since, is not read again; a settled one whose sentinel lacks it gets
-    it now."""
+def pending(root, only=None, include_codemaps: bool = True) -> list[Pending]:
+    """The run files, plan.json and (when `include_codemaps`) code-map-*.json whose content changed since their last
+    ingest, or a run file whose logs did (_logs_stamp), or a plan whose trace a dirty repo held back (trace only:
+    Sentinel.held), oldest first. A file whose sentinel has its stat, unchanged since, is not read again; a settled one
+    whose sentinel lacks it gets it now."""
     out, settled_by = [], time.time_ns() - SETTLE_NS
     for f in (
         [Path(only)]
         if only is not None
         else [
             *(f for d in _run_dirs(root) for f in (*run_folder.run_files(d), run_folder.plan(d)) if f.exists()),
-            *(root / "init").glob("code-map-*.json"),
+            *((root / "init").glob("code-map-*.json") if include_codemaps else ()),
         ]
     ):  # run folders: tickets in qa-out/tickets (older ones and plans in qa-out), every other run in qa-out/runs;
-        # code maps in qa-out/init
+        # code maps in qa-out/init (ingested only for qa-mapper stop or manual CLI ingest)
         try:
             st = f.stat()  # before the read: a write after it changes the stat the next pass sees
             stamp = f"{st.st_mtime_ns} {st.st_ctime_ns} {st.st_size}"

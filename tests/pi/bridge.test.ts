@@ -1296,3 +1296,86 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
     }
   });
 });
+
+describe("audit security & parity fixes (#115, #149, #157)", () => {
+  it("#115: strips leading @, decodes file:// and normalizes Unicode spaces before guard and isQaWorkLikely", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
+      const data = String(env.QA_SDET_DATA);
+      const cookies = path.join(data, "profiles", "main", "Default", "Cookies");
+      const db = path.join(data, "memory.db");
+      fs.mkdirSync(path.dirname(cookies), { recursive: true });
+      fs.writeFileSync(cookies, "x");
+      fs.writeFileSync(db, "");
+      const encodedDb = `file://${db.replace("memory", "m%65mory")}`;
+      const cases: [string, string, string, string][] = [
+        ["read", `@${cookies}`, "", "deny"],
+        ["write", `@${db}`, "", "deny"],
+        ["write", encodedDb, "", "deny"],
+        ["read", `@${cookies}`, "qa-mapper", "deny"],
+        ["read", `@${env.QA_SDET_CONFIG}`, "qa-mapper", "deny"],
+        ["read", `@${db}`, "qa-mapper", "deny"],
+        ["read", "@/etc/hostname", "qa-mapper", "undecided"],
+      ];
+      for (const [toolName, rawPath, agentType, wantDecision] of cases) {
+        const payload = normalizeToolCall({ toolName, input: { path: rawPath }, cwd: proj, agentType });
+        assert.equal(isQaWorkLikely(payload, env), true, `isQaWorkLikely(${toolName}, ${rawPath})`);
+        const res = await runPreToolUse(ROOT, payload, env);
+        assert.equal(res.decision, wantDecision, `${agentType || "main"} ${toolName} ${rawPath}`);
+        assert.equal(guardAction(res, toolName, Boolean(agentType)), "block");
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("#149: createLfLineSplitter preserves UTF-8 characters split across Buffer chunks", () => {
+    const lines: string[] = [];
+    const splitter = createLfLineSplitter((l) => lines.push(l));
+    const full = Buffer.from('{"text":"café — 日本"}\n', "utf8");
+    // split right inside the 2-byte UTF-8 sequence for 'é' (0xc3 0xa9)
+    const idx = full.indexOf(0xc3);
+    splitter.push(full.subarray(0, idx + 1));
+    splitter.push(full.subarray(idx + 1));
+    splitter.flush();
+    assert.deepEqual(lines, ['{"text":"café — 日本"}']);
+  });
+
+  it("#157: inherited thinking level checks model cap; registry id with / and bare id work; explicit skips bad config", () => {
+    const models: PiModelRef[] = [
+      { provider: "acme", id: "capped", reasoning: true, thinkingLevelMap: { xhigh: null, max: null } },
+      { provider: "openrouter", id: "anthropic/claude-x", reasoning: true },
+    ];
+    const capped = resolveSubagentModel({
+      role: "qa-explorer",
+      availableModels: models,
+      activeThinking: "max",
+      config: { subagents: { "qa-explorer": { model: "acme/capped", effort: "inherit" } } },
+    });
+    assert.equal(capped.ok, false);
+    const openrouter = resolveSubagentModel({
+      role: "qa-explorer",
+      availableModels: models,
+      config: { subagents: { "qa-explorer": { model: "anthropic/claude-x" } } },
+    });
+    assert.equal(openrouter.ok, true);
+    if (openrouter.ok) assert.equal(openrouter.modelSpec, "openrouter/anthropic/claude-x");
+    const bare = resolveSubagentModel({
+      role: "qa-explorer",
+      availableModels: [],
+      config: { subagents: { "qa-explorer": { model: "gpt-5" } } },
+    });
+    assert.equal(bare.ok, true);
+    if (bare.ok) assert.equal(bare.modelSpec, "gpt-5");
+    const override = resolveSubagentModel({
+      role: "qa-explorer",
+      availableModels: models,
+      explicitModel: "acme/capped",
+      explicitThinking: "high",
+      config: { subagents: { defaults: "not-an-object" } },
+    });
+    assert.equal(override.ok, true);
+  });
+});

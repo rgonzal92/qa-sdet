@@ -470,9 +470,11 @@ def at_stop(stop: Stop) -> list[str]:
     if stop.page:  # the copy stays: a bounced explorer may write its file again (the report or dispatch drops it)
         results.carry_prior(*stop.page, keep=True)
     known: Known = {}  # memory's triage of each run file it saves: owed takes it for the same run
+    # #147: only qa-mapper's stop (or manual CLI ingest) may ingest code maps; an explorer's stop never does
+    include_codemaps = stop.who in ("qa-mapper", "main")
     for root in stop.roots:
         try:
-            ingest.ingest_pending(root, known=known)
+            ingest.ingest_pending(root, known=known, include_codemaps=include_codemaps)
         except Exception as e:  # noqa: BLE001
             _hook_error(root, "ingest", plugin_log.active_run_context(root), e)
             print(f"qa-mem: {e}", file=sys.stderr)

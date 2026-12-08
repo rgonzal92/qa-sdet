@@ -19,7 +19,27 @@ GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
 EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages
 QA_ROLES = {"qa-explorer", "qa-mapper"}  # the plugin's subagents: each of their calls is QA work
 WRITE_TOOLS, PATH_KEYS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}, ("file_path", "notebook_path", "path")
+EXTRA_PATH_KEYS = ("directory", "dir", "file", "source", "destination", "target", "paths")
 FILE_TOOLS = WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}
+FILE_TOOL_ALIASES = {
+    "read": "Read",
+    "view": "Read",
+    "notebookread": "Read",
+    "write": "Write",
+    "edit": "Edit",
+    "multiedit": "MultiEdit",
+    "notebookedit": "NotebookEdit",
+    "grep": "Grep",
+    "glob": "Glob",
+    "ls": "LS",
+}
+SEARCH_TOOLS = {"Grep", "Glob", "LS"}
+
+
+def canonical_file_tool(tool):
+    """Canonical Claude Code file tool name for case/space/alias variants (`WRITE`, `'Write '`, `View`, `NotebookRead`),
+    or None."""
+    return FILE_TOOL_ALIASES.get(clean(tool or "").strip().lower())
 
 
 # ---------- hosts ----------
@@ -117,8 +137,19 @@ def under(p, root):
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def under_ci(p, root):
+    """Case-insensitive `under` for protection/deny boundaries (macOS APFS and Windows fold folder case)."""
+    pl, rl = p.lower(), root.lower()
+    return pl == rl or pl.startswith(rl.rstrip(os.sep) + os.sep)
+
+
 def ancestor(p, root):  # p is a folder strictly above root
     return root.startswith(p.rstrip(os.sep) + os.sep)
+
+
+def ancestor_ci(p, root):  # case-insensitive `ancestor` for protection/deny boundaries
+    pl, rl = p.lower(), root.lower()
+    return rl.startswith(pl.rstrip(os.sep) + os.sep)
 
 
 def home():
@@ -135,7 +166,7 @@ def profiles():
 
 
 def in_profile(p):
-    return any(under(p, r) for r in profiles())
+    return any(under_ci(p, r) for r in profiles())
 
 
 def spelled(p):
@@ -148,11 +179,11 @@ def spelled(p):
 
 def mentions_data_dir(text, folder=DATA_DIR):
     """A folder named whole (spelled): followed by no -, . or word character, so a sibling (qa-sdet.bak) is not it."""
-    return any(re.search(re.escape(f) + r"(?![\w.-])", text) for f in spelled(folder))
+    return any(re.search(re.escape(f) + r"(?![\w.-])", text, re.I) for f in spelled(folder))
 
 
 def mentions_profile(text):
-    return "qa-sdet/profiles" in text or any(mentions_data_dir(text, r) for r in profiles())
+    return "qa-sdet/profiles" in text.lower() or any(mentions_data_dir(text, r) for r in profiles())
 
 
 def as_read(text):
@@ -221,11 +252,32 @@ def clean(v):
     return str(v).encode("utf-8", "replace").decode("utf-8").replace("\0", "")
 
 
-def tool_paths(tin):
-    """Every path field present: a decoy `file_path` beside the `path` Grep uses must not hide the real target. Each
-    also as Claude Code reads it: it resolves `..` before any link (`/bin/../x` is `/x`)."""
-    raw = [clean(tin[k]) for k in PATH_KEYS if tin.get(k)] or [""]
+def _expand_path_variants(raw):
     return list(dict.fromkeys(q for p in raw for q in (p, os.path.normpath(p) if p else p)))
+
+
+def tool_paths(tin):
+    """Every path field present in PATH_KEYS: a decoy `file_path` beside the `path` Grep uses must not hide the real
+    target. Each also as Claude Code reads it: it resolves `..` before any link (`/bin/../x` is `/x`). Empty list when
+    no PATH_KEYS field is given."""
+    raw = [clean(tin[k]) for k in PATH_KEYS if tin.get(k)]
+    return _expand_path_variants(raw)
+
+
+def explicit_paths(tin):
+    """Every path value present in PATH_KEYS or EXTRA_PATH_KEYS (including list-valued `paths`), normalized."""
+    raw = [clean(tin[k]) for k in PATH_KEYS if tin.get(k)]
+    for k in EXTRA_PATH_KEYS:
+        v = tin.get(k)
+        if isinstance(v, str) and v:
+            raw.append(clean(v))
+        elif isinstance(v, list):
+            raw += [clean(x) for x in v if isinstance(x, str) and x]
+    return _expand_path_variants(raw)
+
+
+def has_extra_path_keys(tin):
+    return any(tin.get(k) for k in EXTRA_PATH_KEYS)
 
 
 def agent_role(data):
@@ -256,7 +308,7 @@ def in_scope(data):
         roots = profiles() | {DATA_DIR}
         if tool == "Bash":
             cwd_real = real(cwd_of(data), "/")
-            if any(under(cwd_real, r) for r in roots):
+            if any(under_ci(cwd_real, r) for r in roots):
                 return True
             text, ups = (
                 clean(tin.get("command") or ""),
@@ -266,15 +318,18 @@ def in_scope(data):
                 QA_TOOL_RE.search(t) or mentions_profile(t) or any(mentions_data_dir(t, p) for p in [DATA_DIR, *ups])
                 for t in dict.fromkeys((text, as_read(text)))
             )
-        if tool in FILE_TOOLS:
+        canon = canonical_file_tool(tool)
+        if canon is not None or explicit_paths(tin):
             text, cwd = " ".join(clean(v) for v in tin.values() if isinstance(v, str)), cwd_of(data)
-            paths = [real(q or ".", cwd) for q in tool_paths(tin)]
-            if tool == "Glob" and tin.get("pattern"):
-                paths += [real(os.path.join(q or ".", clean(tin["pattern"])), cwd) for q in tool_paths(tin)]
+            raw_ps = explicit_paths(tin) or (["."] if canon in SEARCH_TOOLS else [])
+            paths = [real(q, cwd) for q in raw_ps]
+            if canon == "Glob" and tin.get("pattern"):
+                bases = raw_ps or ["."]
+                paths += [real(os.path.join(q, clean(tin["pattern"])), cwd) for q in bases]
             return (
                 mentions_data_dir(text)
                 or mentions_profile(text)
-                or any(under(p, r) or ancestor(p, r) for p in paths for r in roots)
+                or any(under_ci(p, r) or ancestor_ci(p, r) for p in paths for r in roots)
             )
         return False
     except Exception:  # noqa: BLE001 - a scope check that fails must not let QA work through unchecked

@@ -445,9 +445,12 @@ def record_call(data):
 
 
 def empty_search(raw, err):
-    """grep found nothing: exit 1 with no other text, and grep is the last command of the call's last pipeline (whose
-    exit the shell reports for the whole call). An answer, not a failure."""
-    if not isinstance(err, str) or not re.fullmatch(r"(?i)\s*(?:exit(?: code)?:?\s*1)?\s*", err):
+    """grep found nothing: exit 1 with no other text (Claude Code's `Exit code 1` or Pi's `(no output)\\n\\nCommand
+    exited with code 1`), and grep is the last command of the call's last pipeline (whose exit the shell reports for
+    the whole call). An answer, not a failure."""
+    if not isinstance(err, str) or not re.fullmatch(
+        r"(?i)\s*(?:\(no output\)\s*)?(?:(?:command\s+)?exit(?:ed)?(?:\s+with)?(?:\s+code)?:?\s*1)?\s*", err
+    ):
         return False
     try:
         lex = shlex.shlex(raw.replace("\n", ";"), posix=True, punctuation_chars=True)

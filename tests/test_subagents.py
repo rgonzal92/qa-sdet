@@ -104,7 +104,7 @@ class PiCases(unittest.TestCase):
                     self.assertTrue(r.errors, "expected a config error")
                     continue
                 self.assertEqual(r.errors, ())
-                key = {"built-in": None}  # no key set it: the session's
+                key = {"built-in": None, "pi settings": None}  # no key set it: the session's, or Pi's own settings
                 got = {
                     "model": r.model,
                     "model_key": key.get(r.model_source, r.model_source),
@@ -129,6 +129,14 @@ class Payload(unittest.TestCase):
         )
         with self.assertRaisesRegex(core.BadInput, "turbo"):
             subagents.agent_payload("qa-mapper", {"subagents": {"defaults": {"effort": "turbo"}}}, "claude", NO_ENV)
+        # #157: non-object agent entry reports its error once, not twice (once per field)
+        with self.assertRaises(core.BadInput) as ctx:
+            subagents.agent_payload("qa-explorer", {"subagents": {"qa-explorer": "bad"}}, "claude", NO_ENV)
+        self.assertEqual(str(ctx.exception).count("must be an object"), 1)
+        # #157: Pi configured model with no effort shows `pi settings` in `qa-mem agents`
+        table, bad = subagents.format_table({"subagents": {"pi": {"defaults": {"model": "acme/model-a"}}}}, "pi")
+        self.assertFalse(bad)
+        self.assertIn("effort pi settings", table)
 
 
 class ValidateConfig(unittest.TestCase):

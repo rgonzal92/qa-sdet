@@ -1,6 +1,6 @@
 """Each subagent's model and effort from config.json's `subagents` block, for the platform it runs on (Claude Code or
 Pi): resolved field by field, validated so a bad value fails instead of being swapped for another, and shown by
-`qa-mem agents`. hooks/guard.py keeps a copy of the Claude Code resolver (tests/test_guard.py LibMirrorsGuard)."""
+`qa-mem agents`."""
 
 from __future__ import annotations
 
@@ -138,9 +138,13 @@ def _overridden(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def shown(value: str | None, source: str) -> str:
-    """A resolved field as doctor and `qa-mem agents` print it: its value, `env` when a Claude Code env var sets it, else
-    `inherit`."""
-    return value or ("env" if source in CLAUDE_OVERRIDES.values() else INHERIT)
+    """A resolved field as doctor and `qa-mem agents` print it: its value, `env` when a Claude Code env var sets it,
+    `pi settings` when Pi uses the model's own thinking settings, else `inherit`."""
+    if value:
+        return value
+    if source in CLAUDE_OVERRIDES.values():
+        return "env"
+    return "pi settings" if source == "pi settings" else INHERIT
 
 
 def _env_warnings(env: Mapping[str, str]) -> list[str]:
@@ -165,12 +169,15 @@ def resolve(
     for field in FIELDS:
         value, key, error = _field(layers, field, platform)
         if error:
-            errors.append(error)
+            if error not in errors:
+                errors.append(error)
             value = None
         if key is None:
             value = BUILTIN_CLAUDE.get(name, (None, None))[FIELDS.index(field)] if platform == "claude" else None
         values[field] = None if value == INHERIT or error else value
         sources[field] = key or "built-in"
+    if platform == "pi" and values["model"] is not None and sources["effort"] == "built-in":
+        sources["effort"] = "pi settings"
     model_key = sources["model"]
     if platform == "pi" and values["model"] and values["model"].lower() in CLAUDE_MODELS:  # never a Pi model id
         errors.append(
@@ -279,7 +286,8 @@ def format_table(cfg: JsonObj, platform: str = "active", as_json: bool = False) 
     lines = []
     for r in rows:
         model = f"{shown(r.model, r.model_source)} ({r.model_source})"
-        effort = f"{shown(r.effort, r.effort_source)} ({r.effort_source})"
+        eff_label = shown(r.effort, r.effort_source)
+        effort = eff_label if eff_label == r.effort_source else f"{eff_label} ({r.effort_source})"
         lines.append(f"{r.platform:<6}  {r.name:<{width}}  model {model}  effort {effort}")
         lines += [f"  FIX  {e}" for e in r.errors] + [f"  note {w}" for w in r.warnings]
     return "\n".join(lines), bad

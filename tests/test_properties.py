@@ -559,17 +559,17 @@ else:
             ),
             st.lists(st.sampled_from(["-P", "-L", "-e", "-@", "--", "-x", "--logical"]), max_size=2),
             st.sampled_from(["&&", ";", "\n"]),
-            st.sampled_from(["", "true && ", "false || ", "true; "]),
+            st.sampled_from(["", "true && ", "false || ", "true; ", "true ||\n", "echo a |\n"]),
             st.booleans(),
             st.sampled_from(["ls", "playwright-cli -s=qa snapshot"]),
         )
         def test_cd_into_a_folder_of_the_read_set(self, target, flags, op, before, extra, follow):
             """`cd [-P|-L] DIR` into a folder of the read set (or the project root, without adding project files to the
-            read set) where it surely runs (first, after `;`, or after `&&` with only `&&` after it)."""
+            read set): ADR 0002 (2026-12-08 circuit breaker) approves it only as segment 0 with `&&`."""
             spelled, readable, *_ = self.folders().get(target, (target, False))
             words = [*flags, spelled, *(["x"] if extra else [])]
             cmd = f"{before}cd {' '.join(words)} {op} {follow}"
-            sure = before in ("", "true; ") or (before == "true && " and op == "&&")
+            sure = before == "" and op == "&&"
             can_cd = readable or target == "project"
             can_follow = readable if follow == "ls" else True
             want = can_cd and can_follow and all(f in ("-P", "-L") for f in flags) and not extra and sure

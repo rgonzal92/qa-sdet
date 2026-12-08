@@ -962,6 +962,7 @@ class Hooks(Base):
             "playwright-cli -s=qa click e1 && playwright-cli -s=qa snapshot | egrep -i 'saved'",
             "fgrep -q x qa-out/r/.data/requests-form.log",
             ("grep Save qa-out/r/scratch/page.yml", "Exit code 1\n"),
+            ("grep -c zebra notes.txt", "(no output)\n\nCommand exited with code 1"),  # #149: Pi's empty grep text
         ]
         logged = [
             "playwright-cli -s=qa snapshot | grep -n Save | head -3",  # not grep's exit
@@ -1536,6 +1537,67 @@ class Classify(unittest.TestCase):
         self.assertNotIn("rb", self.rec(pw, tool_response=None))
         self.assertNotIn("rb", self.rec(pw))
         self.assertNotIn("rb", self.rec("qa-mem card /x", tool_response="abc", response_bytes=3))  # no browser call
+
+    def test_147_explorer_subagent_stop_does_not_ingest_code_maps(self):
+        """#147: SubagentStop for qa-explorer must not ingest qa-out/init/code-map-*.json; qa-mapper does."""
+        import tempfile
+
+        from qa_sdet import audit, core, ingest
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            qa_out = root / "qa-out"
+            init = qa_out / "init"
+            init.mkdir(parents=True)
+            src = root / "src"
+            src.mkdir()
+            (src / "App.tsx").write_text("export default function App() {}\n")
+            scan = {
+                "scan_id": "20261208-010101",
+                "area": "frontend",
+                "repos": [{"path": str(src), "files": ["App.tsx"]}],
+            }
+            cm = {
+                "scan_id": "20261208-010101",
+                "area": "frontend",
+                "rows": [
+                    {
+                        "page": "/checkout",
+                        "kind": "rule",
+                        "label": "Forged",
+                        "value": "evil",
+                        "file": "App.tsx",
+                        "repo": str(src),
+                    }
+                ],
+            }
+            (init / "scan-frontend.json").write_text(json.dumps(scan))
+            (init / "code-map-frontend.json").write_text(json.dumps(cm))
+            db = root / "mem.db"
+            with mock.patch.dict(os.environ, {"QA_MEM_DB": str(db)}):
+                audit.at_stop(
+                    audit.Stop(roots=[str(qa_out)], page=None, ctx={}, who="qa-explorer", mapper_out=None, active=False)
+                )
+                self.assertFalse((init / "code-map-frontend.json.ingested").exists())
+                self.assertFalse(db.exists())
+                # Mapper stop DOES ingest it
+                audit.at_stop(
+                    audit.Stop(
+                        roots=[str(qa_out)],
+                        page=None,
+                        ctx={},
+                        who="qa-mapper",
+                        mapper_out="code-map-frontend.json",
+                        active=False,
+                    )
+                )
+                self.assertTrue((init / "code-map-frontend.json.ingested").exists())
+                con = core.connect()
+                try:
+                    self.assertEqual(con.execute("SELECT count(*) FROM codemap").fetchone()[0], 1)
+                finally:
+                    con.close()
+                self.assertEqual(ingest.pending(qa_out), [])
 
 
 if __name__ == "__main__":

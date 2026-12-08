@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 
 export const SKILL_NAMES = [
   "qa-setup",
@@ -96,9 +98,28 @@ export type ResolvedSubagentModel =
 
 const LONG_PROMPT_TOKENS = 100_000;
 
+const UNICODE_SPACE_RE = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g;
+
 function expandTilde(p: string, homeDir: string): string {
   if (p === "~") return homeDir;
   if (p.startsWith("~/")) return path.join(homeDir, p.slice(2));
+  return p;
+}
+
+/** Mirror Pi's file-tool path normalization before the guard reads the call (#115): map Unicode spaces to ASCII space,
+ * strip one leading `@`, and decode `file://` URLs via `fileURLToPath` (leaving malformed `file://` untouched so
+ * `isQaWorkLikely` and the guard fail closed). Non-strings pass through untouched for guard type checks. */
+export function normalizePiPath(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  let p = raw.replace(UNICODE_SPACE_RE, " ");
+  if (p.startsWith("@")) p = p.slice(1);
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = fileURLToPath(p);
+    } catch {
+      return raw;
+    }
+  }
   return p;
 }
 
@@ -130,36 +151,38 @@ export function normalizeToolCall(params: {
       tool_input = { command: typeof raw.command === "string" ? raw.command : "" };
       break;
     case "read": {
-      const p = raw.path ?? raw.file_path ?? "";
+      const p = normalizePiPath(raw.path ?? raw.file_path ?? "");
       tool_name = "Read";
       tool_input = { ...raw, file_path: p, path: p };
       break;
     }
     case "write": {
-      const p = raw.path ?? raw.file_path ?? "";
+      const p = normalizePiPath(raw.path ?? raw.file_path ?? "");
       tool_name = "Write";
       tool_input = { ...raw, file_path: p, path: p };
       break;
     }
     case "edit": {
-      const p = raw.path ?? raw.file_path ?? "";
+      const p = normalizePiPath(raw.path ?? raw.file_path ?? "");
       tool_name = "Edit";
       tool_input = { ...raw, file_path: p, path: p };
       break;
     }
     case "grep":
       tool_name = "Grep";
-      tool_input = { ...raw, path: raw.path ?? "." };
+      tool_input = { ...raw, path: normalizePiPath(raw.path ?? ".") };
       break;
     case "find":
       tool_name = "Glob";
-      tool_input = { ...raw, path: raw.path ?? ".", pattern: raw.pattern ?? "*" };
+      tool_input = { ...raw, path: normalizePiPath(raw.path ?? "."), pattern: raw.pattern ?? "*" };
       break;
     case "ls":
       tool_name = "LS";
-      tool_input = { ...raw, path: raw.path ?? "." };
+      tool_input = { ...raw, path: normalizePiPath(raw.path ?? ".") };
       break;
     default:
+      if ("path" in tool_input) tool_input.path = normalizePiPath(tool_input.path);
+      if ("file_path" in tool_input) tool_input.file_path = normalizePiPath(tool_input.file_path);
       break;
   }
 
@@ -262,7 +285,7 @@ export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.Pro
     const globs = (glob as string[]).map(clean).flatMap((g) => (g.startsWith("/") ? [g] : qs.map((d) => `${d}/${g}`)));
     for (const q of [...qs, ...globs]) {
       const base = [cwd, cwdReal].find((b) => under(q, b));
-      if (/\.\.|~|\$/.test(q) || (path.isAbsolute(q) && !base)) return true;
+      if (/\.\.|~|\$|^@|^file:/i.test(q) || UNICODE_SPACE_RE.test(q) || (path.isAbsolute(q) && !base)) return true;
       let p = cwdReal;
       for (const part of (base ? q.slice(base.length) : q).split("/").filter((x) => x && x !== ".")) {
         p = path.join(p, part);
@@ -295,7 +318,7 @@ export function shouldRunPostToolUse(
   if (event.isError) return true;
   if (event.toolName === "bash") return Boolean(qaOut && fs.existsSync(path.join(qaOut, ".active")));
   if (isSubagent) return true;
-  const p = event.input.path ?? event.input.file_path;
+  const p = normalizePiPath(event.input.path ?? event.input.file_path);
   if (typeof p !== "string" || !p) return false;
   const abs = path.resolve(cwd, expandTilde(p, env.HOME || os.homedir()));
   return [abs, realish(abs)].some((x) => x.split(path.sep).includes("qa-out"));
@@ -582,7 +605,10 @@ export async function runIngestPending(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const qaMem = path.join(pluginRoot, "bin", "qa-mem");
-  const qaOut = findQaOut(params.cwd) ?? path.join(params.cwd, "qa-out");
+  const qaOut =
+    findQaOut(params.cwd) ??
+    (env.CLAUDE_PROJECT_DIR ? findQaOut(env.CLAUDE_PROJECT_DIR) : null) ??
+    path.join(env.CLAUDE_PROJECT_DIR || params.cwd, "qa-out");
   const hookPayload: Record<string, unknown> = {
     hook_event_name: params.hookEventName,
     cwd: params.cwd,
@@ -696,6 +722,7 @@ export function discoverSubagents(pluginRoot: string): string[] {
 }
 
 const LEGACY_PI_ROLE: Record<string, string> = { "qa-explorer": "explorer", "qa-mapper": "mapper" };
+const CLAUDE_MODEL_ALIASES = new Set(["haiku", "sonnet", "opus", "fable"]);
 const THINKING_SUFFIX_RE = /:(off|minimal|low|medium|high|xhigh|max)$/i;
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
@@ -750,7 +777,8 @@ function findModelInPool(
   if (slash > 0) {
     const prov = trimmed.slice(0, slash).toLowerCase();
     const id = trimmed.slice(slash + 1);
-    return pool.find((m) => m.provider.toLowerCase() === prov && m.id === id);
+    const exact = pool.find((m) => m.provider.toLowerCase() === prov && m.id === id);
+    if (exact) return exact;
   }
   if (preferredProvider) {
     const pref = pool.find(
@@ -773,17 +801,23 @@ export function resolveSubagentModel(params: {
 }): ResolvedSubagentModel {
   const { role } = params;
   const config = params.config ?? {};
-  if (typeof config.parseError === "string") return { ok: false, error: `qa-sdet config: ${config.parseError}` };
-  const { layers, error } = subagentLayers(role, config);
-  if (error) return { ok: false, error: `${role}: ${error}` };
-  const fromConfig = { model: subagentField(layers, "model"), effort: subagentField(layers, "effort") };
-  for (const f of [fromConfig.model, fromConfig.effort]) if (f.error) return { ok: false, error: `${role}: ${f.error}` };
-  const model = params.explicitModel?.trim()
-    ? { value: params.explicitModel.trim(), source: "qa_agent model" }
-    : fromConfig.model;
-  const effort = params.explicitThinking?.trim()
-    ? { value: params.explicitThinking.trim().toLowerCase(), source: "qa_agent thinking" }
-    : fromConfig.effort;
+  const explicitModel = params.explicitModel?.trim();
+  const explicitThinking = params.explicitThinking?.trim();
+  let model: { value?: string; source?: string; error?: string };
+  let effort: { value?: string; source?: string; error?: string };
+  if (explicitModel && explicitThinking) {
+    model = { value: explicitModel, source: "qa_agent model" };
+    effort = { value: explicitThinking.toLowerCase(), source: "qa_agent thinking" };
+  } else {
+    if (typeof config.parseError === "string") return { ok: false, error: `qa-sdet config: ${config.parseError}` };
+    const { layers, error } = subagentLayers(role, config);
+    if (error) return { ok: false, error: `${role}: ${error}` };
+    model = explicitModel ? { value: explicitModel, source: "qa_agent model" } : subagentField(layers, "model");
+    effort = explicitThinking
+      ? { value: explicitThinking.toLowerCase(), source: "qa_agent thinking" }
+      : subagentField(layers, "effort");
+    for (const f of [model, effort]) if (f.error) return { ok: false, error: `${role}: ${f.error}` };
+  }
 
   let chosen: PiModelRef | undefined;
   let modelSpec: string | undefined;
@@ -799,8 +833,8 @@ export function resolveSubagentModel(params: {
     chosen = findModelInPool(spec, params.availableModels, params.activeModel?.provider);
     if (chosen) {
       modelSpec = `${chosen.provider}/${chosen.id}`;
-    } else if (params.availableModels.length === 0 && spec.includes("/")) {
-      modelSpec = spec; // no registry to check against: passed as written, Pi says if it is wrong
+    } else if (params.availableModels.length === 0 && !CLAUDE_MODEL_ALIASES.has(spec.toLowerCase())) {
+      modelSpec = spec; // no registry to check against: passed as written (Claude aliases still refused), Pi checks it
     } else {
       const known = findModelInPool(spec, params.allModels ?? []);
       return {
@@ -829,7 +863,14 @@ export function resolveSubagentModel(params: {
     thinking = level === "off" && chosen?.reasoning === false ? undefined : (level as ThinkingLevelName);
   } else if ((inherited || level === "inherit") && chosen?.reasoning !== false) {
     const active = params.activeThinking?.trim().toLowerCase() as ThinkingLevelName | undefined;
-    thinking = active && VALID_THINKING_LEVELS.has(active) ? active : undefined; // the session's level
+    if (active && VALID_THINKING_LEVELS.has(active)) {
+      const levels = chosen?.thinkingLevelMap;
+      if (levels && levels[active] === null) {
+        const takes = [...VALID_THINKING_LEVELS].filter((l) => l === "off" || levels[l] !== null);
+        return { ok: false, error: `${role}: ${modelSpec} doesn't take thinking level ${active} (it takes ${takes.join(", ")})` };
+      }
+      thinking = active; // the session's level
+    }
   } // a model given with no effort: Pi's own settings (modelThinkingLevels, defaultThinkingLevel) apply
 
   return {
@@ -1078,10 +1119,11 @@ export function createLfLineSplitter(onLine: (line: string) => void): {
   push: (chunk: string | Buffer) => void;
   flush: () => void;
 } {
+  const decoder = new StringDecoder("utf8");
   let buffer = "";
   return {
     push(chunk: string | Buffer) {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
       buffer += text;
       let idx = buffer.indexOf("\n");
       while (idx !== -1) {
@@ -1093,6 +1135,7 @@ export function createLfLineSplitter(onLine: (line: string) => void): {
       }
     },
     flush() {
+      buffer += decoder.end();
       if (buffer.length > 0) {
         const line = buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
         buffer = "";

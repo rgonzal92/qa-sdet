@@ -12,6 +12,7 @@ substitution, another program naming a guarded tool) gets no decision: Claude Co
 since setup adds no broad allow rule that would run it unchecked (ADR 0017). Such a form naming the data folder or a
 browser profile is denied, and a held command runs only as one plain command. Obfuscation is out of scope."""
 
+import fnmatch
 import json
 import os
 import re
@@ -42,17 +43,21 @@ OUTSIDE += "file goes in <run-folder>/scratch/"
 # comments, the run marker, the plugin log, and the data folder's files dispatch, the consumer finder, the duplicate
 # check, the report, the teardown and body-check write (lib's run_folder names them: LibMirrorsGuard)
 OWNED = re.compile(
-    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|jira-comment[^/]*\.txt|\.active|plugin-log\.jsonl|"
-    r"prior-[^/]*\.json|consumers(?:-routes)?\.json|jira-dups\.json|history\.jsonl|next-action\.json|bodies-[^/]*\.json"
+    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|INBOX\.md|jira-comment[^/]*\.txt|\.active|"
+    r"plugin-log\.jsonl|prior-[^/]*\.json|consumers(?:-routes)?\.json|jira-dups\.json|history\.jsonl|"
+    r"next-action\.json|bodies-[^/]*\.json|[^/]+\.(?:ingested|error)"
 )
-OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, jira-comment*.txt, the run marker, plugin-log.jsonl and "
-OWNED_FILE += (
-    "the data folder's prior-*, consumers*, jira-dups, history, next-action and bodies-* files are qa-mem's (a "
-)
-OWNED_FILE += "folder holding one too): the explorer's results go through qa-mem case, record and finish"
+OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, INBOX.md, jira-comment*.txt, the run marker, "
+OWNED_FILE += "plugin-log.jsonl, *.ingested/*.error sentinels and the data folder's prior-*, consumers*, "
+OWNED_FILE += "jira-dups, history, next-action and bodies-* files are qa-mem's (a folder holding one too): "
+OWNED_FILE += "the explorer's results go through qa-mem case, record and finish"
 DRAFTS = "bug-drafts"  # qa-bug's folder in qa-out (lib's bug_ticket.BUG_DRAFTS_DIR)
 DRAFTS_FILE = "qa-out/bug-drafts/ is qa-bug's (tickets staged for the user's approval): the explorer's draft goes in "
 DRAFTS_FILE += "<run-folder>/bugs/"
+PROTECTED_QA_OUT_DIRS = ("init", "archive", "traces")  # qa-mem/mapper/coordinator folders in qa-out
+PROTECTED_DIR_FILE = (
+    "qa-out/init/, qa-out/archive/ and qa-out/traces/ are qa-mem's: the explorer writes only in its run folder"
+)
 
 # ---------- 1 Jira ----------
 ACLI_READ = {"view", "search", "list", "get", "help", "version", "whoami"}
@@ -136,6 +141,8 @@ SECRET_JS = re.compile(
 WRITE_JS = re.compile(r"\bXMLHttpRequest\b|\bsendBeacon\b")
 METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patch|delete)\b")  # not a comparison
 URL_JS = re.compile(r"(?i)(?:https?|wss?)://[^\s'\"`)]+")
+# WHATWG special scheme without `//` in a string (`location='http:evil.example/x'`): browsers navigate cross-scheme
+SLASHLESS_URL_JS = re.compile(r"(?i)[\"'`]((?:https?|wss?)):(?!//)([a-z0-9][^\s'\"`)]*)")
 # where a script reaches the network or navigates; a URL elsewhere (a comparison, a selector) is only read
 NET_JS = re.compile(
     r"\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|location)\b|\b(import|open)\s*\(|"
@@ -165,7 +172,8 @@ def check_eval(js, hosts):
     if not NET_JS.search(js):
         return None
     named = ["http://" + h + p for h, p in SCHEMELESS_JS.findall(js) if "." in h or h == "localhost" or p]
-    bad = next((u for u in URL_JS.findall(js) + named if not gp.host_ok(u, hosts)), None)
+    slashless = [f"{scheme}://{rest}" for scheme, rest in SLASHLESS_URL_JS.findall(js)]
+    bad = next((u for u in URL_JS.findall(js) + named + slashless if not gp.host_ok(u, hosts)), None)
     return f"playwright-cli eval references non-allowlisted URL: {bad}" if bad else None
 
 
@@ -291,10 +299,20 @@ def check_explorer(seg):
 # ---------- 3 paths: what a command reads and changes ----------
 SECRET_FILE_RE = re.compile(
     r"(?i)^\.env(?!\.(example|sample|template|dist)$)|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
-    r"properties|ini|toml|txt|xml)$|^credentials?\.(json|xml|ya?ml|ini|toml|txt)$|"
+    r"properties|ini|toml|txt|xml)$|^credentials?(?:\.(json|xml|ya?ml|ini|toml|txt))?$|"
     r"^id_(rsa|ed25519|ecdsa|dsa)|^\.(npmrc|netrc|pgpass|pypirc|dockercfg)$|^appsettings\.\w+\.json$|"
     r"^secrets?\.(py|rb|php|go|java|kt|cs)$|^credentials?\.(py|rb|php|go)$|^wp-config\.php$"
 )
+ENV_SEG_RE = re.compile(r"(?i)^\.env(?!\.(example|sample|template|dist)$)")
+SECRET_DIRS = {
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".password-store",
+}  # lib's source_files.SECRET_DIRS
 SECRET_HOME_PATHS = (
     ".ssh .aws .azure .config/gcloud .kube .docker .gnupg .password-store .config/gh .git-credentials "
     ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
@@ -310,8 +328,16 @@ def secret_roots(config=True):
 
 
 def is_secret(p, roots=None):
-    """A key or secret file by name, or a path in a secret folder (secret_roots)."""
-    return bool(SECRET_FILE_RE.search(os.path.basename(p))) or any(gp.under(p, r) for r in roots or secret_roots())
+    """A key or secret file by name, a path through a credential/env folder or .git/config, or a path in a secret
+    folder (secret_roots), case-folded for macOS/Windows filesystems."""
+    parts = [x.lower() for x in Path(p).parts if x and x != os.sep]
+    if (
+        SECRET_FILE_RE.search(os.path.basename(p))
+        or any(part in SECRET_DIRS or ENV_SEG_RE.search(part) for part in parts)
+        or (len(parts) >= 2 and parts[-2] == ".git" and parts[-1] == "config")
+    ):
+        return True
+    return any(gp.under_ci(p, r) for r in (secret_roots() if roots is None else roots))
 
 
 def opt_value(args, opt):
@@ -424,8 +450,11 @@ def explorer_change(call, w, removal=False):
         return OWNED_FILE
     # by its place, never its name: the explorer's own .json notes are its own (#39)
     drafts = [os.path.join(q, DRAFTS) for q in call.qa_outs]
-    if any(gp.under(p, d) or (removal and gp.ancestor(p, d)) for p in (lex, real) for d in drafts):
+    if any(gp.under_ci(p, d) or (removal and gp.ancestor_ci(p, d)) for p in (lex, real) for d in drafts):
         return DRAFTS_FILE
+    protected = [os.path.join(q, name) for q in call.qa_outs for name in PROTECTED_QA_OUT_DIRS]
+    if any(gp.under_ci(p, d) or (removal and gp.ancestor_ci(p, d)) for p in (lex, real) for d in protected):
+        return PROTECTED_DIR_FILE
     return None
 
 
@@ -494,12 +523,12 @@ def check_paths(call, seg):
     raw_outs = [o for o in seg.outs if o not in STREAMS]
     writes = [call.real(w) for w in raw_cmd_writes + raw_outs]
     removes = [call.real(w) for w in raw_removes]
-    above = [p for p in removes if p.startswith(gp.home() + os.sep) and gp.ancestor(p, gp.DATA_DIR)]
+    above = [p for p in removes if gp.under_ci(p, gp.home()) and gp.ancestor_ci(p, gp.DATA_DIR)]
     sql_db = seg.name == "sqlite3" and (  # only qa-mem writes the data folder's DB; a read-only open is Claude Code's
-        gp.mentions_data_dir(" ".join(seg.plain)) or any(gp.under(call.real(w), gp.DATA_DIR) for w in words)
+        gp.mentions_data_dir(" ".join(seg.plain)) or any(gp.under_ci(call.real(w), gp.DATA_DIR) for w in words)
     )
     sql_db = sql_db and not sqlite_read(call, seg.plain)
-    if above or sql_db or any(gp.under(p, gp.DATA_DIR) for p in writes + removes):
+    if above or sql_db or any(gp.under_ci(p, gp.DATA_DIR) for p in writes + removes):
         return DB_REASON.format(seg.name or "a redirection")
     if call.explorer:
         return _check_explorer_paths(call, seg, raw_cmd_writes, raw_outs, raw_removes)
@@ -668,6 +697,10 @@ def read_bash(cmd):
             odd = odd or not re.match(r"\$\{[A-Za-z_]\w*\}", cmd[i:])  # ${x:-…} holds words of its own
             buf.append(DOLLAR)
             step = (end if end >= 0 else len(cmd)) - i + 1
+        elif c == "$" and nxt == "[":  # deprecated bash arithmetic expansion $[…]
+            end = cmd.find("]", i)
+            buf.append(DOLLAR)
+            step = (end if end >= 0 else len(cmd)) - i + 1
         elif c == "$" and re.match(r"[\w@*#?$!-]" if q else r"[\w@*#?$!'\"-]", nxt):
             buf.append(DOLLAR)
         elif q == '"' or c in "'\"":
@@ -701,14 +734,24 @@ def read_bash(cmd):
             op = cmd[i : i + 2] if cmd[i : i + 2] in ("&&", "||") else c
             if op in ("&", "(", ")") or cmd[i : i + 2] in ("|&", ";;"):
                 odd = grouped = True
-            parts.append(("".join(buf), after))
-            buf, after, step, start = [], op, len(op), True
+            if op == "\n" and not "".join(buf).strip() and after in ("&&", "||", "|"):
+                # in bash, a newline (or comment line) right after &&, || or | continues that operator
+                buf, step, start = [], 1, True
+            else:
+                parts.append(("".join(buf), after))
+                buf, after, step, start = [], op, len(op), True
         else:
             buf.append(c)
         i += step
     parts.append(("".join(buf), after))
     kind = "subst" if subst else "grouped" if grouped else ""
-    if odd or q or any(not parts[k][0].strip() and parts[k + 1][1] in ("&&", "||", "|") for k in range(len(parts) - 1)):
+    dangling = not parts[-1][0].strip() and parts[-1][1] in ("&&", "||", "|")
+    if (
+        odd
+        or q
+        or dangling
+        or any(not parts[k][0].strip() and parts[k + 1][1] in ("&&", "||", "|") for k in range(len(parts) - 1))
+    ):
         return None, kind
     try:
         return [Segment(t, a) for t, a in parts if t.strip()], kind
@@ -949,11 +992,11 @@ def _project_root(call, w):
 
 
 def cd_ok(call, seg):
-    """`cd [-P|-L] DIR` (#41, ADR 0002) into a folder of the read set or the project root; a bare name only with no
-    CDPATH, which could send bash elsewhere. Not `cd -`, not a bare cd. check_bash then approves it only where it surely
-    runs."""
+    """`cd [-P|-L] DIR` (#41, ADR 0002) into a folder of the read set or the project root, with no redirections; a bare
+    name only with no CDPATH, which could send bash elsewhere. Not `cd -`, not a bare cd. check_bash approves it only
+    as segment 0 followed strictly by `&&`."""
     w = seg.plain
-    if not w or w[-1].startswith("-") or any(f not in ("-P", "-L") for f in w[:-1]):
+    if seg.ins or seg.outs or not w or w[-1].startswith("-") or any(f not in ("-P", "-L") for f in w[:-1]):
         return False
     d, real = w[-1], call.real(w[-1])
     bare = not d.startswith(("/", "~", "./", "../")) and d not in (".", "..")
@@ -1150,12 +1193,18 @@ HOLD_ALONE = (
     "`qa-mem bug-submit '<project>' '<staged.json>' --confirm-hash <hash>`), with no wrapper, operator, loop, "
     "redirection, group, $ or other program around it: Claude Code's own check could run any other form unasked"
 )
-# the held commands' words, as the shell reads the call: a call naming one is that one plain command, or names it as text
-HELD_TEXT = (
-    re.compile(r"bug-submit|codemap-forget|session-reset"),
-    re.compile(r"(?<![\w-])forget(?![\w-]).*?findings|findings.*?(?<![\w-])forget(?![\w-])", re.S),
-    re.compile(r"setup-permissions.*?--apply|--apply.*?setup-permissions", re.S),
-)
+# the held commands' words, as the shell reads the call: O(n) independent checks (no quadratic .*? backtracking)
+_HELD_SINGLE_RE = re.compile(r"bug-submit|codemap-forget|session-reset")
+_HELD_FORGET_RE = re.compile(r"(?<![\w-])forget(?![\w-])")
+
+
+def mentions_held(text):
+    """Whether `text` names any held qa-mem command's words."""
+    return bool(
+        _HELD_SINGLE_RE.search(text)
+        or ("findings" in text and _HELD_FORGET_RE.search(text))
+        or ("setup-permissions" in text and "--apply" in text)
+    )
 
 
 def hold_ok(call, cmd, segs):
@@ -1190,7 +1239,7 @@ def check_bash(call, cmd):
         return "a control character (a carriage return, an escape) in a call: the guard and bash would read it apart"
     raw, cmd = cmd.replace("\\\n", ""), strip_continuations(cmd)
     segs, kind = read_bash(cmd)
-    if any(r.search(gp.as_read(cmd)) for r in HELD_TEXT) and not hold_ok(call, cmd, segs):
+    if mentions_held(gp.as_read(cmd)) and not hold_ok(call, cmd, segs):
         return HOLD_ALONE
     if segs is None:  # a form read only roughly: Claude Code's check, denied only when it names what the rules keep
         call.block("$(…)" if kind == "subst" else "a form the guard doesn't read")
@@ -1224,13 +1273,22 @@ def check_bash(call, cmd):
             target, _ = _cd_target(call, seg.plain)
             later = [s.after for s in segs[k + 1 :]]
             into_pipe = later[:1] == ["|"]  # it runs in the pipe's subshell
-            # a cd that fails, or runs in a pipe, leaves bash where it was
-            if target is not None and os.path.isdir(target) and not into_pipe:
+            no_redirs = not seg.ins and not seg.outs
+            # a cd that may be skipped (after || or |), has redirections, runs in a pipe, or fails leaves bash where it was
+            if (
+                target is not None
+                and os.path.isdir(target)
+                and not into_pipe
+                and seg.after not in ("|", "||")
+                and no_redirs
+            ):
                 call.oldpwd, call.cwd = call.cwd, target
             else:
                 call.block("cd")
-            if seg.after not in ("", ";", "\n", "&&") or (seg.after == "&&" and set(later) - {"&&", "|"}):
-                call.block("cd")  # it may be skipped while a later command runs, from a folder the guard didn't read
+            # ADR 0002 (2026-12-08 circuit breaker): approve cd only as segment 0, with no redirections,
+            # followed strictly by && (and later segments chained only by && or |)
+            if k != 0 or not no_redirs or (later and (later[0] != "&&" or bool(set(later) - {"&&", "|"}))):
+                call.block("cd")
     return None
 
 
@@ -1274,47 +1332,138 @@ def reference_read(tin):
     exactly (absolute or ~/), so no relative path, `..`, sibling, folder or link to it counts."""
     files = reference_files()
     paths = gp.tool_paths(tin)
-    return bool(files) and all(p.startswith(("/", "~/")) and os.path.expanduser(p) in files for p in paths)
+    return (
+        bool(files) and bool(paths) and all(p.startswith(("/", "~/")) and os.path.expanduser(p) in files for p in paths)
+    )
 
 
-def check_files(call, tool, tin):
+def _expand_braces(pat, limit=16):
+    """Expand one `{a,b}` brace group into up to `limit` alternatives so Glob secret checks catch `~/{.ssh,x}/*`."""
+    m = re.search(r"\{([^{}]+)\}", pat)
+    if not m or "," not in m.group(1):
+        return [pat]
+    head, tail = pat[: m.start()], pat[m.end() :]
+    return [head + alt + tail for alt in m.group(1).split(",")[:limit]]
+
+
+def _glob_hits_secret(call, bases, pattern, roots):
+    """Whether a Glob pattern with metacharacters (`*`, `?`, `[`, `{`) in a directory segment can match any secret
+    folder (`SECRET_DIRS`, `.env*`, `.git/config`, or `roots`)."""
+    for alt in _expand_braces(pattern):
+        for base in bases:
+            full = os.path.join(base, alt) if alt else base
+            if is_secret(call.real(full), roots):
+                return True
+            if not any(c in alt for c in "*?["):
+                continue
+            parts = Path(os.path.expanduser(full)).parts
+            # split at first glob component: everything before it is the static prefix
+            idx = next((i for i, part in enumerate(parts) if any(c in part for c in "*?[")), len(parts))
+            if idx >= len(parts) - 1:
+                continue  # glob only in filename, not in a directory segment
+            seg = parts[idx].lower()
+            if any(fnmatch.fnmatchcase(sd, seg) for sd in SECRET_DIRS | {".env", ".git"}):
+                return True
+            prefix = call.real(str(Path(*parts[:idx])) if idx else ".")
+            for r in roots:
+                if gp.ancestor_ci(prefix, r):
+                    rel = os.path.relpath(r.lower(), prefix.lower()).split(os.sep)[0]
+                    if fnmatch.fnmatchcase(rel, seg):
+                        return True
+    return False
+
+
+MCP_FS_WRITE_WORDS = MCP_WRITE_WORDS | {"mkdir", "rmdir", "unlink", "rename", "copy", "append", "truncate"}
+
+
+def check_mcp_paths(call, tool, tin):
+    """Path protection for MCP filesystem or other path-taking tools outside FILE_TOOLS (rule 3, 5, 6)."""
+    raw_paths = gp.explicit_paths(tin)
+    if not raw_paths:
+        return None
+    paths = [call.real(p) for p in raw_paths]
+    if any(map(gp.in_profile, paths)):
+        return PROFILE_REASON
+    bare = tool[len("mcp__") :].rpartition("__")[2] if tool.startswith("mcp__") else tool
+    words = {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", bare)}
+    write_like = bool(words & MCP_FS_WRITE_WORDS)
+    if write_like and any(gp.under_ci(p, gp.DATA_DIR) for p in paths):
+        return DB_REASON.format(tool)
+    if call.role == "qa-mapper":
+        if write_like:
+            return "the qa-mapper writes only qa-out/init/code-map-<area>[-<n>].json, the `out` its prompt names"
+        if any(is_secret(p, call.secrets()) for p in paths):
+            return (
+                "the qa-mapper reads source only; secrets (.env, keys, credentials, qa-sdet data, config) stay closed"
+            )
+    if call.explorer:
+        if write_like:
+            return next(filter(None, (explorer_change(call, p) for p in raw_paths)), None)
+        if any(is_secret(p, call.secrets(config=False)) for p in paths):
+            return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)"
+    return None
+
+
+def check_files(call, tool, tin, exact=True):
     """(deny reason, approve) for a file tool: rules 3, 5 and 6."""
-    paths = [call.real(p or ".") for p in gp.tool_paths(tin)]
-    if tool == "Glob" and tin.get("pattern"):
-        paths += [call.real(os.path.join(p or ".", gp.clean(tin["pattern"]))) for p in gp.tool_paths(tin)]
+    given, raw_paths = gp.tool_paths(tin), gp.explicit_paths(tin)
+    search_bases = raw_paths or (["."] if tool in gp.SEARCH_TOOLS else [])
+    paths = [call.real(p) for p in search_bases]
+    pat = gp.clean(tin["pattern"]) if tool == "Glob" and tin.get("pattern") else ""
+    if pat:
+        paths += [call.real(os.path.join(b, pat)) for b in (raw_paths or ["."])]
     write = tool in gp.WRITE_TOOLS
     if any(map(gp.in_profile, paths)):
         return PROFILE_REASON, False
-    if write and any(gp.under(p, gp.DATA_DIR) for p in paths):
+    if write and any(gp.under_ci(p, gp.DATA_DIR) for p in paths):
         return DB_REASON.format(tool), False
+    can_approve = exact and not gp.has_extra_path_keys(tin) and (bool(given) or tool in gp.SEARCH_TOOLS)
     if call.role == "qa-mapper":
         init = {os.path.join(gp.qa_out_of(b), "init") for b in (call.cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
-        if write and not all(os.path.dirname(p) in init and CODE_MAP_RE.fullmatch(os.path.basename(p)) for p in paths):
-            return "the qa-mapper writes only qa-out/init/code-map-<area>[-<n>].json, the `out` its prompt names", False
+        if write:
+            if not raw_paths:
+                return None, False
+            ok_write = all(
+                "$" not in raw
+                and (lex := _lexical(call, raw))
+                and os.path.dirname(lex) in init
+                and CODE_MAP_RE.fullmatch(os.path.basename(lex))
+                and os.path.dirname(call.real(raw)) in init
+                and CODE_MAP_RE.fullmatch(os.path.basename(call.real(raw)))
+                for raw in raw_paths
+            )
+            if not ok_write:
+                return (
+                    "the qa-mapper writes only qa-out/init/code-map-<area>[-<n>].json, the `out` its prompt names",
+                    False,
+                )
+            return None, can_approve and tool in ("Write", "Edit")
         roots = call.secrets()
-        above = tool == "Grep" and any(gp.ancestor(p, r) for p in paths for r in roots)
-        if not write and (above or any(is_secret(p, roots) for p in paths)):
+        above = tool in ("Grep", "Glob") and any(gp.ancestor_ci(p, r) for p in paths for r in roots)
+        glob_secret = bool(pat) and _glob_hits_secret(call, raw_paths or ["."], pat, roots)
+        if above or glob_secret or any(is_secret(p, roots) for p in paths):
             return (
                 "the qa-mapper reads source only; secrets (.env, keys, credentials, qa-sdet data, config) stay closed",
                 False,
             )
-        if not write:  # its project's source, its code maps, the rules it maps by, the configured source folders
-            mine = {call.project, *init, REFERENCES, *gp.source_paths()} - {None}
-            return None, all(any(gp.under(p, r) for r in mine) for p in paths)  # else Claude Code's check
-        return None, tool in ("Write", "Edit")  # Edit: fixing a rejected map
+        mine = {call.project, *init, REFERENCES, *gp.source_paths()} - {None}
+        return None, can_approve and bool(paths) and all(any(gp.under(p, r) for r in mine) for p in paths)
     if call.explorer and write:
-        why = next(filter(None, (explorer_change(call, p or ".") for p in gp.tool_paths(tin))), None)
-        return why, not why and tool in ("Write", "Edit")
+        if not raw_paths:
+            return None, False
+        why = next(filter(None, (explorer_change(call, p) for p in raw_paths)), None)
+        return why, not why and can_approve and tool in ("Write", "Edit")
     if call.explorer:  # its reads: no secret; any other outside its own folders is the host's to decide
         roots = call.secrets(config=False)
-        above = tool in ("Grep", "Glob", "LS") and any(gp.ancestor(p, r) for p in paths for r in roots)
-        if above or any(is_secret(p, roots) for p in paths):
+        above = tool in ("Grep", "Glob", "LS") and any(gp.ancestor_ci(p, r) for p in paths for r in roots)
+        glob_secret = bool(pat) and _glob_hits_secret(call, raw_paths or ["."], pat, roots)
+        if above or glob_secret or any(is_secret(p, roots) for p in paths):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)", False
         mine = explorer_reads(call)
         if tool == "Read":
             mine.add(os.path.realpath(gp.CONFIG))
-        own = all(any(gp.under(p, r) for r in mine) for p in paths)
-        return None, own or (tool == "Read" and reference_read(tin))
+        own = can_approve and bool(paths) and all(any(gp.under(p, r) for r in mine) for p in paths)
+        return None, own or (exact and tool == "Read" and not gp.has_extra_path_keys(tin) and reference_read(tin))
     return None, False
 
 
@@ -1333,10 +1482,10 @@ def verdict(data):
             return TOO_LONG, False, "its length", None
         r = check_bash(call, cmd)
         return r, not r and call.approve, call.blocker, None if r else call.ask
-    if tool in gp.FILE_TOOLS:
-        r, approve = check_files(call, tool, tin)
+    if canon := gp.canonical_file_tool(tool):
+        r, approve = check_files(call, canon, tin, exact=(tool in gp.FILE_TOOLS))
         return r, approve, None, None
-    return check_jira_mcp(tool), False, None, None
+    return check_jira_mcp(tool) or check_mcp_paths(call, tool, tin), False, None, None
 
 
 def evaluate(data):

@@ -1372,8 +1372,8 @@ class ClosedGrammar(Case):
             f"cd '{OUT}' && ls scratch",
             f"cd '{ERUN}' && playwright-cli -s=qa snapshot",
             f"cd '{ERUN}' && ls qa-out",
-            f"cd -P '{tree}'; grep -rn Save .",
-            f"true && cd '{OUT}' && cd ./scratch && ls | head -3",  # skipped, the rest is skipped too
+            f"cd -P '{tree}' && grep -rn Save .",
+            f"cd '{OUT}' && ls scratch | head -3",
             f"cd '{qa_out}' && cat T-1/scratch/page.yml",
             f"cd '{g.REFERENCES}' && sed -n 1,5p bug-draft.md",
             snap + "awk '{print $1}'",
@@ -1408,6 +1408,10 @@ class ClosedGrammar(Case):
             f"cd -- '{OUT}' && ls",
             f"cd '{OUT}' '{tree}'",  # two folders
             f"true && cd '{OUT}'; ls",  # a cd that may be skipped while ls runs
+            f"cd -P '{tree}'; grep -rn Save .",  # ADR 0002 (2026-12-08): only segment 0 + &&
+            f"true && cd '{OUT}' && ls",  # mid-chain cd no longer auto-approved
+            f"cd '{OUT}' && cd ./scratch && ls",  # second cd no longer auto-approved
+            f"cd '{OUT}' < '{OUT}/scratch/page.yml' && ls",  # redirection on cd
             f"false || cd '{OUT}' && ls",
             f"true && cd '{OUT}' || ls",
             f"cd '{OUT}' | ls",  # a cd in a pipe changes nothing
@@ -1454,7 +1458,8 @@ class ClosedGrammar(Case):
         self.each(None, [f"grep -r Save '{tree}'", f"cat '{tree}/'.e*", f"ls '{tree}/'*"], ex)  # a secret inside
         with mock.patch.dict(os.environ, {"CDPATH": str(ERUN)}):  # bash may take a bare name from CDPATH
             self.assertNotEqual(ex(f"cd '{OUT}' && cd scratch && ls"), "allow")
-            self.assertEqual(ex(f"cd '{OUT}' && cd ./scratch && ls"), "allow")
+            self.assertNotEqual(ex("cd qa-out && ls"), "allow")  # bare relative with CDPATH set
+            self.assertEqual(ex("cd ./qa-out && ls"), "allow")
 
     def test_the_explorers_everyday_commands_run_at_once(self):
         page, snap = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | "
@@ -2031,8 +2036,8 @@ class Approval(Case):
         )
         self.assertEqual(ex("mkdir -p /tmp/qa-sdet-scratch-dir"), "deny")  # qa-out is its only scratch
         bare = project(slug="form")  # a marker that names no run
-        for cmd in (f"mkdir -p '{bare}/qa-out/T-2/evidence'", f"mkdir -p '{bare}/qa-out/init/bugs'"):
-            self.assertEqual(run(cmd, EX, bare), "allow", cmd)
+        self.assertEqual(run(f"mkdir -p '{bare}/qa-out/T-2/evidence'", EX, bare), "allow")
+        self.assertEqual(run(f"mkdir -p '{bare}/qa-out/init/bugs'", EX, bare), "deny")  # #147: init/ is qa-mem's
         self.assertIsNone(run(f"mkdir -p '{OUT}/evidence'"))  # main session: Claude Code asks
         self.assertEqual(ex(f"cd '{OUT}' && mkdir -p evidence scratch/a/b"), "allow")  # read from where cd went (#41)
 
@@ -2519,3 +2524,194 @@ class ExplorerCorpus(Case):
                 with self.subTest(want=key, tool=tool, args=args, who=who):
                     agent = {"mapper": MAPPER}[who[0]] if who else EX
                     self.assertEqual(self.decide(proj, run_dir, tool, args, agent), want)
+
+
+class AuditSecurityHardening(Case):
+    """Regression tests for the 2026-12-08 guard audit: #129, #130, #142, #143, #144, #147."""
+
+    def test_129_cd_after_or_pipe_newline_or_failed_redir_never_shifts_cwd(self):
+        proj = project()
+        run_dir = proj / "qa-out/T-1"
+        (run_dir / "scratch").mkdir(parents=True)
+        (run_dir / "evidence").mkdir(parents=True)
+        (proj / "src").mkdir(exist_ok=True)
+        marker(proj, run_dir=str(run_dir), slug="form")
+        ex_run = lambda cmd: run(cmd, EX, proj)
+        for cmd in (
+            "true ||\ncd qa-out/T-1/scratch\nrm -rf src",
+            "echo a |\ncd qa-out/T-1/scratch\nrm -rf src",
+            "true || # comment\ncd qa-out/T-1/scratch\nrm -rf src",
+            "true ||\ncd qa-out/T-1/scratch\necho x > src/app.py",
+            "cd qa-out/T-1/scratch < qa-out/T-1/nofile; rm -rf src",
+            "cd qa-out/T-1/scratch > qa-out/T-1/nodir/x; rm -rf src",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex_run(cmd), "deny", cmd)
+        # Main session: cd skipped -> relative profile read from cwd must still be denied
+        rel_ck = os.path.relpath(CK, proj)
+        for cmd in (
+            f"true ||\ncd qa-out/T-1/evidence\ncat '{rel_ck}'",
+            f"cd qa-out/T-1/evidence < qa-out/T-1/nofile; cat '{rel_ck}'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd, "", proj), "deny", cmd)
+
+    def test_130_arithmetic_bracket_slashless_eval_and_linear_held_check(self):
+        proj = project()
+        run_dir = proj / "qa-out/T-1"
+        run_dir.mkdir(parents=True)
+        (run_dir / "x$1").write_text("decoy")
+        (run_dir / "x1").write_text("real")
+        marker(proj, run_dir=str(run_dir), slug="form")
+        self.assertNotEqual(run("cat qa-out/T-1/x$[1]", EX, proj), "allow")
+        self.assertEqual(run("playwright-cli -s=qa eval \"location='http:evil.example/x'\"", EX, proj), "deny")
+        self.assertEqual(run("playwright-cli -s=qa eval \"location='https:evil.example/x'\"", EX, proj), "deny")
+        # Linear HELD check on ~99 KB payload
+        import time
+
+        t0 = time.monotonic()
+        big = f"rm -rf '{D}'; echo x " + ("findings " * 10_000)
+        self.assertEqual(run(big, "", proj), "deny")
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_142_mapper_secret_dirs_credentials_git_config_and_empty_paths(self):
+        proj = project()
+        for rel in (".aws/credentials", "config/.env/prod", ".git/config"):
+            p = proj / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("secret")
+            with self.subTest(rel=rel):
+                self.assertEqual(
+                    call(
+                        {
+                            "tool_name": "Read",
+                            "tool_input": {"file_path": str(p)},
+                            "cwd": str(proj),
+                            "agent_type": MAPPER,
+                        }
+                    ),
+                    "deny",
+                )
+        # Empty path or non-standard path keys must never auto-approve mapper
+        self.assertNotEqual(
+            call({"tool_name": "Read", "tool_input": {"file_path": ""}, "cwd": str(proj), "agent_type": MAPPER}),
+            "allow",
+        )
+        self.assertEqual(
+            call(
+                {
+                    "tool_name": "Read",
+                    "tool_input": {"paths": ["~/.ssh/known_hosts"]},
+                    "cwd": str(proj),
+                    "agent_type": MAPPER,
+                }
+            ),
+            "deny",
+        )
+        self.assertEqual(
+            call({"tool_name": "LS", "tool_input": {"directory": "~/.ssh"}, "cwd": str(proj), "agent_type": MAPPER}),
+            "deny",
+        )
+
+    def test_143_case_folded_folder_denies_and_mapper_lexical_write(self):
+        proj = project()
+        run_dir = proj / "qa-out/T-1"
+        run_dir.mkdir(parents=True)
+        marker(proj, run_dir=str(run_dir), slug="form")
+        self.assertEqual(
+            call(
+                {
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(proj / "qa-out/Bug-Drafts/x.md")},
+                    "cwd": str(proj),
+                    "agent_type": EX,
+                }
+            ),
+            "deny",
+        )
+        upper_ck = str(CK).replace(str(D), str(D).upper())
+        self.assertEqual(
+            call({"tool_name": "Read", "tool_input": {"file_path": upper_ck}, "cwd": str(proj), "agent_type": EX}),
+            "deny",
+        )
+        self.assertEqual(
+            call(
+                {
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": "~/.SSH/known_hosts"},
+                    "cwd": str(proj),
+                    "agent_type": MAPPER,
+                }
+            ),
+            "deny",
+        )
+        # Unexpanded $HOME in mapper write must be denied (lexical check)
+        rel_proj = os.path.relpath(proj, HOME)
+        self.assertEqual(
+            call(
+                {
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": f"$HOME/{rel_proj}/qa-out/init/code-map-frontend.json"},
+                    "cwd": str(proj),
+                    "agent_type": MAPPER,
+                }
+            ),
+            "deny",
+        )
+
+    def test_144_mcp_filesystem_case_variant_tools_and_glob_secret_patterns(self):
+        proj = project()
+        run_dir = proj / "qa-out/T-1"
+        run_dir.mkdir(parents=True)
+        marker(proj, run_dir=str(run_dir), slug="form")
+        self.assertEqual(
+            call({"tool_name": "mcp__filesystem__read_file", "tool_input": {"path": str(CK)}, "cwd": str(proj)}),
+            "deny",
+        )
+        self.assertEqual(
+            call({"tool_name": "mcp__filesystem__write_file", "tool_input": {"path": str(DB)}, "cwd": str(proj)}),
+            "deny",
+        )
+        for variant in ("read", "WRITE", "Write ", "View", "NotebookRead"):
+            with self.subTest(tool=variant):
+                self.assertEqual(
+                    call(
+                        {"tool_name": variant, "tool_input": {"file_path": str(CK)}, "cwd": str(proj), "agent_type": EX}
+                    ),
+                    "deny",
+                )
+        for pat in ("~/.ss[h]/*", "~/{.ssh,x}/*"):
+            with self.subTest(pat=pat):
+                self.assertEqual(
+                    call({"tool_name": "Glob", "tool_input": {"pattern": pat}, "cwd": str(proj), "agent_type": EX}),
+                    "deny",
+                )
+
+    def test_147_explorer_cannot_write_init_archive_traces_inbox_or_sentinels(self):
+        proj = project()
+        run_dir = proj / "qa-out/T-1"
+        run_dir.mkdir(parents=True)
+        marker(proj, run_dir=str(run_dir), slug="form")
+        for rel in (
+            "qa-out/init/code-map-frontend.json",
+            "qa-out/init/scan-frontend.json",
+            "qa-out/INIT/code-map-frontend.json",
+            "qa-out/archive/PROJ-1/notes.md",
+            "qa-out/traces/2026-12-08.md",
+            "qa-out/INBOX.md",
+            "qa-out/T-1/.data/run-form.json.ingested",
+            "qa-out/T-1/.data/plan.json.ingested",
+            "qa-out/T-1/.data/run-form.json.error",
+        ):
+            with self.subTest(rel=rel):
+                self.assertEqual(
+                    call(
+                        {
+                            "tool_name": "Write",
+                            "tool_input": {"file_path": str(proj / rel)},
+                            "cwd": str(proj),
+                            "agent_type": EX,
+                        }
+                    ),
+                    "deny",
+                )
