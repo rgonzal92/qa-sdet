@@ -234,7 +234,7 @@ def unique_ticket_folder(qa_out: Path, key: str, what: str) -> Path | None:
 MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
 
 
-RULES_CAP = 4000  # characters of the project's qa-rules.md a brief or prep takes (doctor names a longer one)
+RULES_CAP = 8000  # characters of the project's qa-rules.md a brief or prep takes (doctor names a longer one)
 
 
 def read_rules(project: Path | None) -> str:
