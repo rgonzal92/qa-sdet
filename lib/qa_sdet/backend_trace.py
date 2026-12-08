@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import core, source_files
 
@@ -26,6 +28,21 @@ MAX_WORKERS = 6
 MAX_UNRESOLVED = 12
 MAX_REPOS = 40
 GIT_TIMEOUT_S = 8
+_TERM_CHUNK = 24
+_REPO_MARKERS = frozenset(
+    {
+        "package.json",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "go.mod",
+        "cargo.toml",
+        "pyproject.toml",
+        "setup.py",
+        "gemfile",
+        "composer.json",
+    }
+)
 
 _ALLOWED_SUFFIXES = source_files.BACKEND_SUFFIXES | source_files.GRAPHQL_SUFFIXES | {".json"}
 _SKIP_JSON = {
@@ -47,7 +64,7 @@ _MIGRATION_RE = re.compile(
 )
 _GENERIC_STEMS = frozenset(
     "create update delete remove search status detail details items config configs values index list query health "
-    "users groups settings common shared default".split()
+    "groups settings common shared default".split()
 )
 _KIND_RANK = {
     "resolver": 0,
@@ -73,16 +90,66 @@ _OUTBOUND_ROUTE_RE = re.compile(
 _DYNAMIC_CALL_RE = re.compile(
     r"(?:Get|Post|Put|Patch|Delete)(?:AsJson|FromJson)?Async\s*\(\s*(?:\$\"\{[^/\"]+\}\"|([a-z_]\w*)\s*[,)])"
 )
-_INJECTED_RE = re.compile(
-    r"\b(?:private\s+readonly|readonly|private|protected)\s+(I?[A-Z]\w*(?:Service|Client|Validator|Handler|Provider))\b"
-    r"|\(\s*[^)]{0,240}\b(I?[A-Z]\w*(?:Service|Client|Validator|Handler|Provider))\s+[a-z_]\w*"
+_INJECTED_FIELD_RE = re.compile(
+    r"\b(?:(?:private|protected|internal)\s+(?:readonly\s+|final\s+)*|(?:readonly|final)\s+)"
+    r"(I?[A-Z]\w*(?:Service|Client|Validator|Handler|Provider|Repository))\b"
 )
-_DTO_PARAM_RE = re.compile(
-    r"(?:\[FromBody\]\s*|@RequestBody\s+|Validate(?:AndThrow)?Async?\s*\(\s*|"
-    r"Task<[^>]+>\s+\w+\s*\([^)]{0,120})([A-Z]\w*(?:Request|Command|Input|Dto|Payload|Query))\b"
+_INJECTED_PARAM_RE = re.compile(
+    r"[(,]\s*(?:\[[^\]]+\]\s*|@\w+(?:\([^)]*\))?\s*|final\s+)*"
+    r"(I?[A-Z]\w*(?:Service|Client|Validator|Handler|Provider|Repository))\s+[a-z_]\w*\b"
 )
+_DTO_TYPE = r"([A-Z]\w*(?:Request|Command|Input|Dto|Payload|Query))"
+_DTO_DIRECT_RE = re.compile(
+    rf"(?:\[FromBody\]\s*|@RequestBody\s+|@Valid\s+|Validate(?:AndThrow)?Async?\s*\(\s*)"
+    rf"(?:\[[^\]]+\]\s*|@\w+(?:\([^)]*\))?\s*)*{_DTO_TYPE}\b"
+)
+_DTO_SIG_RE = re.compile(
+    r"\b(?:(?:public|private|protected|internal)\s+(?:(?:async|virtual|override|static|sealed)\s+)*"
+    r"(?:Task|ValueTask|ActionResult|IActionResult|ResponseEntity|[A-Z]\w*)(?:<[^;{\n]{1,120}>)?\s+\w+\s*\(([^){;\n]{1,300})\))"
+)
+_DTO_IN_PARAMS_RE = re.compile(rf"(?<![A-Za-z0-9_]){_DTO_TYPE}\s+[a-z_]\w*\b")
 _FLUENT_VAL_RE = re.compile(r"\bAbstractValidator\s*<\s*([A-Z]\w*)\s*>")
 _CAP_ACCESS_RE = re.compile(r"\.\s*((?:Is|Can|Has|Supports|Allow|Enable|Requires)[A-Z]\w{2,})\b")
+_FRAMEWORK_ACCESSORS = frozenset(
+    {
+        "IsValid",
+        "IsNullOrEmpty",
+        "IsNullOrWhiteSpace",
+        "IsSuccessStatusCode",
+        "IsCompleted",
+        "IsCompletedSuccessfully",
+        "IsFaulted",
+        "IsCanceled",
+        "IsCancelled",
+        "IsEmpty",
+        "IsPresent",
+        "IsDefined",
+        "IsEnabled",
+        "IsAuthenticated",
+        "IsInRole",
+        "IsDigit",
+        "IsLetter",
+        "IsUpper",
+        "IsLower",
+        "IsWhiteSpace",
+        "IsNaN",
+        "IsInfinity",
+        "IsFinite",
+        "HasValue",
+        "HasRows",
+        "HasFlag",
+        "HasChanges",
+        "HasNext",
+        "HasKey",
+        "CanRead",
+        "CanWrite",
+        "CanSeek",
+        "CanTimeout",
+        "CanConvert",
+        "CanBeCanceled",
+        "EnableSensitiveDataLogging",
+    }
+)
 _CAP_DECL_RE = re.compile(
     r"\b(?:public|internal)\s+(?:virtual\s+|override\s+)?bool(?:ean)?\s+"
     r"((?:Is|Can|Has|Supports|Allow|Enable|Requires|get(?:Is|Can|Has|Supports|Allow|Enable))\w+)\b"
@@ -108,27 +175,60 @@ class ChaseQuery:
     capability_fields: tuple[str, ...] = ()  # ("supportsQuickCommands", "firmwareVersion", ...)
 
 
-def discover_repos(roots: Sequence[str], extra_repos: Sequence[str] = ()) -> list[str]:
-    """Secret-safe, deduplicated real paths of repos directly under `roots` (plus `extra_repos` and a root that is a
-    repo itself), capped at MAX_REPOS."""
+def _looks_like_repo(path: str) -> bool:
+    """Whether `path` is a real repo or source folder (not an empty directory under a sourceRoot): has `.git`, a
+    project manifest, or at least one backend/schema source file."""
+    if os.path.exists(os.path.join(path, ".git")):
+        return True
+    try:
+        entries = list(os.scandir(path))
+    except OSError:
+        return False
+    if not entries:
+        return False
+    for e in entries:
+        low = e.name.lower()
+        if low in _REPO_MARKERS or low.endswith((".sln", ".csproj", ".fsproj")):
+            return True
+    for _, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in source_files.SCAN_SKIP_DIRS]
+        for fn in files:
+            if os.path.splitext(fn)[1].lower() in _ALLOWED_SUFFIXES:
+                return True
+    return False
+
+
+def _discover_repos_info(roots: Sequence[str], extra_repos: Sequence[str] = ()) -> tuple[list[str], int, list[str]]:
+    """(repos, skipped_over_cap, missing_roots): secret-safe deduplicated real paths of real repos under `roots` (plus
+    `extra_repos`), counting only real repos toward MAX_REPOS and tracking any missing root or repos past the cap."""
     forbidden = source_files.forbidden_roots()
     found: list[str] = []
     seen: set[str] = set()
+    skipped = 0
+    missing: list[str] = []
 
-    def add(path: str) -> None:
-        if len(found) >= MAX_REPOS:
-            return
+    def add(path: str, *, require_repo: bool = False) -> None:
+        nonlocal skipped
         real = os.path.realpath(os.path.expanduser(path))
         if real in seen or not os.path.isdir(real) or source_files.repo_forbidden(real, forbidden):
             return
+        if require_repo and not _looks_like_repo(real):
+            return
         seen.add(real)
+        if len(found) >= MAX_REPOS:
+            skipped += 1
+            return
         found.append(real)
 
     for r in extra_repos:
         add(r)
     for raw in roots:
         real = os.path.realpath(os.path.expanduser(raw))
-        if not os.path.isdir(real) or source_files.repo_forbidden(real, forbidden):
+        if not os.path.isdir(real):
+            if raw not in missing:
+                missing.append(raw)
+            continue
+        if source_files.repo_forbidden(real, forbidden):
             continue
         if os.path.exists(os.path.join(real, ".git")):
             add(real)
@@ -137,12 +237,22 @@ def discover_repos(roots: Sequence[str], extra_repos: Sequence[str] = ()) -> lis
             entries = sorted(os.scandir(real), key=lambda e: e.name)
         except OSError:
             continue
+        has_subdir = False
         for entry in entries:
             if entry.name.startswith(".") or entry.name in source_files.SCAN_SKIP_DIRS:
                 continue
             if entry.is_dir(follow_symlinks=False):
-                add(entry.path)
-    return found
+                has_subdir = True
+                add(entry.path, require_repo=True)
+        if not has_subdir:
+            add(real, require_repo=True)
+    return found, skipped, missing
+
+
+def discover_repos(roots: Sequence[str], extra_repos: Sequence[str] = ()) -> list[str]:
+    """Secret-safe, deduplicated real paths of repos directly under `roots` (plus `extra_repos` and a root that is a
+    repo itself), capped at MAX_REPOS."""
+    return _discover_repos_info(roots, extra_repos)[0]
 
 
 def _safe_backend_rel(repo: str, rel: str, forbidden: source_files.Roots) -> str | None:
@@ -168,7 +278,7 @@ def _safe_backend_rel(repo: str, rel: str, forbidden: source_files.Roots) -> str
         st = os.lstat(full)
     except OSError:
         return None
-    if not os.path.isfile(full) or st.st_size > source_files.MAX_FILE_BYTES:
+    if not stat.S_ISREG(st.st_mode) or st.st_size > source_files.MAX_FILE_BYTES:
         return None
     real_file = os.path.realpath(full)
     if not source_files.under(real_file, repo) or source_files.file_forbidden(real_file, forbidden):
@@ -184,74 +294,144 @@ def _read_text(repo: str, rel: str) -> str:
     return source_files.decode_source(data)
 
 
-def _search_one_repo(repo: str, terms: tuple[str, ...], forbidden: source_files.Roots) -> list[tuple[str, str]]:
-    """[(repo, rel), ...] matching any fixed-string term in `terms` inside `repo`, using `git grep` when tracked and
-    falling back to `source_files.rel_files` otherwise."""
+def _git_binary_backend_files(repo: str, forbidden: source_files.Roots) -> tuple[str, ...]:
+    """Tracked backend/schema files that `git grep -I` skips as binary (e.g. UTF-16 `.cs` saved by Visual Studio)."""
+    try:
+        ls = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "-C", repo, "ls-files", "-z"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+        if ls.returncode != 0:
+            return ()
+        all_files = {p for p in ls.stdout.split("\0") if p and os.path.splitext(p)[1].lower() in _ALLOWED_SUFFIXES}
+        if not all_files:
+            return ()
+        gr = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "-C", repo, "grep", "-z", "-l", "-I", "-F", "-e", ""],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+        if gr.returncode not in (0, 1):
+            return ()
+        text_files = {p for p in gr.stdout.split("\0") if p}
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    return tuple(
+        safe for rel in sorted(all_files - text_files) if (safe := _safe_backend_rel(repo, rel, forbidden)) is not None
+    )
+
+
+def _search_one_repo(
+    repo: str,
+    terms: tuple[str, ...],
+    forbidden: source_files.Roots,
+    utf16_cache: dict[str, tuple[str, ...]] | None = None,
+) -> list[tuple[str, str]]:
+    """[(repo, rel), ...] matching any fixed-string term in `terms` inside `repo`, using `git grep -c
+    core.quotePath=false -z` when tracked (plus decoded fallback for UTF-16 tracked files) and `_python_grep`
+    otherwise."""
     if not terms:
         return []
     hits: list[str] = []
     if os.path.exists(os.path.join(repo, ".git")):
-        cmd = ["git", "-C", repo, "grep", "-l", "-I", "-F"]
+        cmd = ["git", "-c", "core.quotePath=false", "-C", repo, "grep", "-z", "-l", "-I", "-F"]
         for t in terms:
             cmd += ["-e", t]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False)
             if r.returncode in (0, 1):
-                hits = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+                hits = [p for p in r.stdout.split("\0") if p]
+                bins = (
+                    utf16_cache[repo]
+                    if utf16_cache is not None and repo in utf16_cache
+                    else _git_binary_backend_files(repo, forbidden)
+                )
+                if utf16_cache is not None and repo not in utf16_cache:
+                    utf16_cache[repo] = bins
+                for rel in bins:
+                    text = _read_text(repo, rel)
+                    if text and any(t in text for t in terms):
+                        hits.append(rel)
             else:
-                hits = _python_grep(repo, terms)
+                hits = _python_grep(repo, terms, forbidden)
         except (OSError, subprocess.SubprocessError):
-            hits = _python_grep(repo, terms)
+            hits = _python_grep(repo, terms, forbidden)
     else:
-        hits = _python_grep(repo, terms)
+        hits = _python_grep(repo, terms, forbidden)
     out: list[tuple[str, str]] = []
-    for rel in hits:
+    for rel in dict.fromkeys(hits):
         safe = _safe_backend_rel(repo, rel, forbidden)
         if safe:
             out.append((repo, safe))
     return out
 
 
-def _python_grep(repo: str, terms: tuple[str, ...]) -> list[str]:
-    """Fallback fixed-string search over non-secret backend/schema files in `repo` when `git` is absent."""
+def _python_grep(repo: str, terms: tuple[str, ...], forbidden: source_files.Roots) -> list[str]:
+    """Fallback fixed-string search over non-secret backend/schema files in `repo` when `git` is absent. Runs the full
+    safety check (`_safe_backend_rel`: no symlinks, inside repo, non-secret, regular file <= MAX_FILE_BYTES) before
+    reading any file (#83)."""
     matched: list[str] = []
     for rel in source_files.rel_files(repo):
-        ext = os.path.splitext(rel)[1].lower()
-        if ext not in _ALLOWED_SUFFIXES or _MIGRATION_RE.search(rel):
+        safe = _safe_backend_rel(repo, rel, forbidden)
+        if not safe:
             continue
-        cls = source_files.classes(rel)
-        if cls & {"secret", "generated", "test-name", "test-path", "noise"}:
-            continue
-        text = _read_text(repo, rel)
+        text = _read_text(repo, safe)
         if text and any(t in text for t in terms):
-            matched.append(rel)
+            matched.append(safe)
     return matched
 
 
-def _search_repos(repos: Sequence[str], terms: Iterable[str], forbidden: source_files.Roots) -> list[tuple[str, str]]:
-    clean = tuple(dict.fromkeys(t.strip() for t in terms if len(t.strip()) >= 4))[:24]
+def _search_repos(
+    repos: Sequence[str],
+    terms: Iterable[str],
+    forbidden: source_files.Roots,
+    utf16_cache: dict[str, tuple[str, ...]] | None = None,
+) -> list[tuple[str, str]]:
+    clean = tuple(dict.fromkeys(t.strip() for t in terms if len(t.strip()) >= 4))
     if not clean or not repos:
         return []
+    chunks = tuple(clean[i : i + _TERM_CHUNK] for i in range(0, len(clean), _TERM_CHUNK))
+
+    def search_repo(repo: str) -> list[tuple[str, str]]:
+        found: list[tuple[str, str]] = []
+        for chunk in chunks:
+            found.extend(_search_one_repo(repo, chunk, forbidden, utf16_cache))
+        return found
+
     if len(repos) == 1:
-        return _search_one_repo(repos[0], clean, forbidden)
+        return sorted(set(search_repo(repos[0])))
     out: list[tuple[str, str]] = []
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(repos))) as pool:
-        for batch in pool.map(lambda r: _search_one_repo(r, clean, forbidden), repos):
+        for batch in pool.map(search_repo, repos):
             out.extend(batch)
     return sorted(set(out))
 
 
 def _route_stems(path: str) -> list[str]:
-    """Concrete multi-segment or distinctive route stems from an HTTP path (`/api/v1/schedules/{id}/validate` ->
-    `schedules`, `validate`, `schedules/`)."""
+    """Concrete multi-segment or distinctive route stems from an HTTP path or URL
+    (`/api/v1/schedules/{id}/validate` -> `['schedules/validate', 'v1/schedules', 'schedules', 'validate']`,
+    `/api/zones/{id}` -> `['api/zones', 'zones']`). Drops any URL scheme/host before extracting segments (#81, #82, #84)."""
     clean = re.sub(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+", "", path.strip(), flags=re.I)
-    clean = clean.split("?", 1)[0].strip("/")
-    segs = [s for s in clean.split("/") if s and not re.fullmatch(r"(?:api|v\d+|:\w+|\{[^}]+\}|\*)", s, re.I)]
+    if re.match(r"^[a-z][a-z0-9+.-]*://", clean, re.I):
+        clean = urlsplit(clean).path
+    clean = clean.split("?", 1)[0].split("#", 1)[0].strip("/")
+    raw_segs = [s for s in clean.split("/") if s]
+    is_meta = lambda s: bool(re.fullmatch(r"(?:api|v\d+|:\w+|\{[^}]+\}|\*)", s, re.I))
+    segs = [s for s in raw_segs if not is_meta(s)]
     stems: list[str] = []
     if len(segs) >= 2:
         stems.append("/".join(segs[-2:]))
+    # Preserve `api/<resource>` or `v<N>/<resource>` prefixes for short/ordinary REST resources (`api/zones`, `v1/users`)
+    for i, s in enumerate(raw_segs):
+        if i > 0 and not is_meta(s) and re.fullmatch(r"(?:api|v\d+)", raw_segs[i - 1], re.I) and len(s) >= 2:
+            stems.append(f"{raw_segs[i - 1]}/{s}")
     for s in segs:
-        if len(s) >= 6 and s.lower() not in _GENERIC_STEMS:
+        if len(s) >= 4 and s.lower() not in _GENERIC_STEMS:
             stems.append(s)
     return list(dict.fromkeys(stems))
 
@@ -318,11 +498,16 @@ def _extract_next_hops(
                 }
             )
 
-    # Adapter B: constructor-injected services / clients / validators
+    # Adapter B: constructor-injected services / clients / validators (all params + C# readonly + Java private final)
     base = os.path.splitext(os.path.basename(rel))[0]
-    for m in _INJECTED_RE.finditer(text):
-        typ = m.group(1) or m.group(2) or ""
-        if not typ or typ == base:
+    injected: list[str] = []
+    for rx in (_INJECTED_FIELD_RE, _INJECTED_PARAM_RE):
+        for m in rx.finditer(text):
+            typ = m.group(1) or ""
+            if typ and typ not in injected:
+                injected.append(typ)
+    for typ in injected:
+        if typ == base:
             continue
         impl = typ[1:] if len(typ) > 2 and typ.startswith("I") and typ[1].isupper() else typ
         if impl == base:
@@ -331,13 +516,27 @@ def _extract_next_hops(
         if typ.endswith("Client"):
             next_terms.append((f"interface {typ}", f"client {typ} from {rel}", False))
 
-    # Adapter C: request DTOs -> FluentValidation / DataAnnotations
-    for m in _DTO_PARAM_RE.finditer(text):
+    # Adapter C: request DTOs -> FluentValidation and Bean/DataAnnotation validated DTO definitions
+    dtos: list[str] = []
+    for m in _DTO_DIRECT_RE.finditer(text):
         dto = m.group(1)
+        if dto and dto not in dtos:
+            dtos.append(dto)
+    for m in _DTO_SIG_RE.finditer(text):
+        for pm in _DTO_IN_PARAMS_RE.finditer(m.group(1)):
+            dto = pm.group(1)
+            if dto and dto not in dtos:
+                dtos.append(dto)
+    for dto in dtos:
         next_terms.append((f"AbstractValidator<{dto}>", f"validator for {dto} from {rel}", True))
+        if dto != base:
+            next_terms.append((f"class {dto}", f"validated DTO {dto} from {rel}", True))
+            next_terms.append((f"record {dto}", f"validated DTO {dto} from {rel}", True))
 
-    # Adapter D: capability property accesses -> entity getter definitions
+    # Adapter D: capability property accesses -> entity getter definitions (skipping generic framework accessors)
     for prop in dict.fromkeys(_CAP_ACCESS_RE.findall(text)):
+        if prop in _FRAMEWORK_ACCESSORS:
+            continue
         cap_props.append(prop)
         next_terms.append((f"bool {prop}", f"capability property {prop} from {rel}", False))
     return next_terms, cap_props
@@ -361,6 +560,8 @@ def _seed_terms(query: ChaseQuery) -> list[tuple[str, str, int]]:
         if len(p) >= 5:
             out.append((f"bool {p}", f"capability field {field}", 0))
             out.append((field, f"capability/version field {field}", 2))
+            if p != field:
+                out.append((p, f"capability/version field {p}", 2))
     # Dedup keeping strongest tier (lowest number) and first reason
     best: dict[str, tuple[str, int]] = {}
     for term, why, tier in out:
@@ -411,25 +612,38 @@ def chase(
     max_files: int = MAX_FILES,
 ) -> JsonObj:
     """Run bounded multi-hop backend tracing across `roots` (plus `extra_repos`) starting from `query`."""
-    repos = discover_repos(roots, extra_repos)
+    repos, skipped_repos, missing_roots = _discover_repos_info(roots, extra_repos)
+    unresolved: list[JsonObj] = []
+    for mr in missing_roots:
+        if len(unresolved) < MAX_UNRESOLVED:
+            unresolved.append({"kind": "missing-root", "text": f"source root not found: {mr}"})
+    capped = skipped_repos > 0
+    if skipped_repos and len(unresolved) < MAX_UNRESOLVED:
+        unresolved.append(
+            {
+                "kind": "repo-cap",
+                "text": f"skipped {skipped_repos} repo(s) past the {MAX_REPOS}-repo cap",
+            }
+        )
     if not repos:
-        return {"repos_searched": [], "files": [], "unresolved": [], "capped": False}
+        return {"repos_searched": [], "files": [], "unresolved": unresolved, "capped": capped}
     forbidden = source_files.forbidden_roots()
     seeds = _seed_terms(query)
     if not seeds:
-        return {"repos_searched": repos, "files": [], "unresolved": [], "capped": False}
+        return {"repos_searched": repos, "files": [], "unresolved": unresolved, "capped": capped}
 
     found_order: list[JsonObj] = []
     visited: set[tuple[str, str]] = set()
     searched_terms: set[str] = set()
-    unresolved: list[JsonObj] = []
+    utf16_cache: dict[str, tuple[str, ...]] = {}
     queue: deque[tuple[str, str, int, str, str]] = deque()  # (repo, rel, hop, via, matched_term)
-    capped = False
 
     # Hop 1 across all discovered repos, structurally filtered and ranked before enqueueing
     seed_map = {t: (why, tier) for t, why, tier in seeds}
     searched_terms.update(seed_map)
-    for repo, rel, hit_term, hit_why in _rank_hop1(_search_repos(repos, seed_map.keys(), forbidden), seed_map):
+    for repo, rel, hit_term, hit_why in _rank_hop1(
+        _search_repos(repos, seed_map.keys(), forbidden, utf16_cache), seed_map
+    ):
         if (repo, rel) in visited:
             continue
         visited.add((repo, rel))
@@ -464,14 +678,25 @@ def chase(
                 **({"signals": signals} if signals else {}),
             }
         )
+        next_terms, _ = _extract_next_hops(repo, rel, text, unresolved)
+        unseen_next = [(term, why, same_only) for term, why, same_only in next_terms if term not in searched_terms]
         if hop >= max_hops:
-            capped = True
+            if unseen_next:
+                capped = True
+                if len(unresolved) < MAX_UNRESOLVED:
+                    unresolved.append(
+                        {
+                            "kind": "hop-cap",
+                            "repo": repo,
+                            "file": rel,
+                            "text": f"backend chase hit the {max_hops}-hop cap at {rel} with {len(unseen_next)} unfollowed lead(s)",
+                        }
+                    )
             continue
 
-        next_terms, _ = _extract_next_hops(repo, rel, text, unresolved)
         batch_same: dict[str, str] = {}
         batch_all: dict[str, str] = {}
-        for term, why, same_only in next_terms:
+        for term, why, same_only in unseen_next:
             if term in searched_terms:
                 continue
             searched_terms.add(term)
@@ -482,6 +707,7 @@ def chase(
 
         def enqueue(hits: list[tuple[str, str]], mapping: dict[str, str], next_hop: int) -> set[str]:
             matched_terms: set[str] = set()
+            ranked: list[tuple[int, int, int, str, str, str, str]] = []
             for r2, f2 in hits:
                 t2 = _read_text(r2, f2)
                 if not t2:
@@ -489,23 +715,49 @@ def chase(
                 found_here = [t for t in mapping if t in t2]
                 if not found_here:
                     continue
+                k2, s2 = _classify(f2, t2)
+                # Drop unanchored DTO/plain backend files on Hop 2+ too (#81), while keeping explicit injected class/interface
+                # implementations and validated/versioned DTOs (#82).
+                direct_impl = any(
+                    t.startswith(("class ", "interface ")) and not mapping[t].startswith("validated DTO ")
+                    for t in found_here
+                )
+                if k2 == "schema" and not s2 and not any(w in f2.lower() for w in ("schema", "version", "firmware")):
+                    continue
+                if k2 == "backend" and not s2 and not direct_impl:
+                    continue
                 matched_terms.update(found_here)
+                ranked.append(
+                    (
+                        _KIND_RANK.get(k2, 6),
+                        0 if s2 else 1,
+                        -len(found_here),
+                        f2,
+                        r2,
+                        found_here[0],
+                        mapping[found_here[0]],
+                    )
+                )
+            ranked.sort()
+            for _, _, _, f2, r2, term0, why0 in ranked:
                 if (r2, f2) in visited:
                     continue
                 visited.add((r2, f2))
-                queue.append((r2, f2, next_hop, mapping[found_here[0]], found_here[0]))
+                queue.append((r2, f2, next_hop, why0, term0))
             return matched_terms
 
         if batch_same:
-            got_same = enqueue(_search_repos([repo], batch_same.keys(), forbidden), batch_same, hop + 1)
-            # Fall back to sibling repos for interfaces not implemented in the same repo
+            got_same = enqueue(_search_repos([repo], batch_same.keys(), forbidden, utf16_cache), batch_same, hop + 1)
+            # Fall back to sibling repos for injected interfaces not implemented in the same repo (not optional validator/DTO probes)
             missed_same = {
-                t: w for t, w in batch_same.items() if t not in got_same and not t.startswith("AbstractValidator<")
+                t: w
+                for t, w in batch_same.items()
+                if t not in got_same and not w.startswith(("validator for ", "validated DTO "))
             }
             if missed_same:
                 other = [r for r in repos if r != repo]
                 got_sib = (
-                    enqueue(_search_repos(other, missed_same.keys(), forbidden), missed_same, hop + 1)
+                    enqueue(_search_repos(other, missed_same.keys(), forbidden, utf16_cache), missed_same, hop + 1)
                     if other
                     else set()
                 )
@@ -520,7 +772,7 @@ def chase(
                             }
                         )
         if batch_all:
-            enqueue(_search_repos(repos, batch_all.keys(), forbidden), batch_all, hop + 1)
+            enqueue(_search_repos(repos, batch_all.keys(), forbidden, utf16_cache), batch_all, hop + 1)
 
     return {
         "repos_searched": repos,

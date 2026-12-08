@@ -404,6 +404,236 @@ class ConsumersDownCli(Base):
         self.assertIn("supportsCustomCadence", out["capability_fields"])
         self.assertEqual(out["backend"]["files"], [])
 
+    def test_80_chunks_terms_skips_empty_folders_reports_repo_cap_and_missing_roots(self):
+        """#80: >24 search terms are batched (none dropped), empty folders don't consume MAX_REPOS, >40 real repos
+        set capped+repo-cap, missing --workspace exits 2, missing sourceRoots emits missing-root."""
+        # 1. >24 capability props + >24 injected services
+        ws = self.t / "ws80_terms"
+        svc = ws / "svc"
+        _write(svc, "Models/DeviceModel.cs", "public class DeviceModel { public bool SupportsQuickCmd => true; }\n")
+        props = tuple([f"allowsFeature{i:02d}" for i in range(14)] + ["supportsQuickCmd"])
+        res = backend_trace.chase([str(ws)], backend_trace.ChaseQuery(operations={}, capability_fields=props))
+        self.assertIn("Models/DeviceModel.cs", [f["file"] for f in res["files"]])
+
+        ws_inj = self.t / "ws80_inj"
+        r = ws_inj / "app"
+        fields = "\n".join(f"private readonly ISvc{i:02d}Service _s{i:02d};" for i in range(27))
+        _write(
+            r, "Controllers/BigController.cs", f'[Route("api/v1/big")]\npublic class BigController {{\n{fields}\n}}\n'
+        )
+        for i in range(27):
+            _write(r, f"Services/Svc{i:02d}Service.cs", f"public class Svc{i:02d}Service : ISvc{i:02d}Service {{}}\n")
+        res2 = backend_trace.chase(
+            [str(ws_inj)],
+            backend_trace.ChaseQuery(operations={}, endpoints=("GET /api/v1/big",)),
+            max_files=30,
+        )
+        found = {f["file"] for f in res2["files"]}
+        self.assertIn("Services/Svc26Service.cs", found)
+        self.assertFalse(any(u["kind"] == "missing-implementation" for u in res2["unresolved"]))
+
+        # 2. 45 empty folders don't crowd out real repo; 42 real repos report capped + repo-cap
+        ws_empty = self.t / "ws80_empty"
+        for i in range(45):
+            (ws_empty / f"svc{i:02d}").mkdir(parents=True)
+        _write(
+            ws_empty / "zz-inventory", "Models/Dev.cs", "public class Dev { public bool SupportsQuickCmd => true; }\n"
+        )
+        res3 = backend_trace.chase(
+            [str(ws_empty)],
+            backend_trace.ChaseQuery(operations={}, capability_fields=("supportsQuickCmd",)),
+        )
+        self.assertIn("Models/Dev.cs", [f["file"] for f in res3["files"]])
+        self.assertFalse(res3["capped"])
+
+        ws_many = self.t / "ws80_many"
+        for i in range(42):
+            _write(ws_many / f"r{i:02d}", "Models/X.cs", "public class X {}\n")
+        res4 = backend_trace.chase([str(ws_many)], backend_trace.ChaseQuery(operations={"MissingOp": ()}))
+        self.assertTrue(res4["capped"])
+        self.assertTrue(any(u["kind"] == "repo-cap" for u in res4["unresolved"]))
+
+        # 3. Missing sourceRoots reports missing-root; explicit --workspace exits 2
+        gone = str(self.t / "does-not-exist")
+        res5 = backend_trace.chase([gone], backend_trace.ChaseQuery(operations={"Op": ()}))
+        self.assertTrue(any(u["kind"] == "missing-root" for u in res5["unresolved"]))
+        fe = self.t / "fe80"
+        _write(fe, "src/App.tsx", "export function App() { return null; }\n")
+        code, _, err = cli("consumers", "App", "--down", "--repo", str(fe), "--workspace", gone)
+        self.assertEqual(code, 2, err)
+        self.assertIn("--workspace", err)
+
+    def test_81_hop2_ranks_controllers_skips_dtos_url_hosts_and_framework_accessors(self):
+        """#81: Hop 2+ skips unanchored DTOs, _route_stems drops URL scheme/host, and generic Is*/Has* accessors are ignored."""
+        self.assertEqual(
+            backend_trace._route_stems("https://partner.example.com/api/v1/devices/status"),
+            ["devices/status", "v1/devices", "devices"],
+        )
+        ws = self.t / "ws81"
+        gw = ws / "a-gw"
+        billing = ws / "b-billing"
+        inv = ws / "z-inventory"
+        _write(
+            gw,
+            "Resolvers/DevResolver.cs",
+            """
+            [ExtendObjectType(OperationTypeNames.Query)]
+            public class DevResolver {
+                public Task<string> GetDevStatus() {
+                    if (!ModelState.IsValid) return Task.FromResult("");
+                    return _http.GetFromJsonAsync("https://partner.example.com/api/v1/devices/{id}/status");
+                }
+            }
+            """,
+        )
+        for i in range(30):
+            _write(
+                billing,
+                f"Dtos/Item{i:02d}Dto.cs",
+                f"// See https://docs.example.com/billing\npublic record Item{i:02d}Dto(string devices);\n",
+            )
+            _write(billing, f"Forms/Form{i:02d}.cs", f"public class Form{i:02d} {{ public bool IsValid => true; }}\n")
+        _write(
+            inv,
+            "Controllers/DevicesController.cs",
+            '[Route("api/v1/devices")]\npublic class DevicesController { [HttpGet("{id}/status")] public void Status() {} }\n',
+        )
+        res = backend_trace.chase([str(ws)], backend_trace.ChaseQuery(operations={"GetDevStatus": ()}))
+        files = [f["file"] for f in res["files"]]
+        self.assertIn("Controllers/DevicesController.cs", files)
+        self.assertFalse(any("Dtos/Item" in f for f in files), files)
+        self.assertFalse(any("Forms/Form" in f for f in files), files)
+        self.assertFalse(res["capped"])
+
+    def test_82_csharp_java_patterns_pascal_version_and_short_rest_stems(self):
+        """#82: nested Task<ActionResult<T>> DTOs, all constructor params, Java private final + Bean validators,
+        PascalCase version properties, and short REST stems (zones, users/roles)."""
+        ws = self.t / "ws82"
+        cs = ws / "cs-svc"
+        _write(
+            cs,
+            "Controllers/ZonesController.cs",
+            """
+            [Route("api/zones")]
+            public class ZonesController(IScheduleService s, ICapabilityService c, IAuditService a) {
+                public async Task<ActionResult<ZoneDto>> Validate(ScheduleValidateRequest request) => null;
+            }
+            """,
+        )
+        for name in ("ScheduleService", "CapabilityService", "AuditService"):
+            _write(cs, f"Services/{name}.cs", f"public class {name} : I{name} {{}}\n")
+        _write(
+            cs,
+            "Validators/ScheduleValidateRequestValidator.cs",
+            "public class ScheduleValidateRequestValidator : AbstractValidator<ScheduleValidateRequest> {}\n",
+        )
+        _write(cs, "Models/DeviceInfo.cs", "public class DeviceInfo { public string FirmwareVersion { get; set; } }\n")
+        # Java Spring @RequiredArgsConstructor + Bean-validated DTO
+        jv = ws / "java-svc"
+        _write(
+            jv,
+            "src/UsersController.java",
+            """
+            @RestController
+            public class UsersController {
+                private final RoleService roleService;
+                @PostMapping("/api/v1/users/{id}/roles")
+                public ResponseEntity<Void> assign(@Valid @RequestBody AssignRoleRequest req) { return null; }
+            }
+            """,
+        )
+        _write(jv, "src/RoleService.java", "public class RoleService {}\n")
+        _write(jv, "src/AssignRoleRequest.java", "public class AssignRoleRequest { @NotNull String role; }\n")
+
+        res = backend_trace.chase(
+            [str(ws)],
+            backend_trace.ChaseQuery(
+                operations={},
+                endpoints=("GET /api/zones/{id}", "POST /api/v1/users/{id}/roles"),
+                capability_fields=("firmwareVersion",),
+            ),
+        )
+        files = {f["file"] for f in res["files"]}
+        for want in (
+            "Controllers/ZonesController.cs",
+            "Services/ScheduleService.cs",
+            "Services/CapabilityService.cs",
+            "Services/AuditService.cs",
+            "Validators/ScheduleValidateRequestValidator.cs",
+            "Models/DeviceInfo.cs",
+            "src/UsersController.java",
+            "src/RoleService.java",
+            "src/AssignRoleRequest.java",
+        ):
+            self.assertIn(want, files, files)
+
+    def test_83_python_grep_checks_safety_before_reading_files(self):
+        """#83: non-git fallback never opens symlinks outside repo, secret symlinks, or files over MAX_FILE_BYTES."""
+        from unittest import mock
+
+        ws = self.t / "ws83"
+        outside = self.t / "outside83"
+        outside.mkdir()
+        (outside / "private.txt").write_text("SupportsQuickAction secret")
+        svc = ws / "svc"
+        _write(
+            svc, "Models/TargetEntity.cs", "public class TargetEntity { public bool SupportsQuickAction => true; }\n"
+        )
+        (svc / "Models/Notes.cs").symlink_to(outside / "private.txt")
+        _write(svc, "data/export.json", '{"x": "' + ("a" * 450_000) + '"}')
+
+        opened: list[str] = []
+        real_read_bytes = Path.read_bytes
+
+        def spy(p: Path) -> bytes:
+            opened.append(str(p))
+            return real_read_bytes(p)
+
+        with mock.patch.object(Path, "read_bytes", spy):
+            res = backend_trace.chase(
+                [str(ws)],
+                backend_trace.ChaseQuery(operations={}, capability_fields=("supportsQuickAction",)),
+            )
+        self.assertEqual([f["file"] for f in res["files"]], ["Models/TargetEntity.cs"])
+        self.assertFalse(any("Notes.cs" in p or "export.json" in p for p in opened), opened)
+
+    def test_84_git_grep_finds_non_ascii_and_utf16_and_hop6_capped_only_when_leads_remain(self):
+        """#84: git grep handles non-ASCII paths and UTF-16 `.cs` files; hop-6 capped is False without unfollowed leads
+        and True with hop-cap unresolved entry when leads remain."""
+        ws = self.t / "ws84"
+        repo = ws / "svc"
+        _write(repo, "Modèles/Entité.cs", "public class Entite { public bool SupportsQuickAction => true; }\n")
+        p_utf16 = repo / "Models/Utf16Entity.cs"
+        p_utf16.parent.mkdir(parents=True, exist_ok=True)
+        p_utf16.write_bytes("public class Utf16Entity { public bool SupportsQuickAction => true; }\n".encode("utf-16"))
+        _git_init(repo)
+
+        res = backend_trace.chase(
+            [str(ws)],
+            backend_trace.ChaseQuery(operations={}, capability_fields=("supportsQuickAction",)),
+            max_hops=1,
+        )
+        files = {f["file"] for f in res["files"]}
+        self.assertIn("Modèles/Entité.cs", files)
+        self.assertIn("Models/Utf16Entity.cs", files)
+        # Neither file has further unfollowed leads -> not capped even at max_hops=1
+        self.assertFalse(res["capped"])
+        self.assertEqual(res["unresolved"], [])
+
+        # With an unfollowed lead at max_hops=1 -> capped=True + hop-cap entry
+        ws2 = self.t / "ws84_hop"
+        r2 = ws2 / "svc"
+        _write(
+            r2,
+            "Controllers/A.cs",
+            '[Route("api/zones")]\npublic class A { private readonly IBService _b; }\n',
+        )
+        res2 = backend_trace.chase(
+            [str(ws2)], backend_trace.ChaseQuery(operations={}, endpoints=("GET /api/zones",)), max_hops=1
+        )
+        self.assertTrue(res2["capped"])
+        self.assertTrue(any(u["kind"] == "hop-cap" for u in res2["unresolved"]))
+
 
 if __name__ == "__main__":
     unittest.main()

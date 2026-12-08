@@ -446,7 +446,11 @@ def cmd_consumers(args: list[str]) -> int | None:
         repos = consumers.route_repos(ticket_bundle.explicit_repos(o.get("--repo", [])))
         if not repos:
             raise core.BadInput("--down: no source folder: give --repo <dir>, or set sourcePaths in the config")
-        roots = [*core.strs(core.config(), "sourceRoots"), *o.get("--workspace", [])]
+        workspaces = o.get("--workspace", [])
+        for ws in workspaces:
+            if not Path(ws).expanduser().resolve().is_dir():
+                raise core.BadInput(f"--workspace: folder does not exist: {ws}")
+        roots = [*core.strs(core.config(), "sourceRoots"), *workspaces]
         found = consumers.find_down(o["_"], repos, route=route_arg, roots=roots)
         print(json.dumps(found, indent=1, ensure_ascii=False))
         return 0
