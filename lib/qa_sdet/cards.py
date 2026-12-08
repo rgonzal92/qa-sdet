@@ -287,8 +287,10 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, opts: CardOp
     card (`opts.open_ended`) COVERED, COVERED EARLIER (the checks carried over since `src.since`: carried_since),
     UNTRIED (less the heuristics `skip` rules out: NOT APPLICABLE) and UNTESTED TARGETS."""
     r, b, out, since = pg["route"], _current_build(con, pg), [], src.since
+    group = sorted(codemap.page_group(con, r))
+    carried = src.carried if src.carried is not None else ({r: since} if since else {})
     # a shell route and its module page are one page: the checks on either count (gaps reads them so)
-    pcs = coverage.page_coverage(con, b, {r: since} if since else {}, sorted(codemap.page_group(con, r))).values()
+    pcs = coverage.page_coverage(con, b, carried, group).values()
     cov: dict[str, list[str]] = {}
     earlier: dict[str, list[str]] = {}
     for pc in pcs:
@@ -473,8 +475,14 @@ def card(con, q, focus=None, ids=False, skip=None, opts: CardOpts | None = None)
         ).rstrip("\n")  # its lines, as a known page's card: a brief puts it between its own
     r = pg["route"]
     b = _current_build(con, pg)  # coverage only counts on the build deployed now (or carried over to it)
-    src = coverage.Sources(coverage.git_floor(con, coverage.last_visits(con, [pg]), b, [r]), {})
-    since = src.since = coverage.carried_since(con, b, [r], src).get(r)
+    group = sorted(codemap.page_group(con, r))  # a shell route and its module page are one page, as gaps reads them
+    group_pages = con.execute(
+        f"SELECT route, build, last_verified FROM pages WHERE route IN ({','.join('?' * len(group))})", group
+    ).fetchall() or [pg]
+    src = coverage.Sources(coverage.git_floor(con, coverage.last_visits(con, group_pages), b, group), {})
+    carried = coverage.carried_since(con, b, group, src)
+    src.carried = carried
+    since = src.since = min(carried.values(), default=None)
     unknown_page = pg["build"] == core.UNKNOWN  # no run read its build (a map page without the footer, a planned page)
     code_only = pg["build"] is None  # known from the code map only: nothing observed yet, nothing to re-verify
     current = pg["build"] == b or unknown_page or code_only
@@ -498,7 +506,6 @@ def card(con, q, focus=None, ids=False, skip=None, opts: CardOpts | None = None)
     module = codemap.module_bindings(con).get(r)
     if module:  # an app-shell route: its module page's rows (code, rules, endpoints, changes) are read as this page's
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
-    group = sorted(codemap.page_group(con, r))  # a shell route and its module page are one page, as gaps reads them
     out += _tenant_line(con, group)
     # a fact is from the deployed build by its own row: a spot-check leaves the page's build as it was (ADR 0021)
     fact_lines = _card_facts(con, group, fts_words, ids, None if current else b)

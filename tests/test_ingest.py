@@ -108,9 +108,34 @@ class SpotCheck(MemBase):
         self.assertEqual(self.con.execute("SELECT resolved FROM blind_spots").fetchone()[0], 0)
         self.assertIn("Zone picker lists only active zones", cards.card(self.con, "/form"))
         fresh = {**run("2.0", facts=[{"kind": "note", "text": "x"}]), "mode": "spot-check", "target": "/zones"}
-        fresh["pages"] = [{"route": "/zones", "facts": [{"kind": "note", "text": "Zones list loads"}]}]
+        fresh["pages"] = [
+            {
+                "route": "/zones",
+                "facts": [{"kind": "note", "text": "Zones list loads"}],
+                "coverage": [{"target": "picker", "heuristic": "happy-path", "result": "pass"}],
+            }
+        ]
         ingest.ingest(self.con, fresh)
-        self.assertIsNone(self.con.execute("SELECT explored FROM pages WHERE route='/zones'").fetchone()[0])
+        # #132(1): unseen page spot-check must not stamp build=2.0 on pages
+        zrow = self.con.execute("SELECT build, last_verified, explored FROM pages WHERE route='/zones'").fetchone()
+        self.assertEqual(tuple(zrow), (None, None, None))
+        zcard = cards.card(self.con, "/zones")
+        self.assertIn("NOTE:", zcard)
+        # #131: spot-check coverage must not shrink UNTRIED or populate COVERED
+        self.assertEqual(self.con.execute("SELECT count(*) FROM coverage WHERE page='/zones'").fetchone()[0], 0)
+        self.assertNotIn("COVERED on build 2.0", zcard)
+        self.assertIn("happy-path", zcard.split("UNTRIED: ")[1])
+
+        # #131 on an already-explored page: spot-check coverage does not count as page heuristic coverage
+        spot_cov = {
+            **run("2.0", coverage=[{"target": "picker", "heuristic": "happy-path", "result": "pass"}]),
+            "mode": "spot-check",
+        }
+        ingest.ingest(self.con, spot_cov, "2026-02-02T00:00:00Z")
+        self.assertEqual(
+            self.con.execute("SELECT count(*) FROM coverage WHERE page='/form' AND build='2.0'").fetchone()[0], 0
+        )
+        self.assertIn("happy-path", cards.card(self.con, "/form").split("UNTRIED: ")[1])
 
     def test_a_heuristic_left_out_is_no_blind_spot(self):  # found by audit: `outside the charter` became a blocker
         doc = run()
@@ -366,7 +391,13 @@ class Builds(MemBase):
         own = cards.card(self.con, "/alarms")
         self.assertIn(f"FRAME: this page loads in a frame: put `{frame}` in front", own)  # its own: no borrowing
         self.assertNotIn("other page", own)
-        save("c", "2.0", page("/zones"), page("/alarms"))  # a new build: their locators are stale until seen again
+        save("c", "2.0", page("/zones"), page("/alarms"))  # a new build: no framed locator confirmed on 2.0 yet (#141)
+        self.assertIn(
+            f"FRAME: no locator confirmed on this build names a frame; the newest that does (build 1.0) sat in one: "
+            f"try `{widget}` in front of a locator that lacks it (a FROM CODE one too)",
+            cards.card(self.con, "/map").splitlines(),
+        )
+        save("d", "2.0", page("/help", ("Send", f"{widget}getByTestId('send')")))  # confirmed on 2.0: counts again
         self.assertIn(hint.format("1 other page loads", widget), cards.card(self.con, "/map").splitlines())
 
     def test_a_page_whose_framed_locators_sit_in_a_second_frame_gets_the_apps_frame_first(self):

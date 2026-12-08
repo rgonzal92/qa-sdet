@@ -1243,6 +1243,47 @@ class TenantScope(MemBase):
             [("resolved", "Tenant B"), ("open", None)],
         )
 
+    def test_build_scoped_re_remember_and_memory_cli_edge_cases(self):
+        """#150, #151(1)-(3): re-remembering --build-scoped restamps build; bad/huge/non-ASCII ids return usage rc 2;
+        empty answer is refused; forget page checks existence before open bugs."""
+        # #150: re-remembering a --build-scoped fact ties it to the current build so stale <same build> keeps it fresh
+        self.assertEqual(qa_mem("remember", "/zones", "rule", "scoped build", "--build-scoped")[0], 0)
+        self.assertEqual(qa_mem("stale", "2.0")[0], 0)
+        self.assertEqual(self.con.execute("SELECT stale FROM facts WHERE text='scoped build'").fetchone()[0], 1)
+        self.assertEqual(qa_mem("remember", "/zones", "rule", "scoped build", "--build-scoped")[0], 0)
+        self.assertEqual(
+            tuple(self.con.execute("SELECT build, stale FROM facts WHERE text='scoped build'").fetchone()),
+            ("2.0", 0),
+        )
+        self.assertEqual(qa_mem("stale", "2.0")[0], 0)
+        self.assertEqual(self.con.execute("SELECT stale FROM facts WHERE text='scoped build'").fetchone()[0], 0)
+
+        # #151(1): superscript digits, oversized ints, and Arabic-Indic digits return exit 2 (no traceback / silent parse)
+        ingest.ingest_plan(self.con, {"questions": ["Q1?", "Q2?", "Q3?"]}, "2026-12-04T10:00:00Z")
+        for bad_args in (
+            ("forget", "fact", "\u00b2"),
+            ("answer", "\u00b2", "yes"),
+            ("forget", "fact", "99999999999999999999999"),
+            ("forget", "question", "\u0663"),
+            ("signals", "ignore", "\u00b2"),
+        ):
+            self.assertEqual(qa_mem(*bad_args)[0], 2, bad_args)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 3)
+
+        # #151(2): empty answer is refused and leaves question open
+        qid = self.con.execute("SELECT id FROM questions ORDER BY id LIMIT 1").fetchone()[0]
+        self.assertEqual(qa_mem("answer", str(qid), "")[0], 2)
+        self.assertEqual(qa_mem("answer", str(qid), "   ")[0], 2)
+        self.assertEqual(self.con.execute("SELECT status FROM questions WHERE id=?", (qid,)).fetchone()[0], "open")
+
+        # #151(3): forget page reports "no page" when page is already gone even if its historical open bugs remain
+        ingest.ingest(self.con, run(route="/zones", bugs=[{"route": "/zones", "title": "b", "symptom": "s"}]))
+        self.assertEqual(qa_mem("forget", "page", "/zones", "--force")[0], 0)
+        rc, out, _ = qa_mem("forget", "page", "/zones")
+        self.assertEqual(rc, 1)
+        self.assertIn("no page /zones", out)
+        self.assertNotIn("open bug", out)
+
 
 if __name__ == "__main__":
     unittest.main()

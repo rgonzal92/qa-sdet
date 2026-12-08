@@ -187,12 +187,13 @@ def _dev_rules(cfg):
     return {"segments": sorted({x.lower() for x in core.strs(dev, "segments")}), "keep": sorted(keep)}
 
 
-def dev_routes_loosened(con, cfg):
+def dev_routes_loosened(con, cfg, record=True):
     """Whether the config's devRoutes lets routes through that the last scan dropped (a `keep` added, a segment taken
     out): their rows are gone and their files count as mapped, so only a full pass brings them back. Notes the rules for
-    the next scan. False when no scan noted any before."""
-    rules, old = _dev_rules(cfg), core.meta(con, "codemap_devroutes")
-    core.set_meta(con, "codemap_devroutes", json.dumps(rules))
+    the next scan unless `record` is False (`--dry-run`). False when no scan noted any before."""
+    rules, old = _dev_rules(cfg), core.meta(con, "codemap_devroutes") if con is not None else None
+    if record and con is not None:
+        core.set_meta(con, "codemap_devroutes", json.dumps(rules))
     try:
         was = json.loads(old) if old else None
     except ValueError:

@@ -824,6 +824,89 @@ class InitStatus(MemBase):
         self.assertEqual(r3.returncode, 0, r3.stderr)
         self.assertEqual(r3.stdout, "")
 
+    def test_init_status_shell_only_app_has_no_false_route_warnings_and_locked_ingest_reports_retry(self):
+        """#90(1)+(2): shell-only app accepts all shell routes as known; manual ingest reports pending retry."""
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        d = self.t / "qa-out/init"
+        d.mkdir(parents=True)
+        (d / "scan-routes.json").write_text(
+            json.dumps(
+                {
+                    "router_routes": [],
+                    "shell_routes": [
+                        {"route": "/zones", "router_match": False},
+                        {"route": "/cameras", "router_match": False},
+                        {"route": "/signals", "router_match": False},
+                    ],
+                }
+            )
+        )
+        (d / "scan-frontend.json").write_text(
+            json.dumps(
+                {
+                    "scan_id": "frontend-20261208-120000",
+                    "area": "frontend",
+                    "routes_file": str(d / "scan-routes.json"),
+                    "repos": [{"path": "/r", "files": ["a.tsx"]}],
+                }
+            )
+        )
+        (d / "code-map-frontend.json").write_text(
+            json.dumps(
+                {
+                    "scan_id": "frontend-20261208-120000",
+                    "area": "frontend",
+                    "rows": [
+                        {
+                            "page": "/zones",
+                            "kind": "locator",
+                            "label": "Z",
+                            "value": "getByTestId('z')",
+                            "file": "a.tsx:1",
+                            "repo": "/r",
+                        },
+                        {
+                            "page": "/cameras",
+                            "kind": "locator",
+                            "label": "C",
+                            "value": "getByTestId('c')",
+                            "file": "a.tsx:2",
+                            "repo": "/r",
+                        },
+                        {
+                            "page": "/signals",
+                            "kind": "locator",
+                            "label": "S",
+                            "value": "getByTestId('s')",
+                            "file": "a.tsx:3",
+                            "repo": "/r",
+                        },
+                    ],
+                }
+            )
+        )
+        st = ingest.init_status(d)
+        self.assertEqual(st["route_warnings"], [])
+
+        # #90(2): locked DB reports pending retry, not "(nothing pending)"
+        qa_out = self.t / "busy/qa-out"
+        pdir = qa_out / "tickets/PROJ-46-busy/.data"
+        pdir.mkdir(parents=True)
+        (pdir / "plan.json").write_text(json.dumps({"kind": "plan", "tickets": [{"key": "PROJ-46"}], "cases": []}))
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli, "hook_input", return_value={}),
+            mock.patch.object(ingest, "ingest_plan", side_effect=sqlite3.OperationalError("database is locked")),
+            redirect_stdout(out_buf),
+            redirect_stderr(err_buf),
+        ):
+            rc = cli._ingest_pending([str(qa_out)])
+        self.assertEqual(rc, 0)
+        self.assertIn("pending retry", out_buf.getvalue())
+        self.assertNotIn("nothing pending", out_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

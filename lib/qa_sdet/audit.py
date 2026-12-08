@@ -476,7 +476,11 @@ def at_stop(stop: Stop) -> list[str]:
         try:
             ingest.ingest_pending(root, known=known, include_codemaps=include_codemaps)
         except Exception as e:  # noqa: BLE001
+            import sqlite3
+
             _hook_error(root, "ingest", plugin_log.active_run_context(root), e)
+            key = "retry" if isinstance(e, sqlite3.DatabaseError) else "errors"
+            ingest.LAST_SUMMARY[key] = ingest.LAST_SUMMARY.get(key, 0) + 1
             print(f"qa-mem: {e}", file=sys.stderr)
     # who hears which parked file: here, not in cli, as ingest fills PARKED above. Parallel mappers: the first to stop
     # parks every bad code map, so each mapper hears about all still parked

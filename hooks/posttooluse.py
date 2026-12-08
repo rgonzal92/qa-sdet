@@ -297,8 +297,9 @@ def _after_options(args, value_opts):
     return opts, pos
 
 
-TARGETED = {"click": 1, "dblclick": 1, "hover": 1, "select": 1, "check": 1, "uncheck": 1, "drag": 2}
-LEAVES = {"go-back", "go-forward"}  # to a page the hook can't name
+TARGETED = {"click": 1, "dblclick": 1, "hover": 1, "select": 1, "check": 1, "uncheck": 1, "fill": 1, "drag": 2}
+PW_VERB_VALUE_OPTS = {"--button", "--modifiers", "--position", "--timeout", "--delay"}
+LEAVES = {"go-back", "go-forward", "tab-select"}  # to a page the hook can't name
 LOCATOR_FORM = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*(?:getBy\w+|locator)\(")
 
 
@@ -313,7 +314,8 @@ def _pw_targets(raw):
         pos = _after_options(args, PW_VALUE_OPTS)[1]
         if not pos:
             continue
-        verb, rest = args[pos[0]], [args[pos[0] + 1 + n] for n in _after_options(args[pos[0] + 1 :], set())[1]]
+        verb = args[pos[0]]
+        rest = [args[pos[0] + 1 + n] for n in _after_options(args[pos[0] + 1 :], PW_VERB_VALUE_OPTS)[1]]
         locs = rest[: TARGETED[verb]] if verb in TARGETED else rest[1:2] if verb == "eval" else []
         url = rest[0] if verb == "goto" and rest else ""
         out.append((verb, [x for x in locs if LOCATOR_FORM.match(x)], url))
@@ -347,7 +349,8 @@ def capture_locators(data):
     from qa_sdet import locators, run_folder, workspace
 
     run, slug = str(m["run_dir"]), str(m["slug"])
-    home = run_folder.brief_fields(run, slug).route
+    home_raw = run_folder.brief_fields(run, slug).route
+    home = workspace.run_page_route(home_raw, home_raw)
     hints = [r["route_hint"] for r in locators.read_auto_locators(run, slug) if "route_hint" in r]
     route = hints[-1] if hints else home
     for verb, locs, url in calls:

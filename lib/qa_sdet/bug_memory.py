@@ -173,6 +173,7 @@ def mark_fixed(con, h):
 
 
 # what bug-sync reads, and the same bugs' Jira keys
+SYNCED_STATUSES = ("FILED", "FIXED", "REGRESSED")
 SYNCED = "FROM bugs WHERE status IN ('FILED', 'FIXED', 'REGRESSED') AND jira_key IS NOT NULL AND jira_key!=''"
 SYNCED_ROWS = "SELECT hash, page, title, jira_key, status " + SYNCED
 SYNCED_KEYS = "SELECT DISTINCT jira_key " + SYNCED + " ORDER BY jira_key"

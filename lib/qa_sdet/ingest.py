@@ -93,7 +93,9 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True, spot=False):
             "UPDATE facts SET stale=1 WHERE page=? AND pinned=0 AND build IS NOT ?", (route, stamp.build)
         )  # the user's own stay
         locators.mark_stale(con, route, stamp.build)
-    if late or spot:
+    if spot:
+        con.execute("INSERT OR IGNORE INTO pages(route, name, build) VALUES(?,?,?)", (route, None, None))
+    elif late:
         con.execute("INSERT OR IGNORE INTO pages(route, name, build) VALUES(?,?,?)", (route, None, stamp.build))
     elif stamp.known:
         con.execute(
@@ -141,7 +143,8 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True, spot=False):
         keep_old = late or (not stamp.known and bool(old and old["build"] not in (core.UNKNOWN, None)))
         locators.save(con, route, pg.get("locators"), stamp.build, stamp.ts, keep_old)
     _store_states(con, route, pg, stamp)
-    _store_coverage(con, route, pg, stamp)
+    if not spot:
+        _store_coverage(con, route, pg, stamp)
 
 
 def _store_way_in(con, pages, target, stamp: Stamp):
@@ -759,8 +762,8 @@ def ingest_pending(root, only=None, known: Known | None = None, include_codemaps
         scrub.scrub_tree(root, held=run_folder.write_lock)
     else:
         scrub.scrub_file(Path(only), run_folder.write_lock)
-    if not pending(
-        root, only, include_codemaps=include_codemaps
+    if not (
+        todo := pending(root, only, include_codemaps=include_codemaps)
     ):  # the common case on every stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
@@ -771,6 +774,7 @@ def ingest_pending(root, only=None, known: Known | None = None, include_codemaps
         except (OSError, ValueError) as e:
             print(f"qa-mem: run files not saved to memory until {core.CONFIG} is readable: {e}", file=sys.stderr)
             _notice(root, "config_unreadable", {"detail": str(e)})
+            LAST_SUMMARY["retry"] = LAST_SUMMARY.get("retry", 0) + len(todo)
             return 0
     db = core.db_path()
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -954,18 +958,35 @@ def init_status(init_dir):
     out["remap"] = []
     out["route_warnings"] = []
     known_routes: set[str] = set()
-    routes_doc = d / "routes.json"
-    if routes_doc.is_file():
+    routes_candidates: list[Path] = []
+    for stamp, _f, data in scans:
+        if stamp == newest and isinstance(data.get("routes_file"), str) and data["routes_file"]:
+            rp = Path(data["routes_file"])
+            if rp not in routes_candidates:
+                routes_candidates.append(rp)
+    for name in ("scan-routes.json", "routes.json"):
+        rp = d / name
+        if rp not in routes_candidates:
+            routes_candidates.append(rp)
+    for routes_doc in routes_candidates:
+        if not routes_doc.is_file():
+            continue
         try:
             rdata = json.loads(routes_doc.read_text(encoding="utf-8"))
-            for r in rdata.get("router_routes") or ():
-                if isinstance(r, dict) and r.get("route"):
-                    known_routes.add(core.norm_route(r["route"]))
-            for r in rdata.get("shell_routes") or ():
-                if isinstance(r, dict) and r.get("route") and (r.get("router_match") or not known_routes):
-                    known_routes.add(core.norm_route(r["route"]))
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(rdata, dict) or not any(
+            isinstance(rdata.get(k), list) for k in ("router_routes", "shell_routes")
+        ):
+            continue
+        for r in rdata.get("router_routes") or ():
+            if isinstance(r, dict) and r.get("route"):
+                known_routes.add(core.norm_route(r["route"]))
+        no_router = not known_routes
+        for r in rdata.get("shell_routes") or ():
+            if isinstance(r, dict) and r.get("route") and (r.get("router_match") or no_router):
+                known_routes.add(core.norm_route(r["route"]))
+        break
     if core.db_path().exists():
         con = core.connect()
         try:
@@ -1121,7 +1142,7 @@ def _moved(heads: str) -> str:
 
 def _ingest_files(con, todo: list[Pending], known: Known | None = None):
     n = 0
-    for p in todo:
+    for idx, p in enumerate(todo):
         f, data, digest = p.file, p.data, p.sha1
         err = f.with_name(f.name + ".error")
         ts = finished(p.mtime)
@@ -1178,13 +1199,16 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
             print(f"qa-mem: will retry {f}: {e}", file=sys.stderr)
             _notice(f, "ingest_retry", {"file": f.name, "error_type": type(e).__name__, "detail": str(e)})
+            LAST_SUMMARY["retry"] = LAST_SUMMARY.get("retry", 0) + (len(todo) - idx)
             break  # the others would each wait out the same lock, past the hook's time: the next hook takes them
         except Exception as e:  # noqa: BLE001 - bad file: park it until it is rewritten
             if type(e) is sqlite3.DatabaseError:  # the DB itself (malformed, not a database), not the file: retry
                 print(f"qa-mem: will retry {f}: the memory DB failed: {e}", file=sys.stderr)
                 _notice(f, "ingest_retry", {"file": f.name, "error_type": type(e).__name__, "detail": str(e)})
+                LAST_SUMMARY["retry"] = LAST_SUMMARY.get("retry", 0) + 1
                 continue
             core.write(err, f"{digest}\n{core.now()} {type(e).__name__}: {e}\n")
             print(f"qa-mem: skipped {f}: {e}", file=sys.stderr)
             PARKED.append(f"{f}: {type(e).__name__}: {e}")
+            LAST_SUMMARY["errors"] = LAST_SUMMARY.get("errors", 0) + 1
     return n

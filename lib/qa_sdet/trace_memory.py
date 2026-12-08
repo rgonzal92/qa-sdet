@@ -146,12 +146,7 @@ def _resolve_repo_for_src(
     return hits[0] if len(hits) == 1 else ""
 
 
-def _anchor_files(
-    raw_files: Sequence[object], fallback_repos: Sequence[str] = ()
-) -> tuple[list[JsonObj], dict[str, JsonObj], str]:
-    """Validate, read and SHA-1 anchor up to MAX_TRACE_FILES files on disk, rejecting secret/config/symlink/oversized
-    paths and skipping dirty git repos. Returns (anchored_files, repos_meta, skip_reason)."""
-    roots = source_files.forbidden_roots()
+def _clean_fallbacks(fallback_repos: Sequence[str], roots: source_files.Roots) -> list[str]:
     fallbacks: list[str] = []
     for r in fallback_repos:
         if not isinstance(r, str) or not r.strip():
@@ -159,6 +154,16 @@ def _anchor_files(
         real = os.path.realpath(os.path.expanduser(r.strip()))
         if os.path.isdir(real) and not source_files.repo_forbidden(real, roots) and real not in fallbacks:
             fallbacks.append(real)
+    return fallbacks
+
+
+def _anchor_files(
+    raw_files: Sequence[object], fallback_repos: Sequence[str] = ()
+) -> tuple[list[JsonObj], dict[str, JsonObj], str]:
+    """Validate, read and SHA-1 anchor up to MAX_TRACE_FILES files on disk, rejecting secret/config/symlink/oversized
+    paths and skipping dirty git repos. Returns (anchored_files, repos_meta, skip_reason)."""
+    roots = source_files.forbidden_roots()
+    fallbacks = _clean_fallbacks(fallback_repos, roots)
 
     anchored: list[JsonObj] = []
     seen: set[tuple[str, str]] = set()
@@ -219,11 +224,7 @@ def _named_repos(raw_files: Sequence[object], fallback_repos: Sequence[str] = ()
     """The repos the trace's files resolve to, read from nothing but their names: a held trace's (ingest keeps their
     HEADs, and drops the trace when one moved before its retry)."""
     roots = source_files.forbidden_roots()
-    fallbacks = [
-        real
-        for r in fallback_repos
-        if isinstance(r, str) and r.strip() and os.path.isdir(real := os.path.realpath(os.path.expanduser(r.strip())))
-    ]
+    fallbacks = _clean_fallbacks(fallback_repos, roots)
     out: list[str] = []
     for item in raw_files:
         raw_repo = core.as_text(item.get("repo")).strip() if isinstance(item, dict) else ""
@@ -463,6 +464,20 @@ def save_trace(
                 ),
             )
         tid = int(con.execute("SELECT id FROM trace_knowledge WHERE topic_key=?", (tkey,)).fetchone()[0])
+        # Enforce MAX_TRACES app-wide before writing hints so an immediately evicted old trace neither
+        # steals a newer trace's hints nor reports stored=True.
+        evicted = [
+            int(r[0])
+            for r in con.execute(
+                "SELECT id FROM trace_knowledge ORDER BY ts DESC, id DESC LIMIT -1 OFFSET ?",
+                (core.MAX_TRACES,),
+            ).fetchall()
+        ]
+        for eid in evicted:
+            con.execute("DELETE FROM trace_hints WHERE trace_id=?", (eid,))
+            con.execute("DELETE FROM trace_knowledge WHERE id=?", (eid,))
+        if tid in evicted:
+            return {"stored": False, "reason": "older than stored trace cap"}
         con.execute("DELETE FROM trace_hints WHERE trace_id=?", (tid,))
         for h in hints:
             con.execute(
@@ -474,18 +489,8 @@ def save_trace(
                 (tid, h["page"], h["kind"], h["text"], h["role"], stamp),
             )
             touched_pages.add((str(h["page"]), str(h["kind"])))
-        # Enforce MAX_TRACES app-wide (evict oldest traces along with their hints)
-        evicted = [
-            int(r[0])
-            for r in con.execute(
-                "SELECT id FROM trace_knowledge ORDER BY ts DESC, id DESC LIMIT -1 OFFSET ?",
-                (core.MAX_TRACES,),
-            ).fetchall()
-        ]
-        for eid in evicted:
-            con.execute("DELETE FROM trace_hints WHERE trace_id=?", (eid,))
-            con.execute("DELETE FROM trace_knowledge WHERE id=?", (eid,))
-        # Enforce MAX_TRACE_HINTS per (trace, page, kind) and MAX_PAGE_TRACE_HINTS per (page, kind) across traces
+        # Enforce MAX_TRACE_HINTS per (trace, page, kind) (keeping first-listed hints within the same ts) and
+        # MAX_PAGE_TRACE_HINTS per (page, kind) across traces
         for page, kind in touched_pages:
             if con.execute(
                 "SELECT 1 FROM trace_hints WHERE trace_id=? AND page=? AND kind=? LIMIT 1 OFFSET ?",
@@ -493,7 +498,7 @@ def save_trace(
             ).fetchone():
                 con.execute(
                     "DELETE FROM trace_hints WHERE trace_id=? AND page=? AND kind=? AND id NOT IN ("
-                    "SELECT id FROM trace_hints WHERE trace_id=? AND page=? AND kind=? ORDER BY ts DESC, id DESC LIMIT ?)",
+                    "SELECT id FROM trace_hints WHERE trace_id=? AND page=? AND kind=? ORDER BY ts DESC, id ASC LIMIT ?)",
                     (tid, page, kind, tid, page, kind, core.MAX_TRACE_HINTS),
                 )
             if con.execute(
@@ -502,14 +507,15 @@ def save_trace(
             ).fetchone():
                 cur = con.execute(
                     "DELETE FROM trace_hints WHERE page=? AND kind=? AND id NOT IN ("
-                    "SELECT id FROM trace_hints WHERE page=? AND kind=? ORDER BY ts DESC, id DESC LIMIT ?)",
+                    "SELECT id FROM trace_hints WHERE page=? AND kind=? ORDER BY ts DESC, trace_id DESC, id ASC LIMIT ?)",
                     (page, kind, page, kind, core.MAX_PAGE_TRACE_HINTS),
                 )
                 evicted_older += max(0, cur.rowcount)
+        stored_hints = int(con.execute("SELECT count(*) FROM trace_hints WHERE trace_id=?", (tid,)).fetchone()[0])
     return {
         "stored": True,
         "id": tid,
-        "hints": len(hints),
+        "hints": stored_hints,
         "files": len(anchored),
         **({"evicted": evicted_older} if evicted_older else {}),
     }
@@ -833,7 +839,16 @@ def live_repo_meta(repos: Sequence[str]) -> dict[str, JsonObj]:
             continue
         if head.startswith("ref:"):
             ref = head[4:].strip()
-            out[repo] = {"exists": True, "branch": ref.removeprefix("refs/heads/"), "head": _read_ref(*dirs, ref)}
+            if ref == "refs/heads/.invalid":  # git reftable backend: dummy HEAD points into reftables, ask git
+                branch = (core.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
+                sha = (core.git(repo, "rev-parse", "HEAD") or "").strip()
+                out[repo] = {
+                    "exists": True,
+                    "branch": branch,
+                    "head": sha if core.COMMIT_RE.fullmatch(sha) else None,
+                }
+            else:
+                out[repo] = {"exists": True, "branch": ref.removeprefix("refs/heads/"), "head": _read_ref(*dirs, ref)}
         else:
             out[repo] = {"exists": True, "branch": "HEAD", "head": head if core.COMMIT_RE.fullmatch(head) else None}
     return out
@@ -1437,10 +1452,26 @@ def _drop_location_traces(con: sqlite3.Connection, tid: int, dropped: list[JsonO
     (found by audit: the card and prep kept showing the contradicted place)."""
     for c in dropped:
         area = str(c.get("area") or "")
-        con.execute(
-            "DELETE FROM trace_hints WHERE trace_id=? AND kind='consumer' AND (text=? OR substr(text, 1, ?)=?)",
-            (tid, area, len(area) + 2, f"{area}: "),
-        )
+        c_route = str(c.get("route") or "")
+        if c_route:
+            con.execute(
+                "DELETE FROM trace_hints WHERE trace_id=? AND kind='consumer' AND page=? "
+                "AND (text=? OR substr(text, 1, ?)=?)",
+                (tid, c_route, area, len(area) + 2, f"{area}: "),
+            )
+        elif kept_pages := sorted(
+            {str(k.get("route") or "") for k in keep if str(k.get("area") or "") == area and k.get("route")}
+        ):
+            con.execute(
+                f"DELETE FROM trace_hints WHERE trace_id=? AND kind='consumer' "  # noqa: S608 - placeholders only
+                f"AND page NOT IN ({','.join('?' * len(kept_pages))}) AND (text=? OR substr(text, 1, ?)=?)",
+                (tid, *kept_pages, area, len(area) + 2, f"{area}: "),
+            )
+        else:
+            con.execute(
+                "DELETE FROM trace_hints WHERE trace_id=? AND kind='consumer' AND (text=? OR substr(text, 1, ?)=?)",
+                (tid, area, len(area) + 2, f"{area}: "),
+            )
     row = con.execute("SELECT routes FROM trace_knowledge WHERE id=?", (tid,)).fetchone()
     routes = [r for r in _parse_json(row["routes"], []) if isinstance(r, str)]
     held = {c.get("route") for c in keep} | {

@@ -615,7 +615,9 @@ class Scan(CodeMapCase):
                 "frontend",
                 real_repo,
                 {
-                    "src/MappedHelper.ts": "old1",
+                    "src/MappedHelper.ts": hashlib.sha1(
+                        (repo / "src/MappedHelper.ts").read_bytes(), usedforsecurity=False
+                    ).hexdigest(),
                     "src/ZeroRowHelper.ts": "old2",
                     "src/Form.tsx": hashlib.sha1(
                         (repo / "src/Form.tsx").read_bytes(), usedforsecurity=False
@@ -1561,6 +1563,159 @@ class Remap(CodeMapCase):
         (self.out / "scan-frontend.json").symlink_to(victim)
         self.scan(top, stamp="sym1")
         self.assertEqual(victim.read_text(), "keep")
+
+    def test_scan_preserves_user_routes_json_and_writes_scan_routes_json(self):
+        """#85: codemap-scan --out DIR must never delete or overwrite a user's routes.json."""
+        user_routes = self.out / "routes.json"
+        self.out.mkdir(parents=True, exist_ok=True)
+        user_routes.write_text('{"mine": "user route table"}\n')
+        plain = git_repo(self.dir / "plain-api", {"util.py": "def add(a, b): return a + b\n"})
+        s0 = self.scan(plain, stamp="r0")
+        self.assertEqual(s0["total_files"], 0)
+        self.assertEqual(user_routes.read_text(), '{"mine": "user route table"}\n')
+        s1 = self.scan(FIX / "frontend", stamp="r1")
+        self.assertEqual(user_routes.read_text(), '{"mine": "user route table"}\n')
+        self.assertTrue(s1["routes_file"].endswith("scan-routes.json"), s1["routes_file"])
+        self.assertTrue((self.out / "scan-routes.json").is_file())
+
+    def test_edited_file_rejected_by_classifier_drops_old_rows(self):
+        """#86: incremental scan drops rows of a file edited so the classifier no longer selects it."""
+        import hashlib
+
+        repo = git_repo(
+            self.dir / "api-edit",
+            {
+                "zones.py": '@app.get("/api/zones")\ndef zones(): return []\n',
+                "ping.py": '@app.get("/api/ping")\ndef ping(): return "ok"\n',
+            },
+        )
+        real_repo = os.path.realpath(repo)
+        self.scan(repo, stamp="e1")
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [
+                    ("*", "api", "GET /api/zones", "list zones", "zones.py:1", real_repo, "backend", "t", "zones.py"),
+                    ("*", "api", "GET /api/ping", "ping", "ping.py:1", real_repo, "backend", "t", "ping.py"),
+                ],
+            )
+            codemap.set_file_hashes(
+                self.con,
+                "backend",
+                real_repo,
+                {
+                    f: hashlib.sha1((repo / f).read_bytes(), usedforsecurity=False).hexdigest()
+                    for f in ("zones.py", "ping.py")
+                },
+            )
+        (repo / "zones.py").write_text("def zones(): return []\n")
+        s2 = self.scan(repo, stamp="e2")
+        self.assertEqual(s2["areas"]["backend"]["deleted"], 1)
+        self.assertNotIn("filtered", s2["areas"]["backend"])
+        rows = [r[0] for r in self.con.execute("SELECT label FROM codemap WHERE repo=?", (real_repo,))]
+        self.assertEqual(rows, ["GET /api/ping"])
+
+    def test_dry_run_cli_is_read_only_and_matches_live_scan_selection(self):
+        """#89: CLI --dry-run creates no qa-out/, .git/info/exclude, or DB, and previews twin/devRoutes/shell-menu."""
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        proj = git_repo(self.dir / "fresh-proj", {"src/App.tsx": "export const App = () => <button>Go</button>;\n"})
+        fresh_db = self.dir / "never-created.db"
+        env = dict(os.environ, QA_MEM_DB=str(fresh_db), QA_SDET_CONFIG=str(core.CONFIG))
+        res = subprocess.run(
+            [sys.executable, str(root / "bin/qa-mem"), "codemap-scan", "--dry-run", str(proj)],
+            cwd=str(proj),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertTrue(data["dry_run"])
+        self.assertEqual(data["total_files"], 1)
+        self.assertFalse((proj / "qa-out").exists())
+        self.assertFalse(fresh_db.exists())
+        exclude = proj / ".git/info/exclude"
+        if exclude.exists():
+            self.assertNotIn("qa-out/", exclude.read_text())
+
+        # Worktree twin preview matches live scan (reused -> 0 files)
+        main_repo = git_repo(
+            self.dir / "twin-main",
+            {
+                "src/routes.tsx": "export const R = () => <Route path='/zones' />;\n",
+                "src/Zones.tsx": "export const Z = () => <button data-testid='z'>Z</button>;\n",
+            },
+        )
+        self.scan(main_repo, stamp="tw1")
+        self.write_map(
+            "frontend",
+            [
+                {
+                    "repo": os.path.realpath(main_repo),
+                    "page": "/zones",
+                    "kind": "route",
+                    "label": "Zones",
+                    "value": "Z",
+                    "file": "src/routes.tsx:1",
+                }
+            ],
+        )
+        self.ingest_all()
+        twin = self.dir / "twin-wt"
+        subprocess.run(
+            ["git", "-C", str(main_repo), "worktree", "add", "--detach", str(twin)], check=True, capture_output=True
+        )
+        prev = scan_mod.codemap_preview(self.con, [str(twin)], self.out)
+        live = self.scan(twin, stamp="tw2")
+        self.assertEqual(prev["total_files"], 0)
+        self.assertEqual(live["total_files"], 0)
+        self.assertEqual(prev.get("reused"), live.get("reused"))
+
+        # Shell-menu rename preview matches live scan (re-lists frontend files)
+        shell_repo = git_repo(
+            self.dir / "shell-dry",
+            {
+                "public/config.json": json.dumps(
+                    {"nav": [{"key": "old-zones", "title": "Zones", "module": {"id": "z", "url": "/zones"}}]}
+                ),
+                "src/Zones.tsx": "export const Z = () => <button data-testid='z'>Z</button>;\n",
+            },
+        )
+        self.scan(shell_repo, stamp="sh1")
+        self.write_map(
+            "frontend",
+            [
+                {
+                    "repo": os.path.realpath(shell_repo),
+                    "page": "/zones",
+                    "kind": "locator",
+                    "label": "Z",
+                    "value": "getByTestId('z')",
+                    "file": "src/Zones.tsx:1",
+                }
+            ],
+        )
+        self.ingest_all()
+        (shell_repo / "public/config.json").write_text(
+            json.dumps({"nav": [{"key": "new-zones", "title": "Zones", "module": {"id": "z", "url": "/zones"}}]})
+        )
+        prev_sh = scan_mod.codemap_preview(self.con, [str(shell_repo)], self.out)
+        live_sh = self.scan(shell_repo, stamp="sh2")
+        self.assertEqual(prev_sh["areas"]["frontend"]["files"], 1)
+        self.assertEqual(live_sh["areas"]["frontend"]["files"], 1)
+
+        # Loosened devRoutes preview matches live scan (full remap)
+        self.config(devRoutes={"segments": ["internal"], "keep": []})
+        self.scan(main_repo, stamp="dr1")
+        self.config(devRoutes={"segments": ["internal"], "keep": ["/internal/ok"]})
+        prev_dr = scan_mod.codemap_preview(self.con, [str(main_repo)], self.out)
+        self.assertEqual(prev_dr["areas"]["frontend"]["files"], 2)
+        # DB codemap_devroutes must not have been overwritten by dry-run
+        live_dr = self.scan(main_repo, stamp="dr2")
+        self.assertEqual(live_dr["areas"]["frontend"]["files"], 2)
 
 
 if __name__ == "__main__":

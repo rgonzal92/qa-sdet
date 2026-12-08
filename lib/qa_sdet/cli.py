@@ -341,8 +341,18 @@ def _ingest_pending(args: list[str]) -> int:
 
         s = ingest.LAST_SUMMARY
         files = s.get("files", 0)
+        retry = s.get("retry", 0)
+        errors = s.get("errors", 0)
         if not files:
-            print("ingested 0 files (nothing pending)")
+            if retry or errors:
+                notes = []
+                if retry:
+                    notes.append(f"{retry} pending retry")
+                if errors:
+                    notes.append(f"{errors} failed")
+                print(f"ingested 0 files ({', '.join(notes)})")
+            else:
+                print("ingested 0 files (nothing pending)")
         else:
             line = f"ingested {files} file{'s' if files != 1 else ''}"
             if s.get("plans"):
@@ -354,6 +364,10 @@ def _ingest_pending(args: list[str]) -> int:
                 if s.get("skipped"):
                     parts.append(f"{s['skipped']} skipped")
                 line += f" (plans: {', '.join(parts)})"
+            if retry:
+                line += f"; {retry} pending retry"
+            if errors:
+                line += f"; {errors} failed"
             print(line)
     return 2 if said else 0
 
@@ -400,6 +414,11 @@ def _main(argv: list[str]) -> int:
         if no_db := cli_run.HANDLERS.get(cmd):
             with _tee_stderr() as tee:
                 rc = no_db(args)
+        elif cmd == "codemap-scan" and usage.parse("codemap-scan", args).get("--dry-run"):
+            from . import cli_memory
+
+            with _tee_stderr() as tee:
+                rc = cli_memory.cmd_codemap_scan_dry(args)
         else:
             con = core.connect()
             try:

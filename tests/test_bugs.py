@@ -357,6 +357,10 @@ class BugStatus(MemBase):
         code, out, _ = qa_mem("bug-status", "abcd1234", "FILED", "--jira", "OPS-7")
         self.assertEqual((code, "OPS-7" in out), (0, True))
         self.assertEqual(qa_mem("bug-status", "abcd1234", "FILED", "not-a-key")[0], 2)
+        # #151(4): refuse Jira key for OPEN or INVALID (bug-sync only tracks FILED/FIXED/REGRESSED)
+        self.assertEqual(qa_mem("bug-status", "abcd1234", "OPEN", "--jira", "PROJ-12")[0], 2)
+        self.assertEqual(qa_mem("bug-status", "abcd1234", "INVALID", "PROJ-12")[0], 2)
+        self.assertEqual(qa_mem("bug-status", "abcd1234", "FIXED", "--jira", "PROJ-12")[0], 0)
 
 
 class BugSync(MemBase):

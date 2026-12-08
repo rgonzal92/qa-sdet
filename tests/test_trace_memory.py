@@ -1289,3 +1289,97 @@ class MemoryCorrections(MemBase):
         left = json.loads(self.con.execute("SELECT consumers FROM trace_knowledge WHERE id=?", (tid,)).fetchone()[0])
         self.assertEqual([c["area"] for c in left], ["Zone list"])
         self.assertEqual(trace_memory.invalidate_consumer(self.con, tid, route="/nowhere"), 0)
+
+    def test_named_repos_dedups_fallbacks_and_save_trace_bookkeeping(self):
+        """#87, #88, #90(3): deduplicated fallbacks, evicted trace returns stored=False, per-page consumer hint
+        invalidation, first-listed hint cap with stored count, and reftable HEAD fallback."""
+        repo = self.make_repo()
+        real_repo = os.path.realpath(repo)
+        # #87: duplicate fallback entries still resolve cleanly
+        self.assertEqual(
+            trace_memory._named_repos(["src/SpeedZoneForm.jsx"], [str(repo), str(repo)]),
+            [real_repo],
+        )
+
+        # #88(2): invalidate_consumer filters consumer hints by page
+        consumers = [
+            {"area": "SpeedZoneForm", "component": "SpeedZoneForm", "route": "/zones/new", "relationship": "Create"},
+            {"area": "SpeedZoneForm", "component": "SpeedZoneForm", "route": "/zones/:id/edit", "relationship": "Edit"},
+        ]
+        hints = [
+            {"page": "/zones/new", "kind": "consumer", "text": "SpeedZoneForm: Create"},
+            {"page": "/zones/:id/edit", "kind": "consumer", "text": "SpeedZoneForm: Edit"},
+        ]
+        tid = trace_memory.save_trace(
+            self.con,
+            self.sample_payload(
+                repo, title="Shared form", routes=["/zones/new", "/zones/:id/edit"], consumers=consumers, hints=hints
+            ),
+        )["id"]
+        self.assertEqual(trace_memory.invalidate_consumer(self.con, tid, route="/zones/new"), 1)
+        left_hints = [
+            (r[0], r[1])
+            for r in self.con.execute("SELECT page, text FROM trace_hints WHERE trace_id=?", (tid,)).fetchall()
+        ]
+        self.assertEqual(left_hints, [("/zones/:id/edit", "SpeedZoneForm: Edit")])
+
+        # #88(3): reported hint count matches stored rows and cap keeps first-listed hints
+        many = [{"page": "/zones", "kind": "behavior", "text": f"Rule {i}"} for i in range(40)] + [
+            {"page": "/zones", "kind": "behavior", "text": "Rule 0"}
+        ]
+        res_many = trace_memory.save_trace(
+            self.con, self.sample_payload(repo, title="Many hints", routes=["/zones"], hints=many)
+        )
+        self.assertEqual(res_many["hints"], core.MAX_TRACE_HINTS)
+        kept = [
+            r[0]
+            for r in self.con.execute(
+                "SELECT text FROM trace_hints WHERE trace_id=? ORDER BY id ASC", (res_many["id"],)
+            ).fetchall()
+        ]
+        self.assertEqual(kept[0], "Rule 0")
+        self.assertEqual(kept[-1], f"Rule {core.MAX_TRACE_HINTS - 1}")
+
+        # #88(1): save_trace reports stored=False when new trace is immediately evicted by MAX_TRACES
+        for i in range(core.MAX_TRACES):
+            trace_memory.save_trace(
+                self.con,
+                self.sample_payload(
+                    repo,
+                    title=f"Fresh {i}",
+                    routes=["/zones"],
+                    hints=[{"page": "/zones", "kind": "behavior", "text": "Shared hint"}],
+                ),
+                ts="2026-12-08T10:00:00Z",
+            )
+        old_res = trace_memory.save_trace(
+            self.con,
+            self.sample_payload(
+                repo,
+                title="Ancient trace",
+                routes=["/zones"],
+                hints=[{"page": "/zones", "kind": "behavior", "text": "Shared hint"}],
+            ),
+            source_kind="plan",
+            ts="2026-12-01T10:00:00Z",
+        )
+        self.assertFalse(old_res["stored"])
+        # Shared hint on newer trace must not have been stolen/deleted
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_hints WHERE text='Shared hint'").fetchone()[0], 1)
+
+        # #90(3): reftable dummy HEAD (`ref: refs/heads/.invalid`) falls back to git rev-parse
+        fake_reftable = self.t / "reftable-repo"
+        (fake_reftable / ".git").mkdir(parents=True)
+        (fake_reftable / ".git/HEAD").write_text("ref: refs/heads/.invalid\n")
+        fake_sha = "a" * 40
+
+        def fake_git(r, *args, **kwargs):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "main\n"
+            if args == ("rev-parse", "HEAD"):
+                return fake_sha + "\n"
+            return None
+
+        with mock.patch.object(core, "git", side_effect=fake_git):
+            meta = trace_memory.live_repo_meta([str(fake_reftable)])
+        self.assertEqual(meta[str(fake_reftable)], {"exists": True, "branch": "main", "head": fake_sha})

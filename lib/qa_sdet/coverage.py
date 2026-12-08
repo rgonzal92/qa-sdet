@@ -24,6 +24,7 @@ class Sources:
     floor: str  # the oldest time a question of the call reaches back to ('' when unknown): each log starts there
     logs: dict  # {repo: (when its log starts, {file: newest commit time} or None when git failed)}
     since: str | None = None  # the card's carried_since: when its checks carried over from earlier builds start
+    carried: dict[str, str] | None = None  # {route: since} across the page's group (card and gaps read alike)
 
 
 # a run that visited its page: neither a crawl (an older version's mode map) nor a spot-check (ADR 0021: one component)

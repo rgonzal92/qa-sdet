@@ -534,6 +534,25 @@ class CarryOver(MemBase):
         self.assertIn("sequence-repeat", card.split("UNTRIED: ")[1].splitlines()[0])
         self.assertEqual(len([q for q in seen if "heuristic, target, result, build, ts" in q]), 1)
 
+    def test_shell_route_card_carries_earlier_coverage_from_its_module_route(self):
+        """#132(2): card carries earlier-build checks over the whole page_group, matching gaps."""
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page, kind, label, value, file, repo, area, src, ts) "
+                "VALUES('/shell/form', 'route', 'Form Shell', 'module form at /form', 'config.json:1', ?, 'frontend', 'config.json', ?)",
+                (str(self.repo), days_ago(10)),
+            )
+            self.con.execute(
+                "INSERT OR IGNORE INTO pages(route, name, build) VALUES('/shell/form', 'Form Shell', '1.0')"
+            )
+        self.tested()  # records build 1.0 boundary/empty-null coverage under module route /form
+        self.new_build()
+        card = cards.card(self.con, "/shell/form")
+        self.assertIn("COVERED EARLIER", card)
+        untried_line = card.split("UNTRIED: ")[1].splitlines()[0]
+        self.assertNotIn("boundary", untried_line)
+        self.assertNotIn("empty-null", untried_line)
+
     def test_a_blocked_check_keeps_the_carried_pass_and_an_unread_builds_pass_is_not_carried_too(self):
         """Found by audit: a check blocked on this build hid the carried pass of the same target from COVERED EARLIER,
         and a pass on an unread build this week was listed both as COVERED and as COVERED EARLIER."""

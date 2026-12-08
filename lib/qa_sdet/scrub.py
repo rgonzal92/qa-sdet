@@ -280,9 +280,14 @@ def _redactable(v: object, key: str = "") -> bool:
     return True
 
 
-def _redact_json_str(s: str) -> str:
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _redact_json_str(s: str, *, keep_surrogates: bool = False) -> str:
     """Scrub a JSON string value; if it is itself a JSON-encoded object/array (HAR postData/response text, `"body"`),
     recursively scrub its parsed JSON structure and re-serialize if anything changed."""
+    if not keep_surrogates:
+        s = _SURROGATE_RE.sub("\ufffd", s)
     stripped = s.strip()
     if len(stripped) >= 2 and (
         (stripped[0] == "{" and stripped[-1] == "}") or (stripped[0] == "[" and stripped[-1] == "]")
@@ -292,7 +297,7 @@ def _redact_json_str(s: str) -> str:
         except (ValueError, RecursionError):
             inner = None
         if isinstance(inner, (dict, list)):
-            clean_inner = redact_json(inner)
+            clean_inner = redact_json(inner, keep_surrogates=keep_surrogates)
             if clean_inner != inner:
                 try:
                     return json.dumps(clean_inner, ensure_ascii=False, allow_nan=False)
@@ -301,9 +306,9 @@ def _redact_json_str(s: str) -> str:
     return redact(s)
 
 
-def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
+def redact_json(obj: Any, *, keep_surrogates: bool = False) -> Any:  # any parsed JSON in, the same shape out
     """Structured: values of secret-named keys (and HAR-style {name, value} headers, plus JSON-encoded string bodies)
-    become "[REDACTED]"."""
+    become "[REDACTED]". Lone UTF-16 surrogates are replaced with U+FFFD for SQLite safety unless `keep_surrogates`."""
     if isinstance(obj, dict):
         label = obj.get("name") if isinstance(obj.get("name"), str) else obj.get("key")  # {name|key: …, value: …}
         named = isinstance(label, str) and "value" in obj and SECRET_NAME_RE.match(label)
@@ -317,9 +322,9 @@ def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
                     {n: hide(x) for n, x in v.items()}
                     if isinstance(v, dict)
                     else [
-                        {**redact_json(c), "value": hide(c["value"])}
+                        {**redact_json(c, keep_surrogates=keep_surrogates), "value": hide(c["value"])}
                         if isinstance(c, dict) and "value" in c
-                        else redact_json(c)
+                        else redact_json(c, keep_surrogates=keep_surrogates)
                         for c in v
                     ]
                 )
@@ -336,7 +341,7 @@ def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
             if secret and isinstance(k, str) and _redactable(v, k if not named else (label or "")):
                 out[k] = "[REDACTED]"
             else:
-                out[k] = redact_json(v)
+                out[k] = redact_json(v, keep_surrogates=keep_surrogates)
         return out
     if isinstance(obj, list):
         if (
@@ -348,8 +353,8 @@ def redact_json(obj: Any) -> Any:  # any parsed JSON in, the same shape out
             and _redactable(obj[1], obj[0])
         ):
             return [obj[0], "[REDACTED]"]  # a header as a [name, value] pair
-        return [redact_json(v) for v in obj]
-    return _redact_json_str(obj) if isinstance(obj, str) else obj
+        return [redact_json(v, keep_surrogates=keep_surrogates) for v in obj]
+    return _redact_json_str(obj, keep_surrogates=keep_surrogates) if isinstance(obj, str) else obj
 
 
 PROSE_SUFFIXES = {".md", ".txt", ".log", ".html", ".htm", ".yml", ".yaml", ".csv"}
@@ -434,7 +439,7 @@ def _scrub_file(f: Path) -> None:
             obj = json.loads(text, object_pairs_hook=pairs)
         except (ValueError, RecursionError):
             return  # leave unparseable JSON as is rather than corrupt it (ingest parks it with a message)
-        clean_obj = redact_json(obj)
+        clean_obj = redact_json(obj, keep_surrogates=True)
         # a repeated key's earlier value is in the text alone, unseen by the scrub: the file as every reader parses it
         same_text = clean_obj == obj and not repeated
         if same_text:

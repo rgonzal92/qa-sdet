@@ -789,6 +789,53 @@ class Hooks(Base):
             [(route, None, "getByLabel('Name')"), (None, "/other", None), ("/other", None, "getByLabel('Other')")],
         )
 
+    def test_auto_locator_query_url_briefs_tab_select_fill_and_button_opts(self):
+        """#137, #138: normalized brief routes (query/slashless/full-URL) avoid false route_hints, tab-select and
+        about:blank leave the page, and fill + click --button capture locators."""
+        self.config(qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"])
+        os.environ["QA_SDET_CONFIG"] = str(core.CONFIG)
+
+        # #137(1): query-routed brief + goto own page produces no route_hint and keeps locators on /index.php
+        run_q = self.proj / "qa-out/tickets/PROJ-2"
+        run_folder.data(run_q).mkdir(parents=True)
+        run_folder.brief(run_q, "q").write_text("# Explorer brief\n\nroute: /index.php?page=zones\nslug: q\n")
+        self.default_run(run_dir=str(run_q), slug="q")
+        self.pw("playwright-cli -s=qa goto 'https://qa.example.com/app/index.php?page=zones' && "
+                "playwright-cli -s=qa click \"getByTestId('save')\"")  # fmt: skip
+        # #138: click --button right and fill both capture locators
+        self.pw("playwright-cli -s=qa click --button right \"getByTestId('opt')\"")
+        self.pw("playwright-cli -s=qa fill \"getByTestId('fill')\" abc")
+        # #137(3): tab-select marks a move to an unknown page
+        self.pw("playwright-cli -s=qa tab-select 1 && playwright-cli -s=qa click \"getByTestId('popup-ok')\"")
+        # #138: goto about:blank maps to empty route hint ""
+        self.pw("playwright-cli -s=qa goto https://qa.example.com/app/zones && playwright-cli -s=qa goto about:blank")
+        lines = [json.loads(x) for x in run_folder.browser_file(run_q, "q", "auto-locators").read_text().splitlines()]
+        self.assertEqual(
+            [(x.get("route"), x.get("route_hint"), x.get("locator")) for x in lines],
+            [
+                ("/index.php", None, "getByTestId('save')"),
+                ("/index.php", None, "getByTestId('opt')"),
+                ("/index.php", None, "getByTestId('fill')"),
+                (None, "", None),
+                ("", None, "getByTestId('popup-ok')"),
+                (None, "/zones", None),
+                (None, "", None),
+            ],
+        )
+
+        # #137(2): full-URL brief strips qaBaseUrl to /zones
+        run_u = self.proj / "qa-out/tickets/PROJ-3"
+        run_folder.data(run_u).mkdir(parents=True)
+        run_folder.brief(run_u, "u").write_text(
+            "# Explorer brief\n\nroute: https://qa.example.com/app/zones\nslug: u\n"
+        )
+        self.default_run(run_dir=str(run_u), slug="u")
+        self.pw("playwright-cli -s=qa click \"getByTestId('btn')\"")
+        u_lines = [json.loads(x) for x in run_folder.browser_file(run_u, "u", "auto-locators").read_text().splitlines()]
+        self.assertEqual(
+            u_lines, [{"route": "/zones", "locator": "getByTestId('btn')", "source": "pw", "exact": False}]
+        )
+
     def progress(self):
         """The result lines of the trace (the guard's request lines, t q, aside)."""
         lines = [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]

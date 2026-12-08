@@ -74,16 +74,24 @@ def cmd_signals(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
+_ID_RE = re.compile(r"#?[0-9]{1,18}")
+
+
+def _parse_id(raw: str) -> int | None:
+    """Strict ASCII positive/non-negative SQLite integer id (1-18 digits, optional leading '#')."""
+    if not _ID_RE.fullmatch(raw):
+        return None
+    return int(raw.lstrip("#"))
+
+
 def _signal_set(con: sqlite3.Connection, action: str, args: list[str]) -> int:
     """`qa-mem signals ignore|unignore <id>`: a signal reports leave out, or count again."""
-    if len(args) != 1 or not args[0].lstrip("#").isdigit():
+    if len(args) != 1 or (sid := _parse_id(args[0])) is None:
         return usage.error("signals")
-    if not memory.set_signal(con, int(args[0].lstrip("#")), "IGNORED" if action == "ignore" else "ACTIVE"):
-        print(f"no signal #{args[0].lstrip('#')} (qa-mem signals lists them)")
+    if not memory.set_signal(con, sid, "IGNORED" if action == "ignore" else "ACTIVE"):
+        print(f"no signal #{sid} (qa-mem signals lists them)")
         return 1
-    print(
-        f"signal #{args[0].lstrip('#')} " + ("ignored: reports leave it out" if action == "ignore" else "active again")
-    )
+    print(f"signal #{sid} " + ("ignored: reports leave it out" if action == "ignore" else "active again"))
     return 0
 
 
@@ -107,9 +115,8 @@ def cmd_questions(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_answer(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("answer", args)
     words = o["_"]
-    if len(words) < 2 or not words[0].lstrip("#").isdigit():
+    if len(words) < 2 or (qid := _parse_id(words[0])) is None:
         return usage.error(cmd)
-    qid = int(words[0].lstrip("#"))
     if not memory.answer(con, qid, " ".join(words[1:]), o.get("--tenant")):
         print(f"no question #{qid} (qa-mem questions lists them)")
         return 1
@@ -160,7 +167,7 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if (
         len(o["_"]) != 2
         or o["_"][0] not in ("fact", "question", "trace", "page")
-        or (o["_"][0] != "page" and not o["_"][1].lstrip("#").isdigit())
+        or (o["_"][0] != "page" and _parse_id(o["_"][1]) is None)
     ):
         return usage.error(cmd)
     if o["_"][0] == "question":
@@ -178,9 +185,10 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         print(f"forgot trace #{tid}: {trow['title']}" if trow else "no such trace (qa-mem traces lists them)")
         return 0 if trow else 1
     if o["_"][0] == "fact":
-        row = memory.forget_fact(con, int(o["_"][1].lstrip("#")))
+        fid = int(o["_"][1].lstrip("#"))
+        row = memory.forget_fact(con, fid)
         print(
-            f"forgot fact #{o['_'][1].lstrip('#')}: {row['page']} [{row['kind']}] {row['text']}"
+            f"forgot fact #{fid}: {row['page']} [{row['kind']}] {row['text']}"
             if row
             else "no such fact (qa-mem card <route> --ids shows them)"
         )
@@ -217,6 +225,31 @@ def cmd_codemap_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> in
     return 0
 
 
+def cmd_codemap_scan_dry(args: list[str]) -> int:
+    """`qa-mem codemap-scan --dry-run`: strictly read-only preview without creating qa-out, exclude lines, or the DB."""
+    o = usage.parse("codemap-scan", args)
+    if "--out" in o and not o["--out"].strip():
+        raise core.BadOption("--out needs a folder path")
+    paths = o["_"]
+    if not paths:
+        print("give the source folder(s) to scan, e.g. qa-mem codemap-scan ~/work/traffic-ui ~/work/traffic-api")
+        return 2
+    from . import plugin_log, scan
+
+    out = o.get("--out") or core.qa_out_of(plugin_log.resolve_project()) / "init"
+    con: sqlite3.Connection | None = None
+    try:
+        con = core.connect_ro()
+    except (sqlite3.Error, OSError):
+        con = None
+    try:
+        print(json.dumps(scan.codemap_preview(con, paths, out, o.get("--full", False)), indent=1))
+    finally:
+        if con is not None:
+            con.close()
+    return 0
+
+
 def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("codemap-scan", args)
     if "--out" in o and not o["--out"].strip():
@@ -227,10 +260,11 @@ def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return 2
     from . import plugin_log, scan
 
-    out = o.get("--out") or core.ensure_qa_out(plugin_log.resolve_project()) / "init"  # the init map
     if o.get("--dry-run"):
+        out = o.get("--out") or core.qa_out_of(plugin_log.resolve_project()) / "init"
         print(json.dumps(scan.codemap_preview(con, paths, out, o.get("--full", False)), indent=1))
     else:
+        out = o.get("--out") or core.ensure_qa_out(plugin_log.resolve_project()) / "init"  # the init map
         print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
     return 0
 
@@ -327,6 +361,10 @@ def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not re.fullmatch(r"[0-9a-f]{4,12}", prefix) or status not in core.STATUSES:
         print(f"need a hex hash prefix (4-12 chars) and a status in {sorted(core.STATUSES)}")
         return 2
+    if jira_key is not None and status not in bug_memory.SYNCED_STATUSES:
+        raise core.BadInput(
+            f"bug-status: a Jira key belongs to {', '.join(bug_memory.SYNCED_STATUSES)} (not {status}; bug-sync ignores {status})"
+        )
     done, why = bug_memory.set_status(con, prefix, status, jira_key)
     print(why)
     return 0 if done else 1

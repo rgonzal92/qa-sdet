@@ -276,13 +276,17 @@ def read_text(path):
         return ""
 
 
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
 def page_route(url: object) -> str:
-    """The memory route of a page URL: under qaBaseUrl, as run_folder.skeleton writes a target; '' for another site's."""
-    url = core.as_text(url)
+    """The memory route of a page URL: under qaBaseUrl, as run_folder.skeleton writes a target; '' for another site's
+    or a non-page scheme such as about:blank."""
+    url = core.as_text(url).strip()
     base = str(core.config().get("qaBaseUrl") or "").rstrip("/")
     rest = url[len(base) :] if base and url.startswith(base) else None
     if rest is None or rest[:1] not in ("", "/", "#", "?"):
-        return "" if "://" in url else core.norm_route(url)
+        return "" if ("://" in url or _SCHEME_RE.match(url)) else core.norm_route(url)
     return core.norm_route(rest or "/")
 
 

@@ -375,12 +375,15 @@ def answer(con, qid, text, tenant=None):
     """Resolve question #qid with the user's answer (scrubbed): it shows as a DECISION on cards. `tenant`: the one
     tenant the answer holds for (ADR 0016); None keeps the question's own (a plan's), else every tenant. False: no
     such question."""
+    ans = core.cap(scrub.redact(text))
+    if not ans:
+        raise core.BadInput("answer: give a non-empty answer")
     scope = core.tenant(con, tenant)
     try:
         with con:
             n = con.execute(
                 "UPDATE questions SET status='resolved', answer=?, last_seen=?, scope=coalesce(?, scope) WHERE id=?",
-                (core.cap(scrub.redact(text)), core.now(), scope, qid),
+                (ans, core.now(), scope, qid),
             ).rowcount
     except sqlite3.IntegrityError:
         same = con.execute(
@@ -412,7 +415,7 @@ def remember(con, route, kind, text, pin=True, source="user", tenant=None):
         con.execute(
             "INSERT INTO facts(page,kind,text,source,build,ts,stale,pinned,scope) VALUES(?,?,?,?,?,?,0,?,?) "
             "ON CONFLICT(page, kind, text, coalesce(scope, '')) DO UPDATE SET pinned=excluded.pinned, stale=0, "
-            "ts=excluded.ts, source=excluded.source",
+            "build=excluded.build, ts=excluded.ts, source=excluded.source",
             (page, kind, text, source, core.meta(con, "build"), core.now(), int(pin), scope),
         )
     return con.execute(
@@ -476,6 +479,8 @@ def forget_page(con, route, force=False):
     signals, observed endpoints, questions and the page; bugs stay as history.
     Refused while it has open bugs, unless force. Returns (removed, reason)."""
     page = core.norm_route(route)
+    if not con.execute("SELECT 1 FROM pages WHERE route=?", (page,)).fetchone():
+        return False, f"no page {page}"
     open_bugs = con.execute(
         "SELECT count(*) FROM bugs WHERE page=? AND status IN (?,?,?)", (page, *core.VISIBLE)
     ).fetchone()[0]
@@ -484,8 +489,6 @@ def forget_page(con, route, force=False):
             False,
             f"{page} has {open_bugs} open bug(s); triage them first (qa-mem bug-status) or pass --force (bugs are kept)",
         )
-    if not con.execute("SELECT 1 FROM pages WHERE route=?", (page,)).fetchone():
-        return False, f"no page {page}"
     with con:
         for table in ("facts", "locators", "coverage", "page_states", "signals", "questions"):
             con.execute(f"DELETE FROM {table} WHERE page=?", (page,))
