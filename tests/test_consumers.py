@@ -1924,3 +1924,206 @@ class RouteWalk(Base):
             set(found),
             {"repos", "repo_heads", "seeds", "routers", "routes", "shells", "endpoints", "unresolved", "ticket"},
         )
+
+    def test_126_narrowing_falls_back_on_destructuring_and_module_level_statements(self):
+        """#126: destructuring or module-level statements referencing a changed export must seed every export."""
+        files = {
+            "src/lib/rules.js": (
+                "export const config = {\n  limit: 5,\n};\n"
+                "const { limit } = config;\n"
+                "const rules = [];\n"
+                "rules.push((n) => n <= config.limit);\n"
+                "export function validate(n) { return n <= limit; }\n"
+                "export function check(n) { return rules.every((r) => r(n)); }\n"
+                "export function other() { return 1; }\n"
+            ),
+            "src/pages/Orders.js": "import { validate } from '../lib/rules';\nexport const Orders = () => validate(1);\n",
+            "src/pages/Users.js": "import { check } from '../lib/rules';\nexport const Users = () => check(1);\n",
+            "src/pages/Audit.js": "import { other } from '../lib/rules';\nexport const Audit = () => other();\n",
+            "src/routes.js": (
+                "import { Orders } from './pages/Orders';\n"
+                "import { Users } from './pages/Users';\n"
+                "import { Audit } from './pages/Audit';\n"
+                "export const r = createBrowserRouter([\n"
+                "  { path: '/orders', element: <Orders /> },\n"
+                "  { path: '/users', element: <Users /> },\n"
+                "  { path: '/audit', element: <Audit /> },\n"
+                "]);\n"
+            ),
+        }
+        repo = self.repo(files, name="nar126")
+        p = repo / "src/lib/rules.js"
+        p.write_text(p.read_text().replace("limit: 5,", "limit: 9,"))
+        git(repo, "commit", "-qam", "PROJ-7: bump limit")
+        with mock.patch("shutil.which", return_value=None):
+            found = walk(self, "--ticket", "PROJ-7", "--repo", str(repo))
+        reached = {r["route"] for r in found["routes"]}
+        self.assertTrue({"/orders", "/users"}.issubset(reached), reached)
+
+    def test_127_monorepo_workspace_package_import_reaches_app_routes(self):
+        """#127: workspace packages imported by package name (`@acme/ui`) resolve to their local source entry."""
+        mono = self.repo(
+            {
+                "package.json": json.dumps({"private": True, "workspaces": ["packages/*", "apps/*"]}),
+                "packages/ui/package.json": json.dumps({"name": "@acme/ui", "main": "src/index.ts"}),
+                "packages/ui/src/index.ts": 'export * from "./Button";\n',
+                "packages/ui/src/Button.tsx": "export function Button() { return null; }\n",
+                "apps/web/package.json": json.dumps(
+                    {"name": "web", "dependencies": {"@acme/ui": "workspace:*", "react": "18"}}
+                ),
+                "apps/web/src/routes.tsx": (
+                    "import { Orders } from './pages/Orders';\n"
+                    "export const r = createBrowserRouter([{ path: '/orders', element: <Orders /> }]);\n"
+                ),
+                "apps/web/src/pages/Orders.tsx": 'import { Button } from "@acme/ui";\nexport const Orders = () => <Button />;\n',
+            },
+            name="mono127",
+        )
+        found = walk(self, "packages/ui/src/Button.tsx", "--repo", str(mono))
+        self.assertEqual([r["route"] for r in found["routes"]], ["/orders"])
+        self.assertEqual(found["unresolved"], [])
+
+    def test_128_tsconfig_references_and_angular_load_children_parent_path(self):
+        """#128: tsconfig `references` path aliases and Angular `loadChildren` preserving parent route path."""
+        p_refs = self.repo(
+            {
+                "tsconfig.json": json.dumps({"files": [], "references": [{"path": "./tsconfig.app.json"}]}),
+                "tsconfig.app.json": json.dumps({"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./src/*"]}}}),
+                "src/lib/fmt.ts": "export const fmt = (x: number) => String(x);\n",
+                "src/pages/Orders.tsx": "import { fmt } from '@/lib/fmt';\nexport const Orders = () => fmt(1);\n",
+                "src/routes.tsx": "import { Orders } from './pages/Orders';\nexport const r = createBrowserRouter([{ path: '/orders', element: <Orders /> }]);\n",
+            },
+            name="refs128",
+        )
+        found = walk(self, "src/lib/fmt.ts", "--repo", str(p_refs))
+        self.assertEqual([r["route"] for r in found["routes"]], ["/orders"])
+        self.assertEqual(found["unresolved"], [])
+
+        p_ng = self.repo(
+            {
+                "src/app/lib/fmt.ts": "export const fmt = (x: number) => String(x);\n",
+                "src/app/admin/users.component.ts": "import { fmt } from '../lib/fmt';\nexport class UsersComponent { x = fmt(1); }\n",
+                "src/app/admin/admin.module.ts": (
+                    "import { UsersComponent } from './users.component';\n"
+                    "export const m = RouterModule.forChild([{ path: 'users', component: UsersComponent }]);\n"
+                ),
+                "src/app/app-routing.module.ts": (
+                    "export const r = RouterModule.forRoot([\n"
+                    "  { path: 'admin', loadChildren: () => import('./admin/admin.module').then(m => m.AdminModule) }\n"
+                    "]);\n"
+                ),
+            },
+            name="ng128",
+        )
+        found_ng = walk(self, "src/app/lib/fmt.ts", "--repo", str(p_ng))
+        self.assertEqual(
+            [(r["route"], r["file"]) for r in found_ng["routes"]], [("admin/users", "src/app/admin/users.component.ts")]
+        )
+
+    def test_136_route_walk_matches_string_concatenated_rest_calls(self):
+        """#136: string-concatenated REST calls (`"/api/rules/" + id + "/status"`) match template-literal callers."""
+        repo = self.repo(
+            {
+                "src/pages/Zones.tsx": "export const Zones = (ruleId: string) => api.put(`/api/rules/${ruleId}/status`);\n",
+                "src/pages/Rules.tsx": 'export const Rules = (id: string) => api.put("/api/rules/" + id + "/status");\n',
+                "src/AppRoutes.tsx": (
+                    "import { Zones } from './pages/Zones';\n"
+                    "import { Rules } from './pages/Rules';\n"
+                    "export const r = createBrowserRouter([\n"
+                    "  { path: '/zones', element: <Zones /> },\n"
+                    "  { path: '/rules', element: <Rules /> },\n"
+                    "]);\n"
+                ),
+            },
+            name="concat136",
+        )
+        found = self.route("/zones", "--repo", str(repo))
+        self.assertIn("/rules", [r["route"] for r in found["routes"]])
+        self.assertTrue(any(s["operation"] == "PUT /api/rules/:id/status" for s in found["shared_operations"]))
+
+    def test_140_express_mount_prefix_and_graphql_root_fragment_resolution_and_gap(self):
+        """#140: Express routes join their app.use mount prefix; Query fragments resolve or emit graphql-fragment gap."""
+        app2 = self.repo(
+            {
+                "backend/server.js": 'app.use("/api/zones", require("./routes/zones"));\n',
+                "backend/routes/zones.js": (
+                    'router.get("/export", (req, res) => res.json([]));\n'
+                    'router.get("/:id", (req, res) => res.json({}));\n'
+                ),
+                "frontend/src/pages/Zones.js": (
+                    'export const Zones = (id) => { fetch("/api/zones/export"); fetch(`/api/zones/${id}`); };\n'
+                ),
+                "frontend/src/pages/Reports.js": 'export const Reports = () => fetch("/api/export");\n',
+                "frontend/src/routes.js": (
+                    "import { Zones } from './pages/Zones';\n"
+                    "import { Reports } from './pages/Reports';\n"
+                    "export const r = createBrowserRouter([\n"
+                    "  { path: '/zones', element: <Zones /> },\n"
+                    "  { path: '/reports', element: <Reports /> },\n"
+                    "]);\n"
+                ),
+            },
+            name="express140",
+        )
+        found = walk(self, "backend/routes/zones.js", "--repo", str(app2))
+        self.assertEqual([r["route"] for r in found["routes"]], ["/zones"])
+        self.assertEqual(found["unresolved"], [])
+
+        # GraphQL root fragment: defined fragment is resolved; undefined fragment emits graphql-fragment gap
+        gql_app = self.repo(
+            {
+                "backend/ZonesResolver.cs": (
+                    '[ExtendObjectType("Query")]\n'
+                    "public class ZonesResolver { public Task<List<Zone>> GetZonesAsync() => null; }\n"
+                ),
+                "frontend/src/pages/Zones.js": "export const Zones = () => gql`query ZoneList { all: zones { id } }`;\n",
+                "frontend/src/pages/Dash.js": (
+                    "export const Dash = () => gql`query Dash { ...DashRoot } fragment DashRoot on Query { zones { id } }`;\n"
+                ),
+                "frontend/src/pages/Ext.js": "export const Ext = () => gql`query Ext { ...ExternalRoot }`;\n",
+                "frontend/src/routes.js": (
+                    "import { Zones } from './pages/Zones';\n"
+                    "import { Dash } from './pages/Dash';\n"
+                    "import { Ext } from './pages/Ext';\n"
+                    "export const r = createBrowserRouter([\n"
+                    "  { path: '/zones', element: <Zones /> },\n"
+                    "  { path: '/dash', element: <Dash /> },\n"
+                    "  { path: '/ext', element: <Ext /> },\n"
+                    "]);\n"
+                ),
+            },
+            name="gql140",
+        )
+        found_gql = walk(self, "backend/ZonesResolver.cs", "--repo", str(gql_app))
+        self.assertEqual(sorted(r["route"] for r in found_gql["routes"]), ["/dash", "/zones"])
+        self.assertTrue(
+            any(u["kind"] == "graphql-fragment" and u["fragment"] == "ExternalRoot" for u in found_gql["unresolved"])
+        )
+
+    def test_141_hub_pruning_counts_distinct_route_files_not_route_paths(self):
+        """#141(1): a single page file bound to 9 routes must not turn its private module into a hub."""
+        multi_routes = "\n".join(f"  {{ path: '/r{i}', element: <GenericList /> }}," for i in range(9))
+        repo = self.repo(
+            {
+                "src/GenericTable.js": "export const GenericTable = () => null;\n",
+                "src/pages/GenericList.js": "import { GenericTable } from '../GenericTable';\nexport const GenericList = () => <GenericTable />;\n",
+                "src/pages/Other.js": "import { GenericTable } from '../GenericTable';\nexport const Other = () => <GenericTable />;\n",
+                "src/pages/Solo.js": "export const Solo = () => null;\n",
+                "src/routes.js": (
+                    "import { GenericList } from './pages/GenericList';\n"
+                    "import { Other } from './pages/Other';\n"
+                    "import { Solo } from './pages/Solo';\n"
+                    "export const r = createBrowserRouter([\n"
+                    f"{multi_routes}\n"
+                    "  { path: '/zones', element: <GenericList /> },\n"
+                    "  { path: '/other', element: <Other /> },\n"
+                    "  { path: '/solo', element: <Solo /> },\n"
+                    "]);\n"
+                ),
+            },
+            name="hub141",
+        )
+        found = self.route("/zones", "--repo", str(repo))
+        self.assertEqual(found["pruned_hubs"], [])
+        self.assertIn("src/GenericTable.js", [c["file"] for c in found["components"]])
+        self.assertIn("/other", [r["route"] for r in found["routes"]])

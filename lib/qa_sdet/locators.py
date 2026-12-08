@@ -692,8 +692,16 @@ def fresh(con, pages, cols="name, locator", order="last_verified DESC"):
     return con.execute(f"SELECT {cols} FROM locators WHERE {where}{FRESH} ORDER BY {order}", args).fetchall()
 
 
-def framed_elsewhere(con, route):
-    """[(page, locator)] of the not-stale locators of every other page that name a frame, newest first."""
+def framed_elsewhere(con, route, build=None):
+    """[(page, locator)] of the not-stale locators of every other page that name a frame on `build` (or any not-stale
+    page when `build` is None or unknown), newest first (#141: prevents an unvisited page from an older build from
+    being counted as confirmed on the current build)."""
+    if build and build != core.UNKNOWN:
+        return con.execute(
+            f"SELECT page, locator FROM locators WHERE page!=? AND stale=0 AND build=? AND {FRAMED} "
+            "ORDER BY last_verified DESC",
+            (route, build),
+        ).fetchall()
     return con.execute(
         f"SELECT page, locator FROM locators WHERE page!=? AND stale=0 AND {FRAMED} ORDER BY last_verified DESC",
         (route,),
@@ -728,13 +736,13 @@ def _frame(locator):
     return canonical_frame(locator[: locator.rindex(FRAME_MARK) + len(FRAME_MARK)])
 
 
-def frame_line(con, route, own=()):
+def frame_line(con, route, own=(), build=None):
     """The card's FRAME line ([] when no fresh locator of any page names a frame): the frame to put in front of a locator
     that lacks one. `own` are the frames this page's fresh locators name, newest first. An app shell draws its pages in
     one iframe, so the frame the most pages name wins, this page's own on a tie: a page's only framed locators may sit
     in a second frame it opens beside that one (a panel, a chat)."""
     pages = {f: {route} for f in own}
-    for x in framed_elsewhere(con, route):
+    for x in framed_elsewhere(con, route, build):
         pages.setdefault(_frame(x["locator"]), set()).add(x["page"])
     if not pages:  # after a deploy no locator is fresh yet: the frame the newest framed one sat in
         x = newest_framed(con)
@@ -809,17 +817,30 @@ def _locator_entries(rows):
 
 def _fresh_lines(con, current, r, b, shown):
     """LOCATORS (fresh), and the frames they name. A shell route and the module page it mounts are one page
-    (codemap.page_group), as in confirmed_locators: the other one's count when memory saw it on `b`. They join
+    (codemap.page_group), as in confirmed_locators: the other one's count when memory saw it on `b`. Even when the
+    page's own `pages.build` is still an older build (e.g. after a spot-check on `b`, ADR 0021), fresh locators already
+    confirmed on `b` are shown here so `_prior_lines` can still list the older build's locators (#141). They join
     `shown`."""
-    if not current:
+    if current:
+        group = [r] + [
+            p
+            for p in sorted(codemap.page_group(con, r) - {r})
+            if (x := con.execute("SELECT build FROM pages WHERE route=?", (p,)).fetchone())
+            and x[0] in (b, core.UNKNOWN)
+        ]
+        # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
+        rows = _newest_first(fresh(con, group, "name,locator,top"))
+    elif b and b != core.UNKNOWN:
+        group = sorted(codemap.page_group(con, r) | {r})
+        rows = _newest_first(
+            con.execute(
+                f"SELECT name,locator,top FROM locators WHERE page IN ({','.join('?' * len(group))}) "
+                f"AND build=? AND {FRESH} ORDER BY last_verified DESC",
+                (*group, b, core.week_ago()),
+            ).fetchall()
+        )
+    else:
         return [], []
-    group = [r] + [
-        p
-        for p in sorted(codemap.page_group(con, r) - {r})
-        if (x := con.execute("SELECT build FROM pages WHERE route=?", (p,)).fetchone()) and x[0] in (b, core.UNKNOWN)
-    ]
-    # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
-    rows = _newest_first(fresh(con, group, "name,locator,top"))
     for x in rows:
         shown |= _forms(x["locator"])
     locs, more = _locator_entries(rows)
@@ -833,21 +854,26 @@ def _fresh_lines(con, current, r, b, shown):
     return ["LOCATORS (fresh): " + "; ".join(locs[:n]) + sep + "; ".join(locs[n:]) + more], own
 
 
-def _prior_lines(con, r, current, shown):
+def _prior_lines(con, r, current, shown, build=None):
     """LOCATORS (seen on build X): the page's locators of the newest build before the one deployed now, when a deploy
-    left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones. They join
-    `shown`."""
+    left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones (and excluding
+    `build` itself when known so spot-checked current-build rows aren't mislabelled as an earlier build, #141). They
+    join `shown`."""
     group = sorted(codemap.page_group(con, r) | {r})
     rows = seen(con, group, stale_only=current)
-    rows = [x for x in rows if not _forms(x["locator"]) & shown]
+    rows = [
+        x
+        for x in rows
+        if not _forms(x["locator"]) & shown and not (build and build != core.UNKNOWN and x["build"] == build)
+    ]
     if not rows:
         return []
-    build = rows[0]["build"]
-    rows = _newest_first([x for x in rows if x["build"] == build])
+    prior_build = rows[0]["build"]
+    rows = _newest_first([x for x in rows if x["build"] == prior_build])
     for x in rows:
         shown |= _forms(x["locator"])
     locs, more = _locator_entries(rows)
-    on = f"build {build}" if build and build != core.UNKNOWN else "an earlier build"
+    on = f"build {prior_build}" if prior_build and prior_build != core.UNKNOWN else "an earlier build"
     return [f"LOCATORS (seen on {on}; try first — a miss means re-find, not a bug): " + "; ".join(locs) + more]
 
 
@@ -892,8 +918,8 @@ def card_locators(con, route, build, current) -> CardLocators:
     (a pattern page last seen on another build than `build` gives none: what another tab showed is not fresh here)."""
     shown: set[str] = set()
     lines, own = _fresh_lines(con, current, route, build, shown)
-    lines += _prior_lines(con, route, current, shown)
-    lines += frame_line(con, route, own)
+    lines += _prior_lines(con, route, current, shown, build)
+    lines += frame_line(con, route, own, build)
     pattern = codemap.screen_of(con, route) or ""
     seen_on = con.execute("SELECT build FROM pages WHERE route=?", (pattern,)).fetchone() if pattern else None
     screen_current = seen_on is not None and seen_on["build"] in (build, core.UNKNOWN)

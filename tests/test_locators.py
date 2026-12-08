@@ -649,3 +649,33 @@ class Memory(MemBase):
         locators.save(self.con, "/form", items, "1.0", core.now(), keep_old=False)
         locators.cap_page(self.con, "/form")
         self.assertEqual(len(self.names()), core.MAX_LOCATORS)
+
+    def test_141_spot_check_build_labels_and_frame_line_respect_current_build(self):
+        """#141(2,3): spot-check on B2 shows B2 fresh and B1 prior (not B2 as prior); FRAME line doesn't count B1
+        unvisited pages as confirmed on B2."""
+        now = core.now()
+        # /zones has B1 locators (page still on B1 after a B2 spot-check) plus a B2 spot-checked locator
+        locators.save(
+            self.con,
+            "/zones",
+            [{"name": "OldBtn", "locator": "getByTestId('old')"}],
+            "B1",
+            "2026-11-01T00:00:00Z",
+            False,
+        )
+        locators.save(self.con, "/zones", [{"name": "NewBtn", "locator": "getByTestId('new')"}], "B2", now, True)
+        # /users has a framed locator confirmed only on B1 (stale=0 because /users wasn't visited on B2)
+        framed = "locator('#app').contentFrame().getByTestId('users-save')"
+        locators.save(self.con, "/users", [{"name": "Save", "locator": framed}], "B1", "2026-11-01T00:00:00Z", False)
+
+        got = locators.card_locators(self.con, "/zones", "B2", False)
+        self.assertTrue(
+            any(line.startswith("LOCATORS (fresh): NewBtn=getByTestId('new')") for line in got.lines), got.lines
+        )
+        self.assertTrue(
+            any("seen on build B1" in line and "OldBtn=getByTestId('old')" in line for line in got.lines), got.lines
+        )
+        self.assertFalse(any("seen on build B2" in line for line in got.lines), got.lines)
+        frame = next(line for line in got.lines if line.startswith("FRAME:"))
+        self.assertIn("no locator confirmed on this build names a frame", frame)
+        self.assertIn("build B1", frame)

@@ -85,6 +85,7 @@ _OBJ_LAZY = re.compile(
     + _RETURNS_IMPORT
     + _LAZY_SPEC.format(q=1)
 )
+_OBJ_LOAD_CHILDREN = re.compile(r"\bloadChildren\s*:\s*(?:[\w$.]+\s*\(\s*)?" + _RETURNS_IMPORT + _LAZY_SPEC.format(q=1))
 _OBJ_INDEX = re.compile(r"\bindex\s*:\s*true\b")  # an index route: its parent's path
 _OBJ_CHILDREN = re.compile(r"\bchildren\s*:\s*\[")
 _JSX_ELEMENT = re.compile(r"\belement\s*=\s*\{")
@@ -111,8 +112,13 @@ _HOC_IDENT = re.compile(r"\b([A-Z][A-Za-z0-9_$]*(?:\.[A-Z][A-Za-z0-9_$]*)?)\b")
 _ROUTE_DEF = re.compile(
     _NOT_AFTER + rf"(?:{source_files.EXPRESS_RECEIVERS})\.(get|post|put|patch|delete)\s*\(\s*(['\"`])(/[^'\"`\n]*)\2"
 )
+_USE_MOUNT = re.compile(
+    _NOT_AFTER
+    + rf"(?:{source_files.EXPRESS_RECEIVERS})\.use\s*\(\s*(['\"`])(/[^'\"`\n]*)\1\s*,((?:[^;\n()]|\([^()\n]*\))+)\)"
+)
+_REQUIRE_SPEC = re.compile(r"\brequire\s*\(\s*(['\"])([^'\"\n]+)\1\s*\)")
 _STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
-_CALLEE = re.compile(r"[\w$.]+\s*(?:<[^()\n]*?>)?\s*\(\s*$")
+_CALLEE = re.compile(r"[\w$.]+\s*(?:<[^()\n]*?>)?\s*\(\s*(?:[\w$.]+\s*\+\s*)?$")
 _OPTIONS = re.compile(r"\s*(?:,\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)?\)")
 
 
@@ -120,6 +126,7 @@ _OPTIONS = re.compile(r"\s*(?:,\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)?\)")
 # operation in a gql`...` literal or a .graphql file, a codegen export naming one, and a backend resolver's signals
 _GQL_TAG = re.compile(r"\b(?:gql|graphql)\s*(?:\(\s*)?`([^`]*)`")
 _GQL_OP = re.compile(r"\b(query|mutation|subscription)\s+([A-Za-z_]\w*)")
+_GQL_FRAG = re.compile(r"\bfragment\s+([A-Za-z_]\w*)\s+on\s+(Query|Mutation|Subscription)\b")
 _CODEGEN = re.compile(
     _NOT_AFTER + r"export\s+(?:const|function)\s+"
     r"(?:use([A-Z]\w*?)(?:Lazy|Suspense)?(?:Query|Mutation|Subscription)|([A-Z]\w*?)Document)\b"
@@ -317,12 +324,98 @@ class Index:
         self._names: dict[str, set[str] | None] = {}  # file -> what it exports (exported), once known
         self._open: set[str] = set()  # the files whose exports are being worked out: a cycle's files
         self._deps_at: dict[tuple[str, str], set[str]] = {}  # (folder, its repo) -> the packages declared from there up
+        self._pkg_json: dict[str, JsonObj] = {}  # package.json path -> parsed JSON, read once per walk
         self._origins_at: dict[tuple[str, str], list[tuple[str, str, tuple[str, ...]]]] = {}  # (file, name) -> origins
+        self._workspace_pkgs: dict[str, tuple[str, JsonObj]] = {}  # local package name -> (folder, package.json)
         for repo in self.repos:
             self._read(repo)
+        self._index_workspace_packages()
         for mod in self.mods.values():
             for e in mod.edges:
                 e.target, e.status = self.resolve(e.spec, e.importer)
+
+    def _read_pkg(self, pkg_path: str) -> JsonObj:
+        if pkg_path not in self._pkg_json:
+            self._pkg_json[pkg_path] = _json(pkg_path)
+        return self._pkg_json[pkg_path]
+
+    def _index_workspace_packages(self) -> None:
+        """Register local monorepo packages (`package.json` with a `name`) so imports by package name (`@acme/ui`)
+        resolve to their local source entry instead of being ignored as external npm dependencies (#127)."""
+        for folder, pkg_path in sorted(self.packages.items()):
+            data = self._read_pkg(pkg_path)
+            name = data.get("name")
+            if not isinstance(name, str) or not name.strip() or name.strip() in self._workspace_pkgs:
+                continue
+            has_entry = any(k in data for k in ("main", "module", "exports", "source", "types"))
+            prefix = folder.rstrip(os.sep) + os.sep
+            has_src = any(p.startswith(prefix) for p in self.mods)
+            if has_entry or has_src:
+                self._workspace_pkgs[name.strip()] = (folder, data)
+
+    @staticmethod
+    def _export_targets(val: object) -> list[str]:
+        """Candidate relative file paths from a `package.json` `exports` entry (string or conditional object)."""
+        if isinstance(val, str):
+            return [val]
+        if isinstance(val, dict):
+            out: list[str] = []
+            for key in ("source", "import", "default", "module", "require", "types"):
+                if key in val:
+                    out.extend(Index._export_targets(val[key]))
+            for k, v in val.items():
+                if k not in ("source", "import", "default", "module", "require", "types"):
+                    out.extend(Index._export_targets(v))
+            return out
+        return []
+
+    def _resolve_workspace_pkg(self, package: str, subpath: str) -> tuple[str | None, str]:
+        """Resolve a local workspace package import (`@acme/ui` or `@acme/ui/Button`) to a source file, or an `alias`
+        gap when its entry cannot be found in source."""
+        pkg_dir, data = self._workspace_pkgs[package]
+        cands: list[str] = []
+        exports = data.get("exports")
+        if subpath:
+            if isinstance(exports, dict):
+                if (exact := exports.get(f"./{subpath}")) is not None:
+                    cands.extend(self._export_targets(exact))
+                for pat, val in exports.items():
+                    if isinstance(pat, str) and "*" in pat and pat.startswith("./"):
+                        head, _, tail = pat[2:].partition("*")
+                        if (
+                            subpath.startswith(head)
+                            and subpath.endswith(tail)
+                            and len(subpath) >= len(head) + len(tail)
+                        ):
+                            mid = subpath[len(head) : len(subpath) - len(tail) if tail else len(subpath)]
+                            cands.extend(t.replace("*", mid, 1) for t in self._export_targets(val))
+            cands += [subpath, os.path.join("src", subpath)]
+        else:
+            if isinstance(data.get("source"), str):
+                cands.append(data["source"])
+            if isinstance(exports, str):
+                cands.append(exports)
+            elif isinstance(exports, dict):
+                if "." in exports:
+                    cands.extend(self._export_targets(exports["."]))
+                elif not any(isinstance(k, str) and k.startswith(".") for k in exports):
+                    cands.extend(self._export_targets(exports))
+            for key in ("module", "main"):
+                if isinstance(data.get(key), str):
+                    entry = data[key]
+                    cands.append(entry)
+                    # Built JS entry (`dist/index.js`, `lib/index.js`): also try sibling `src/...` source
+                    rebuilt = re.sub(r"^(?:\./)?(?:dist|build|lib|cjs|esm)/", "src/", entry)
+                    if rebuilt != entry:
+                        cands.append(rebuilt)
+            cands += ["src/index", "index"]
+        for cand in dict.fromkeys(cands):
+            hit, status = self._file(os.path.join(pkg_dir, cand))
+            if hit:
+                return hit, "file"
+            if status == "asset":
+                return None, "asset"
+        return None, "alias"
 
     def inside(self, path: str) -> bool:
         real = os.path.realpath(path)
@@ -365,7 +458,7 @@ class Index:
         return self._config_cache[folder]
 
     def _compiler(self, path: str, seen: set[str]) -> tuple | None:
-        """A config's (paths base, paths, baseUrl), through `extends` inside the --repo folders."""
+        """A config's (paths base, paths, baseUrl), through `extends` and `references` inside the --repo folders (#128)."""
         if path in seen or not self.inside(path):
             return None
         seen.add(path)
@@ -381,11 +474,41 @@ class Index:
         url = opts.get("baseUrl")
         base_url = os.path.normpath(os.path.join(folder, url)) if isinstance(url, str) else (base[2] if base else None)
         paths = opts.get("paths")
+        merged_paths: dict[str, list[str]] = {}
+        paths_base = base_url or folder
         if isinstance(paths, dict):
-            clean = {k: [t for t in v if isinstance(t, str)] for k, v in paths.items() if isinstance(v, list)}
-            return (base_url or folder, clean, base_url)
-        if base:
-            return (base[0], base[1], base_url)
+            merged_paths = {k: [t for t in v if isinstance(t, str)] for k, v in paths.items() if isinstance(v, list)}
+        elif base:
+            paths_base, merged_paths = base[0], dict(base[1])
+        # Follow TypeScript project `references` (e.g. Vite's tsconfig.json -> tsconfig.app.json) when no local paths
+        refs = data.get("references")
+        if not merged_paths and isinstance(refs, list):
+            for ref in refs:
+                rp = ref.get("path") if isinstance(ref, dict) else None
+                if not isinstance(rp, str) or not rp.strip():
+                    continue
+                target = os.path.normpath(os.path.join(folder, rp))
+                if os.path.isdir(target):
+                    target = os.path.join(target, "tsconfig.json")
+                elif not target.endswith(".json"):
+                    target += ".json"
+                sub = self._compiler(target, seen)
+                if not sub:
+                    continue
+                sub_base, sub_paths, sub_url = sub
+                if sub_url and not base_url:
+                    base_url = sub_url
+                if sub_paths:
+                    if not merged_paths:
+                        paths_base = sub_base
+                    for pat, targets in sub_paths.items():
+                        if pat not in merged_paths:
+                            merged_paths[pat] = [
+                                t if sub_base == paths_base else os.path.relpath(os.path.join(sub_base, t), paths_base)
+                                for t in targets
+                            ]
+        if merged_paths:
+            return (paths_base, merged_paths, base_url)
         return (folder, {}, base_url) if base_url else None
 
     def _deps(self, importer: str) -> set[str]:
@@ -399,7 +522,7 @@ class Index:
             return kept
         out: set[str] = set()
         if here in self.packages:
-            data = _json(self.packages[here])
+            data = self._read_pkg(self.packages[here])
             for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
                 out |= set(data[key]) if isinstance(data.get(key), dict) else set()
         if here != top and os.path.dirname(here) != here:
@@ -448,7 +571,12 @@ class Index:
                 if hit:
                     return hit, "file"
         parts = spec.split("/")
-        package = "/".join(parts[:2]) if spec.startswith("@") else parts[0]
+        if spec.startswith("@"):
+            package, subpath = "/".join(parts[:2]), "/".join(parts[2:])
+        else:
+            package, subpath = parts[0], "/".join(parts[1:])
+        if package in self._workspace_pkgs:
+            return self._resolve_workspace_pkg(package, subpath)
         return None, "package" if package in self._deps(importer) else "alias"
 
     def exported(self, path: str) -> set[str] | None:
@@ -906,11 +1034,98 @@ def _components(idx: Index, comp: str, router: str, _seen: set[str] | None = Non
     return sorted(p for p, m in idx.mods.items() if name in m.defines)
 
 
+def _child_mounts(mod: Mod) -> list[tuple[str, str]]:
+    """(parent_path, lazy_module_spec) for Angular `loadChildren: () => import(...)` route objects (#128)."""
+    out: list[tuple[str, str]] = []
+    text = mod.text
+    if "loadChildren" not in text:
+        return out
+    starts = list(_OBJ_PATH.finditer(text))
+    spans = _spans(text)
+    own = {}
+    for m in starts:
+        inside = [sp for sp in spans if sp[0] < m.start() < sp[1]]
+        own[m.start()] = min(inside, key=lambda sp: sp[1] - sp[0]) if inside else None
+    routes = {sp: m for m in starts if (sp := own[m.start()])}
+
+    def full(m) -> str:
+        path, sp = m.group(2), own[m.start()]
+        if path.startswith("/") or not sp:
+            return path
+        parents = [p for p in routes if p[0] < sp[0] and sp[1] < p[1]]
+        if not parents:
+            return path
+        base = full(routes[max(parents, key=lambda p: p[0])]).rstrip("/")
+        return f"{base}/{path}" if path else base or "/"
+
+    for m in starts:
+        sp = own[m.start()]
+        if not sp:
+            continue
+        window = _without_children(text[sp[0] + 1 : sp[1]])
+        if lc := _OBJ_LOAD_CHILDREN.search(window):
+            spec = lc.group(2) or lc.group(3)
+            if spec:
+                out.append((full(m), spec))
+    return out
+
+
+def _join_route(prefix: str, route: str) -> str:
+    """Join a lazy parent route prefix (`admin` or `/admin`) onto a child route (`users` or ``)."""
+    if route.startswith("/"):
+        return route
+    base = prefix.rstrip("/")
+    if not route:
+        return base or "/"
+    return f"{base}/{route}" if base else route
+
+
+def _lazy_route_prefixes(idx: Index, router_set: set[str]) -> dict[str, list[str]]:
+    """Map child router files loaded via Angular `loadChildren` to their parent route prefix(es) (transitively)."""
+    direct: dict[str, list[tuple[str, str]]] = {}  # child_router -> [(parent_router, parent_path)]
+    for path in sorted(idx.mods):
+        mod = idx.mods[path]
+        for parent_path, spec in _child_mounts(mod):
+            target = idx.resolve(spec, path)[0]
+            if not target:
+                continue
+            targets = [target] if target in router_set else []
+            if target in idx.mods:
+                for e in idx.mods[target].edges:
+                    if e.target and e.target in router_set and e.target not in targets:
+                        targets.append(e.target)
+            for t in targets:
+                if t != path:
+                    direct.setdefault(t, []).append((path, parent_path))
+    prefixes: dict[str, list[str]] = {}
+
+    def resolve_prefixes(router: str, seen: set[str]) -> list[str]:
+        if router in prefixes:
+            return prefixes[router]
+        if router in seen or router not in direct:
+            return []
+        seen.add(router)
+        out: list[str] = []
+        for parent_router, parent_path in direct[router]:
+            anc = resolve_prefixes(parent_router, seen)
+            joined = [_join_route(a, parent_path) for a in anc] if anc else [parent_path]
+            for p in joined:
+                if p not in out:
+                    out.append(p)
+        prefixes[router] = out
+        return out
+
+    for r in sorted(direct):
+        resolve_prefixes(r, set())
+    return prefixes
+
+
 def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], list[Spot]]:
     """({route file: [(route, component)]}, the router files, the spots no route could be named for)."""
     rows = _codemap_rows(idx.repos)
     routers = {f for _, _, f in rows if f in idx.mods}
     entries: list[tuple[str, str, str]] = [(page, value, file) for page, value, file in rows]
+    parsed_entries: dict[str, list[tuple[str, str]]] = {}
     spots: list[Spot] = []
     for path in sorted(idx.mods):
         mod = idx.mods[path]
@@ -919,11 +1134,19 @@ def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], lis
             found = _entries(mod)
             if found:
                 routers.add(path)
-                entries += [(route, comp, path) for route, comp in found]
+                parsed_entries[path] = found
+            elif _child_mounts(mod):
+                routers.add(path)
         if (nav := _CUSTOM_NAV.search(mod.text)) and path not in routers:
             line = mod.text.count("\n", 0, nav.start()) + 1
             text = f"{idx.show(path)}:{line} picks its pages itself when the URL changes: no route is read from it"
             spots.append(Spot("custom-router", path, line, text, {}))
+    prefixes = _lazy_route_prefixes(idx, routers)
+    for path, found in parsed_entries.items():
+        if prefs := prefixes.get(path):
+            entries += [(_join_route(pref, route), comp, path) for pref in prefs for route, comp in found]
+        else:
+            entries += [(route, comp, path) for route, comp in found]
     by_file: dict[str, set[tuple[str, str]]] = {}
     for route, comp, router in sorted(set(entries)):
         files = _components(idx, comp, router)
@@ -949,13 +1172,29 @@ def source_routes(repos: Sequence[str]) -> list[JsonObj]:
     idx = Index(repos)
     out: list[JsonObj] = []
     seen: set[tuple[str, str, str]] = set()
+    parsed_entries: dict[str, list[tuple[str, str]]] = {}
+    router_set: set[str] = set()
     for path in sorted(idx.mods):
         mod = idx.mods[path]
         repo = idx._repo_of(path)
         where = os.path.relpath(path, repo).replace(os.sep, "/")
         if not (_ROUTER_NAME.search(where) or _ROUTER_MARK.search(mod.text)):
             continue
-        for route, comp in _entries(mod):
+        found = _entries(mod)
+        if found:
+            router_set.add(path)
+            parsed_entries[path] = found
+        elif _child_mounts(mod):
+            router_set.add(path)
+    prefixes = _lazy_route_prefixes(idx, router_set)
+    for path, found in parsed_entries.items():
+        repo = idx._repo_of(path)
+        expanded = (
+            [(_join_route(pref, route), comp) for pref in prefs for route, comp in found]
+            if (prefs := prefixes.get(path))
+            else found
+        )
+        for route, comp in expanded:
             key = (repo, route, comp)
             if key in seen:
                 continue
@@ -1211,19 +1450,27 @@ def _owned(mod: Mod, spans: Sequence[tuple[int, int]], imports: bool = True) -> 
 _TOP_PRIVATE = re.compile(r"(?:async\s+)?(?:function\b\s*\*?|class\b|const\b|let\b|var\b)\s*([A-Za-z_$][\w$]*)")
 
 
-def _readers(mod: Mod, names: set[str]) -> set[str]:
+def _readers(mod: Mod, names: set[str]) -> set[str] | None:
     """`names`, with every export of the file that reads one of them in its own statements, and so on: also through
     a declaration the file keeps to itself (found by the code audit: `validate` calls a private `clamp` that reads the
-    changed `LIMIT`, and the page importing `validate` was missed)."""
+    changed `LIMIT`, and the page importing `validate` was missed). Returns None (fall back to seeding all exports,
+    ADR 0014) when an unnamed top-level chunk (destructuring like `const { limit } = config`, or a module-level
+    statement like `rules.push(...)`) references a changed identifier (#126)."""
     chunks, lines = _chunks(mod.text), mod.text.split("\n")
     own: list[tuple[str, bool, str]] = []  # (its name, exported, its text) of each top-level declaration
+    unnamed: list[str] = []  # top-level destructuring / module statements whose side effects can reach any export
     for first, last, kind, _ in chunks:
+        chunk_text = "\n".join(lines[first - 1 : last])
         private = _TOP_PRIVATE.match(lines[first - 1]) if not kind else None
         if kind not in ("", "import") or private:
-            own.append((kind or private.group(1), bool(kind), "\n".join(lines[first - 1 : last])))  # type: ignore[union-attr]
+            own.append((kind or private.group(1), bool(kind), chunk_text))  # type: ignore[union-attr]
+        elif kind == "" and chunk_text.strip() and not _EXPORT_LIST.match(chunk_text.lstrip()):
+            unnamed.append(chunk_text)
     read = set(names)  # the changed names and every declaration that reads one, exported or not
     while read:
         word = re.compile(rf"\b(?:{'|'.join(map(re.escape, read))})\b")
+        if any(word.search(u) for u in unnamed):
+            return None
         more = {(name, exported) for name, exported, text in own if name not in read and word.search(text)}
         if not more:
             break
@@ -1254,7 +1501,9 @@ def _narrowed(idx: Index, c: ticket_change.KeyCommit, files: dict[str, str]) -> 
             continue
         moved = _owned(now, later.get(rel, ()), imports=False)
         if moved is not None and not moved & own:
-            out[f] = _readers(now, own)
+            seeded = _readers(now, own)
+            if seeded is not None:
+                out[f] = seeded
     return out
 
 
@@ -1462,12 +1711,12 @@ def cross(idx: Index, files: Iterable[str], after: Crossing | None = None) -> Cr
 
     endpoints, uncalled = _endpoint_adapter(idx, [f for f in todo if f in idx.mods])
     backend = [f for f in todo if f not in idx.mods and f not in documents and _backend_source(idx.rel(f))]
-    served = _operation_adapter(idx, backend, ops)
+    served, gql_gaps = _operation_adapter(idx, backend, ops)
     changed = [f for f in todo if f in documents]
     whole = {d: callers for d in changed if (callers := _document_adapter(d, ops()))}
     return Crossing(
         [*prior.endpoints, *endpoints, *served],
-        [*prior.uncalled_endpoints, *uncalled],
+        [*prior.uncalled_endpoints, *uncalled, *gql_gaps],
         [*prior.uncalled_documents, *(d for d in changed if d not in whole)],
         prior.accounted | {e.file for e in [*endpoints, *served]} | set(whole),
         prior.whole | whole,
@@ -1489,31 +1738,117 @@ def _server(idx: Index, path: str) -> bool:
     )
 
 
+def _concat_arg(text: str, m: re.Match[str]) -> tuple[str, int]:
+    """Reconstruct a string-concatenated URL argument (`"/api/rules/" + id + "/status"` -> `` `/api/rules/${x}/status` ``)
+    so `codemap.api_ref` reads it identically to a template literal (#136). Returns (literal_text, end_index)."""
+    pos = m.end()
+    if not re.match(r"\s*\+", text[pos:]):
+        return m.group(), pos
+    parts = [m.group()[1:-1]]
+    while pm := re.match(r"\s*\+\s*", text[pos:]):
+        pos += pm.end()
+        if sm := _STRING.match(text, pos):
+            parts.append(sm.group()[1:-1])
+            pos = sm.end()
+        else:
+            # Consume one expression operand (identifier, member access, call or subscript)
+            start, depth = pos, 0
+            while pos < len(text):
+                ch = text[pos]
+                if ch in "([":
+                    depth += 1
+                elif ch in ")]":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif depth == 0 and ch in ",;+\n}":
+                    break
+                pos += 1
+            if pos == start:
+                break
+            parts.append("${x}")
+    return "`" + "".join(parts) + "`", pos
+
+
 def _string_calls(idx: Index) -> list[tuple[str, tuple[str, str], bool]]:
     """(file, (METHOD or '', path), whether it is a call's first argument) of each frontend string that names a URL path
-    ('/api/zones', `${BASE}/zones/${id}`), read with the call it is the first argument of (fetch's default GET,
-    `api.post(`, `{ method: 'PUT' }`); a string with no slash (`request('zones')`) names no path."""
+    ('/api/zones', `${BASE}/zones/${id}`, `"/api/rules/" + id + "/status"`), read with the call it is the first
+    argument of (fetch's default GET, `api.post(`, `{ method: 'PUT' }`); a string with no slash (`request('zones')`)
+    names no path."""
     out = []
     for path in sorted(idx.mods):
         if _server(idx, path):
             continue
         text = idx.mods[path].text
+        skip_to = 0
         for m in _STRING.finditer(text):
-            if "/" not in m.group():
+            if m.start() < skip_to or "/" not in m.group():
                 continue
             callee = _CALLEE.search(text, text.rfind("\n", 0, m.start()) + 1, m.start())
-            options = _OPTIONS.match(text, m.end()) if callee else None
-            ref = codemap.api_ref((callee.group() if callee else "") + m.group() + (options.group() if options else ""))
+            arg_text, end_pos = _concat_arg(text, m) if callee else (m.group(), m.end())
+            if end_pos > m.end():
+                skip_to = end_pos
+            options = _OPTIONS.match(text, end_pos) if callee else None
+            ref = codemap.api_ref((callee.group() if callee else "") + arg_text + (options.group() if options else ""))
             if ref[1]:
                 out.append((path, ref, bool(callee)))
     return out
 
 
+def _express_mounts(idx: Index) -> dict[str, list[str]]:
+    """Map Express router files to their `app.use("/prefix", router)` mount prefixes, propagated transitively (#140)."""
+    direct: dict[str, list[tuple[str, str]]] = {}  # target_file -> [(parent_file, prefix)]
+    for path, mod in idx.mods.items():
+        if ".use(" not in mod.text and ".use (" not in mod.text:
+            continue
+        for m in _USE_MOUNT.finditer(mod.text):
+            prefix, args = m.group(2), m.group(3)
+            targets: list[str] = []
+            for rm in _REQUIRE_SPEC.finditer(args):
+                if t := idx.resolve(rm.group(2), path)[0]:
+                    targets.append(t)
+            for ident in re.findall(r"\b([A-Za-z_$][\w$]*)\b", args):
+                if (bound := mod.bindings.get(ident)) and (t := idx.resolve(bound[0], path)[0]):
+                    targets.append(t)
+            for t in dict.fromkeys(targets):
+                if t != path:
+                    direct.setdefault(t, []).append((path, prefix))
+    mounts: dict[str, list[str]] = {}
+
+    def resolve_mounts(target: str, seen: set[str]) -> list[str]:
+        if target in mounts:
+            return mounts[target]
+        if target in seen or target not in direct:
+            return []
+        seen.add(target)
+        out: list[str] = []
+        for parent, pref in direct[target]:
+            anc = resolve_mounts(parent, seen)
+            joined = [f"{a.rstrip('/')}/{pref.lstrip('/')}" if pref != "/" else a for a in anc] if anc else [pref]
+            for p in joined:
+                if p not in out:
+                    out.append(p)
+        mounts[target] = out
+        return out
+
+    for t in sorted(direct):
+        resolve_mounts(t, set())
+    return mounts
+
+
+def _join_mount(prefix: str, route: str) -> str:
+    """Join an Express mount prefix (`/api/zones`) onto a router-relative path (`/export`, `/:id`, `/`)."""
+    base = prefix.rstrip("/")
+    if not route or route == "/":
+        return base or "/"
+    return f"{base}/{route.lstrip('/')}"
+
+
 def _endpoint_adapter(idx: Index, files: Iterable[str]) -> tuple[list[Endpoint], list[Spot]]:
     """(the endpoints of each parsed file that is a backend handler, each with the frontend files that call it; a spot
     for each endpoint nothing calls). A handler's endpoints are the code map's backend rows for its file (page `*`),
-    else the express-style routes it defines; its callers, the code map's frontend calls of the same endpoint
-    (codemap.same_call) and the frontend strings that name its path."""
+    else the express-style routes it defines (with any `app.use` mount prefix joined, #140); its callers, the code
+    map's frontend calls of the same endpoint (codemap.same_call) and the frontend strings that name its path."""
     served: dict[str, list[tuple[int | None, str, tuple[str, str]]]] = {}
     mapped: list[tuple[str, tuple[str, str]]] = []  # (file, ref) of the code map's frontend calls
     for page, label, value, file, repo in _read_codemap(
@@ -1528,12 +1863,22 @@ def _endpoint_adapter(idx: Index, files: Iterable[str]) -> tuple[list[Endpoint],
                 served.setdefault(place[0], []).append((place[1], shown.strip(), ref))
             else:
                 mapped.append((place[0], ref))
+    mounts = _express_mounts(idx)
     endpoints: list[Endpoint] = []
     for f in files:
-        defined = served.get(f) or [
-            (idx.mods[f].text.count("\n", 0, m.start()) + 1, f"{m.group(1).upper()} {m.group(3)}", ("", ""))
-            for m in _ROUTE_DEF.finditer(idx.mods[f].text)
-        ]
+        if f in served:
+            defined = served[f]
+        else:
+            prefs = mounts.get(f) or [""]
+            defined = [
+                (
+                    idx.mods[f].text.count("\n", 0, m.start()) + 1,
+                    f"{m.group(1).upper()} {_join_mount(pref, m.group(3)) if pref else m.group(3)}",
+                    ("", ""),
+                )
+                for m in _ROUTE_DEF.finditer(idx.mods[f].text)
+                for pref in prefs
+            ]
         for line, shown, ref in defined:
             endpoints.append(Endpoint(f, line, shown, ref if ref[1] else codemap.api_ref(shown), []))
     if not endpoints:
@@ -1566,10 +1911,10 @@ def _endpoint_adapter(idx: Index, files: Iterable[str]) -> tuple[list[Endpoint],
     return endpoints, spots
 
 
-def _root_fields(body: str, at: int) -> set[str]:
-    """The root fields the operation whose header ends at `at` selects (aliases and fragment spreads skipped)."""
+def _root_fields_and_spreads(body: str, at: int) -> tuple[set[str], set[str]]:
+    """(root fields selected directly, root fragment spreads `...Frag`) of the operation/fragment block starting at `at`."""
     i = body.find("{", at)
-    depth, paren, out = 0, 0, set()
+    depth, paren, fields, spreads = 0, 0, set(), set()
     while 0 <= i < len(body):
         c = body[i]
         if c in "{}":
@@ -1579,32 +1924,52 @@ def _root_fields(body: str, at: int) -> set[str]:
         elif c in "()":
             paren += 1 if c == "(" else -1
         elif depth == 1 and not paren and (m := re.match(r"[A-Za-z_]\w*", body[i:])):
-            spread = re.search(r"(?:\.\.\.|\bon)\s*$", body[:i])
-            if not spread and not body[i + len(m.group()) :].lstrip().startswith(":"):
-                out.add(m.group())
+            if re.search(r"\.\.\.\s*$", body[:i]):
+                if m.group() != "on":
+                    spreads.add(m.group())
+            elif not re.search(r"\bon\s*$", body[:i]) and not body[i + len(m.group()) :].lstrip().startswith(":"):
+                fields.add(m.group())
             i += len(m.group())
             continue
         i += 1
-    return out
+    return fields, spreads
 
 
-def _operations(idx: Index) -> Operations:
-    """{operation name: (the root fields it selects, the frontend files that hold or call it)}: gql literals, codegen
-    exports (`use<Op>Query`, `<Op>Document`), the importers of a .graphql file, the code map's `POST /graphql#<Op>`."""
+def _root_fields(body: str, at: int) -> set[str]:
+    """The root fields the operation whose header ends at `at` selects (aliases skipped)."""
+    return _root_fields_and_spreads(body, at)[0]
+
+
+def _operations_with_spreads(idx: Index) -> tuple[Operations, list[tuple[str, str, str]]]:
+    """(Operations, unresolved root fragment spreads [(file, op_name, fragment_name)]) across all frontend gql literals,
+    .graphql documents, codegen exports, and code map rows. Expands root `fragment X on Query|Mutation|Subscription`
+    definitions when present and reports any remaining unresolved root spreads so callers are never silently missed (#140)."""
     ops: Operations = {}
+    op_spreads: list[tuple[str, str, set[str]]] = []  # (op_name, file, spreads)
+    frags: dict[str, tuple[set[str], set[str]]] = {}  # frag_name -> (fields, nested_spreads)
 
     def add(body: str, files: Iterable[str]) -> None:
+        file_list = list(files)
+        for fm in _GQL_FRAG.finditer(body):
+            ff, fs = _root_fields_and_spreads(body, fm.end())
+            cur_f, cur_s = frags.setdefault(fm.group(1), (set(), set()))
+            cur_f |= ff
+            cur_s |= fs
         for o in _GQL_OP.finditer(body):
             fields, callers = ops.setdefault(o.group(2), (set(), set()))
-            fields |= _root_fields(body, o.end())
-            callers |= set(files)
+            of, osp = _root_fields_and_spreads(body, o.end())
+            fields |= of
+            callers |= set(file_list)
+            if osp:
+                for f in file_list:
+                    op_spreads.append((o.group(2), f, osp))
 
     for path in sorted(idx.mods):
         if _server(idx, path):
             continue
         text = idx.mods[path].text
         for m in _GQL_TAG.finditer(text):
-            add(m.group(1), [path])
+            add(_strip_graphql(m.group(1)), [path])
         for m in _CODEGEN.finditer(text):
             ops.setdefault(m.group(1) or m.group(2), (set(), set()))[1].add(path)
     importers: dict[str, set[str]] = {}  # each relative import's path: a document's importers are looked up in it
@@ -1625,7 +1990,40 @@ def _operations(idx: Index) -> Operations:
         op = re.search(r"/graphql#(\w+)", f"{value} {label}")
         if place and place[0] in idx.mods and op:
             ops.setdefault(op.group(1), (set(), set()))[1].add(place[0])
-    return ops
+
+    def expand(frag: str, seen: set[str]) -> tuple[set[str], set[str]]:
+        if frag in seen:
+            return set(), set()
+        if frag not in frags:
+            return set(), {frag}
+        seen.add(frag)
+        ff, fs = frags[frag]
+        out_f, missing = set(ff), set()
+        for sub in fs:
+            sf, sm = expand(sub, seen)
+            out_f |= sf
+            missing |= sm
+        return out_f, missing
+
+    unresolved_spreads: list[tuple[str, str, str]] = []
+    seen_gap: set[tuple[str, str, str]] = set()
+    for op_name, f, spreads in op_spreads:
+        for sp in sorted(spreads):
+            ef, missing = expand(sp, set())
+            if op_name in ops:
+                ops[op_name][0].update(ef)
+            for mf in sorted(missing):
+                key = (f, op_name, mf)
+                if key not in seen_gap:
+                    seen_gap.add(key)
+                    unresolved_spreads.append(key)
+    return ops, unresolved_spreads
+
+
+def _operations(idx: Index) -> Operations:
+    """{operation name: (the root fields it selects, the frontend files that hold or call it)}: gql literals, codegen
+    exports (`use<Op>Query`, `<Op>Document`), the importers of a .graphql file, the code map's `POST /graphql#<Op>`."""
+    return _operations_with_spreads(idx)[0]
 
 
 def _document_adapter(path: str, ops: Operations) -> set[str]:
@@ -1646,13 +2044,15 @@ def _strip_graphql(text: str) -> str:
     return re.sub(r"#[^\n]*", "", text)  # a GraphQL comment
 
 
-def _operation_adapter(idx: Index, files: Iterable[str], operations: Callable[[], Operations]) -> list[Endpoint]:
-    """The operations each backend file (a resolver: GraphQL signals in it) serves, by the root field or operation name
-    one of its public methods or GraphQL names spells (`GetZonesAsync` serves `zones`), each with the frontend files
-    that hold or call it (`operations`, read only once a file has GraphQL signals); a file with no GraphQL or no
-    operation it serves has none. A file named like a secret (source_files.classes) is never read, as one too large: a
-    changed one stays a `change-not-read` gap."""
+def _operation_adapter(
+    idx: Index, files: Iterable[str], operations: Callable[[], Operations]
+) -> tuple[list[Endpoint], list[Spot]]:
+    """(the operations each backend resolver serves, discovery gaps for any unresolved root GraphQL fragment spreads).
+    A file named like a secret (source_files.classes) is never read, as one too large: a changed one stays a
+    `change-not-read` gap."""
     out: list[Endpoint] = []
+    spots: list[Spot] = []
+    saw_resolver = False
     for f in sorted(files, key=idx.show):
         if source_files.classes(f, among={"secret"}):
             continue
@@ -1664,6 +2064,7 @@ def _operation_adapter(idx: Index, files: Iterable[str], operations: Callable[[]
             continue
         if not _GQL_SERVER.search(text):
             continue
+        saw_resolver = True
         names = {a or b for a, b in _GQL_NAME.findall(text)}
         for m in _PUBLIC_METHOD.findall(text):
             names |= {m, re.sub(r"Async$", "", m), re.sub(r"^Get(?=[A-Z])|Async$", "", m)}
@@ -1675,7 +2076,20 @@ def _operation_adapter(idx: Index, files: Iterable[str], operations: Callable[[]
                         f, None, f"POST /graphql#{op}", ("POST", f"graphql#{op.lower()}"), sorted(callers, key=idx.show)
                     )
                 )
-    return out
+    if saw_resolver:
+        _, spreads = _operations_with_spreads(idx)
+        for src, op_name, frag in spreads:
+            spots.append(
+                Spot(
+                    "graphql-fragment",
+                    src,
+                    None,
+                    f"{idx.show(src)} selects root fields in `{op_name}` via unresolved fragment `...{frag}`: "
+                    "check whether it reads a changed resolver field",
+                    {"operation": op_name, "fragment": frag},
+                )
+            )
+    return out, spots
 
 
 def _section_routes() -> list[str]:
@@ -2096,20 +2510,20 @@ def _graph(idx: Index, route_files: dict[str, list[tuple[str, str]]], shells: se
         for f in {*down.used, *down.barrels}:
             reach.setdefault(f, set()).add(rf)
     apps: dict[str, set[str]] = {}
-    for rf, entries in route_files.items():
-        apps.setdefault(_app_of(idx, rf), set()).update(r for r, _ in entries)
+    for rf in route_files:
+        apps.setdefault(_app_of(idx, rf), set()).add(rf)
     graph = RouteGraph(route_files, reach, apps, {})
     graph.hubs = {f: n for f, rfs in reach.items() if f not in route_files and (n := _hub_size(idx, graph, rfs))}
     return graph
 
 
 def _hub_size(idx: Index, graph: RouteGraph, rfs: Iterable[str]) -> int:
-    """How many routes the route files `rfs` name when that is more than the hub threshold (HUB_FLOOR, or HUB_SHARE of
-    the routes of the apps they belong to: a library two apps use counts both apps' routes), else 0."""
-    rfs = set(rfs)
-    named = {r for f in rfs for r, _ in graph.route_files.get(f, ())}
+    """How many distinct route files `rfs` reach when that is more than the hub threshold (HUB_FLOOR, or HUB_SHARE of
+    the distinct route files of the apps they belong to: ADR 0014 amended so one generic page serving many routes never
+    prunes its own private module as a hub, #141), else 0."""
+    rfs = set(rfs) & set(graph.route_files)
     total = sum(len(graph.app_routes.get(a, ())) for a in {_app_of(idx, f) for f in rfs})
-    return len(named) if len(named) > max(HUB_FLOOR, int(HUB_SHARE * total)) else 0
+    return len(rfs) if len(rfs) > max(HUB_FLOOR, int(HUB_SHARE * total)) else 0
 
 
 def _param(segment: str) -> bool:
