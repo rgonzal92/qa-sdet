@@ -611,12 +611,104 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     return warnings
 
 
+_PRECOND_STOP = frozenset(
+    "the and for with that this from have must has are not before after when into onto over need needs only".split()
+)
+
+
+def _texts_of(raw: object) -> list[str]:
+    items = [raw] if isinstance(raw, (str, dict)) else raw if isinstance(raw, list) else []
+    out: list[str] = []
+    for item in items:
+        text = workspace.flat(item.get("text")) if isinstance(item, dict) else workspace.flat(item)
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _precond_addressed(precond: str, corpus_words: set[str]) -> bool:
+    if not corpus_words:
+        return False
+    words = [w for w in re.findall(r"[a-z0-9]+", precond.lower()) if len(w) >= 4 and w not in _PRECOND_STOP]
+    if not words:
+        return False
+    hits = sum(1 for w in dict.fromkeys(words) if w in corpus_words)
+    return hits >= min(2, len(set(words)))
+
+
+def _component_checks(
+    plan: JsonObj,
+    cases: list[JsonObj],
+    test_data: dict[str, str],
+    items: list[approvals.ApprovalItem],
+    filtered: bool,
+) -> list[JsonObj]:
+    """Component preconditions and compatibility gates from `source_analysis.components[]` (and top-level
+    `source_analysis.compatibility`), warning-only for Stage 3 (`qa-mem plan-lint`, never a dispatch refusal)."""
+    sa = plan.get("source_analysis")
+    if not isinstance(sa, dict):
+        return []
+    case_routes = [r for c in cases if (r := workspace.flat(c.get("route")))]
+    corpus_parts = [
+        *test_data.values(),
+        *(i.summary for i in items),
+        *(i.target for i in items),
+        *(str(v) for i in items for v in i.parameters.values()),
+    ]
+    corpus_words = set(re.findall(r"[a-z0-9]+", " ".join(corpus_parts).lower()))
+
+    checks: list[JsonObj] = []
+    comps = sa.get("components")
+    if isinstance(comps, list):
+        for comp in comps:
+            if not isinstance(comp, dict):
+                continue
+            preconds = _texts_of(comp.get("preconditions"))
+            compat = _texts_of(comp.get("compatibility"))
+            if not preconds and not compat:
+                continue
+            route = workspace.flat(comp.get("route"))
+            if (
+                filtered
+                and route
+                and route != "*"
+                and case_routes
+                and not any(core.same_page(route, cr) for cr in case_routes)
+            ):
+                continue
+            unaddr = [p for p in preconds if not _precond_addressed(p, corpus_words)]
+            checks.append(
+                {
+                    "component": workspace.flat(comp.get("component")) or "Component",
+                    "route": route,
+                    "preconditions": preconds,
+                    "compatibility": compat,
+                    "unaddressed_preconditions": unaddr,
+                }
+            )
+    top_compat = _texts_of(sa.get("compatibility"))
+    if top_compat:
+        seen_compat = {g.lower() for c in checks for g in c["compatibility"]}
+        extra = [g for g in top_compat if g.lower() not in seen_compat]
+        if extra:
+            checks.append(
+                {
+                    "component": "Feature",
+                    "route": "",
+                    "preconditions": [],
+                    "compatibility": extra,
+                    "unaddressed_preconditions": [],
+                }
+            )
+    return checks
+
+
 def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | None = None) -> JsonObj:
     """`qa-mem plan-lint`'s read of a plan before its run approvals are asked (references/run-setup.md, Run
-    approvals): its tickets' test data, its needed approvals with what each target and parameter lacks, what the
-    dispatch gate refuses, the approval and rule warnings, and the plan lint's other warnings. `case_ids`: only those
-    cases, their tickets and the items naming one of them or none (the gate's refusals as dispatch of them would make
-    them); the other warnings are the whole plan's."""
+    approvals): its tickets' test data, its needed approvals with what each target and parameter lacks, component
+    preconditions and compatibility gates, what the dispatch gate refuses, the approval and rule warnings, and the
+    plan lint's other warnings. `case_ids`: only those cases, their tickets and the items naming one of them or none
+    (the gate's refusals as dispatch of them would make them); the other warnings are the whole plan's."""
     ids = None if case_ids is None else list(case_ids)
     want = None if ids is None else set(ids)
     a = approvals.read(plan)
@@ -629,12 +721,14 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     else:
         refused = approvals.for_cases(plan, ids).refusals if approvals.present(plan) else []
     whole = approval_warnings(plan, run_dir)
+    test_data = {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))}
+    scoped_items = [i for i in a.items if want is None or not i.cases or want & set(i.cases)]
     return {
         "kind": plan_file.kind(plan),
         "run_dir": str(run_dir),
         "rules_loaded": bool(workspace.read_rules(core.project_of(run_dir))),
         "case_count": len(cases),
-        "test_data": {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))},
+        "test_data": test_data,
         "run_approvals": {
             "present": a.present,
             "reviewed": a.reviewed,
@@ -651,10 +745,10 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
                     "vague_target": approvals.is_vague_target(i.target),
                     "missing_params": i.missing_params,
                 }
-                for i in a.items
-                if want is None or not i.cases or want & set(i.cases)
+                for i in scoped_items
             ],
         },
+        "component_checks": _component_checks(plan, cases, test_data, scoped_items, want is not None),
         "gate_refusals": refused,
         "approval_warnings": [w for w in approval_warnings(plan, run_dir, ids) if "dispatch refuses" not in w],
         "other_warnings": [
@@ -689,12 +783,33 @@ def format_audit(summary: JsonObj) -> str:
         )
     if not block["items"]:
         out.append("- none")
+    checks = summary.get("component_checks") or []
+    if checks:
+        out += ["", "COMPONENT PRECONDITIONS & COMPATIBILITY:"]
+        for c in checks:
+            where = f" ({c['route']})" if c.get("route") else ""
+            out.append(f"- {c['component']}{where}:")
+            unaddr = set(c.get("unaddressed_preconditions") or ())
+            for p in c.get("preconditions") or ():
+                mark = " [not in test_data or approvals]" if p in unaddr else ""
+                out.append(f"  precondition: {p}{mark}")
+            for g in c.get("compatibility") or ():
+                out.append(f"  compatibility: {g}")
     parts = (
         ("DISPATCH GATE REFUSALS:", summary["gate_refusals"]),
         ("APPROVAL & RULE WARNINGS:", summary["approval_warnings"]),
         ("OTHER LINT WARNINGS:", summary["other_warnings"]),
     )
+    has_unaddressed = any(c.get("unaddressed_preconditions") for c in checks)
     if not any(said for _, said in parts):
+        if has_unaddressed:
+            return "\n".join(
+                [
+                    *out,
+                    "",
+                    "plan-lint: unaddressed component preconditions above — confirm target state or add test_data/approvals before running (warning only)",
+                ]
+            )
         return "\n".join([*out, "", "plan-lint: clean (no refusals or warnings)"])
     for head, said in parts:
         out += ["", head, *[f"- {w}" for w in said]] if said else []

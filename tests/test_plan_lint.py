@@ -563,6 +563,41 @@ class PlanLintCommand(Base):
         bad_file.write_text("hi")
         self.assertEqual(cli("plan-lint", str(bad_file))[0], 2)
 
+    def test_component_preconditions_and_compatibility_warn_without_gate_refusal(self):
+        plan = json.loads(json.dumps(self.clean))
+        plan["source_analysis"] = {
+            "components": [
+                {
+                    "component": "QuickCommandDialog",
+                    "route": "/form",
+                    "preconditions": ["Target controller must have an assigned timing profile"],
+                    "compatibility": ["Requires supportsQuickCommands boolean (firmware >= 5.0)"],
+                }
+            ]
+        }
+        d = self.rundir("2026-12-07-PROJ-comp", plan=plan)
+        code, out, err = cli("plan-lint", str(d))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("COMPONENT PRECONDITIONS & COMPATIBILITY:", out)
+        self.assertIn("- QuickCommandDialog (/form):", out)
+        self.assertIn("assigned timing profile [not in test_data or approvals]", out)
+        self.assertIn("compatibility: Requires supportsQuickCommands boolean (firmware >= 5.0)", out)
+        self.assertIn("warning only", out)
+        _, raw_json, _ = cli("plan-lint", str(d), "--json")
+        summary = json.loads(raw_json)
+        self.assertEqual(summary["gate_refusals"], [])  # ADR 0013: never a new hard dispatch refusal
+        self.assertEqual(
+            summary["component_checks"][0]["unaddressed_preconditions"],
+            ["Target controller must have an assigned timing profile"],
+        )
+        # Once test_data addresses the precondition, the tag clears and plan-lint is clean
+        plan["tickets"][0]["plan"]["test_data"] = "role editor; controller C-1 with assigned timing profile"
+        run_folder.plan(d).write_text(json.dumps(plan))
+        _, clean_out, _ = cli("plan-lint", str(d))
+        self.assertIn("COMPONENT PRECONDITIONS & COMPATIBILITY:", clean_out)
+        self.assertNotIn("[not in test_data or approvals]", clean_out)
+        self.assertTrue(clean_out.rstrip().endswith("plan-lint: clean (no refusals or warnings)"), clean_out)
+
     def test_bad_input_exits_2(self):
         d = self.rundir("2026-12-07-PROJ-1")
         code, _, err = cli("plan-lint", str(d))

@@ -24,7 +24,7 @@ import sqlite3
 from collections import deque
 from pathlib import Path
 
-from . import codemap, core, source_files, ticket_change
+from . import backend_trace, codemap, core, source_files, ticket_change
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -76,7 +76,7 @@ _LAZY_CONST = re.compile(
 # a router: a file named for routes, or one that builds a router; its entries, an object's or a <Route>'s
 _ROUTER_NAME = re.compile(r"(?i)rout")
 _ROUTER_MARK = re.compile(
-    r"<Route\b|\bcreate(?:Browser|Hash|Memory|Web|WebHash)?Router\s*\(|\bnew\s+VueRouter\b|"
+    r"<(?:[A-Z]\w*)?Route\b|\bcreate(?:Browser|Hash|Memory|Web|WebHash)?Router\s*\(|\bnew\s+VueRouter\b|"
     r"\bRouterModule\.for(?:Root|Child)\b|\buseRoutes\s*\(|\bRouteObject\b"
 )
 _OBJ_PATH = re.compile(r"\bpath\s*:\s*(['\"`])([^'\"`\n]*)\1")
@@ -96,13 +96,14 @@ _WRAPPERS = {"Suspense", "React.Suspense", "Fragment", "React.Fragment", "ErrorB
 _NO_PAGE = {"Navigate", "Outlet"}  # a redirect, a layout's slot for its children: no page of its own
 _OBJ_STRING = re.compile(r"\b(?:component|Component)\s*:\s*(['\"])([^'\"\n]+)\1")
 _OBJ_NAME = re.compile(r"\b(?:component|Component)\s*:\s*(?:[\w$.]+\s*\(\s*)*([A-Za-z_$][\w$.]*)")
-_JSX_ROUTE_TAG = re.compile(r"<(/)?Route\b")
+_JSX_ROUTE_TAG = re.compile(r"<(/)?(?:[A-Z]\w*)?Route\b")
 # a page chooser with no router library: it picks the page itself when the URL changes
 _CUSTOM_NAV = re.compile(
     r"""\baddEventListener\s*\(\s*['"](?:hashchange|popstate)['"]|\bon(?:hashchange|popstate)\s*="""
 )
 _JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
-_JSX_COMPONENT = re.compile(r"\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}")
+_JSX_COMPONENT = re.compile(r"\b(?:component|Component)\s*=\s*\{")
+_HOC_IDENT = re.compile(r"\b([A-Z][A-Za-z0-9_$]*(?:\.[A-Z][A-Za-z0-9_$]*)?)\b")
 # the endpoint crossing: an express-style route a handler defines (source_files.EXPRESS_RECEIVERS, as the scanner reads
 # them); a frontend string, the call it is the first argument of (`fetch(`, `api.post(`) and that call's options
 # (`{ method: 'PUT' }`). Unlike the scanner it needs a route's method and whole path (no `.route(`), and it takes no
@@ -774,7 +775,12 @@ def _entries(mod: Mod) -> list[tuple[str, str]]:
             path = ""
         if path is not None and base is not None and not path.startswith("/"):
             path = f"{base.rstrip('/')}/{path}" if path else base
-        comp = _pick_page(tag[el.end() : _close(tag, el.end())], mod.bindings) if el else c.group(1) if c else None
+        comp: str | None = None
+        if el:
+            comp = _pick_page(tag[el.end() : _close(tag, el.end())], mod.bindings)
+        elif c:
+            expr = tag[c.end() : _close(tag, c.end())].strip()
+            comp = _pick_component_expr(expr, mod.bindings)
         if path is not None and comp:
             out.append((path, comp))
         if not tag.rstrip().endswith("/"):  # an open tag: its children nest under its path
@@ -801,9 +807,73 @@ def _tag_end(text: str, i: int) -> int:
     return i
 
 
-def _components(idx: Index, comp: str, router: str) -> list[str]:
-    """The files that define the component a router names: through the router's imports and lazy imports, a file path,
-    else every file that defines that name."""
+def _pick_component_expr(expr: str, bindings: dict[str, tuple[str, str]]) -> str | None:
+    """Resolve `component={...}`: plain identifier (`Detail`), inline JSX (`() => <Detail />`), or HOC call
+    (`observer(Detail)`, `withAuth(observer(Detail))`)."""
+    if re.fullmatch(r"[A-Za-z_$][\w$.]*", expr):
+        return expr
+    if page := _pick_page(expr, bindings):
+        return page
+    hits = [
+        n for n in _HOC_IDENT.findall(expr) if n not in _WRAPPERS and n not in _NO_PAGE and n.split(".")[0] in bindings
+    ]
+    return hits[-1] if hits else None
+
+
+def _local_wrapper_targets(mod: Mod, name: str) -> list[str]:
+    """Imported component names wrapped by a local `const W = observer(...)` / `function W(...) { return <X />; }`
+    declaration inside a router file."""
+    pat = re.compile(
+        rf"(?:^|[;\n])\s*(?:export\s+)?(?:(?:const|let|var)\s+{re.escape(name)}\s*=|"
+        rf"function\s+{re.escape(name)}\s*\()"
+    )
+    m = pat.search(mod.text)
+    if not m:
+        return []
+    start = m.end()
+    depth_b = depth_p = 0
+    quote = ""
+    i = start
+    limit = min(len(mod.text), start + 1500)
+    while i < limit:
+        ch = mod.text[i]
+        if quote:
+            if ch == "\\" and i + 1 < limit:
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "{":
+            depth_b += 1
+        elif ch == "}":
+            depth_b -= 1
+            if depth_b <= 0 and depth_p <= 0 and i > start:
+                i += 1
+                break
+        elif ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            depth_p -= 1
+        elif ch == ";" and depth_b <= 0 and depth_p <= 0:
+            break
+        i += 1
+    body = mod.text[start:i]
+    found: list[str] = []
+    if page := _pick_page(body, mod.bindings):
+        found.append(page)
+    for ident in _HOC_IDENT.findall(body):
+        if ident == name or ident in _WRAPPERS or ident in _NO_PAGE:
+            continue
+        if ident.split(".")[0] in mod.bindings and ident not in found:
+            found.append(ident)
+    return found
+
+
+def _components(idx: Index, comp: str, router: str, _seen: set[str] | None = None) -> list[str]:
+    """The files that define the component a router names: through the router's imports and lazy imports, a local HOC
+    or arrow wrapper inside the router, a file path, else every file that defines that name."""
     mod = idx.mods.get(router)
     if "/" in comp or comp.endswith(CODE_EXTS):
         hit = idx.resolve(comp, router)[0] if mod else None
@@ -821,6 +891,17 @@ def _components(idx: Index, comp: str, router: str) -> list[str]:
             if member and name != ALL:  # `Pages.Zones` of an `export * as Pages`: the member's file in the namespace's
                 hits = [g for f in hits for g in idx.origin(f, member)] or hits
             return hits
+    if mod and not member:
+        seen = _seen if _seen is not None else set()
+        if local not in seen:
+            seen.add(local)
+            wrapped: list[str] = []
+            for target_name in _local_wrapper_targets(mod, local):
+                for f in _components(idx, target_name, router, seen):
+                    if f not in wrapped:
+                        wrapped.append(f)
+            if wrapped:
+                return wrapped
     name = comp.rsplit(".", 1)[-1]
     return sorted(p for p, m in idx.mods.items() if name in m.defines)
 
@@ -2229,6 +2310,153 @@ def _component(idx: Index, down: Descent, path: str, runs: dict[str, list[str]])
         chain.append(idx.show(at))
         at = down.parent[at]
     return {"file": idx.show(path), "chain": chain[::-1]} | ({"operations": runs[path]} if path in runs else {})
+
+
+DOWN_MAX_COMPONENTS = 60
+_CAP_FIELD_RE = re.compile(
+    r"\b((?:is|can|has|supports|allow|enable|requires)[A-Z][A-Za-z0-9]{2,}|"
+    r"[A-Za-z0-9_]*(?:[Vv]ersion|[Ff]irmware|[Ss]oftware|[Cc]apabilit\w*))\b"
+)
+_LOCAL_GATE_PATTERNS = (
+    ("storage-cache", re.compile(r"\b(?:localStorage|sessionStorage)\.(?:getItem|setItem)\b")),
+    ("subscription", re.compile(r"\b(?:useSubscription|subscribeToMore|WebSocket|EventSource)\b")),
+    ("edit-lock", re.compile(r"\b(?:beforeunload|releaseLock|acquireLock|editLock|unlock)\b", re.I)),
+    ("version-schema", re.compile(r"\b(?:firmware|schema|unsupported version|AtLeast)\b", re.I)),
+    ("capability-gate", re.compile(r"\.\s*(?:is|can|has|supports|allow|enable)[A-Z][A-Za-z0-9]{2,}\b")),
+)
+_COMMON_UI_BOOLS = {
+    "version",
+    "software",
+    "firmware",
+    "isloading",
+    "iserror",
+    "isopen",
+    "isvalid",
+    "isdirty",
+    "isdisabled",
+    "isenabled",
+    "isselected",
+    "isvisible",
+}
+
+
+def _down_signals(
+    idx: Index, mine: set[str], ops: Operations, op_users: dict[str, set[str]]
+) -> tuple[dict[str, list[str]], list[str], list[str], list[JsonObj]]:
+    """Extract (operations {op: root_fields}, endpoints, capability_fields, local_gates) from a downward subtree."""
+    used_ops: dict[str, list[str]] = {}
+    cap_fields: set[str] = set()
+    for op, callers in sorted(op_users.items()):
+        if callers & mine:
+            roots = sorted(ops[op][0]) if op in ops else []
+            used_ops[op] = roots
+    rest_calls = _rest_calls(idx)
+    endpoints = sorted({f"{ref[0]} /{ref[1]}".strip() for f, ref in rest_calls if f in mine})
+    local_gates: list[JsonObj] = []
+    for path in sorted(mine, key=idx.show):
+        text = idx.mods[path].text
+        sigs = [name for name, rx in _LOCAL_GATE_PATTERNS if rx.search(text)]
+        if sigs:
+            local_gates.append({"file": idx.show(path), "signals": sigs})
+        for m in _CAP_FIELD_RE.finditer(text):
+            w = m.group(1)
+            if len(w) <= 60 and w.lower() not in _COMMON_UI_BOOLS:
+                cap_fields.add(w)
+    for path in idx.graphql:
+        if any(
+            e.spec.startswith(".") and os.path.normpath(os.path.join(os.path.dirname(e.importer), e.spec)) == path
+            for f in mine
+            for e in idx.mods[f].edges
+        ):
+            try:
+                if os.path.getsize(path) <= source_files.MAX_FILE_BYTES:
+                    body = _strip_graphql(Path(path).read_text(encoding="utf-8", errors="replace"))
+                    for m in _CAP_FIELD_RE.finditer(body):
+                        if m.group(1).lower() not in _COMMON_UI_BOOLS:
+                            cap_fields.add(m.group(1))
+            except OSError:
+                pass
+    return used_ops, endpoints, sorted(cap_fields)[:30], local_gates[:25]
+
+
+def find_down(
+    given: Sequence[str],
+    repos: Sequence[str],
+    *,
+    route: str = "",
+    roots: Sequence[str] = (),
+) -> JsonObj:
+    """`consumers --down`: hub/barrel-pruned downward FE component tree from a route or component seed(s), its direct
+    GraphQL operations, REST endpoints, capability/version fields and local gate signals, plus bounded multi-hop
+    backend & schema pointers across `roots` (`backend_trace.chase`)."""
+    idx = Index(repos)
+    route_files, routers, spots = routes(idx)
+    shells = _shells(idx, set(routers), set(route_files))
+    shown_at = _shown_at()
+    entry_spots: list[Spot] = []
+    if route:
+        entry_files, entry_spots = _route_entry(idx, route, route_files, shown_at)
+        starts = entry_files
+    else:
+        seeds, _, seed_spots, _ = _seeds(idx, given)
+        entry_spots = seed_spots
+        starts = sorted(seeds, key=idx.show)
+    entries = set(starts)
+    graph = _graph(idx, route_files, shells)
+    down = _descend(idx, starts, (set(route_files) - entries) | shells, graph.hubs)
+    mine = set(down.used)
+    ops = _operations(idx)
+    op_users = _op_users(idx, ops)
+    used_ops, endpoints, cap_fields, local_gates = _down_signals(idx, mine, ops, op_users)
+    runs_by_file: dict[str, list[str]] = {}
+    for op, callers in op_users.items():
+        for f in callers & mine:
+            runs_by_file.setdefault(f, []).append(f"POST /graphql#{op}")
+    for f, ref in _rest_calls(idx):
+        if f in mine:
+            runs_by_file.setdefault(f, []).append(f"{ref[0]} /{ref[1]}".strip())
+    for k in runs_by_file:
+        runs_by_file[k] = sorted(set(runs_by_file[k]))
+
+    start_dirs = {os.path.dirname(s) for s in starts}
+    ordered = sorted(
+        mine - entries,
+        key=lambda p: (
+            0 if any(p.startswith(d + os.sep) for d in start_dirs if d) else 1,
+            len(_component(idx, down, p, runs_by_file)["chain"]),
+            idx.show(p),
+        ),
+    )
+    comps = [_component(idx, down, f, runs_by_file) for f in ordered[:DOWN_MAX_COMPONENTS]]
+    omitted = max(0, len(ordered) - DOWN_MAX_COMPONENTS)
+    gaps = _down_gaps(idx, mine, ())
+    spots = entry_spots + gaps
+
+    backend = backend_trace.chase(
+        roots,
+        backend_trace.ChaseQuery(
+            operations={op: tuple(rfs) for op, rfs in used_ops.items()},
+            endpoints=tuple(endpoints),
+            capability_fields=tuple(cap_fields),
+        ),
+        extra_repos=repos,
+    )
+    return {
+        "mode": "down",
+        **({"route": core.norm_route(route)} if route else {"seeds": list(given)}),
+        "repos": list(repos),
+        "repo_heads": _heads(repos),
+        "entry_files": [idx.show(f) for f in starts],
+        "components": comps,
+        **({"omitted_components": omitted} if omitted else {}),
+        "operations": used_ops,
+        "endpoints": endpoints,
+        "capability_fields": cap_fields,
+        "local_gates": local_gates,
+        "pruned_hubs": sorted((_hub_entry(idx, graph, f) for f in down.hubs), key=lambda h: h["file"]),
+        "backend": backend,
+        "unresolved": _shown_spots(idx, spots),
+    }
 
 
 def route_repos(given: Sequence[str]) -> list[str]:

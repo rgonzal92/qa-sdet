@@ -21,10 +21,10 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
-HINT_KINDS = ("navigation", "precondition", "behavior", "consumer")
-CARD_HINT_KINDS = ("navigation", "precondition")
-CARD_MAX_LINES = 4
-CARD_MAX_CHARS = 600
+HINT_KINDS = ("navigation", "precondition", "behavior", "compatibility", "consumer")
+CARD_HINT_KINDS = ("navigation", "precondition", "behavior", "compatibility")
+CARD_MAX_LINES = 8
+CARD_MAX_CHARS = 1400
 MAX_ROUTES_PER_TRACE = 12
 MAX_TITLE = 120
 MAX_ROLE = 60
@@ -479,9 +479,43 @@ def _plan_files(sa: Mapping[str, Any]) -> list[object]:
         files.extend(sa["files"])
     if isinstance(sa.get("components"), list):
         for comp in sa["components"]:
-            if isinstance(comp, dict) and isinstance(comp.get("location"), str) and comp["location"].strip():
+            if not isinstance(comp, dict):
+                continue
+            if isinstance(comp.get("location"), str) and comp["location"].strip():
                 files.append(comp["location"].strip())
+            if isinstance(comp.get("files"), list):
+                files.extend(comp["files"])
     return files
+
+
+def _collect_plan_hints(
+    hints: list[JsonObj],
+    raw: object,
+    *,
+    kind: str,
+    str_page: str,
+    dict_page: str,
+    add_route: Any,
+    prefix: str = "",
+) -> None:
+    items = [raw] if isinstance(raw, (str, dict)) else raw if isinstance(raw, list) else []
+    for item in items:
+        if isinstance(item, dict):
+            page = core.as_text(item.get("route") if item.get("route") is not None else item.get("page")).strip()
+            if page and page != "*":
+                add_route(page)
+            text = core.as_text(item.get("text")).strip()
+            role = core.as_text(item.get("role"))
+            target_page = page or dict_page
+        elif isinstance(item, str) and item.strip():
+            text, role, target_page = item.strip(), "", str_page
+        else:
+            continue
+        if not text:
+            continue
+        if prefix and not text.casefold().startswith(prefix.casefold()):
+            text = f"{prefix}: {text}"
+        hints.append({"page": target_page or "*", "kind": kind, "text": text, "role": role})
 
 
 def _plan_hints_and_consumers(
@@ -496,22 +530,49 @@ def _plan_hints_and_consumers(
             if isinstance(r, str):
                 add_route(r)
 
-    for key, kind in (("navigation", "navigation"), ("preconditions", "precondition")):
-        items = sa.get(key)
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if isinstance(item, dict):
-                page = core.as_text(item.get("route") if item.get("route") is not None else item.get("page")).strip()
-                if page and page != "*":
-                    add_route(page)
-                text = core.as_text(item.get("text")).strip()
-                if text:
-                    hints.append(
-                        {"page": page or "*", "kind": kind, "text": text, "role": core.as_text(item.get("role"))}
-                    )
-            elif isinstance(item, str) and item.strip():
-                hints.append({"page": routes[0] if routes else "*", "kind": kind, "text": item.strip(), "role": ""})
+    for key, kind in (
+        ("navigation", "navigation"),
+        ("preconditions", "precondition"),
+        ("compatibility", "compatibility"),
+    ):
+        _collect_plan_hints(
+            hints,
+            sa.get(key),
+            kind=kind,
+            str_page=routes[0] if routes else "*",
+            dict_page="*",
+            add_route=add_route,
+        )
+
+    if isinstance(sa.get("components"), list):
+        for comp in sa["components"]:
+            if not isinstance(comp, dict):
+                continue
+            name = core.as_text(comp.get("component")).strip()
+            comp_route = core.as_text(comp.get("route")).strip()
+            if comp_route and comp_route != "*":
+                add_route(comp_route)
+            if isinstance(comp.get("routes"), list):
+                for r in comp["routes"]:
+                    if isinstance(r, str) and r.strip() and r.strip() != "*":
+                        add_route(r)
+                        if not comp_route:
+                            comp_route = r.strip()
+            comp_page = comp_route or (routes[0] if routes else "*")
+            for field, kind in (
+                ("mechanics", "behavior"),
+                ("preconditions", "precondition"),
+                ("compatibility", "compatibility"),
+            ):
+                _collect_plan_hints(
+                    hints,
+                    comp.get(field),
+                    kind=kind,
+                    str_page=comp_page,
+                    dict_page=comp_page,
+                    add_route=add_route,
+                    prefix=name,
+                )
 
     consumers: list[JsonObj] = []
     impact = plan.get("impact_map")
@@ -921,7 +982,7 @@ def prior_traces(
         hints = con.execute(
             "SELECT page, kind, text, role FROM trace_hints WHERE trace_id=? "
             "ORDER BY CASE kind WHEN 'navigation' THEN 0 WHEN 'precondition' THEN 1 "
-            "WHEN 'behavior' THEN 2 ELSE 3 END, ts DESC LIMIT ?",
+            "WHEN 'compatibility' THEN 2 WHEN 'behavior' THEN 3 ELSE 4 END, ts DESC LIMIT ?",
             (tid, PRIOR_MAX_HINTS),
         ).fetchall()
         consumers = [  # each with its files and freshness: suggested_locations
@@ -1068,9 +1129,9 @@ def card_trace_block(
     existing_texts: Sequence[str] = (),
     ids: bool = False,
 ) -> list[str]:
-    """Bounded `FROM TRACE` card block (`<= 4` lines, `<= 600` chars total): only `navigation` and `precondition` hints,
-    each trace's freshness read as READERS's `card` row says (hidden, or starred with ` *`) and deduplicated against
-    runtime card lines. Uses `trace_hints_page` index without a temp B-tree."""
+    """Bounded `FROM TRACE` card block (`<= 8` lines, `<= 1400` chars total): `navigation`, `precondition`, `behavior`
+    and `compatibility` hints, each trace's freshness read as READERS's `card` row says (hidden, or starred with ` *`)
+    and deduplicated against runtime card lines. Uses `trace_hints_page` index without a temp B-tree."""
     if not _has_tables(con):
         return []
     group = sorted(codemap.code_group(con, route))
@@ -1078,7 +1139,7 @@ def card_trace_block(
     for page in group:
         rows = con.execute(
             "SELECT id, trace_id, page, kind, text, role, ts FROM trace_hints WHERE page=? ORDER BY ts DESC LIMIT ?",
-            (page, core.MAX_TRACE_HINTS),
+            (page, core.MAX_TRACE_HINTS * len(HINT_KINDS)),
         ).fetchall()
         raw_rows.extend((False, x) for x in rows if x["kind"] in CARD_HINT_KINDS)
 
@@ -1086,10 +1147,10 @@ def card_trace_block(
     if focus_stems and "*" not in group:
         grows = con.execute(
             "SELECT id, trace_id, page, kind, text, role, ts FROM trace_hints WHERE page='*' ORDER BY ts DESC LIMIT ?",
-            (core.MAX_TRACE_HINTS,),
+            (core.MAX_TRACE_HINTS * len(HINT_KINDS),),
         ).fetchall()
         for x in grows:
-            if x["kind"] == "precondition":
+            if x["kind"] in ("precondition", "compatibility"):
                 hwords = {stem for w in core.norm(x["text"]).split() if (stem := w.rstrip("s"))}
                 if hwords & focus_stems:
                     raw_rows.append((True, x))
@@ -1123,7 +1184,11 @@ def card_trace_block(
         if _is_duplicate_text(text, existing_norm):
             continue
 
-        tag = f"{h['kind']}, role:{h['role']}" if h["kind"] == "precondition" and h["role"] else str(h["kind"])
+        tag = (
+            f"{h['kind']}, role:{h['role']}"
+            if h["kind"] in ("precondition", "compatibility") and h["role"]
+            else str(h["kind"])
+        )
         suffix = (f" (trace #{tid})" if ids else "") + (" *" if cell == STARRED else "")
         prefix = f"- [{tag}] "
         line = prefix + text + suffix

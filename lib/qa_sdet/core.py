@@ -926,7 +926,7 @@ def case_status(v: object) -> str | None:
 
 
 # why a case is BLOCKED (GLOSSARY, Block reason; `qa-mem case --blocked-by`): report_blocks.BLOCKED_SAID words each
-BLOCK_REASONS = ("approval", "declined", "setup", "sign-in", "page", "bug", "person", "rule", "other")
+BLOCK_REASONS = ("approval", "declined", "setup", "compatibility", "sign-in", "page", "bug", "person", "rule", "other")
 
 
 def block_reason(v: object) -> str:

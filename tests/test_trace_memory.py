@@ -416,6 +416,61 @@ class PlanIngestAndLifecycle(MemBase):
         self.assertEqual(ingest.PARKED, [])
         self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 2)
 
+    def test_plan_component_profile_ingests_mechanics_preconditions_compatibility_and_files(self):
+        repo = self.make_repo("profapp")
+        plan = self.make_plan(
+            repo,
+            compatibility=[{"route": "/zones/new", "text": "Device firmware >= 5.0 required for speed push"}],
+            components=[
+                {
+                    "component": "QuickCommandDialog",
+                    "route": "/zones/new",
+                    "files": [{"repo": str(repo), "src": "src/zones/ZoneList.tsx"}],
+                    "mechanics": [
+                        "Picking a target auto-fires dry-run validation; ineligible items are silently hidden"
+                    ],
+                    "preconditions": ["Target must have an assigned profile before sending commands"],
+                    "compatibility": ["Requires supportsQuickCommands boolean (firmware >= 5.0)"],
+                }
+            ],
+        )
+        res = trace_memory.ingest_plan_trace(self.con, plan, core.now(), fallback_repos=[str(repo)])
+        self.assertTrue(res["stored"])
+        hints = [
+            (h["page"], h["kind"], h["text"])
+            for h in self.con.execute("SELECT page, kind, text FROM trace_hints").fetchall()
+        ]
+        self.assertIn(
+            (
+                "/zones/new",
+                "behavior",
+                "QuickCommandDialog: Picking a target auto-fires dry-run validation; ineligible items are silently hidden",
+            ),
+            hints,
+        )
+        self.assertIn(
+            (
+                "/zones/new",
+                "precondition",
+                "QuickCommandDialog: Target must have an assigned profile before sending commands",
+            ),
+            hints,
+        )
+        self.assertIn(
+            (
+                "/zones/new",
+                "compatibility",
+                "QuickCommandDialog: Requires supportsQuickCommands boolean (firmware >= 5.0)",
+            ),
+            hints,
+        )
+        self.assertIn(("/zones/new", "compatibility", "Device firmware >= 5.0 required for speed push"), hints)
+        stored_files = json.loads(self.con.execute("SELECT files FROM trace_knowledge").fetchone()[0])
+        self.assertIn("src/zones/ZoneList.tsx", {f["src"] for f in stored_files})
+        card = cards.card(self.con, "/zones/new")
+        self.assertIn("[behavior] QuickCommandDialog: Picking a target", card)
+        self.assertIn("[compatibility] QuickCommandDialog: Requires supportsQuickCommands", card)
+
     def test_a_dirty_repo_trace_skip_is_shown_and_kept_once_the_repo_is_clean(self):
         """Roadmap 1.3.4: the skip was swallowed and the sentinel blocked every retry. The hook now says it, and the
         next ingest after the repo is clean at the commit the plan read keeps the trace, without asking the plan's
@@ -628,17 +683,22 @@ class TraceCLIAndRetrieval(MemBase):
                     },
                     {"page": "/form", "kind": "navigation", "text": "Click Advanced tab for override fields"},
                     {"page": "/form", "kind": "navigation", "text": "Fourth nav hint line"},
-                    {"page": "/form", "kind": "navigation", "text": "Fifth nav hint line exceeds 4-line cap"},
-                    # behavior & consumer hints must NOT appear on card
-                    {"page": "/form", "kind": "behavior", "text": "Behavior hint must stay off card"},
+                    {"page": "/form", "kind": "behavior", "text": "Auto-runs dry-run validation on target pick"},
+                    {"page": "/form", "kind": "compatibility", "text": "Requires firmware >= 5.0 capability flag"},
+                    {"page": "/form", "kind": "navigation", "text": "Seventh hint line"},
+                    {"page": "/form", "kind": "navigation", "text": "Eighth hint line"},
+                    {"page": "/form", "kind": "navigation", "text": "Ninth hint line exceeds 8-line cap"},
+                    {"page": "/form", "kind": "navigation", "text": "Tenth hint line exceeds 8-line cap"},
+                    # consumer hints must NOT appear on card
                     {"page": "/form", "kind": "consumer", "text": "Consumer hint must stay off card"},
+                    {"page": "*", "kind": "compatibility", "text": "Global controller firmware >= 5.0 gate"},
                 ],
             },
         )
         self.assertTrue(res["stored"])
 
         # Shell route resolves module page's trace hints via codemap.code_group
-        card = cards.card(self.con, "/app/form")
+        card = cards.card(self.con, "/app/form", focus="controller firmware")
         self.assertIn("FROM TRACE (static source hints, not requirements; confirm in the live browser):", card)
         trace_sec = card.split("FROM TRACE", 1)[1].split("\n\n")[0]
         trace_lines = [ln for ln in trace_sec.splitlines()[1:] if ln.startswith("- [")]
@@ -647,9 +707,11 @@ class TraceCLIAndRetrieval(MemBase):
             len(trace_memory.CARD_HEADER) + sum(len(x) + 1 for x in trace_lines), trace_memory.CARD_MAX_CHARS
         )
         self.assertIn("[precondition, role:admin] Hidden when SPEED_ZONES flag is off", trace_sec)
-        self.assertNotIn("Behavior hint must stay off card", card)
+        self.assertIn("[behavior] Auto-runs dry-run validation on target pick", trace_sec)
+        self.assertIn("[compatibility] Requires firmware >= 5.0 capability flag", trace_sec)
+        self.assertIn("[compatibility] Global controller firmware >= 5.0 gate", trace_sec)
         self.assertNotIn("Consumer hint must stay off card", card)
-        self.assertNotIn("Fifth nav hint line", card)
+        self.assertNotIn("Tenth hint line", card)
         # Deduped against runtime FACTS on /form
         form_card = cards.card(self.con, "/form")
         form_trace = form_card.split("FROM TRACE", 1)[1].split("KNOWN BUGS")[0]

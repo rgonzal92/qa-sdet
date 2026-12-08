@@ -1633,3 +1633,61 @@ class BriefLines(Base):
             "Reads the agency label",
         )
         self.assertEqual(focus[1], "- IMP-2 [downstream, Low]: Zone list — Shows the saved limit")  # an older entry
+
+    def test_component_profile_renders_matching_route_and_caps_size(self):
+        run = self.home / "tickets" / "PROJ-1-form"
+        run.mkdir(parents=True)
+        case = {"id": "TC-1", "ticket": "PROJ-1", "route": "/form", "title": "Send quick command"}
+        plan = {
+            "kind": "ticket",
+            "source_analysis": {
+                "components": [
+                    {
+                        "component": "QuickCommandDialog",
+                        "route": "/form",
+                        "mechanics": ["Selection triggers dry-run validation; ineligible devices are omitted"],
+                        "preconditions": ["Target device has an active profile"],
+                        "compatibility": ["Requires supportsQuickCommands (firmware >= 5.0)"],
+                    },
+                    {
+                        "component": "OtherPageWidget",
+                        "route": "/other",
+                        "mechanics": ["Must not appear on /form brief"],
+                    },
+                    {
+                        "component": "LegacyOnly",
+                        "route": "/form",
+                        "observations": "Old plan without structured profile fields",
+                    },
+                ]
+            },
+        }
+        text = self.brief(run, plan, case)
+        self.assertIn(briefs.PROFILE_HEADER, text)
+        profile = text.split(briefs.PROFILE_HEADER + "\n", 1)[1]
+        self.assertIn("- **QuickCommandDialog:**", profile)
+        self.assertIn("How it works: Selection triggers dry-run validation", profile)
+        self.assertIn("Preconditions: Target device has an active profile", profile)
+        self.assertIn("Compatibility: Requires supportsQuickCommands (firmware >= 5.0)", profile)
+        self.assertNotIn("OtherPageWidget", profile)
+        self.assertNotIn("LegacyOnly", profile)
+
+        # Size cap holds even with many verbose components
+        big = {
+            "kind": "ticket",
+            "source_analysis": {
+                "components": [
+                    {
+                        "component": f"Comp{i}",
+                        "route": "/form",
+                        "mechanics": [f"Mechanism {i} " + "detail " * 40],
+                        "preconditions": [f"Precondition {i} " + "state " * 40],
+                    }
+                    for i in range(12)
+                ]
+            },
+        }
+        capped = self.brief(run, big, case).split(briefs.PROFILE_HEADER + "\n", 1)[1]
+        self.assertLessEqual(len(capped), briefs.PROFILE_CHARS + 50)
+        self.assertIn("Comp0", capped)
+        self.assertNotIn("Comp11", capped)

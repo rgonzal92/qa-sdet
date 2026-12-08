@@ -143,10 +143,11 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "plan-lint": "<run-folder> [--cases TC-1,TC-2] [--json]",
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]... [--workspace <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
-    "consumers": "[<file|identifier>...] --repo <dir>... [--ticket <KEY> [--workspace <dir>]...] [--dirty] [--route <route>] [--save <run-folder>]   "
+    "consumers": "[<file|identifier>...] --repo <dir>... [--ticket <KEY>] [--workspace <dir>]... [--dirty] [--route <route>] [--down] [--save <run-folder>]   "
     "(read-only: the routes a change reaches through its importers or a handler's endpoints, and what the walk could not "
     "follow; --ticket: its commits seed it too; --route alone: the other pages sharing a page's components, GraphQL "
-    "operations or REST calls, hubs pruned, --repo optional)",
+    "operations or REST calls, hubs pruned, --repo optional; --down: hub-pruned downward FE component tree from a "
+    "seed or --route plus multi-hop backend & schema pointers across sourceRoots/--workspace)",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
     "trace-save": "<project> (--stdin | '<json>')",
     "traces": "[route] [--json]",

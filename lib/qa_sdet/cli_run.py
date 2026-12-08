@@ -431,6 +431,22 @@ def cmd_consumers(args: list[str]) -> int | None:
     from . import consumers, saved_walk, ticket_bundle, ticket_change, workspace
 
     o = usage.parse("consumers", args)
+    if o.get("--down"):
+        if {"--save", "--ticket", "--dirty"} & set(o):
+            raise core.BadInput("--down is a read-only component walk: no --save, --ticket or --dirty with it")
+        route_arg = o.get("--route", "")
+        if "--route" in o:
+            if o["_"] or not route_arg.strip():
+                raise core.BadInput("--down --route takes one route and no file/identifier seeds")
+        elif not o["_"]:
+            raise core.BadInput("--down needs a file/identifier seed or --route <route>")
+        repos = consumers.route_repos(ticket_bundle.explicit_repos(o.get("--repo", [])))
+        if not repos:
+            raise core.BadInput("--down: no source folder: give --repo <dir>, or set sourcePaths in the config")
+        roots = [*core.strs(core.config(), "sourceRoots"), *o.get("--workspace", [])]
+        found = consumers.find_down(o["_"], repos, route=route_arg, roots=roots)
+        print(json.dumps(found, indent=1, ensure_ascii=False))
+        return 0
     if "--route" in o:
         if o["_"] or {"--ticket", "--workspace", "--dirty"} & set(o):
             raise core.BadInput(

@@ -84,6 +84,18 @@ _Avoid_: preflight, plan gate
 A plain-English, read-only explanation of how one feature works, made from its source: its pages, steps, rules and what else it affects.
 _Avoid_: trace, feature trace
 
+**Component profile**:
+A reusable, source-verified summary of how one component or feature operates on a page: its interaction mechanics and gotchas, its preconditions, and its compatibility gates. Distinct from a dependency trace (which maps outward impact across pages).
+_Avoid_: component trace, component doc
+
+**Precondition**:
+Setup, configuration or entity state on the same page or another page that must already exist before a component or case can be exercised cleanly.
+_Avoid_: requirement (that is an acceptance criterion), setup assumption
+
+**Compatibility gate**:
+A role, capability, license, feature-flag or target software-version rule that determines whether a component or action is available for a given user or target entity, together with how to check it read-only before acting.
+_Avoid_: version check (alone), permission check (alone)
+
 **Ticket bundle**:
 What a plan or a Feature Guide starts from, gathered in one call: the tickets from Jira, the project's rules, the source folders and what memory knows that the user's words, then the tickets', point at. Each of its blocks has a cap, or says it has none.
 _Avoid_: prep output, context bundle
@@ -232,7 +244,7 @@ What one case showed: PASS, FAIL, BLOCKED, NOT_RUN (not run yet) or QUESTION (th
 _Avoid_: status, case status, INCONCLUSIVE, NOT EXECUTED
 
 **Block reason**:
-Why a BLOCKED case could not finish, one of a fixed list: it needs an approval nobody was asked for, an approval the user declined, test data or setup, a sign-in, a page that opens, a fix for another bug, a person, or a project rule forbids it; else other. The reports say each in plain words.
+Why a BLOCKED case could not finish, one of a fixed list: it needs an approval nobody was asked for, an approval the user declined, test data or setup, a compatible target software version or capability, a sign-in, a page that opens, a fix for another bug, a person, or a project rule forbids it; else other. The reports say each in plain words.
 _Avoid_: blocker, cause
 
 **Prior pass**:

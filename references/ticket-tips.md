@@ -16,6 +16,16 @@ playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "(async 
 ```
 `timeout` is a result: don't wait again. Compare values read in one eval. In a frame: `el => (<the script>)`.
 
+## Pre-checks and transient states
+Before acting on a case with `Component profile` `Compatibility:` or `Preconditions:` (read-only, never login, session, token or profile calls):
+- Check software version and capability booleans via the detail/info view or the page's already-fetched detail response (stored and device-reported software versions can differ):
+```
+playwright-cli -s=qa requests --filter '/graphql' | tail -20
+playwright-cli -s=qa response-body <#> | jq '.data'
+```
+- **UI gate modes:** missing permission hides the control (deep-links may still show it); missing capability/version disables a tab with no tooltip or silently drops ineligible records from pickers; edit mode can also disable sibling tabs (leave edit mode before calling a tab capability-disabled); server dry-run validation returns inline field/form errors after selection.
+- **Transient & cached state:** capture vanishing toasts or live status updates in the action's single call ("Settled, not just loaded"). After switching records in a secondary editor, reload if cached version/schema state from the prior record persists.
+
 ## Evidence image (bug or case)
 Bug: after `recording-stop`. Case: while the checked state shows (before closing dialogs/menus).
 ```

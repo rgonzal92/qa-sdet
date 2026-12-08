@@ -298,6 +298,82 @@ def _brief_card(job: Job):
 
 
 IMPACT_LINES = 8  # a brief's Impact focus lines at most
+PROFILE_CHARS = 1500  # a brief's Component profile block at most
+PROFILE_HEADER = "## Component profile (how it works, preconditions & compatibility — confirm in the live browser)"
+
+
+def _profile_items(raw: object) -> list[str]:
+    raw_list = [raw] if isinstance(raw, (str, dict)) else raw if isinstance(raw, list) else []
+    out: list[str] = []
+    for item in raw_list:
+        text = _flat(item.get("text")) if isinstance(item, dict) else _flat(item)
+        if text and text not in out:
+            out.append(core.short(text, LINE_CHARS))
+    return out
+
+
+def _component_matches(job: Job, comp: JsonObj, single_page: bool, page_components: set[str]) -> bool:
+    routes: list[str] = []
+    if isinstance(comp.get("route"), str) and comp["route"].strip():
+        routes.append(comp["route"].strip())
+    if isinstance(comp.get("routes"), list):
+        routes.extend(r.strip() for r in comp["routes"] if isinstance(r, str) and r.strip())
+    if routes:
+        return any(r == "*" or any(core.same_page(r, p) for p in (job.page, *job.routes)) for r in routes)
+    if single_page:
+        return True
+    name = _flat(comp.get("component")).casefold()
+    if not name:
+        return False
+    return name in page_components or any(name in _flat(c.get("title")).casefold() for c in job.given)
+
+
+def _brief_component_profile(job: Job) -> list[str]:
+    """Bounded operational Component profile from the active plan's `source_analysis.components[]` (mechanics,
+    preconditions, compatibility). Legacy entries without those fields are skipped; explore/older runs still get
+    `behavior` and `compatibility` hints via the card's `FROM TRACE` block."""
+    sa = job.plan.get("source_analysis")
+    comps = sa.get("components") if isinstance(sa, dict) else None
+    if not isinstance(comps, list):
+        return []
+    on_page = lambda route: any(core.same_page(route, r) for r in (job.page, *job.routes))
+    plan_routes = {core.norm_route(r) for c in plan_file.entries(job.plan, "cases") if (r := _flat(c.get("route")))}
+    page_components = {
+        plan_file.text(x.entry.get("component")).casefold()
+        for x in impact_map.read(job.plan).locations
+        if x.route and on_page(x.route) and plan_file.text(x.entry.get("component"))
+    }
+    single_page = len(plan_routes) <= 1
+
+    body: list[str] = []
+    used = 0
+    for comp in comps:
+        if not isinstance(comp, dict):
+            continue
+        fields = [
+            (label, items)
+            for label, key in (
+                ("How it works", "mechanics"),
+                ("Preconditions", "preconditions"),
+                ("Compatibility", "compatibility"),
+            )
+            if (items := _profile_items(comp.get(key)))
+        ]
+        if not fields or not _component_matches(job, comp, single_page, page_components):
+            continue
+        name = _flat(comp.get("component")) or "Component"
+        block = [f"- **{name}:**", *(f"  {label}: {'; '.join(items)}" for label, items in fields)]
+        cost = sum(len(ln) + 1 for ln in block)
+        if used + cost > PROFILE_CHARS:
+            if body:
+                break
+            avail = max(80, PROFILE_CHARS - len(block[0]) - 2)
+            per = max(40, avail // len(fields))
+            block = [block[0], *(core.short(ln, per) for ln in block[1:])]
+            cost = sum(len(ln) + 1 for ln in block)
+        body.extend(block)
+        used += cost
+    return ["", PROFILE_HEADER, *body] if body else []
 
 
 def _impact_line(x: JsonObj) -> str:
@@ -433,5 +509,6 @@ def _brief_cases(job: Job):
 
 def lines(job: Job) -> list[str]:
     """The brief of one explorer's job, line by line and not yet scrubbed: its head (target, run id, flags, config,
-    rules, charter), the page's card, the cases it gets with their tickets' AC and test data, and the impact focus."""
-    return _brief_head(job) + _brief_card(job) + _brief_cases(job) + _brief_impact(job)
+    rules, charter), the page's card, the cases it gets with their tickets' AC and test data, the impact focus and any
+    component profile."""
+    return _brief_head(job) + _brief_card(job) + _brief_cases(job) + _brief_impact(job) + _brief_component_profile(job)
