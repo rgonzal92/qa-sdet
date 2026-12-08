@@ -3,7 +3,7 @@
 Severity (impact, not looks): **CRITICAL** security hole, data loss or corruption, core function down. **HIGH** main workflow blocked, wrong data saved or shown, the server allows a forbidden action. **MEDIUM** broken with a workaround, or limited scope. **LOW** minor, no data impact.
 
 Per CONFIRMED or SUSPECTED bug write `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<n>.spec.ts` and the evidence image (tips file). The user files the draft with `--description-file`, so the whole file becomes the Jira description:
-- Title: what breaks and where; no `'` character (the filing command single-quotes it).
+- Title: what breaks and where.
 - Step 1 opens the full URL (`qaBaseUrl` + the concrete path), never a bare `/path`. Browser = the config `browser`.
 - No secrets or personal data in the draft or the spec: no passwords, tokens, cookies, auth headers, keys; no names, emails, phone numbers or plates of real people (write "a user's email", or use a `qa-sdet-` record you made).
 - No filing command in the draft: the skill prints it for the user.

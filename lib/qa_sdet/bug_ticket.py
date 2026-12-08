@@ -165,6 +165,13 @@ def _exists(p: Path) -> bool:
         return False
 
 
+def _is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str], bool]:
     """(the run's part of the context, its attachments, the audit's warnings, whether a sighting recorded the bug's
     route: else it is its run's target, a guess) of a draft in <run-folder>/bugs/."""
@@ -294,12 +301,33 @@ REL_PATH_RE = re.compile(
 )
 ABS_PATH_RE = re.compile(r"(?<![\w/.~$])/(?:[\w.@+-]+/)+[\w.@+-]*")
 LOCAL_ROOTS = {"home", "Users", "tmp", "var", "mnt", "opt", "srv", "root", "Volumes", "private", "media", "workspace"}
+_FILE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_ARTIFACT_PARTS = {"qa-out", "evidence", "repro", "bugs", "scratch", run_folder.DATA}
+_HTTP_PREFIX_RE = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+$", re.I)
+_ROUTE_PREFIX_RE = re.compile(r"(?:^|[\n·\s])\*{0,2}route:?\*{0,2}[ \t]*`?$", re.I)
+
+
+def _looks_local_file(path: str) -> bool:
+    """Whether an absolute `/...` path is a local file rather than an app route under a local-root name."""
+    parts = [p for p in path.split("/") if p]
+    if len(parts) < 2:
+        return False
+    if _is_file(Path(path)):
+        return True
+    if parts[0] not in LOCAL_ROOTS:
+        return False
+    return bool(
+        _FILE_EXT_RE.search(parts[-1])
+        or any(p.startswith(".") for p in parts[1:])
+        or any(p in _ARTIFACT_PARTS for p in parts[1:])
+    )
 
 
 def strip_local_refs(md: str, bases) -> tuple[str, list[str], list[str]]:
     """(text, local paths, warnings): links and paths to local files taken out of a ticket's text (Jira can't open
     them), each file's name left in its place, and the paths resolved against `bases` for the attachment list. An
-    absolute path counts when it is on disk or under a home, temp or mount folder: `/api/zones/7` and `/form` stay."""
+    absolute path counts when it is a file on disk or a file-shaped path under a home, temp or mount folder: app routes
+    such as `/api/zones/7`, `/form`, `/home/dashboard` and `/workspace/projects/5` stay."""
     found: list[str] = []
     home = str(Path.home())
 
@@ -317,8 +345,10 @@ def strip_local_refs(md: str, bases) -> tuple[str, list[str], list[str]]:
 
     def absolute(m: re.Match) -> str:
         path = m.group(0)
-        local = path.split("/")[1] in LOCAL_ROOTS or _exists(Path(path))
-        return keep(path) if local and len(path) > 1 else path
+        before = m.string[max(0, m.start() - 40) : m.start()]
+        if _HTTP_PREFIX_RE.search(before) or _ROUTE_PREFIX_RE.search(before):
+            return path
+        return keep(path) if len(path) > 1 and _looks_local_file(path) else path
 
     out = LOCAL_LINK_RE.sub(link, md)
     out = FILE_URL_RE.sub(lambda m: keep(m.group(1)), out)
@@ -332,9 +362,10 @@ def strip_local_refs(md: str, bases) -> tuple[str, list[str], list[str]]:
 
 
 INLINE_RE = re.compile(
-    r"`(?P<code>[^`]+)`|\[(?P<text>[^\][\n]+)\]\((?P<href>[^)\s]+)\)|\*\*(?P<strong>.+?)\*\*|"
+    r"\\(?P<esc>[\\`*_\[\]()~|])|`(?P<code>[^`]+)`|\[(?P<text>[^\][\n]+)\]\((?P<href>[^)\s]+)\)|\*\*(?P<strong>.+?)\*\*|"
     r"(?<![*\w])\*(?P<em>[^*\s](?:[^*]*[^*\s])?)\*(?![*\w])|(?<!\w)_(?P<em2>[^_\s](?:[^_]*[^_\s])?)_(?!\w)"
 )
+_CODE_OR_ESC_RE = re.compile(r"\\.|`[^`]+`")
 
 
 def _inline(text: str, marks=()) -> list[JsonObj]:
@@ -342,19 +373,30 @@ def _inline(text: str, marks=()) -> list[JsonObj]:
     nodes: list[JsonObj] = []
 
     def add(t, ms):
-        if t:
-            nodes.append({"type": "text", "text": t, **({"marks": [dict(m) for m in ms]} if ms else {})})
+        if not t:
+            return
+        mk = [dict(m) for m in ms]
+        if nodes and nodes[-1].get("marks", []) == mk:
+            nodes[-1]["text"] += t
+        else:
+            nodes.append({"type": "text", "text": t, **({"marks": mk} if mk else {})})
 
     pos = 0
     for m in INLINE_RE.finditer(text):
         add(text[pos : m.start()], marks)
-        if m.group("code") is not None:
+        if m.group("esc") is not None:
+            add(m.group("esc"), marks)
+        elif m.group("code") is not None:
             add(
                 m.group("code"), (*[k for k in marks if k["type"] == "link"], {"type": "code"})
             )  # ADF: code + link only
         elif m.group("text") is not None:
             href = m.group("href")
-            ms = (*marks, {"type": "link", "attrs": {"href": href}}) if re.match(r"https?://", href) else marks
+            ms = (
+                (*marks, {"type": "link", "attrs": {"href": href}})
+                if re.match(r"(?:https?://|mailto:)", href, re.I)
+                else marks
+            )
             nodes += _inline(m.group("text"), ms)
         else:
             kind = "strong" if m.group("strong") is not None else "em"
@@ -365,11 +407,26 @@ def _inline(text: str, marks=()) -> list[JsonObj]:
     return nodes
 
 
+def _norm_para(text: str) -> str:
+    """Collapse whitespace outside inline code spans so `` `a  b` `` keeps its spacing."""
+    out, pos = [], 0
+    for m in _CODE_OR_ESC_RE.finditer(text):
+        out.append(re.sub(r"\s+", " ", text[pos : m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(re.sub(r"\s+", " ", text[pos:]))
+    return "".join(out).strip()
+
+
 def _para(text: str) -> JsonObj:
-    return {"type": "paragraph", "content": _inline(" ".join(text.split()))}
+    return {"type": "paragraph", "content": _inline(_norm_para(text))}
 
 
-LIST_RE = re.compile(r"( *)([-*+]|\d+[.)]) +(.*)")
+LIST_RE = re.compile(r"([ \t]*)([-*+]|\d+[.)])[ \t]+(.*)")
+
+
+def _indent(ws: str) -> int:
+    return len(ws.expandtabs(4))
 
 
 LIST_DEPTH = 6  # deeper items stay at the sixth level
@@ -379,9 +436,9 @@ def _list(lines: list[str], i: int, indent: int, depth: int = 1) -> tuple[JsonOb
     """One list (bullet or ordered) from line i at `indent`; a more indented item nests in the item before it."""
     ordered, start = bool(re.match(r"\d", LIST_RE.match(lines[i]).group(2))), i  # type: ignore[union-attr]
     items: list[JsonObj] = []
-    while i < len(lines) and (m := LIST_RE.match(lines[i])) and len(m.group(1)) >= indent:
-        if len(m.group(1)) > indent and items and depth < LIST_DEPTH:
-            sub, i = _list(lines, i, len(m.group(1)), depth + 1)
+    while i < len(lines) and (m := LIST_RE.match(lines[i])) and _indent(m.group(1)) >= indent:
+        if _indent(m.group(1)) > indent and items and depth < LIST_DEPTH:
+            sub, i = _list(lines, i, _indent(m.group(1)), depth + 1)
             items[-1]["content"].append(sub)
             continue
         if bool(re.match(r"\d", m.group(2))) != ordered:
@@ -396,14 +453,47 @@ def _list(lines: list[str], i: int, indent: int, depth: int = 1) -> tuple[JsonOb
     return {"type": "orderedList", **({"attrs": {"order": first}} if first != 1 else {}), "content": items}, i
 
 
+def _table_cells(row: str) -> list[str]:
+    """Split a pipe-table row into cells: `\\|` is a literal pipe and `|` inside inline `` `code` `` stays."""
+    s = row.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    cells, buf, code, i = [], [], 0, 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "`":
+            j = i
+            while j < len(s) and s[j] == "`":
+                j += 1
+            ticks = j - i
+            code = 0 if code == ticks else (ticks if code == 0 else code)
+            buf.append(s[i:j])
+            i = j
+        elif not code and ch == "\\" and i + 1 < len(s) and s[i + 1] == "|":
+            buf.append("|")
+            i += 2
+        elif not code and ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
 def _table(rows: list[str]) -> JsonObj:
-    cells = lambda r: [c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))]
-    body = [r for r in rows if not re.fullmatch(r"\|?[\s:|-]+\|?", r.strip())]
-    kind = lambda n: "tableHeader" if n == 0 and len(rows) > 1 and body[0] == rows[0] else "tableCell"
+    # only the second row can be the header delimiter: later rows like `| - | - | - |` or `|  |  |` are real data
+    has_sep = len(rows) > 1 and bool(sep := _table_cells(rows[1])) and all(re.fullmatch(r":?-+:?", c) for c in sep)
+    body = [rows[0], *rows[2:]] if has_sep else rows
+    kind = lambda n: "tableHeader" if n == 0 and has_sep else "tableCell"
     return {
         "type": "table",
         "content": [
-            {"type": "tableRow", "content": [{"type": kind(n), "content": [_para(c)]} for c in cells(r)]}
+            {"type": "tableRow", "content": [{"type": kind(n), "content": [_para(c)]} for c in _table_cells(r)]}
             for n, r in enumerate(body)
         ],
     }
@@ -434,7 +524,7 @@ def markdown_to_adf(md: str) -> JsonObj:
             out.append({"type": "rule"})
             i += 1
         elif LIST_RE.match(line):
-            node, i = _list(lines, i, len(LIST_RE.match(line).group(1)))  # type: ignore[union-attr]
+            node, i = _list(lines, i, _indent(LIST_RE.match(line).group(1)))  # type: ignore[union-attr]
             out.append(node)
         elif line.lstrip().startswith("|"):
             end = next((k for k in range(i, len(lines)) if not lines[k].lstrip().startswith("|")), len(lines))
@@ -445,7 +535,7 @@ def markdown_to_adf(md: str) -> JsonObj:
             while (
                 end < len(lines)
                 and lines[end].strip()
-                and not re.match(r"\s*(#{1,6}\s|```|~~~|\||[-*+] |\d+[.)] )", lines[end])
+                and not re.match(r"[ \t]*(?:#{1,6}[ \t]|```|~~~|\||(?:[-*+]|\d+[.)])[ \t])", lines[end])
             ):
                 end += 1
             out.append(_para(" ".join(lines[i:end])))
@@ -466,9 +556,12 @@ def _heading(text: str) -> str:
 
 # ---------- staging: bug-stage
 def approval_hash(payload: JsonObj, meta: JsonObj) -> str:
-    """What the user approves: the payload, the story it links, the memory bug it marks and the files listed to attach
-    by hand, their SHA-256's first 16 hex digits (any change gives another; a ticket with no file hashes as before)."""
+    """What the user approves: the payload, the story it links (and its link type), the memory bug it marks and the
+    files listed to attach by hand, their SHA-256's first 16 hex digits (any change gives another; a ticket with no
+    file or link type hashes as before)."""
     what = {"payload": payload, "link": meta.get("link_ticket") or "", "bug_hash": meta.get("bug_hash") or ""}
+    if "link_type" in meta:
+        what["link_type"] = meta.get("link_type") or ""
     if files := meta.get("manual_attachments"):
         what["files"] = files
     canon = json.dumps(what, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -545,7 +638,11 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     in_run = src.parent.name == "bugs" and core.is_run_dir(src.parent.parent)
     staged = d / f"{src.parent.parent.name + '-' if in_run else ''}{src.stem}.json"
     files = _attachments([*own, *found])  # the run's bug's own files first
-    meta = {"link_ticket": req.link.strip().upper(), "bug_hash": bug_hash, "manual_attachments": files}
+    link_ticket = req.link.strip().upper()
+    link_type = str(cfg.get("jiraBugLinkType") or "").strip() if link_ticket else ""
+    meta: JsonObj = {"link_ticket": link_ticket, "bug_hash": bug_hash, "manual_attachments": files}
+    if link_ticket:
+        meta["link_type"] = link_type
     envelope = {
         "version": 1,
         "approval_hash": approval_hash(payload, meta),
@@ -563,11 +660,27 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
                 f"bug-stage: {staged.name} was submitted as {done}; write a new ticket under another name"
             )
         _write_private(staged, json.dumps(envelope, indent=1, ensure_ascii=False) + "\n")
+    fields: JsonObj = {"type": payload["type"]}
+    if "labels" in payload:
+        fields["labels"] = payload["labels"]
+    if "parentIssueId" in payload:
+        fields["parent"] = payload["parentIssueId"]
+    if req.priority:
+        fields["priority"] = req.priority
+    if link_ticket:
+        fields["link"] = link_ticket
+        if link_type:
+            fields["link_type"] = link_type
+    if ac_field and ac:
+        fields["ac_field"] = ac_field
+    if bug_hash:
+        fields["bug_hash"] = bug_hash
     return {
         "staged": str(staged.resolve()),
         "approval_hash": envelope["approval_hash"],
         "project": key,
         "summary": summary,
+        "fields": fields,
         "description_md": text,
         "manual_attachments": files,
         "missing_attachments": [p for p in found if str(Path(p).resolve()) not in files],
@@ -599,27 +712,39 @@ def discard_staged(project: str | Path, path: str | Path) -> bool:
 
 
 # ---------- the one Jira write: bug-submit
-def _keys_in(node, depth=0):
-    """Every `key` string in acli's JSON answer, outermost first."""
-    if depth > 6:
-        return []
+_RESULT_ENVELOPES = ("issue", "workItem", "result", "data")
+
+
+def _created_keys(node) -> list[str]:
+    """Candidate created-issue `key` values in acli's JSON answer: top-level `key`, a known wrapper object (`issue`,
+    `workItem`, `result`, `data`), or a single-item list — never nested inside `fields` (like `fields.parent.key`)."""
     if isinstance(node, dict):
-        own = [node["key"]] if isinstance(node.get("key"), str) else []
-        return own + [k for v in node.values() for k in _keys_in(v, depth + 1)]
-    return [k for v in node for k in _keys_in(v, depth + 1)] if isinstance(node, list) else []
+        if isinstance(node.get("key"), str):
+            return [node["key"]]
+        return [
+            v["key"]
+            for name in _RESULT_ENVELOPES
+            if isinstance(v := node.get(name), dict) and isinstance(v.get("key"), str)
+        ]
+    if isinstance(node, list) and len(node) == 1 and isinstance(node[0], dict):
+        return _created_keys(node[0])
+    return []
 
 
 def _created_key(out: str, project: str, sent: str) -> str:
-    """The new ticket's key: a `key` of the project in acli's --json answer, else, for an answer that is no JSON, the
-    one key of the project its text names that the ticket itself doesn't quote (a summary echoed back may name another
-    ticket); "" when unsure. A JSON answer is never read as text: a message in it may name any ticket."""
+    """The new ticket's key: a `key` of the project in acli's --json answer (never inside `fields` and never a key
+    already quoted in the sent payload), else, for an answer that is no JSON, the one key of the project its text
+    names that the ticket itself doesn't quote (a summary echoed back may name another ticket); "" when unsure. A JSON
+    answer is never read as text: a message in it may name any ticket."""
     own = re.compile(rf"{re.escape(project)}-\d+")
+    in_sent = lambda k: bool(re.search(rf"\b{re.escape(k)}\b", sent))
     try:
-        return next((k for k in _keys_in(json.loads(out)) if own.fullmatch(k)), "")
-    except ValueError:
-        pass
-    named = {k for k in re.findall(rf"\b{re.escape(project)}-\d+\b", out) if not re.search(rf"\b{k}\b", sent)}
-    return named.pop() if len(named) == 1 else ""
+        parsed = json.loads(out)
+    except (ValueError, RecursionError):
+        named = {k for k in re.findall(rf"\b{re.escape(project)}-\d+\b", out) if not in_sent(k)}
+        return named.pop() if len(named) == 1 else ""
+    hits = [k for k in _created_keys(parsed) if own.fullmatch(k) and not in_sent(k)]
+    return hits[0] if len(set(hits)) == 1 else ""
 
 
 def _soft_error(out: str) -> str:
@@ -637,7 +762,13 @@ def _acli(acli: str, argv: list[str]) -> subprocess.CompletedProcess:
 
 def _after_create(acli: str, key: str, meta: JsonObj, cfg: JsonObj) -> tuple[str, str]:
     """(the story link's outcome, the memory DB's): each reported on its own, never undoing the ticket."""
-    link_to, link_type, link = str(meta.get("link_ticket") or ""), str(cfg.get("jiraBugLinkType") or "").strip(), ""
+    link_to = str(meta.get("link_ticket") or "")
+    link_type = (
+        str(meta.get("link_type") or "").strip()
+        if "link_type" in meta
+        else str(cfg.get("jiraBugLinkType") or "").strip()
+    )
+    link = ""
     if link_to and link_type:
         argv = ["jira", "workitem", "link", "create", "--out", key, "--in", link_to, "--type", link_type, "--yes"]
         try:
@@ -655,12 +786,16 @@ def _after_create(acli: str, key: str, meta: JsonObj, cfg: JsonObj) -> tuple[str
         link = f"not linked to {link_to}: set jiraBugLinkType in the config"
     mem, h = "", str(meta.get("bug_hash") or "")
     if h and core.db_path().is_file():
-        con = core.connect()
         try:
-            ok, said = bug_memory.set_status(con, h, "FILED", jira_key=key)
-        finally:
-            con.close()
-        mem = f"memory: {h} FILED as {key}" if ok else f"memory not updated: {said}"
+            con = core.connect()
+            try:
+                ok, said = bug_memory.set_status(con, h, "FILED", jira_key=key)
+            finally:
+                con.close()
+        except (OSError, core.sqlite3.Error, core.BadInput) as e:
+            mem = f"memory not updated ({type(e).__name__}: {core.short(str(e), 120)}): run `qa-mem bug-status {h} FILED {key}`"
+        else:
+            mem = f"memory: {h} FILED as {key}" if ok else f"memory not updated: {said}"
     return link, mem
 
 

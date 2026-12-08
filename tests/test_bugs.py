@@ -13,7 +13,7 @@ from unittest import mock
 from support import MemBase, core, done, fake_acli, run
 from support import cli as qa_mem
 
-from qa_sdet import bug_memory, cards, cli, ingest, memory, run_folder, scrub
+from qa_sdet import bug_memory, cards, cli, ingest, jira, memory, run_folder, scrub
 
 
 def resolution_view(name):
@@ -739,6 +739,18 @@ class BugSync(MemBase):
         self.assertEqual(viewed.call_count, 1)
         self.assertIn("PROJ-201 -> FIXED", out)
         self.assertEqual(self.con.execute("SELECT status FROM bugs WHERE hash=?", (h,)).fetchone()[0], "FIXED")
+
+    def test_bug_sync_skips_items_without_status_and_recognizes_done_status_names(self):
+        """#121(1): items missing status are never treated as open/reopened; Completed, Deployed and Closed - Fixed
+        without a statusCategory read as done."""
+        h_fixed = self.add_bug("/form", "speed 131 saved", "FIXED", "PROJ-301")
+        h_reg = self.add_bug("/list", "header align", "REGRESSED", "PROJ-302")
+        out = memory.bug_sync(self.con, [{"key": "PROJ-301"}, {"key": "PROJ-302", "fields": {"summary": "x"}}])
+        self.assertIn("0 changes", out)
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual((statuses[h_fixed], statuses[h_reg]), ("FIXED", "REGRESSED"))
+        for name in ("Completed", "Deployed", "Closed - Fixed"):
+            self.assertEqual(jira.classify_jira_state({"name": name})[0], "resolved_fixed", name)
 
 
 class BugMatch(MemBase):

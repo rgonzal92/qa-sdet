@@ -128,6 +128,38 @@ class Lint(unittest.TestCase):
                 self.assertIn((False, f"draft has no ## {section} section"), bug_draft.lint(text))
         self.assertEqual(bug_draft.lint(good_draft(self.H, repro="1/2", cls="SUSPECTED")), [])
 
+    def test_step1_variants_wrapped_url_notes_list_and_fenced_headings(self):
+        """#154: Step 1 URL check handles 1)/-/indented steps and wrapped URLs inside ## Steps only; fenced headings
+        never count as real title or sections."""
+        for bad_step in ("1) Open /form", "- Open /form", " 1. Open /form"):
+            with self.subTest(bad_step=bad_step):
+                self.assertEqual(
+                    bug_draft.lint(good_draft(self.H, step1=bad_step)),
+                    [(False, "draft Step 1 doesn't open the full URL")],
+                )
+        # 1) with full URL followed by a numbered list in Notes must not misfire
+        with_notes = (
+            good_draft(self.H, step1="1) Open https://qa.example/form") + "\n## Notes\n1. The check uses > not >=\n"
+        )
+        self.assertEqual(bug_draft.lint(with_notes), [])
+        # Wrapped Step 1 with URL on continuation line passes
+        wrapped = good_draft(self.H, step1="1. Open\n   https://qa.example/form")
+        self.assertEqual(bug_draft.lint(wrapped), [])
+
+        # Headings inside a fenced code block never count for lint or parse
+        fenced_only = (
+            "# Title\n\n```md\n## Steps\n1. Open https://qa.example/form\n## Expected\n**Oracle:** x\n"
+            "## Actual\nfail\n## Evidence\nnone\n```\n"
+        )
+        msgs = [m for _, m in bug_draft.lint(fenced_only)]
+        for h in ("## Steps", "## Expected", "## Actual", "## Evidence"):
+            self.assertIn(f"draft has no {h} section", msgs)
+        fenced_actual = good_draft(self.H) + "\n## Actual\n```md\n## Zone 4\n```\nStill actual.\n"
+        self.assertIn("Still actual.", bug_draft.parse(fenced_actual).actual)
+        fenced_title = "```sh\n# clear the cache first\n```\n\nBody\n"
+        self.assertEqual(bug_draft.parse(fenced_title).title, "")
+        self.assertEqual(bug_draft.first_title(fenced_title), "")
+
 
 class Paths(Base):
     """`file`: where a bug's draft is in its run folder; `resolve`: the absolute path memory stores for a run file's
@@ -229,13 +261,22 @@ class Evidence(Base):
         )
 
     def test_a_bugs_images_are_found_in_any_letter_case(self):  # #74 decision 7: bug-1-x.png already counted
-        self.files("evidence/bug-1.png", "evidence/Bug-1-X.png", "evidence/bug-1-Console.PNG", "evidence/bug-10.png")
+        self.files(
+            "evidence/bug-1.png",
+            "evidence/Bug-1-X.png",
+            "evidence/bug-1-Console.PNG",
+            "evidence/bug-10.png",
+            "evidence/bug-1.WEBM",
+            "evidence/Bug-1-Network.TXT",
+        )
         self.assertEqual(
             bug_draft.evidence(self.run, {"id": "BUG-1"}),
             [
                 ("evidence/bug-1.png", "image"),
                 ("evidence/Bug-1-X.png", "more"),
                 ("evidence/bug-1-Console.PNG", "console"),
+                ("evidence/bug-1.WEBM", "video"),
+                ("evidence/Bug-1-Network.TXT", "network"),
             ],
         )
 

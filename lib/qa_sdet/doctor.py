@@ -679,6 +679,34 @@ def _signed_in_at(stamp):
 
 
 _CLAUDE_DENY_CONFLICT = re.compile(r"^Bash(?:\(\s*(?:\*+|(?:qa-mem|playwright-cli)(?:[\s:*).].*)?)\s*\))?$")
+_BROAD_ALLOW_RE = re.compile(
+    r"^Bash(?:\(\s*(?::?\*+|(?:qa-mem(?:\s+bug-submit)?|playwright-cli(?:\s+(?:-s=|--session=|-s\s+|--session\s+)qa(?:-login)?)?)(?:\s*:?\*+)?)\s*\))?$"
+)
+
+
+def _no_dup_keys(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _broad_allow_rules(allow):
+    """(legacy BROAD_RULES matches, other broad allow rules) in `allow`, deduplicated in order."""
+    broad_set = set(BROAD_RULES)
+    legacy, other = [], []
+    for r in allow:
+        if not isinstance(r, str):
+            continue
+        clean = r.strip()
+        if clean in broad_set:
+            if clean not in legacy:
+                legacy.append(clean)
+        elif _BROAD_ALLOW_RE.match(clean) and clean not in other:
+            other.append(clean)
+    return legacy, other
 
 
 def _sandbox_excludes(entries, cmd):
@@ -687,9 +715,9 @@ def _sandbox_excludes(entries, cmd):
 
 def _check_claude_permissions(out, ctx):
     """Claude Code's auto mode runs qa-sdet's commands only with PERMISSION_RULES allowed (setup-permissions writes them);
-    other modes ask instead, so missing rules are a note. A broad rule an older setup wrote (BROAD_RULES) is a FIX: it
-    runs a call the guard can't read unchecked. Also notes conflicting permissions.deny rules and an OS sandbox missing
-    playwright-cli/qa-mem exclusions. Read only. Pi has permissions of its own: skipped."""
+    other modes ask instead, so missing rules are a note. Any broad allow rule covering qa-mem, playwright-cli or all
+    Bash is a FIX: it runs a call the guard can't read unchecked. Also notes conflicting permissions.deny rules and an
+    OS sandbox missing playwright-cli/qa-mem exclusions. Read only. Pi has permissions of its own: skipped."""
     if ctx.pi_host:
         return
     path, setup = Path(os.path.expanduser("~/.claude/settings.json")), "qa-mem setup-permissions --apply"
@@ -698,8 +726,15 @@ def _check_claude_permissions(out, ctx):
             f"Claude Code auto mode: no qa-sdet allow rules ({path} missing)", f"{setup} (only auto mode needs them)"
         )
         return
+    if os.path.islink(path) and not os.path.exists(path):
+        out.line(
+            False,
+            f"{path} is a valid settings file (dangling symlink to {os.readlink(path)})",
+            f"fix or remove the dangling symlink {path}",
+        )
+        return
     try:
-        settings = json.loads(path.read_text(encoding="utf-8"))
+        settings = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_no_dup_keys)
         if not isinstance(settings, dict):
             raise ValueError("settings is not an object")
         perms = settings.get("permissions", {})
@@ -711,8 +746,15 @@ def _check_claude_permissions(out, ctx):
     except (OSError, ValueError, AttributeError, RecursionError):  # as merge_permissions refuses it
         out.line(False, f"{path} is valid JSON with a permissions.allow list", f"fix {path}: Claude Code reads it too")
         return
-    for rule in (r for r in BROAD_RULES if r in allow):  # it runs any matching call unchecked (ADR 0017)
+    legacy_broad, other_broad = _broad_allow_rules(allow)
+    for rule in legacy_broad:  # it runs any matching call unchecked (ADR 0017)
         out.line(False, f"no broad qa-sdet allow rule in {path} (found {rule})", f"{setup} (removes it)")
+    for rule in other_broad:
+        out.line(
+            False,
+            f"no broad qa-sdet allow rule in {path} (found {rule})",
+            f"remove {rule} from permissions.allow in {path} (runs calls unchecked)",
+        )
     missing = [r for r in PERMISSION_RULES if r not in allow]
     if missing:
         out.note(
@@ -1035,31 +1077,62 @@ PERMISSION_RULES = [
 BROAD_RULES = ["Bash(qa-mem *)", "Bash(playwright-cli -s=qa *)", "Bash(playwright-cli -s=qa-login *)"]  # before #38
 
 
+def remaining_broad_rules(path):
+    """Broad allow rules in `path`'s permissions.allow that `merge_permissions` leaves for the user to remove by hand."""
+    expanded = os.path.expanduser(str(path))
+    if expanded.startswith("~") or (os.path.islink(expanded) and not os.path.exists(expanded)):
+        return []
+    p = Path(os.path.realpath(expanded))
+    if not p.is_file():
+        return []
+    try:
+        settings = json.loads(p.read_text(encoding="utf-8"), object_pairs_hook=_no_dup_keys)
+        allow = settings.get("permissions", {}).get("allow", [])
+        return _broad_allow_rules(allow)[1] if isinstance(allow, list) else []
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return []
+
+
 def merge_permissions(path, stamp=None):
     """Append the missing PERMISSION_RULES to permissions.allow of a Claude Code settings file and take out the
-    BROAD_RULES; every other key stays. Backs the file up first and writes atomically. A file that isn't usable JSON is
-    refused untouched. Returns (the rules added, the rules removed)."""
+    BROAD_RULES; every other key stays. Backs the file up first (exact bytes) and writes atomically. A file that isn't
+    usable JSON, has duplicate keys, or is a dangling symlink is refused untouched. Returns (the rules added, the rules
+    removed)."""
     if (expanded := os.path.expanduser(str(path))).startswith("~"):
         raise core.BadInput(f"can't find the home folder in {path}; give the full path")
+    if os.path.islink(expanded) and not os.path.exists(expanded):
+        raise core.BadInput(
+            f"setup-permissions: {expanded} is a dangling symlink ({os.readlink(expanded)}); "
+            "fix or remove it first, nothing changed"
+        )
     path = Path(os.path.realpath(expanded))  # a symlinked settings.json (dotfiles) stays a link
     try:
-        old = path.read_text(encoding="utf-8") if path.exists() else None
-        settings = json.loads(old) if old is not None else {}
-        allow = settings.get("permissions", {}).get("allow", [])
+        raw_bytes = path.read_bytes() if path.exists() else None
+        settings = (
+            json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_dup_keys) if raw_bytes is not None else {}
+        )
+        if not isinstance(settings, dict):
+            raise ValueError("settings is not an object")
+        perms = settings.get("permissions", {})
+        if not isinstance(perms, dict):
+            raise ValueError("permissions is not an object")
+        allow = perms.get("allow", [])
         if not isinstance(allow, list):
             raise ValueError("permissions.allow is not a list")
+        broad_set = set(BROAD_RULES)
+        is_legacy_broad = lambda r: isinstance(r, str) and r.strip() in broad_set
         added = [r for r in PERMISSION_RULES if r not in allow]
-        removed = [r for r in BROAD_RULES if r in allow]
+        removed = [r for r in allow if is_legacy_broad(r)]
         if not added and not removed:
             return [], []
-        settings.setdefault("permissions", {})["allow"] = [r for r in allow if r not in BROAD_RULES] + added
+        settings.setdefault("permissions", {})["allow"] = [r for r in allow if not is_legacy_broad(r)] + added
         data = (json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     except (
         OSError,
         ValueError,
         AttributeError,
         RecursionError,
-    ) as e:  # not JSON, not an object, no allow list, too deep
+    ) as e:  # not JSON, duplicate keys, not an object, no allow list, too deep
         raise core.BadInput(
             f"setup-permissions: {path} isn't valid JSON with a permissions.allow list "
             f"({type(e).__name__}: {core.short(str(e), 120)}); fix it first, nothing changed"
@@ -1067,17 +1140,17 @@ def merge_permissions(path, stamp=None):
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if old is not None:
+        if raw_bytes is not None:
             bak = path.with_name(f"{path.name}.bak-{stamp or datetime.now().strftime('%Y%m%d%H%M%S')}")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
             while os.path.lexists(bak):  # two applies in one second, or a planted dangling symlink: never write through
                 bak = bak.with_name(bak.name + "x")
             bak_fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, path.stat().st_mode & 0o7777)
             with os.fdopen(bak_fd, "wb") as bf:
-                bf.write(old.encode("utf-8"))
+                bf.write(raw_bytes)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, path.stat().st_mode & 0o7777 if old is not None else 0o600)
+        os.chmod(tmp, path.stat().st_mode & 0o7777 if raw_bytes is not None else 0o600)
         os.replace(tmp, path)
     except OSError as e:
         if tmp:

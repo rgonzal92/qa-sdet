@@ -85,6 +85,48 @@ class Adf(unittest.TestCase):
         doc = bug_ticket.markdown_to_adf("[x](javascript:alert(1)) [y](ftp://a/b)")
         self.assertFalse([m for c in doc["content"][0]["content"] for m in c.get("marks", []) if m["type"] == "link"])
 
+    def test_adf_preserves_dash_table_rows_mailto_code_spaces_escapes_pipes_and_tabs(self):
+        """#117: table rows of dashes/blanks stay, mailto links stay links, inline code keeps spaces, backslash
+        escapes stay literal, escaped/coded pipes in tables stay in their cell, and tab-indented lists nest."""
+        md = (
+            "[the owner](mailto:owner@example.com) and `a  b` and \\*not em\\*\n\n"
+            "- outer\n\t- inner\n- next\n\n"
+            "| Field | Old | New |\n"
+            "| --- | --- | --- |\n"
+            "| Limit | 80 | 90 |\n"
+            "| Notes | - | - |\n"
+            "| - | - | - |\n"
+            "|   |   |   |\n"
+            "| a \\| b | `x|y` | ok |\n"
+        )
+        doc = bug_ticket.markdown_to_adf(md)
+        para = doc["content"][0]["content"]
+        mailto = next(m for c in para for m in c.get("marks", []) if m["type"] == "link")
+        self.assertEqual(mailto["attrs"]["href"], "mailto:owner@example.com")
+        code_nodes = [c["text"] for c in para if any(m["type"] == "code" for m in c.get("marks", []))]
+        self.assertEqual(code_nodes, ["a  b"])
+        self.assertIn("*not em*", "".join(c["text"] for c in para))
+        self.assertFalse(any(m["type"] == "em" for c in para for m in c.get("marks", [])))
+
+        blist = doc["content"][1]
+        self.assertEqual(blist["type"], "bulletList")
+        self.assertEqual(len(blist["content"]), 2)
+        self.assertEqual([n["type"] for n in blist["content"][0]["content"]], ["paragraph", "bulletList"])
+
+        table = doc["content"][2]
+        rows = [["".join(texts(cell)) for cell in row["content"]] for row in table["content"]]
+        self.assertEqual(
+            rows,
+            [
+                ["Field", "Old", "New"],
+                ["Limit", "80", "90"],
+                ["Notes", "-", "-"],
+                ["-", "-", "-"],
+                ["", "", ""],
+                ["a | b", "x|y", "ok"],
+            ],
+        )
+
 
 class LocalRefs(unittest.TestCase):
     def test_local_paths_leave_the_description_and_become_attachments(self):
@@ -97,6 +139,17 @@ class LocalRefs(unittest.TestCase):
         self.assertEqual(len(paths), 2)
         self.assertTrue(warnings)
         self.assertEqual(bug_ticket.strip_local_refs("see file:///tmp/x.log", [])[0], "see x.log")
+
+    def test_app_routes_under_local_root_names_stay_untouched(self):
+        """#117(2): routes under /home, /workspace, /media, /tmp are kept, while file paths are still stripped."""
+        sample = (
+            "**Route:** /home/dashboard\n"
+            "Open /workspace/projects/5 then /media/upload/new\n"
+            "```\nPOST /tmp/upload/session\n```\n"
+        )
+        out, paths, warnings = bug_ticket.strip_local_refs(sample, [])
+        self.assertEqual(out, sample)
+        self.assertEqual((paths, warnings), ([], []))
 
 
 class Staging(Base):
@@ -237,9 +290,9 @@ class Submit(Staging):
                 return str(e), calls
 
     def test_the_approved_ticket_is_created_once_and_its_key_reported(self):
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
         out = self.stage(link="PROJ-1", bug_hash="f1ba5beb8c76")
         staged = Path(out["staged"])
-        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
         con = core.connect()
         con.execute("INSERT INTO bugs(hash, title, status) VALUES('f1ba5beb8c76', 't', 'OPEN')")
         con.commit()
@@ -549,6 +602,76 @@ class ReviewFixes(Submit):
         self.assertEqual(bug_ticket._created_key("Work item PROJ-12 created", "PROJ", "see PROJ-12"), "")
         self.assertEqual(bug_ticket._created_key("Work item PROJ-77 created", "PROJ", "see PROJ-12"), "PROJ-77")
         self.assertEqual(bug_ticket._created_key(json.dumps({"result": {"key": "PROJ-9"}}), "PROJ", ""), "PROJ-9")
+        # #119(1): never read nested fields.parent.key or a multi-item list or a key echoed from sent payload
+        nested_parent = json.dumps({"id": "10001", "fields": {"parent": {"key": "PROJ-1"}}})
+        self.assertEqual(bug_ticket._created_key(nested_parent, "PROJ", '{"parentIssueId": "PROJ-1"}'), "")
+        self.assertEqual(bug_ticket._created_key(nested_parent, "PROJ", ""), "")
+        self.assertEqual(bug_ticket._created_key(json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-42"}]), "PROJ", ""), "")
+        self.assertEqual(bug_ticket._created_key(json.dumps({"key": "PROJ-1"}), "PROJ", "parent PROJ-1"), "")
+
+    def test_memory_db_error_after_create_still_returns_created_ticket(self):
+        """#119(2): a locked DB in _after_create reports the memory error without hiding the created ticket."""
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
+        out = self.stage(link="PROJ-1", bug_hash="f1ba5beb8c76")
+        con = core.connect()
+        con.execute("INSERT INTO bugs(hash, title, status) VALUES('f1ba5beb8c76', 't', 'OPEN')")
+        con.commit()
+        con.close()
+        with mock.patch(
+            "qa_sdet.bug_memory.set_status", side_effect=core.sqlite3.OperationalError("database is locked")
+        ):
+            done, _ = self.submit(
+                Path(out["staged"]), out["approval_hash"], (0, json.dumps({"key": "PROJ-77"}), ""), (0, "{}", "")
+            )
+        self.assertEqual((done["key"], done["url"]), ("PROJ-77", "https://jira.example/browse/PROJ-77"))
+        self.assertEqual(done["link"], "linked to PROJ-1 (Blocks)")
+        self.assertIn("database is locked", done["memory"])
+        self.assertIn("qa-mem bug-status f1ba5beb8c76 FILED PROJ-77", done["memory"])
+
+    def test_stage_echoes_jira_fields_and_hashes_link_type(self):
+        """#121(2): bug-stage returns fields for word-for-word review and freezes jiraBugLinkType in approval_hash."""
+        self.config(
+            app="x",
+            jiraProject="PROJ",
+            jiraBaseUrl="https://jira.example",
+            jiraBugLinkType="Blocks",
+            jiraBugAcField="customfield_10042",
+        )
+        self.md.write_text(TICKET + "\n## Acceptance Criteria\n\n- rejects 131\n")
+        out = self.stage(
+            parent="PROJ-10", link="PROJ-1", labels=("qa", "speed"), priority="High", bug_hash="abcd12345678"
+        )
+        self.assertEqual(
+            out["fields"],
+            {
+                "type": "Bug",
+                "labels": ["qa", "speed"],
+                "parent": "PROJ-10",
+                "priority": "High",
+                "link": "PROJ-1",
+                "link_type": "Blocks",
+                "ac_field": "customfield_10042",
+                "bug_hash": "abcd12345678",
+            },
+        )
+        # changing config jiraBugLinkType after staging must NOT change what gets linked on submit
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Relates")
+        done, calls = self.submit(
+            Path(out["staged"]), out["approval_hash"], (0, json.dumps({"key": "PROJ-78"}), ""), (0, "{}", "")
+        )
+        self.assertEqual(done["link"], "linked to PROJ-1 (Blocks)")
+        self.assertIn("Blocks", calls[1])
+        # tampering meta.link_type invalidates approval_hash
+        self.md = self.drafts / "speed2.md"
+        self.md.write_text(TICKET)
+        out2 = self.stage(link="PROJ-1")
+        staged2 = Path(out2["staged"])
+        env = json.loads(staged2.read_text())
+        env["meta"]["link_type"] = "Duplicates"
+        staged2.write_text(json.dumps(env))
+        said, calls2 = self.submit(staged2, out2["approval_hash"])
+        self.assertIn("changed since", said)
+        self.assertEqual(calls2, [])
 
     def test_more_local_paths_leave_the_description_and_the_summary(self):
         here = self.t / "workspace/app"

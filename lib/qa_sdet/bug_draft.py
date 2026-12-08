@@ -19,7 +19,26 @@ if TYPE_CHECKING:  # NOSONAR
 READ_CAP = 200_000  # a draft is read up to this many characters (a page or two is a draft): the rest is cut
 SECTIONS = ("steps", "expected", "actual", "impact", "notes")  # the sections a reader reads, by a heading's first word
 _TITLE_RE = re.compile(r"#[ \t]+(\S.*)")
-_STEP_MARK_RE = re.compile(r"^(\d{1,3}[.)]|[-*])\s+")
+_STEP_MARK_RE = re.compile(r"^[ \t]*(?:\d{1,3}[.)]|[-*+])[ \t]+")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def _iter_lines(text: str):
+    """Yield `(line, in_fence)` for each line of `text`, tracking CommonMark backtick/tilde fences."""
+    fence_ch, fence_len = "", 0
+    for line in text.splitlines():
+        if not fence_ch:
+            m = _FENCE_OPEN_RE.match(line)
+            if m and (m.group(1)[0] == "~" or "`" not in line[m.end() :]):
+                fence_ch, fence_len = m.group(1)[0], len(m.group(1))
+                yield line, True
+                continue
+            yield line, False
+        else:
+            yield line, True
+            stripped = line.lstrip(" \t")
+            if stripped.startswith(fence_ch * fence_len) and not stripped.lstrip(fence_ch).strip():
+                fence_ch, fence_len = "", 0
 
 
 @core.record
@@ -52,12 +71,12 @@ def _first(pattern: str, text: str) -> str:
 
 def parse(text: str) -> Draft:
     """A draft's text read leniently: the first `# ` line is its title wherever it is, and a `## ` heading counts by
-    its first word (`## Steps to reproduce` is Steps)."""
+    its first word (`## Steps to reproduce` is Steps). Lines inside fenced code blocks never count as headings."""
     title, part, parts = "", None, {}
-    for line in text.splitlines():
-        if not title and (m := _TITLE_RE.match(line)):
+    for line, fenced in _iter_lines(text):
+        if not fenced and not title and (m := _TITLE_RE.match(line)):
             title = " ".join(m.group(1).split())
-        elif line.startswith("## "):
+        elif not fenced and line.startswith("## "):
             word = (core.norm(line[3:]).split() or [""])[0]
             part = word if word in SECTIONS else None
         elif part and line.strip():
@@ -115,22 +134,50 @@ def first_title(text: str) -> str:
 LINT_SECTIONS = ("## Steps", "## Expected", "## Actual", "## Evidence")
 
 
+def _first_step_text(text: str) -> str | None:
+    """The first list item in the unfenced `## Steps` section (including wrapped continuation lines), or None."""
+    in_steps = False
+    collected: list[str] = []
+    for line, fenced in _iter_lines(text):
+        if not fenced and re.match(r"^##\s", line):
+            if in_steps:
+                break
+            in_steps = bool(re.match(r"^## Steps\b", line))
+            continue
+        if not in_steps:
+            continue
+        if not collected:
+            if not fenced and (m := _STEP_MARK_RE.match(line)):
+                collected.append(line[m.end() :].strip())
+        elif fenced or not line.strip() or _STEP_MARK_RE.match(line):
+            break
+        else:
+            collected.append(line.strip())
+    return " ".join(collected) if collected else None
+
+
 def lint(text: str) -> list[tuple[bool, str]]:
     """[(critical, problem)] of a draft's form, strict to references/bug-draft.md: the title on line 1 and the headings
     as it spells them, where `parse` takes them anywhere and by their first word (the hash is checked by
     audit.audit_bugs, the oracle against the plan by audit.oracle_issues)."""
+    unfenced = [line for line, fenced in _iter_lines(text) if not fenced]
+    unfenced_text = "\n".join(unfenced)
     out = [] if first_title(text) else [(False, "draft has no '# <title>' first line")]
     if first_title(text) and not text.startswith("#"):
         out.append((False, "draft starts with a blank line: put its '# <title>' on line 1"))
     out += [
-        (False, f"draft has no {h} section") for h in LINT_SECTIONS if not re.search(rf"^{re.escape(h)}\b", text, re.M)
+        (False, f"draft has no {h} section")
+        for h in LINT_SECTIONS
+        if not any(re.match(rf"^{re.escape(h)}\b", line) for line in unfenced)
     ]
-    if "**Oracle:**" not in text:
+    if "**Oracle:**" not in unfenced_text:
         out.append((False, "draft names no **Oracle:** (AC, rule or invariant) for the expected result"))
-    step1 = re.search(r"^1\.\s+(.*)$", text.split("## Steps", 1)[1], re.M) if "## Steps" in text else None
-    if step1 and not re.search(r"https?://", step1.group(1)):
+    step1 = _first_step_text(text)
+    if step1 is not None and not re.search(r"https?://", step1):
         out.append((False, "draft Step 1 doesn't open the full URL"))
-    if re.search(r"\*\*Classification:\*\*\s*CONFIRMED", text) and re.search(r"\*\*Repro:\*\*\s*1/", text):
+    if re.search(r"\*\*Classification:\*\*\s*CONFIRMED", unfenced_text) and re.search(
+        r"\*\*Repro:\*\*\s*1/", unfenced_text
+    ):
         out.append((False, "draft says CONFIRMED with Repro 1/…: one hit is SUSPECTED"))
     return out
 
@@ -219,11 +266,18 @@ def _evidence(
     is_bug = re.fullmatch(r"BUG-\d+", bid) is not None
     listed = (run_folder.evidence_names(run_dir) if names is None else names) if is_bug else ()
     ev = run_folder.evidence_rel
+
+    def _find_listed(want: str) -> str:
+        if want in listed:
+            return want
+        low = want.lower()
+        return next((x for x in listed if x.lower() == low), want)
+
     rest = (
         [
             (ev(run_folder.find_image(listed, bid, run_folder.CONSOLE)), "console"),
-            (ev(f"{bid}.webm"), "video"),
-            (ev(f"{bid}-network.txt"), "network"),
+            (ev(_find_listed(f"{bid}.webm")), "video"),
+            (ev(_find_listed(f"{bid}-network.txt")), "network"),
             (f"repro/{bid}.spec.ts", "spec"),
         ]
         if bid
@@ -232,7 +286,7 @@ def _evidence(
     files = [(ev(run_folder.find_image(listed, bid)), "image")] if bid else []
     files += [(ev(x), "more") for x in _more_images(bid, listed)]
     own = is_bug and run_folder.image_slug(named, bid) is not None  # one of its images, listed above in any case
-    if named not in ("", ".", "..") and not own and ev(named) not in (rel for rel, _ in rest):  # its video...
+    if named not in ("", ".", "..") and not own and ev(named).lower() not in {rel.lower() for rel, _ in rest}:
         files.append((ev(named), "named"))  # ...keeps its own kind
     out: list[tuple[str, str]] = []
     for rel, kind in files + rest:

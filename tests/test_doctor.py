@@ -1253,6 +1253,71 @@ class SetupPermissions(Base):
             doctor.installed_browsers(("firefox",))
         self.assertEqual(mrun.call_args.kwargs.get("errors"), "replace")
 
+    def test_broad_allow_spellings_crlf_backup_dup_keys_and_dangling_symlink(self):
+        """#152: all broad allow spellings flagged by doctor and reported by setup-permissions; legacy rules with
+        whitespace removed; CRLF backup preserves exact bytes; duplicate JSON keys and dangling symlinks refused."""
+        settings = self.t / "home/.claude/settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        other_broad = [
+            "Bash(qa-mem:*)",
+            "Bash(qa-mem*)",
+            "Bash(playwright-cli *)",
+            "Bash(playwright-cli:*)",
+            "Bash(playwright-cli -s=qa:*)",
+            "Bash(*)",
+        ]
+        legacy_ws = ["Bash(qa-mem *) ", " Bash(playwright-cli -s=qa *)"]
+        settings.write_text(
+            json.dumps({"permissions": {"allow": [*doctor.PERMISSION_RULES, *other_broad, *legacy_ws]}})
+        )
+
+        out = io.StringIO()
+        with mock.patch("shutil.which", lambda *a, **k: None), contextlib.redirect_stdout(out):
+            doctor.doctor()
+        doc_out = out.getvalue()
+        for rule in (*other_broad, "Bash(qa-mem *)", "Bash(playwright-cli -s=qa *)"):
+            self.assertIn(f"FIX  no broad qa-sdet allow rule in {settings} (found {rule})", doc_out)
+
+        code, apply_out, err = cli("setup-permissions", "--settings", str(settings), "--apply")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("removed from permissions.allow", apply_out)
+        self.assertIn("broad allow rule(s) still in permissions.allow", apply_out)
+        self.assertNotIn("no broad rule", apply_out)
+        # Re-running with only custom broad rules still refuses to claim "no broad rule"
+        code2, apply_out2, _ = cli("setup-permissions", "--settings", str(settings), "--apply")
+        self.assertEqual(code2, 0)
+        self.assertNotIn("no broad rule", apply_out2)
+        for rule in other_broad:
+            self.assertIn(rule, apply_out2)
+
+        # Exact-byte CRLF backup
+        crlf = self.t / "crlf.json"
+        raw_crlf = b'{\r\n  "permissions": {\r\n    "allow": []\r\n  }\r\n}\r\n'
+        crlf.write_bytes(raw_crlf)
+        doctor.merge_permissions(crlf, stamp="20261208000000")
+        self.assertEqual((self.t / "crlf.json.bak-20261208000000").read_bytes(), raw_crlf)
+
+        # Duplicate top-level permissions key refused untouched
+        dup = self.t / "dup.json"
+        dup_text = '{"permissions": {"allow": ["Bash(ls)"]}, "permissions": {"allow": []}}'
+        dup.write_text(dup_text)
+        with self.assertRaisesRegex(core.BadInput, "duplicate key"):
+            doctor.merge_permissions(dup)
+        self.assertEqual(dup.read_text(), dup_text)
+
+        # Dangling settings symlink refused by --apply and named by doctor
+        dangling = self.t / "home/.claude/settings.json"
+        dangling.unlink()
+        missing_target = self.t / "nowhere/settings.json"
+        dangling.symlink_to(missing_target)
+        with self.assertRaisesRegex(core.BadInput, "dangling symlink"):
+            doctor.merge_permissions(dangling)
+        self.assertFalse(missing_target.exists())
+        out2 = io.StringIO()
+        with mock.patch("shutil.which", lambda *a, **k: None), contextlib.redirect_stdout(out2):
+            doctor.doctor()
+        self.assertIn("dangling symlink", out2.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

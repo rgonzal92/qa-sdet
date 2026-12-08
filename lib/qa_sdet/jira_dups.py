@@ -254,6 +254,9 @@ class DupCandidate:
         lifecycle, status, category, resolution = jira.classify_jira_state(
             fields.get("status"), fields.get("resolution")
         )
+        # Jira's default search omits `resolution`: a closed item without one isn't known to be Fixed until enriched
+        if lifecycle == "resolved_fixed" and not resolution:
+            lifecycle = "resolved_other"
         return cls(
             key=key,
             summary=_summary(fields.get("summary")),
@@ -351,7 +354,10 @@ class DupCandidate:
         status, resolution, day = text(self.status), text(self.resolution), text(self.updated[:10])
         if not self._lifecycle().closed:
             return word + (f", {status}" if status else "")
-        return (f"{word}/" if word else "") + (resolution or status or otherwise) + (f", {day}" if day else "")
+        state = resolution or status or otherwise
+        if self.lifecycle == "resolved_other" and not self.enriched and not resolution and status:
+            state = f"{status}, resolution unknown"
+        return (f"{word}/" if word else "") + state + (f", {day}" if day else "")
 
     def _lifecycle(self) -> Lifecycle:
         return LIFECYCLES.get(self.lifecycle or "open", LIFECYCLES["resolved_other"])
@@ -476,8 +482,9 @@ class DupSearchResult:
             else []
         )
         errors = tuple(dict.fromkeys([*self.errors, *addition.errors, *skipped]))
-        truncated = self.truncated or addition.truncated
-        items = tuple(by_key.values())[:MAX_CANDIDATES]
+        all_items = tuple([c for c in by_key.values() if c.enriched] + [c for c in by_key.values() if not c.enriched])
+        truncated = self.truncated or addition.truncated or len(all_items) > MAX_CANDIDATES
+        items = all_items[:MAX_CANDIDATES]
         if not any(not q.get("error") for q in queries):
             status = "failed"
         elif errors or truncated or any(c.enrich_error for c in items):
@@ -493,7 +500,7 @@ class DupSearchResult:
             errors=errors,
             queries=queries,
             items=items,
-            assessment=carried(self, core.replace(addition, items=items)),
+            assessment=carried(self, core.replace(addition, items=all_items)),
         )
 
     def usable_for(self, project: str) -> bool:
@@ -1037,6 +1044,7 @@ def _finalize_draft(
         if k in cands and k not in final_keys:
             final_keys.append(k)
     enriched_first = [k for k in final_keys if cands[k].enriched] + [k for k in final_keys if not cands[k].enriched]
+    truncated = truncated or len(enriched_first) > MAX_CANDIDATES
     kept = [cands[k] for k in enriched_first[:MAX_CANDIDATES]]
     enrich_errs = [f"view {c.key}: {c.enrich_error}" for c in kept if c.enrich_error]
     all_errors = tuple(dict.fromkeys([*errors, *enrich_errs]))
@@ -1365,9 +1373,10 @@ def save_dups(run_dir, found):
             hit = DupCandidate.from_search(x, "stdin") if isinstance(x, dict) else None
             if hit is None or hit.key in own_set:
                 continue
-            kept.append(hit)
             if len(kept) >= 10:
+                truncated = True
                 break
+            kept.append(hit)
         entries[bid] = DupSearchResult(
             status="partial" if truncated else "complete",
             checked_at=core.now(),

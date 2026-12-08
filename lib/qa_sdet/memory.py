@@ -612,7 +612,10 @@ def bug_sync(con, data):
         key = str(it.get("key") or "").strip().upper()
         fields = f if isinstance(f := it.get("fields"), dict) else {}
         status = fields.get("status") if fields.get("status") is not None else it.get("status")
-        is_open = jira.classify_jira_state(status)[0] == "open"
+        lifecycle, st_name, cat_key, _ = jira.classify_jira_state(status)
+        if not st_name and not cat_key:
+            continue
+        is_open = lifecycle == "open"
         if is_open and key in back:
             reopened += back[key]
         if key not in filed:

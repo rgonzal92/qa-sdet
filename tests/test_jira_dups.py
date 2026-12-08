@@ -1054,6 +1054,122 @@ class CacheAndAssessments(Base):
         with self.assertRaises(core.BadInput):
             jira_dups.record_assessment(d, "BUG-1", "confirmed_duplicate", match="not-a-key")
 
+    def test_candidate_cap_marks_truncated_and_drops_related_distinct_on_new_hit(self):
+        """#116: capping at 15 (_finalize_draft, merged) or 10 (save_dups) sets truncated=True and partial, and
+        a follow-up hit past 15 still drops an earlier related_distinct assessment."""
+        cands = {f"PROJ-{i}": jira_dups.DupCandidate(key=f"PROJ-{i}", summary=f"bug {i}") for i in range(1, 23)}
+        q = [{"purpose": "open_core", "jql": "q", "count": 22, "limit": 50, "truncated": False, "error": ""}]
+        fin = jira_dups._finalize_draft(("PROJ",), (), q, cands, list(cands), [])
+        self.assertEqual((fin.status, fin.truncated, len(fin.items)), ("partial", True, jira_dups.MAX_CANDIDATES))
+
+        full = jira_dups.DupSearchResult(
+            status="complete",
+            project="PROJ",
+            queries=({"purpose": "open_core", "jql": "q", "count": 15, "limit": 20, "truncated": False, "error": ""},),
+            items=tuple(jira_dups.DupCandidate(key=f"PROJ-{i}", enriched=True) for i in range(1, 16)),
+            assessment=jira_dups.DupAssessment(verdict="related_distinct", reason="checked"),
+        )
+        followup = jira_dups.DupSearchResult(
+            status="complete",
+            project="PROJ",
+            queries=({"purpose": "extra", "jql": "q2", "count": 1, "limit": 20, "truncated": False, "error": ""},),
+            items=(jira_dups.DupCandidate(key="PROJ-900", summary="new hit"),),
+        )
+        merged = full.merged(followup)
+        self.assertEqual((merged.status, merged.truncated), ("partial", True))
+        self.assertIsNone(merged.assessment)
+
+        d = self.rundir("PROJ-1")
+        raw = [_search_item(f"PROJ-{i}", f"hit {i}") for i in range(2, 14)]
+        saved = jira_dups.save_dups(d, {"BUG-1": raw})["BUG-1"]
+        self.assertEqual((saved.status, saved.truncated, len(saved.items)), ("partial", True, 10))
+        saved_ok = jira_dups.save_dups(d, {"BUG-2": raw[:10]})["BUG-2"]
+        self.assertEqual((saved_ok.status, saved_ok.truncated, len(saved_ok.items)), ("complete", False, 10))
+
+    def test_unenriched_closed_candidate_is_not_labelled_possible_regression(self):
+        """#120: a closed search hit without a resolution is resolved_other with 'resolution unknown', never
+        'possible regression' with reopen advice."""
+        raw = _search_item("PROJ-5", "Old speed bug", status="Done", cat="done")
+        hit = jira_dups.DupCandidate.from_search(raw, "resolved_bugs")
+        self.assertEqual((hit.lifecycle, hit.enriched), ("resolved_other", False))
+        self.assertIn("resolution unknown", hit.badge())
+        self.assertIn("resolution unknown", hit.handoff())
+        self.assertIn("check resolution before filing", hit.handoff())
+        self.assertNotIn("possible regression", hit.handoff())
+        viewed = hit.read_view(_view_item("PROJ-5", "Old speed bug", status="Done", cat="done", resolution="Won't Do"))
+        self.assertEqual((viewed.lifecycle, viewed.enriched), ("resolved_rejected", True))
+        self.assertIn("prior closed bug", viewed.handoff())
+
+    def test_echoed_keys_and_jql_terms_in_acli_errors_never_read_as_auth_or_rate_limit(self):
+        """#118: PROJ-401, PROJ-429, AUTH-12, LOGIN-3 and JQL text ~ 'login stays' in acli errors are never auth."""
+        for err, want in (
+            ("Error: the value 'PROJ-401' does not exist for the field 'key'", "query"),
+            ("Error: the value 'PROJ-429' does not exist for the field 'key'", "query"),
+            ("Error: issue PROJ-401 does not exist", "query"),
+            ("An issue with key 'AUTH-12' does not exist", "query"),
+            ("Error: issue AUTH-12 does not exist", "query"),
+            ("Error: issue LOGIN-3 does not exist", "query"),
+            ('Error in the JQL Query: project = PROJ AND text ~ "login stays"', "query"),
+            (
+                str(
+                    subprocess.TimeoutExpired(
+                        ["/usr/bin/acli", "jira", "workitem", "search", "--jql", 'text ~ "login stays"'], 60
+                    )
+                ),
+                "network",
+            ),
+        ):
+            with self.subTest(err=err):
+                self.assertEqual(jira.classify_acli_error(err), want)
+                self.assertFalse(jira.is_auth_error(err))
+
+        # search_keys isolates PROJ-401 and PROJ-429 instead of failing the whole batch
+        def run_keys(argv, **kw):
+            jql = argv[argv.index("--jql") + 1]
+            keys = jql.removeprefix("key in (").removesuffix(")").split(", ")
+            for bad in ("PROJ-401", "PROJ-429", "AUTH-12"):
+                if bad in keys:
+                    return done(1, err=f"Error: the value '{bad}' does not exist for the field 'key'")
+            return done(0, out=json.dumps([{"key": k, "fields": {"status": {"name": "Open"}}} for k in keys]))
+
+        with fake_acli(run_keys):
+            found, warnings, err = jira.search_keys(
+                "/usr/bin/acli", ["PROJ-1", "PROJ-401", "PROJ-429", "AUTH-12", "PROJ-2"], "key,status"
+            )
+        self.assertEqual(err, "")
+        self.assertEqual([x["key"] for x in found], ["PROJ-1", "PROJ-2"])
+        self.assertEqual(len(warnings), 3)
+
+        # jira.tickets keeps PROJ-401 / LOGIN-3 as per-ticket errors instead of failing the whole call as signed out
+        def run_ticket(argv, **kw):
+            key = argv[argv.index("view") + 1] if "view" in argv else argv[argv.index("--key") + 1]
+            if key in ("PROJ-401", "LOGIN-3"):
+                return done(1, err=f"Error: issue {key} does not exist")
+            return done(0, out=json.dumps({"key": key, "fields": {"summary": "OK"}}) if "view" in argv else "[]")
+
+        with fake_acli(run_ticket):
+            got, signed_out = jira.tickets("/usr/bin/acli", ["PROJ-401", "LOGIN-3", "PROJ-2"], "")
+        self.assertEqual(signed_out, "")
+        self.assertIn("does not exist", got[0]["error"])
+        self.assertIn("does not exist", got[1]["error"])
+        self.assertNotIn("error", got[2])
+
+        # search_batch timeout with 'login stays' in JQL does not abort an unrelated draft as auth failure
+        def run_batch(argv, **kw):
+            jql = argv[argv.index("--jql") + 1]
+            if "login" in jql.lower():
+                raise subprocess.TimeoutExpired(argv, 60)
+            return done(0, out="[]")
+
+        sigs = {
+            "BUG-1": jira_dups.extract_signals("# Login stays stuck on timeout"),
+            "BUG-2": jira_dups.extract_signals("# Speed ceiling accepts 131"),
+        }
+        with fake_acli(run_batch):
+            res = jira_dups.search_batch(sigs, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["BUG-2"].status, "complete")
+        self.assertFalse(any("auth login" in e for e in res["BUG-1"].errors))
+
 
 if __name__ == "__main__":
     unittest.main()

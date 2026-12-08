@@ -684,7 +684,7 @@ def inbox_sync(con, project):
         synced = states.result() if states else None
         folders = statuses.result() if statuses else ([], [], "")
     if err:
-        hint = ": run `acli jira auth login`" if jira.ACLI_AUTH_RE.search(err) else ""
+        hint = ": run `acli jira auth login`" if jira.is_auth_error(err) else ""
         raise core.BadInput(f"inbox: the inbox search failed ({err}){hint}")
     if folders[2]:
         status = FolderStatus(done=None, why=f"the Jira status search failed ({folders[2]})")

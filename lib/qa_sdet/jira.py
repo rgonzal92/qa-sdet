@@ -166,23 +166,45 @@ def ticket_fingerprint(fields, ac_field="", legacy=False):
 # (`The value 'OAUTH' does not exist`, `The value 'AUTH' ...`) is no sign-in failure
 ACLI_AUTH_RE = re.compile(
     r"not (?:logged|signed) in"
-    r"|(?<!value ['\"])\b(?:log ?in|sign ?in|auth(?:enticat\w*|ori[sz]\w*)?|unauth\w*|credentials?|401)\b",
+    r"|(?<!value ['\"])\b(?:log ?in|sign ?in|auth(?:enticat\w*|ori[sz]\w*)?|unauth\w*|credentials?|(?<!-)401)\b",
     re.I,
 )
-ACLI_PERM_RE = re.compile(r"\b403\b|forbidden|permission|access denied|not permitted", re.I)
-ACLI_RATE_RE = re.compile(r"\b429\b|rate.?limit|too many requests|throttl", re.I)
+ACLI_PERM_RE = re.compile(r"(?<!-)\b403\b|forbidden|permission|access denied|not permitted", re.I)
+ACLI_RATE_RE = re.compile(r"(?<!-)\b429\b|rate.?limit|too many requests|throttl", re.I)
 ACLI_QUERY_RE = re.compile(
-    r"\b400\b|error in the jql|\bjql\b|issue ?type|field ['\"]?[^'\"]+['\"]? (?:does not|cannot|not)|"
+    r"(?<!-)\b400\b|error in the jql|\bjql\b|issue ?type|field ['\"]?[^'\"]+['\"]? (?:does not|cannot|not)|"
     r"does not exist|unreadable json",
     re.I,
 )
 ACLI_NET_RE = re.compile(
-    r"timed? ?out|timeout|connection|econn|enotfound|dns|network|unreachable|tls|ssl|\b50[0234]\b|"
+    r"timed? ?out|timeout|connection|econn|enotfound|dns|network|unreachable|tls|ssl|(?<!-)\b50[0234]\b|"
     r"bad gateway|service unavailable|gateway timeout",
     re.I,
 )
+# strip echoed argv on TimeoutExpired, Jira keys (PROJ-401, AUTH-12, LOGIN-3), single-quoted field/value names,
+# and JQL double-quoted operands before classifying an error so ticket keys and JQL text never read as signed out
+_TIMEOUT_CMD_RE = re.compile(r"^Command\s+\[.*?\]\s+(?=timed out\b)", re.S)
+_ECHOED_KEY_RE = re.compile(rf"(?<!-)(?!HTTP-\d)\b{core.KEY_RE.pattern}\b", re.ASCII)
+_SINGLE_QUOTED_RE = re.compile(r"(?<!\w)'[^'\n]{1,120}'")
+_JQL_QUOTED_RE = re.compile(r'(!?[=~]\s*)"(?:[^"\\]|\\.)*"')
+_VALUE_QUOTED_RE = re.compile(r'(\bvalue\s+)"(?:[^"\\]|\\.)*"', re.I)
 
-DONE_STATUSES = {"done", "closed", "resolved", "verified", "released"}
+
+def _error_text(err):
+    """An acli error with echoed command arguments, Jira issue keys and JQL values stripped."""
+    text = _TIMEOUT_CMD_RE.sub("Command ", str(err or ""))
+    text = _SINGLE_QUOTED_RE.sub("'_'", text)
+    text = _JQL_QUOTED_RE.sub(r'\1"_"', text)
+    text = _VALUE_QUOTED_RE.sub(r'\1"_"', text)
+    return _ECHOED_KEY_RE.sub("KEY", text)
+
+
+def is_auth_error(err):
+    """Whether an acli error says it is not signed in (never an echoed Jira key, JQL term or timeout command)."""
+    return bool(err) and bool(ACLI_AUTH_RE.search(_error_text(err)))
+
+
+DONE_STATUSES = {"done", "closed", "resolved", "verified", "released", "completed", "deployed", "closed - fixed"}
 REJECTED_RESOLUTIONS = {
     "won't do",
     "wont do",
@@ -230,6 +252,7 @@ def says_rejected(name):
 
 
 FIXED = {spelled(x) for x in FIXED_RESOLUTIONS}
+DONE = {spelled(x) for x in DONE_STATUSES}
 
 
 def classify_jira_state(status_obj, resolution_obj=None):
@@ -239,13 +262,14 @@ def classify_jira_state(status_obj, resolution_obj=None):
     cat = status_obj.get("statusCategory") if isinstance(status_obj, dict) else None
     cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
     res_name = field_name(resolution_obj).strip()
+    in_done = spelled(st_name) in DONE
     # the category, when Jira gives one, decides: a team's "Resolved" in In Progress is open; the name only without it
-    is_done = cat_key == "done" or (not cat_key and (st_name.lower() in DONE_STATUSES or says_rejected(st_name)))
+    is_done = cat_key == "done" or (not cat_key and (in_done or says_rejected(st_name)))
     if not is_done:
         return "open", st_name, cat_key, res_name
     if says_rejected(st_name) or (res_name and says_rejected(res_name)):
         return "resolved_rejected", st_name, cat_key, res_name
-    if (spelled(res_name) in FIXED) if res_name else (st_name.lower() in DONE_STATUSES):
+    if (spelled(res_name) in FIXED) if res_name else in_done:
         return "resolved_fixed", st_name, cat_key, res_name
     return "resolved_other", st_name, cat_key, res_name
 
@@ -311,8 +335,9 @@ def search_keys(acli, keys, fields, timeout=120):
                 warnings.append(f"{', '.join(batch)}: Jira returned part of the answer")
             return ""
         # only Jira's refusal of what the query names is split (classify_acli_error's "query" is also its fallback)
+        cleaned = _error_text(err)
         if classify_acli_error(err) not in ("query", "permission") or not (
-            ACLI_QUERY_RE.search(err) or ACLI_PERM_RE.search(err)
+            ACLI_QUERY_RE.search(cleaned) or ACLI_PERM_RE.search(cleaned)
         ):
             return err
         if len(batch) == 1:
@@ -329,7 +354,7 @@ def search_keys(acli, keys, fields, timeout=120):
 
 def classify_acli_error(err):
     """Classify an acli error string into 'auth', 'permission', 'rate_limit', 'network', or 'query'."""
-    text = str(err or "")
+    text = _error_text(err)
     if ACLI_AUTH_RE.search(text):
         return "auth"
     if ACLI_PERM_RE.search(text):
@@ -366,11 +391,11 @@ def _view_ticket(acli, key, ac_field):
     fields = f"{base_fields},{ac_field}" if ac_field else base_fields
     view = lambda f: acli_json(acli, ["jira", "workitem", "view", key, "--fields", f, "--json"])
     data, err = view(fields)
-    if err and ac_field and ac_field not in err and not ACLI_AUTH_RE.search(err):
+    if err and ac_field and ac_field not in err and not is_auth_error(err):
         # not the field's own refusal (a timeout, a 503): once more, whole (found by the code audit: the read without
         # the AC field was fingerprinted as a changed ticket, and every carried pass moved to retest)
         data, err = view(fields)
-    if err and ac_field and not ACLI_AUTH_RE.search(err):
+    if err and ac_field and not is_auth_error(err):
         data, err = view(base_fields)
         return data, err, False
     return data, err, bool(ac_field)
@@ -403,7 +428,7 @@ def tickets(acli, keys, ac_field):
             for k in keys
         ]
         answers = [(*v.result(), *c.result()) for v, c in pending]
-    signed_out = next((e for a in answers for e in (a[1], a[4]) if e and ACLI_AUTH_RE.search(e)), "")
+    signed_out = next((e for a in answers for e in (a[1], a[4]) if is_auth_error(e)), "")
     if signed_out:
         return [], signed_out
     tickets = []
