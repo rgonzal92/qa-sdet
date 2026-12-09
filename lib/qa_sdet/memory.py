@@ -606,10 +606,12 @@ def bug_sync(con, data):
         return "no FILED bugs with a Jira key to sync"
     fixed, triage, unread, unchanged, reopened = [], [], [], 0, []
     done_items = []  # (key, status, whether the search gave a resolution, the resolution) in input order
+    answered = set()  # every key Jira's answer holds: an asked one it lacks is named, never passed over (#220)
     for it in jira.items(data):
         if not isinstance(it, dict):
             continue
         key = str(it.get("key") or "").strip().upper()
+        answered.add(key)
         fields = f if isinstance(f := it.get("fields"), dict) else {}
         status = fields.get("status") if fields.get("status") is not None else it.get("status")
         lifecycle, st_name, cat_key, _ = jira.classify_jira_state(status)
@@ -677,4 +679,13 @@ def bug_sync(con, data):
         out.append(f"bug-sync: 0 changes ({unchanged} still open)")
     elif unchanged:
         out.append(f"{unchanged} filed bug(s) still open")
+    missing = [
+        f"- {key}: {b['hash']} {b['status']} ({b['page']})"
+        for key in sorted({**filed, **back}.keys() - answered)
+        for b in filed.get(key, []) + back.get(key, [])
+    ]
+    if missing:
+        out += [
+            "Not in Jira's answer (moved, deleted or hidden, or the search was cut short; left as they are):"
+        ] + missing
     return "\n".join(out)

@@ -419,6 +419,30 @@ class BugSync(MemBase):
         self.assertEqual(statuses[h_local], "OPEN")
         self.assertEqual(qa_mem("bug-sync", stdin="{bad")[0], 2)
 
+    def test_a_key_missing_from_jiras_answer_is_named(self):
+        """Issue #220: a filed bug whose key Jira's answer lacks (moved to another project, deleted, hidden) was passed
+        over without a word and stayed FILED for good. It still stays as it is, and the key is named."""
+        moved = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-10")
+        self.add_bug("/list", "header align", "FILED", "PROJ-11")
+        gone_fixed = self.add_bug("/map", "zoom drift", "FIXED", "PROJ-12")
+        answer = [
+            {"key": "OPS-5", "fields": {"status": {"name": "Done", "statusCategory": {"key": "done"}}}},
+            {
+                "key": "proj-11",
+                "fields": {"status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}},
+            },
+        ]
+        out = memory.bug_sync(self.con, answer)
+        self.assertIn("bug-sync: 0 changes (1 still open)", out)
+        self.assertIn(
+            "Not in Jira's answer (moved, deleted or hidden, or the search was cut short; left as they are):\n"
+            f"- PROJ-10: {moved} FILED (/form)\n- PROJ-12: {gone_fixed} FIXED (/map)",
+            out,
+        )
+        self.assertNotIn("PROJ-11:", out)
+        statuses = {r[0] for r in self.con.execute("SELECT status FROM bugs WHERE jira_key IN ('PROJ-10', 'PROJ-12')")}
+        self.assertEqual(statuses, {"FILED", "FIXED"})
+
     def test_a_rejected_status_with_no_category_goes_to_triage(self):
         """bug-sync reads 'done' as jira.classify_jira_state does: a status that says rejected and has no category is
         closed, so the bug goes to triage instead of staying FILED."""
