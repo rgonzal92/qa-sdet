@@ -397,15 +397,17 @@ def search_truncated(data, raw_count, limit):
 KEY_CHUNK = 50  # the most keys one `key in (...)` search names
 
 
-def search_keys(acli, keys, fields, timeout=120):
-    """(items, warnings, error) of read-only `key in (...)` searches for `keys`, KEY_CHUNK at a time. Jira refuses a
+def search_keys(acli, keys, fields, timeout=120, where=""):
+    """(items, warnings, error) of read-only `key in (...)` searches for `keys`, KEY_CHUNK at a time, each narrowed by
+    `AND <where>` when given. Jira refuses a
     whole query that names one deleted, moved or hidden key: such a chunk is split in halves until the key is alone,
     named in a warning, so every other key is still read. A failure no split helps (sign-in, network, rate limit) is
     `error`, with no items."""
     found, warnings = [], []
 
     def run(batch):
-        argv = ["jira", "workitem", "search", "--jql", f"key in ({', '.join(batch)})", "--fields", fields]
+        jql = f"key in ({', '.join(batch)})" + (f" AND {where}" if where else "")
+        argv = ["jira", "workitem", "search", "--jql", jql, "--fields", fields]
         data, err = acli_json(acli, [*argv, "--paginate", "--json"], timeout)
         if err is None and not has_items(data):
             err = "no list of items"

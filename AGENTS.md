@@ -28,7 +28,7 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 |---|---|---|
 | `/qa-sdet:qa-setup` | one-time machine setup: tools, config, allow rules | |
 | `/qa-sdet:qa-login` | the user signs in once in qa-sdet's own browser profile | |
-| `/qa-sdet:qa-inbox` | the user's open Jira tickets into `INBOX.md`, archiving the folders of done tickets from `qa-out/tickets/` into `qa-out/archive/` and restoring reopened ones (local-only) | |
+| `/qa-sdet:qa-inbox` | the user's open Jira tickets into `INBOX.md`, archiving the folders of done tickets from `qa-out/tickets/` into `qa-out/archive/` and restoring reopened ones assigned to the user (local-only) | |
 | `/qa-sdet:qa-verify` | a ticket's two workflows end to end: the plan (analysis, dependency trace, impact map, cases), one explorer per page, the discovery review, `REPORT.md` with a verdict per ticket | `qa-explorer` |
 | `/qa-sdet:qa-plan` | the Plan workflow, no browser: ACs, the dependency trace into an impact map, the cases and the report (`--analyze-only`: no cases; `--trace`: a read-only plain-English Feature Guide, `--technical` appends `file:line`, `--save` writes `qa-out/traces/` and persists clean-repo trace knowledge via `qa-mem trace-save`) | |
 | `/qa-sdet:qa-run` | the Execute and report workflow: runs a plan's cases (`--resume`, `--retest`, `--all`, `--cases`), the discovery review, the duplicate check, bug audit, `REPORT.md` and the Jira commands (`--report-only`: no browser) | `qa-explorer` |

@@ -22,10 +22,24 @@ OPEN = {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}
 DONE = {"name": "Done", "statusCategory": {"key": "done"}}
 
 
-def fake_jira(calls, items=(), *, opened=(), missing=(), status_reply=None, filed_status="In Progress"):
+MINE = "assignee = currentUser()"
+
+
+def fake_jira(
+    calls,
+    items=(),
+    *,
+    opened=(),
+    missing=(),
+    status_reply=None,
+    filed_status="In Progress",
+    assignees=None,
+):
     """A read-only Jira behind acli for `qa-mem inbox`: the inbox search answers `items`; bug-sync's search (it names
     the filed bug PROJ-80) answers `filed_status`; the ticket folders' status search answers each key it names as open
-    when in `opened`, left out when in `missing`, else done, or `status_reply` (a finished run, done()'s) when given."""
+    when in `opened`, left out when in `missing`, else done, or `status_reply` (a finished run, done()'s) when given.
+    The same search narrowed to `assignee = currentUser()` answers only the keys `assignees` ({KEY: "me" | "other" |
+    None}) gives "me" (default: every key in `opened`), or `assignees` itself when it is a finished run (done()'s)."""
     from support import done
 
     def run(argv, **kw):
@@ -37,10 +51,17 @@ def fake_jira(calls, items=(), *, opened=(), missing=(), status_reply=None, file
         jql = argv[argv.index("--jql") + 1]
         if not jql.startswith("key in ("):
             return done(0, out=json.dumps(items))
-        keys = jql.removeprefix("key in (").removesuffix(")").split(", ")
+        keys_jql, _, where = jql.partition(" AND ")
+        keys = keys_jql.removeprefix("key in (").removesuffix(")").split(", ")
         if keys == ["PROJ-80"]:
             return done(0, out=json.dumps([{"key": "PROJ-80", "fields": {"status": {"name": filed_status}}}]))
-        if status_reply is not None:
+        if where:
+            assert where == MINE, where
+            if assignees is not None and not isinstance(assignees, dict):
+                return assignees
+            mine = dict.fromkeys(opened, "me") if assignees is None else assignees
+            keys = [k for k in keys if mine.get(k) == "me"]
+        elif status_reply is not None:
             return status_reply
         answer = [{"key": k, "fields": {"status": OPEN if k in opened else DONE}} for k in keys if k not in missing]
         return done(0, out=json.dumps(answer))
@@ -659,6 +680,60 @@ class InboxSync(Base):
         self.assertIn("may be cut at 50", out5)
         self.assertIn("archived 1 to qa-out/archive/ (PROJ-5-returning)", out5)
         self.assertTrue(teammates.is_dir())
+
+    def test_restores_only_open_tickets_assigned_to_the_current_user(self):
+        """Found by the user: qa-inbox restored eight archived folders of open tickets assigned to someone else. A
+        folder comes back only when Jira says its ticket is open and assigned to the signed-in user (its own
+        `assignee = currentUser()`, whatever `inboxJql` lists); when that can't be read, nothing comes back."""
+        from support import done
+
+        # a custom inboxJql that lists the teammate's ticket and leaves out the user's own
+        self.config(jiraKeyPrefix="PROJ", inboxJql="project = PROJ")
+        folders = {
+            "PROJ-1": "mine",  # open, assigned to me
+            "PROJ-2": "unassigned",  # open, no assignee
+            "PROJ-3": "theirs",  # open, someone else's
+            "PROJ-4": "done-mine",  # done, assigned to me
+        }
+        plan_of = lambda key: {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": key}]}
+        for key, slug in folders.items():
+            self.rundir(f"archive/{key}-{slug}", plan=plan_of(key))
+        finished = self.rundir("tickets/PROJ-6-finished", plan=plan_of("PROJ-6"))
+        assignees = {"PROJ-1": "me", "PROJ-2": None, "PROJ-3": "other", "PROJ-4": "me"}
+        opened = ("PROJ-1", "PROJ-2", "PROJ-3")
+        listed = [{"key": "PROJ-3", "fields": {"summary": "Theirs", "status": OPEN}}]
+
+        # Jira can't say who they are assigned to (a failed search, an error answer): nothing comes back, done
+        # tickets are still archived, and the reason is said once
+        for reply, why in (
+            (done(1, err="Error: request failed"), "the Jira assignee search failed (Error: request failed)"),
+            (done(0, out='{"errorMessages": ["bad"]}'), "the Jira assignee search failed (bad)"),
+        ):
+            calls = []
+            jira_ = fake_jira(calls, listed, opened=opened, assignees=reply)
+            with self.subTest(why=why), fake_acli(jira_):
+                code, out, err = cli("inbox", str(self.proj))
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn(f"archive: skipped restoring ({why}); restored nothing\n", out)
+            for key, slug in folders.items():
+                self.assertTrue((self.home / f"archive/{key}-{slug}").is_dir(), key)
+            self.assertFalse(finished.exists())  # done-ticket archiving is unchanged
+
+        calls = []
+        with fake_acli(fake_jira(calls, listed, opened=opened, assignees=assignees)):
+            code, out, err = cli("inbox", str(self.proj))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            ["--jql", "key in (PROJ-1, PROJ-2, PROJ-3, PROJ-4, PROJ-6) AND assignee = currentUser()"],
+            [c[4:6] for c in calls],
+        )
+        self.assertTrue((self.home / "tickets/PROJ-1-mine").is_dir())  # left out of inboxJql, still mine
+        self.assertFalse((self.home / "archive/PROJ-1-mine").exists())
+        for key in ("PROJ-2", "PROJ-3", "PROJ-4"):  # unassigned, someone else's (listed by inboxJql), done
+            self.assertTrue((self.home / f"archive/{key}-{folders[key]}").is_dir(), key)
+            self.assertFalse((self.home / f"tickets/{key}-{folders[key]}").exists(), key)
+        self.assertIn("archive: restored 1 to qa-out/tickets/ (PROJ-1-mine)", out)
+        self.assertNotIn("skipped restoring", out)
 
 
 class InboxArchive(Base):

@@ -37,7 +37,8 @@ class DoneRule(unittest.TestCase):
 
 def key_search(states, bad=(), calls=None, error="Error: the value '{}' does not exist for the field 'key'"):
     """acli answering `key in (...)` searches: each key its state in `states`; a search naming a key in `bad` is refused
-    whole, as Jira refuses a JQL naming one deleted key."""
+    whole, as Jira refuses a JQL naming one deleted key. Every ticket is the signed-in user's: the search narrowed to
+    `assignee = currentUser()` answers alike."""
 
     def run(argv, **kw):
         if argv[0] == "git":
@@ -47,7 +48,7 @@ def key_search(states, bad=(), calls=None, error="Error: the value '{}' does not
         jql = argv[argv.index("--jql") + 1]
         if not jql.startswith("key in ("):
             return done(0, out="[]")
-        keys = jql.removeprefix("key in (").removesuffix(")").split(", ")
+        keys = jql.partition(" AND ")[0].removeprefix("key in (").removesuffix(")").split(", ")
         if hit := [k for k in keys if k in bad]:
             return done(1, err=error.format(hit[0]))
         return done(0, out=json.dumps([{"key": k, "fields": {"status": states[k]}} for k in keys if k in states]))
@@ -149,19 +150,21 @@ class MultiTicketFolders(Base):
 
 
 class Stdin(Base):
-    def test_stdin_restores_a_listed_archived_ticket_and_prints_like_the_sync(self):
+    def test_stdin_restores_nothing_it_cannot_verify_is_assigned_to_the_user(self):
+        """--stdin's JSON says a ticket is open, never that it is assigned to the signed-in user: no archived folder
+        comes back (found by the user: an inbox restored folders of other people's tickets), and the line says why."""
         self.config(jiraKeyPrefix="PROJ")
         back = self.rundir("archive/PROJ-5-back", plan=plan_of("PROJ-5"))
         stays = self.rundir("tickets/PROJ-6-stays", plan=plan_of("PROJ-6"))
         listed = [{"key": "PROJ-5", "fields": {"summary": "Back", "status": OPEN, "priority": {"name": "High"}}}]
         code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(listed))
         self.assertEqual((code, err), (0, ""))
-        self.assertFalse(back.exists())
-        self.assertTrue((self.home / "tickets/PROJ-5-back").is_dir())
+        self.assertTrue(back.is_dir())
+        self.assertFalse((self.home / "tickets/PROJ-5-back").exists())
         self.assertTrue(stays.is_dir())  # not listed: --stdin knows nothing of it
         lines = out.splitlines()
         nxt = next(i for i, x in enumerate(lines) if x.startswith("Next:"))
-        arch = next(i for i, x in enumerate(lines) if x.startswith("archive: restored"))
+        arch = lines.index("archive: skipped restoring (--stdin cannot verify the assignee); restored nothing")
         wrote = next(i for i, x in enumerate(lines) if x.startswith("qa-mem inbox: wrote"))
         self.assertLess(nxt, arch)
         self.assertLess(arch, wrote)
