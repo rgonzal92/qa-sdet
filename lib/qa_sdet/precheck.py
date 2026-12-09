@@ -52,7 +52,9 @@ _DUE_DURING_RUN_RE = re.compile(
     re.I,
 )
 _NOT_DUE_RE = re.compile(
-    r"\b(?:not\s+due|never\s+due|non[- ]?due|not\s+active|inactive)\b"
+    r"\b(?:not\s+due|never\s+due|non[- ]?due)\b"
+    r"|\b(?:inactive|not\s+active)\s+(?:scheduled?\s+)?(?:task|schedule|job|rule)s?\b"
+    r"|\b(?:scheduled?\s+)?(?:task|schedule|job|rule)s?\s+(?:is\s+|are\s+)?(?:inactive|not\s+active)\b"
     r"|\bnot\s+(?:scheduled|running|firing|executing)\s+(?:during|inside|within)\b"
     r"|\b(?:plain\s+delet\w*|saved[- ]record\s+change|config(?:uration)?\s+change)\b",
     re.I,
@@ -68,13 +70,18 @@ _OBS_WINDOW_CONFLICT_RE = re.compile(
 )
 
 _WINDOW_PARAM_RE = re.compile(
-    r"\b(?:window|time[_ -]?window|approved[_ -]?window|time[_ -]?slot|slot|interval|schedule(?:[_ -]?window)?)\b",
+    r"\b(?:window|time[_ -]?window|approved[_ -]?window|time[_ -]?slot|slot|time[_ -]?interval|schedule[_ -]?window)\b",
     re.I,
 )
 _ISO_TS_RE = re.compile(
-    r"(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2}(?::\d{2})?)(Z|[+-]\d{2}:?\d{2})?",
+    r"(\d{4}-\d{2}-\d{2})(?:T(\d{1,2}:\d{2}(?::\d{2})?)(Z|[+-]\d{2}:?\d{2})?"
+    r"| (\d{1,2}:\d{2}:\d{2})(Z|\s+UTC|[+-]\d{2}:?\d{2})?"
+    r"| (\d{1,2}:\d{2})(Z|\s+UTC|\+\d{2}:?\d{2})?)",
     re.I,
 )
+_ISO_SEP_RE = re.compile(r"^(?:to|through|until|and|[-–—/]|[.]{2})$", re.I)
+_TRAILING_OFFSET_RE = re.compile(r"^\s*(Z|UTC|[+-]\d{2}:?\d{2})(?![:\d])", re.I)
+_RULE_CLOCK_RANGE_RE = re.compile(r"\b(\d{1,2}:\d{2})\s*(?:to|and|[-–—]|through)\s*(\d{1,2}:\d{2})\b", re.I)
 _DATE_CLOCK_RANGE_RE = re.compile(
     r"(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2})\s*(?:to|[-–—]|through)\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?",
     re.I,
@@ -268,24 +275,28 @@ def is_live_device_effect(text: str) -> bool:
     """Whether `text` describes a live device effect (GLOSSARY: Live device effect) that requires a time window."""
     if _DIRECT_LIVE_EFFECT_RE.search(text):
         return True
-    if _NOT_DUE_RE.search(text):
-        return False
-    return bool(_DUE_DURING_RUN_RE.search(text))
+    return bool(_DUE_DURING_RUN_RE.search(_NOT_DUE_RE.sub(" ", text)))
 
 
 def is_non_due_saved_record_change(text: str) -> bool:
     """Whether `text` describes a saved-record change not due during the run (GLOSSARY: Saved-record change)."""
-    if _DIRECT_LIVE_EFFECT_RE.search(text):
+    if is_live_device_effect(text):
         return False
     if _NOT_DUE_RE.search(text):
         return True
-    return bool(_SAVED_CRUD_RE.search(text) and not _DUE_DURING_RUN_RE.search(text))
+    return bool(_SAVED_CRUD_RE.search(text))
 
 
 def _trailing_zone(tail: str, default_tz: tzinfo) -> tzinfo:
     if (m := re.match(r"^\s*\(?([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)+)\)?", tail)) and (zi := load_zone(m.group(1))):
         return zi
     return default_tz
+
+
+def _trailing_tz(tail: str, default_tz: tzinfo) -> tzinfo:
+    if m := _TRAILING_OFFSET_RE.match(tail):
+        return _tz_from_token(m.group(1), default_tz)
+    return _trailing_zone(tail, default_tz)
 
 
 def _parse_utc(ts: str) -> datetime | None:
@@ -307,7 +318,7 @@ def _parse_utc(ts: str) -> datetime | None:
 def _tz_from_token(tok: str | None, default_tz):
     if not tok:
         return default_tz
-    u = tok.upper()
+    u = tok.strip().upper()
     if u in ("Z", "UTC"):
         return UTC
     raw = u if ":" in u else f"{u[:3]}:{u[3:]}"
@@ -334,6 +345,29 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
     if not s:
         return None
     base_tz = ref_now.tzinfo or UTC
+    isos = list(_ISO_TS_RE.finditer(s))
+    if len(isos) >= 2 and _ISO_SEP_RE.fullmatch(s[isos[0].end() : isos[1].start()].strip()):
+        m1, m2 = isos[0], isos[1]
+        tz1 = m1.group(3) or m1.group(5) or m1.group(7)
+        tz2 = m2.group(3) or m2.group(5) or m2.group(7)
+        fallback_tz = _tz_from_token(tz2 or tz1, _trailing_tz(s[m2.end() :], base_tz))
+        pts: list[datetime] = []
+        for iso_m in (m1, m2):
+            d_s = iso_m.group(1)
+            t_s = iso_m.group(2) or iso_m.group(4) or iso_m.group(6)
+            tz_tok = iso_m.group(3) or iso_m.group(5) or iso_m.group(7)
+            tz = _tz_from_token(tz_tok, fallback_tz)
+            parts = [int(p) for p in t_s.split(":")]
+            try:
+                y, mo, da = map(int, d_s.split("-"))
+                pts.append(
+                    datetime(y, mo, da, parts[0], parts[1], parts[2] if len(parts) > 2 else 0, tzinfo=tz).astimezone(
+                        UTC
+                    )
+                )
+            except ValueError:
+                return None
+        return (pts[0], pts[1]) if pts[1] >= pts[0] else None
     if m := _DATE_CLOCK_RANGE_RE.search(s):
         d1, t1, d2, t2, tz_tok = m.groups()
         hm1, hm2 = _hm(t1), _hm(t2)
@@ -346,25 +380,11 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
                 end = datetime(y2, mo2, da2, hm2[0], hm2[1], tzinfo=tz)
                 if not d2 and end < start:
                     end += timedelta(days=1)
+                if end < start:
+                    return None
                 return start.astimezone(UTC), end.astimezone(UTC)
             except ValueError:
                 return None
-    isos = _ISO_TS_RE.findall(s)
-    if len(isos) >= 2:
-        pts: list[datetime] = []
-        for d_s, t_s, tz_tok in isos[:2]:
-            tz = _tz_from_token(tz_tok, base_tz)
-            parts = [int(p) for p in t_s.split(":")]
-            try:
-                y, mo, da = map(int, d_s.split("-"))
-                pts.append(
-                    datetime(y, mo, da, parts[0], parts[1], parts[2] if len(parts) > 2 else 0, tzinfo=tz).astimezone(
-                        UTC
-                    )
-                )
-            except ValueError:
-                return None
-        return (pts[0], pts[1]) if pts[1] >= pts[0] else None
     if m := _CLOCK_RANGE_RE.search(s):
         t1, t2, tz_tok = m.groups()
         hm1, hm2 = _hm(t1), _hm(t2)
@@ -640,10 +660,39 @@ def record_check(run_dir: str | Path, rec: RecordInput) -> str:
             status="ok", block_scope="", summary="", build=build, checks=kept, timezone=tz_val or doc.timezone
         )
         f = _save_doc(run, updated)
+    if st == "pass":
+        valid_checks = [c for c in checks if not c.malformed]
+        by_idx = {r.index: r.status for r in updated.checks if r.case_id == cid}
+        if valid_checks and all(by_idx.get(c.index) == "pass" for c in valid_checks):
+            _unblock_cases(run, [cid])
     return f"precheck-record: {cid} #{rec.index} {st} saved in {f.name}"
 
 
 # ---------- recording accepted BLOCKED cases without an explorer run ----------
+def _unblock_cases(run: Path, case_ids: Iterable[str]) -> None:
+    """Remove resolved/passing cases from `.data/run-precheck.json` (deleting the file if none remain)."""
+    drop = {workspace.flat(x) for x in case_ids if workspace.flat(x)}
+    slug = run_folder.PRECHECK_RUN_SLUG
+    path = run_folder.run_file(run, slug)
+    if not drop or not path.exists():
+        return
+    with run_folder.locked(run, slug):
+        existing = run_folder.load(run, slug)
+        if not isinstance(existing, dict):
+            return
+        raw_cases = existing.get("cases")
+        if not isinstance(raw_cases, list):
+            return
+        kept = [c for c in raw_cases if not (isinstance(c, dict) and workspace.flat(c.get("id")) in drop)]
+        if len(kept) == len(raw_cases):
+            return
+        if not kept:
+            path.unlink(missing_ok=True)
+        else:
+            existing["cases"] = kept
+            run_folder.save(run, slug, existing)
+
+
 def block_case(run_dir: str | Path, case_id: str, note: str = "") -> str:
     """`qa-mem precheck-block`: record a case as BLOCKED (`blocked_by: precheck`) in `.data/run-precheck.json`
     without spending an explorer run (ADR 0005)."""
@@ -664,15 +713,16 @@ def block_case(run_dir: str | Path, case_id: str, note: str = "") -> str:
         else:
             text = "Precheck precondition not satisfied; accepted as BLOCKED before dispatch"
     slug = run_folder.PRECHECK_RUN_SLUG
+    case_build = doc.build or core.UNKNOWN
+    base_rid = f"precheck-blocked-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
     with run_folder.locked(run, slug):
         existing = run_folder.load(run, slug)
         if not isinstance(existing, dict) or not run_folder.is_precheck(existing.get("mode")):
-            now_stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
             existing = {
-                "run_id": f"precheck-blocked-{now_stamp}",
+                "run_id": base_rid,
                 "mode": "precheck",
                 "target": "precheck",
-                "build": doc.build or core.UNKNOWN,
+                "build": case_build,
                 "status": "COMPLETED",
                 "summary": "Cases accepted as BLOCKED after live precheck",
                 "env": {},
@@ -680,12 +730,26 @@ def block_case(run_dir: str | Path, case_id: str, note: str = "") -> str:
                 "pages": [],
                 "cases": [],
             }
-        elif doc.build and core.norm_build(doc.build) != core.UNKNOWN:
-            existing["build"] = doc.build
+        else:
+            prev_rid = workspace.flat(existing.get("run_id"))
+            if prev_rid == base_rid:
+                existing["run_id"] = f"{base_rid}-1"
+            elif prev_rid.startswith(f"{base_rid}-") and prev_rid[len(base_rid) + 1 :].isdigit():
+                existing["run_id"] = f"{base_rid}-{int(prev_rid[len(base_rid) + 1 :]) + 1}"
+            else:
+                existing["run_id"] = base_rid
+            prev_build = workspace.flat(existing.get("build")) or core.UNKNOWN
+            for prev_c in existing.get("cases") or []:
+                if isinstance(prev_c, dict) and not isinstance(prev_c.get("build"), str):
+                    prev_c["build"] = prev_build
+            if doc.build and core.norm_build(doc.build) != core.UNKNOWN:
+                existing["build"] = doc.build
         cases_list = [
             c for c in (existing.get("cases") or []) if isinstance(c, dict) and workspace.flat(c.get("id")) != cid
         ]
-        cases_list.append({"id": cid, "status": "BLOCKED", "blocked_by": "precheck", "notes": text})
+        cases_list.append(
+            {"id": cid, "status": "BLOCKED", "blocked_by": "precheck", "notes": text, "build": case_build}
+        )
         existing["cases"] = cases_list
         f = run_folder.save(run, slug, existing)
     return f"precheck-block: {cid} BLOCKED (precheck) saved in {f.name}"
@@ -908,38 +972,41 @@ def parse_window_rules(rules: str) -> WindowRules:
         if not line:
             continue
         matched_line = False
-        is_blackout = False
-        if m := _BLACKOUT_LINE_RE.search(line):
-            hm1, hm2 = _hm(m.group(1)), _hm(m.group(2))
-            if hm1 and hm2 and hm1 != hm2:
-                blackouts.append((hm1, hm2))
-                is_blackout = matched_line = True
-        if not is_blackout and (m := _ALLOWED_HOURS_RE.search(line)):
-            hm1, hm2 = _hm(m.group(1)), _hm(m.group(2))
-            if hm1 and hm2 and hm1 < hm2:
-                allowed_start = max(allowed_start, hm1) if allowed_start else hm1
-                allowed_end = min(allowed_end, hm2) if allowed_end else hm2
-                matched_line = True
-        for pat in (_NO_BEFORE_RE, _ONLY_AFTER_RE):
-            if (m := pat.search(line)) and (hm := _hm(m.group(1))):
-                allowed_start = max(allowed_start, hm) if allowed_start else hm
-                matched_line = True
-        for pat in (_NO_AFTER_RE, _ONLY_BEFORE_RE):
-            if (m := pat.search(line)) and (hm := _hm(m.group(1))):
-                allowed_end = min(allowed_end, hm) if allowed_end else hm
-                matched_line = True
-        if m := _MAX_DUR_RE.search(line):
-            mins = _to_minutes(m.group(1), m.group(2))
-            if mins > 0:
-                max_min = min(max_min, mins) if max_min is not None else mins
-                matched_line = True
-        if m := _MIN_DUR_RE.search(line):
-            mins = _to_minutes(m.group(1), m.group(2))
-            if mins > 0:
-                min_min = max(min_min, mins) if min_min is not None else mins
-                matched_line = True
-        if _WEEKDAYS_RE.search(line):
-            weekdays = matched_line = True
+        for clause in (c.strip() for c in re.split(r";|\.(?:\s+|$)", line) if c.strip()):
+            blackout_m = _BLACKOUT_LINE_RE.search(clause)
+            allowed_part = clause[: blackout_m.start()] if blackout_m else clause
+            if blackout_m:
+                for rm in _RULE_CLOCK_RANGE_RE.finditer(clause[blackout_m.start() :]):
+                    hm1, hm2 = _hm(rm.group(1)), _hm(rm.group(2))
+                    if hm1 and hm2 and hm1 != hm2:
+                        blackouts.append((hm1, hm2))
+                        matched_line = True
+            if allowed_part and (m := _ALLOWED_HOURS_RE.search(allowed_part)):
+                hm1, hm2 = _hm(m.group(1)), _hm(m.group(2))
+                if hm1 and hm2 and hm1 < hm2:
+                    allowed_start = max(allowed_start, hm1) if allowed_start else hm1
+                    allowed_end = min(allowed_end, hm2) if allowed_end else hm2
+                    matched_line = True
+            for pat in (_NO_BEFORE_RE, _ONLY_AFTER_RE):
+                if (m := pat.search(clause)) and (hm := _hm(m.group(1))):
+                    allowed_start = max(allowed_start, hm) if allowed_start else hm
+                    matched_line = True
+            for pat in (_NO_AFTER_RE, _ONLY_BEFORE_RE):
+                if (m := pat.search(clause)) and (hm := _hm(m.group(1))):
+                    allowed_end = min(allowed_end, hm) if allowed_end else hm
+                    matched_line = True
+            if m := _MAX_DUR_RE.search(clause):
+                mins = _to_minutes(m.group(1), m.group(2))
+                if mins > 0:
+                    max_min = min(max_min, mins) if max_min is not None else mins
+                    matched_line = True
+            if m := _MIN_DUR_RE.search(clause):
+                mins = _to_minutes(m.group(1), m.group(2))
+                if mins > 0:
+                    min_min = max(min_min, mins) if min_min is not None else mins
+                    matched_line = True
+            if _WEEKDAYS_RE.search(clause):
+                weekdays = matched_line = True
         if matched_line:
             notes.append(core.short(line, 90))
     return WindowRules(
@@ -954,11 +1021,15 @@ def parse_window_rules(rules: str) -> WindowRules:
 
 
 def _round_up_step(dt: datetime, step: int = WINDOW_STEP_MINUTES) -> datetime:
-    base = dt.replace(second=0, microsecond=0)
-    if dt.second or dt.microsecond:
-        base += timedelta(minutes=1)
-    rem = base.minute % step
-    return base + timedelta(minutes=(step - rem) if rem else 0)
+    tz = dt.tzinfo or UTC
+    u = dt.astimezone(UTC)
+    base_u = u.replace(second=0, microsecond=0)
+    if u.second or u.microsecond:
+        base_u += timedelta(minutes=1)
+    rem = base_u.astimezone(tz).minute % step
+    if rem:
+        base_u += timedelta(minutes=step - rem)
+    return base_u.astimezone(tz)
 
 
 def _parse_single_clock(
@@ -1025,6 +1096,10 @@ def _tz_label(dt: datetime) -> str:
 
 
 def _fmt_window(start: datetime, end: datetime) -> str:
+    if start.utcoffset() != end.utcoffset():
+        key = getattr(start.tzinfo, "key", "")
+        iso = f"{start.isoformat(timespec='minutes')} to {end.isoformat(timespec='minutes')}"
+        return f"{iso} ({key})" if key else iso
     tz = _tz_label(start)
     if start.date() == end.date():
         return f"{start:%Y-%m-%d %H:%M}-{end:%H:%M} {tz}"
@@ -1061,36 +1136,66 @@ def compute_window(
     dur_min = max(5, dur_min)
     dur = timedelta(minutes=dur_min)
 
-    cand = _round_up_step(local_now + timedelta(minutes=WINDOW_LEAD_MIN))
-    horizon = local_now + timedelta(days=8)
+    cand = _round_up_step((local_now.astimezone(UTC) + timedelta(minutes=WINDOW_LEAD_MIN)).astimezone(local_tz))
+    horizon_utc = local_now.astimezone(UTC) + timedelta(days=8)
     for _ in range(512):
-        if cand >= horizon:
+        cand_utc = cand.astimezone(UTC)
+        if cand_utc >= horizon_utc:
             break
         if wr.weekdays_only and cand.weekday() >= 5:
             days_ahead = 7 - cand.weekday()
             open_hm = wr.allowed_start or (0, 0)
-            cand = (cand + timedelta(days=days_ahead)).replace(
-                hour=open_hm[0], minute=open_hm[1], second=0, microsecond=0
+            next_d = cand.date() + timedelta(days=days_ahead)
+            cand = (
+                datetime(next_d.year, next_d.month, next_d.day, open_hm[0], open_hm[1], tzinfo=local_tz)
+                .astimezone(UTC)
+                .astimezone(local_tz)
             )
             continue
         if wr.allowed_start:
-            day_open = cand.replace(hour=wr.allowed_start[0], minute=wr.allowed_start[1], second=0, microsecond=0)
-            if cand < day_open:
+            day_open = (
+                datetime(cand.year, cand.month, cand.day, wr.allowed_start[0], wr.allowed_start[1], tzinfo=local_tz)
+                .astimezone(UTC)
+                .astimezone(local_tz)
+            )
+            if cand_utc < day_open.astimezone(UTC):
                 cand = day_open
+                cand_utc = cand.astimezone(UTC)
+        end_utc = cand_utc + dur
         if wr.allowed_end:
-            day_close = cand.replace(hour=wr.allowed_end[0], minute=wr.allowed_end[1], second=0, microsecond=0)
-            if cand + dur > day_close:
+            day_close = (
+                datetime(cand.year, cand.month, cand.day, wr.allowed_end[0], wr.allowed_end[1], tzinfo=local_tz)
+                .astimezone(UTC)
+                .astimezone(local_tz)
+            )
+            if end_utc > day_close.astimezone(UTC):
                 open_hm = wr.allowed_start or (0, 0)
-                cand = (cand + timedelta(days=1)).replace(hour=open_hm[0], minute=open_hm[1], second=0, microsecond=0)
+                next_d = cand.date() + timedelta(days=1)
+                cand = (
+                    datetime(next_d.year, next_d.month, next_d.day, open_hm[0], open_hm[1], tzinfo=local_tz)
+                    .astimezone(UTC)
+                    .astimezone(local_tz)
+                )
                 continue
-        cand_utc = cand.astimezone(UTC)
-        end_utc = (cand + dur).astimezone(UTC)
+        end_local = end_utc.astimezone(local_tz)
         day_blackouts: list[tuple[datetime, datetime]] = []
         for b1, b2 in wr.blackouts:
-            bs = cand.replace(hour=b1[0], minute=b1[1], second=0, microsecond=0)
-            be = cand.replace(hour=b2[0], minute=b2[1], second=0, microsecond=0)
-            if be <= bs:
-                be += timedelta(days=1)
+            bs = datetime(cand.year, cand.month, cand.day, b1[0], b1[1], tzinfo=local_tz)
+            be = datetime(cand.year, cand.month, cand.day, b2[0], b2[1], tzinfo=local_tz)
+            if b2 <= b1:
+                prev_d = cand.date() - timedelta(days=1)
+                next_d = cand.date() + timedelta(days=1)
+                prev_bs = datetime(prev_d.year, prev_d.month, prev_d.day, b1[0], b1[1], tzinfo=local_tz)
+                day_blackouts.append((prev_bs.astimezone(UTC), be.astimezone(UTC)))
+                be = datetime(next_d.year, next_d.month, next_d.day, b2[0], b2[1], tzinfo=local_tz)
+            elif end_local.date() != cand.date():
+                ed = end_local.date()
+                day_blackouts.append(
+                    (
+                        datetime(ed.year, ed.month, ed.day, b1[0], b1[1], tzinfo=local_tz).astimezone(UTC),
+                        datetime(ed.year, ed.month, ed.day, b2[0], b2[1], tzinfo=local_tz).astimezone(UTC),
+                    )
+                )
             day_blackouts.append((bs.astimezone(UTC), be.astimezone(UTC)))
         hit_end: datetime | None = None
         for b_s, b_e in busy + day_blackouts:
@@ -1098,14 +1203,18 @@ def compute_window(
                 hit_end = max(hit_end, b_e) if hit_end else b_e
         if hit_end is not None:
             nxt = _round_up_step(hit_end.astimezone(local_tz))
-            cand = nxt if nxt > cand else cand + timedelta(minutes=WINDOW_STEP_MINUTES)
+            cand = (
+                nxt
+                if nxt.astimezone(UTC) > cand_utc
+                else (cand_utc + timedelta(minutes=WINDOW_STEP_MINUTES)).astimezone(local_tz)
+            )
             continue
         why = f"earliest {dur_min}-min conflict-free window"
         if wr.notes:
             why += f" (respects qa-rules.md: {'; '.join(wr.notes[:2])})"
         if dur_min < MIN_WINDOW_MINUTES:
             why += f"; warning: {dur_min} min is under the {MIN_WINDOW_MINUTES}-min realistic explorer runtime and will likely run out"
-        return _fmt_window(cand, cand + dur), why
+        return _fmt_window(cand, end_local), why
     return None, "no window possible: busy or blackout intervals cover every allowed slot"
 
 
@@ -1171,25 +1280,34 @@ def _fill_parameters(
     cleanup: str,
     target: str,
     extra: dict[str, str] | None = None,
+    switch_target: bool = False,
 ) -> dict[str, str]:
-    """Return a parameter map with every existing and required parameter filled concretely (zero placeholders)."""
+    """Return a parameter map with every existing and required parameter filled concretely (zero placeholders).
+    Window keys are always updated to `window`; when `switch_target` is True, target/baseline/cleanup keys are also
+    overwritten so stale values from an earlier target never remain."""
     out = dict(base)
     if extra:
         out.update({k: v for k, v in extra.items() if v})
     for k, v in list(out.items()):
-        if v and not approvals.is_placeholder(v):
-            continue
         kl = k.lower()
         if _WINDOW_PARAM_RE.search(kl):
             out[k] = window
-        elif "baseline" in kl:
-            out[k] = baseline
+            continue
+        missing = not v or approvals.is_placeholder(v)
+        if "baseline" in kl:
+            if missing or switch_target:
+                out[k] = baseline
         elif any(w in kl for w in ("cleanup", "restore", "revert", "rollback")):
-            out[k] = cleanup
-        elif any(w in kl for w in ("target", "device", "record", "tenant", "group", "schedule", "task")):
-            out[k] = target
-        else:
-            out[k] = f"Specified by approved resolution plan ({target})"
+            if missing or switch_target:
+                out[k] = cleanup
+        elif any(w in kl for w in ("target", "device", "record", "schedule", "task")):
+            if missing or switch_target:
+                out[k] = target
+        elif missing:
+            if any(w in kl for w in ("tenant", "group")):
+                out[k] = target
+            else:
+                out[k] = f"Specified by approved resolution plan ({target})"
     if not any("baseline" in k.lower() for k in out):
         out["baseline"] = baseline
     if not any(w in k.lower() for k in out for w in ("cleanup", "restore", "revert", "rollback")):
@@ -1368,6 +1486,7 @@ def _plans_for_blocker(
                     cleanup=alt_clean,
                     target=alt,
                     extra={"window": win_str} if not any(_WINDOW_PARAM_RE.search(k) for k in base_params) else None,
+                    switch_target=True,
                 )
                 p2: JsonObj = {
                     "id": "P2",
@@ -1397,20 +1516,26 @@ def _plans_for_blocker(
                 pause_clean = (
                     f"Re-enable blocking task (enabled: false -> true), restore {target} to baseline, reload to verify"
                 )
-                pause_win = f"immediate 15-min run while blocking task paused (alt free slot: {win_str})"
+                pause_win = f"immediate {DEFAULT_WINDOW_MINUTES}-min run while blocking task paused"
+                pause_extra = {"blocking_task_change": "enabled: true -> false during test, restore false -> true"}
+                if not any(_WINDOW_PARAM_RE.search(k) for k in base_params):
+                    pause_extra["window"] = pause_win
                 pause_params = _fill_parameters(
                     base_params,
                     window=pause_win,
                     baseline=pause_base,
                     cleanup=pause_clean,
                     target=target,
-                    extra={"blocking_task_change": "enabled: true -> false during test, restore false -> true"},
+                    extra=pause_extra,
                 )
                 p2 = {
                     "id": "P2",
                     "label": "Temporarily pause blocking task with restore",
                     "recommended": False,
-                    "summary": f"Disable blocking scheduled task (enabled: true -> false), run {', '.join(cases)}, then restore",
+                    "summary": (
+                        f"Disable blocking scheduled task (enabled: true -> false), run {', '.join(cases)}, "
+                        f"then restore (alt free slot: {win_str})"
+                    ),
                     "changes": f"Blocking task on {target}: enabled true -> false before test; {action_summary}; restore false -> true",
                     "target": target,
                     "window": pause_win,
@@ -1434,17 +1559,17 @@ def _plans_for_blocker(
         # Always-due / all-day conflict: no task-free window possible (C3)
         pause_base = f"Record blocking schedule/task id, enabled flag, cadence, and {target} state before edit"
         pause_clean = f"Re-enable blocking schedule/task (enabled: false -> true), restore {target} to baseline, and verify reload"
-        pause_win = f"none possible ({win_why}); execute immediately for 15 min while blocking task is paused"
+        pause_win = f"none possible; execute immediately for {DEFAULT_WINDOW_MINUTES} min while blocking task is paused"
+        always_extra = {"blocking_task_change": "enabled: true -> false before test, restore false -> true after test"}
+        if not any(_WINDOW_PARAM_RE.search(k) for k in base_params):
+            always_extra["window"] = pause_win
         pause_params = _fill_parameters(
             base_params,
             window=pause_win,
             baseline=pause_base,
             cleanup=pause_clean,
             target=target,
-            extra={
-                "window": pause_win,
-                "blocking_task_change": "enabled: true -> false before test, restore false -> true after test",
-            },
+            extra=always_extra,
         )
         p1 = {
             "id": "P1",
@@ -1473,14 +1598,15 @@ def _plans_for_blocker(
             alt = candidates[0]
             alt_base = f"Record current state of {alt} before acting"
             alt_clean = f"Restore {alt} to recorded baseline after {', '.join(cases)} completes"
-            alt_win = f"immediate 15-min run on task-free candidate {alt}"
+            alt_win = f"immediate {DEFAULT_WINDOW_MINUTES}-min run on task-free candidate {alt}"
             alt_params = _fill_parameters(
                 base_params,
                 window=alt_win,
                 baseline=alt_base,
                 cleanup=alt_clean,
                 target=alt,
-                extra={"window": alt_win},
+                extra={"window": alt_win} if not any(_WINDOW_PARAM_RE.search(k) for k in base_params) else None,
+                switch_target=True,
             )
             p2 = {
                 "id": "P2",
@@ -1531,6 +1657,7 @@ def _plans_for_blocker(
         baseline=fix_base,
         cleanup=fix_clean,
         target=f"{fixture_name} on {route}",
+        switch_target=True,
     )
     fixture_plan: JsonObj = {
         "id": "P2",
@@ -1594,6 +1721,7 @@ def _plans_for_blocker(
                             baseline=alt_base,
                             cleanup=alt_clean,
                             target=alt,
+                            switch_target=True,
                         ),
                     )
                 }
@@ -1826,49 +1954,69 @@ def apply_plan(
             reason = workspace.flat(chosen.get("reason")) or "precheck precondition unsatisfied"
             case_set = set(cases)
             raw_cases = [c for c in (raw.get("cases") or []) if isinstance(c, dict)]
-            # Mark any AC whose covering cases are all being moved out of scope
-            case_ac_map: dict[str, set[str]] = {}
+            raw_tickets = [
+                t for t in (raw.get("tickets") or []) if isinstance(t, dict) and workspace.flat(t.get("key"))
+            ]
+            single_tkey = plan_file.key(raw_tickets[0]) if len(raw_tickets) == 1 else ""
+            # Mark any AC whose covering cases (scoped by ticket) are all being moved out of scope
+            case_ac_map: dict[tuple[str, str], set[str]] = {}
+            moved_by_ticket: dict[str, list[str]] = {}
             for c_obj in raw_cases:
                 ccid = workspace.flat(c_obj.get("id"))
+                ctk = workspace.flat(c_obj.get("ticket")).upper() or single_tkey
+                if ccid in case_set and ctk:
+                    moved_by_ticket.setdefault(ctk, []).append(ccid)
                 ac_val = c_obj.get("ac")
                 tokens = ac_val if isinstance(ac_val, list) else re.split(r"[,;]", str(ac_val or ""))
                 for tok in tokens:
                     k = re.sub(r"\s+", "", str(tok)).upper()
                     if k:
-                        case_ac_map.setdefault(k, set()).add(ccid)
+                        case_ac_map.setdefault((ctk, k), set()).add(ccid)
             excluded_labels: list[str] = []
-            for t in raw.get("tickets") or []:
-                if not isinstance(t, dict):
-                    continue
+            for t in raw_tickets:
+                tkey = plan_file.key(t)
+                t_excluded: list[str] = []
                 for ac in t.get("acs") or []:
                     if not isinstance(ac, dict):
                         continue
                     aid = workspace.flat(ac.get("id"))
                     akey = re.sub(r"\s+", "", aid).upper()
-                    cov = case_ac_map.get(akey, set())
+                    cov = case_ac_map.get((tkey, akey), set())
                     if cov and cov <= case_set:
                         ac["excluded"] = {"reason": reason, "decided_by": "user", "ref": f"precheck {pid}"}
+                        t_excluded.append(aid)
                         excluded_labels.append(aid)
+                if t_excluded or tkey in moved_by_ticket:
+                    t_label = ", ".join(t_excluded or moved_by_ticket[tkey])
+                    t_plan = t.get("plan")
+                    if not isinstance(t_plan, dict):
+                        t_plan = {}
+                        t["plan"] = t_plan
+                    t_oos = t_plan.get("out_of_scope")
+                    if not isinstance(t_oos, list):
+                        t_oos = plan_file.texts(t_oos)
+                        t_plan["out_of_scope"] = t_oos
+                    t_oos.append(f"{t_label}: {reason}")
             label = ", ".join(excluded_labels or cases)
-            oos = raw.setdefault("out_of_scope", [])
-            if isinstance(oos, list):
-                oos.append(f"{label}: {reason}")
+            if not raw_tickets:
+                oos = raw.setdefault("out_of_scope", [])
+                if isinstance(oos, list):
+                    oos.append(f"{label}: {reason}")
             raw["cases"] = [c for c in raw_cases if workspace.flat(c.get("id")) not in case_set]
             for imp in raw.get("impact_map") or []:
-                if isinstance(imp, dict) and isinstance(imp.get("cases"), list):
-                    ic = [workspace.flat(x) for x in imp["cases"] if workspace.flat(x)]
+                if isinstance(imp, dict) and isinstance(imp.get("covering_cases"), list):
+                    ic = [workspace.flat(x) for x in imp["covering_cases"] if workspace.flat(x)]
                     if ic and any(x in case_set for x in ic):
                         kept = [x for x in ic if x not in case_set]
-                        imp["cases"] = kept
+                        imp["covering_cases"] = kept
                         if not kept and not workspace.flat(imp.get("exclusion_reason")):
                             imp["exclusion_reason"] = reason
                             imp["decided_by"] = "user"
                             imp["ref"] = f"precheck {pid}"
             approvals.decline_for_cases(raw, case_set)
             core.write(plan_path, json.dumps(raw, indent=1, ensure_ascii=False) + "\n")
-            return f"precheck-apply: {cid} {pid} marked out_of_scope ({label}: {reason})"
-
-        if action == "use_candidate":
+            res_msg = f"precheck-apply: {cid} {pid} marked out_of_scope ({label}: {reason})"
+        elif action == "use_candidate":
             chosen_target = chosen["target"]
             for c_obj in raw.get("cases") or []:
                 if isinstance(c_obj, dict) and workspace.flat(c_obj.get("id")) in cases:
@@ -1878,14 +2026,18 @@ def apply_plan(
             approvals.mark_reviewed_if_clear(raw)
             core.write(plan_path, json.dumps(raw, indent=1, ensure_ascii=False) + "\n")
             _mark_checks_resolved(run, blocker["checks"], pid, chosen["summary"])
-            return f"precheck-apply: {cid} {pid} selected eligible read-only target '{chosen_target}'"
-
-        # action == "approve": fill approval item directly with reviewed: true (C4)
-        patch = chosen["approval_patch"]
-        approvals.upsert_item(raw, patch, reviewed=True)
-        core.write(plan_path, json.dumps(raw, indent=1, ensure_ascii=False) + "\n")
-        _mark_checks_resolved(run, blocker["checks"], pid, chosen["summary"])
-    return (
-        f"precheck-apply: {cid} {pid} applied to {patch['id']} (target='{patch['target']}', "
-        f"window='{chosen['window']}', reviewed=true)"
-    )
+            res_msg = f"precheck-apply: {cid} {pid} selected eligible read-only target '{chosen_target}'"
+        else:
+            # action == "approve": fill approval item and mark reviewed only if no sibling pending item remains
+            patch = chosen["approval_patch"]
+            approvals.upsert_item(raw, patch, reviewed=False)
+            approvals.mark_reviewed_if_clear(raw)
+            is_reviewed = approvals.read(raw).reviewed is True
+            core.write(plan_path, json.dumps(raw, indent=1, ensure_ascii=False) + "\n")
+            _mark_checks_resolved(run, blocker["checks"], pid, chosen["summary"])
+            res_msg = (
+                f"precheck-apply: {cid} {pid} applied to {patch['id']} (target='{patch['target']}', "
+                f"window='{chosen['window']}', reviewed={'true' if is_reviewed else 'false'})"
+            )
+    _unblock_cases(run, cases)
+    return res_msg

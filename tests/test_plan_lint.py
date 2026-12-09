@@ -1795,3 +1795,25 @@ class IssueBAssumptionAndUnsourced(Base):
                 d = self.rundir("2026-12-08-PROJ-810-ok", plan=plan)
                 warns = [w for w in plan_lint.quality_warnings(plan, d) if "concrete value" in w]
                 self.assertEqual(warns, [], (label, warns))
+
+    def test_plan_lint_and_approvals_agree_on_chained_writes_exports_and_quoted_titles(self):
+        """Shared step-action classifier in approvals keeps plan_lint and approvals.case_is_read_only in lockstep."""
+        from qa_sdet import approvals
+
+        cases = [
+            {"id": "TC-1", "ticket": "PROJ-810", "ac": "AC-1", "title": "Chained", "route": "/a", "priority": "P1",
+             "steps": ["Verify the list, then click Save"], "expected": "Saved"},
+            {"id": "TC-2", "ticket": "PROJ-810", "ac": "AC-1", "title": "Export", "route": "/a", "priority": "P1",
+             "steps": ["Export the active alarms CSV"], "expected": "CSV downloaded"},
+            {"id": "TC-3", "ticket": "PROJ-810", "ac": "AC-1", "title": "Quoted", "route": "/a", "priority": "P1",
+             "steps": ["View 'Update History' page"], "expected": "History shown"},
+        ]  # fmt: skip
+        plan = self._plan(cases)
+        d = self.rundir("2026-12-08-PROJ-810-classifier", plan=plan)
+        warns = plan_lint.approval_warnings(plan, d)
+        self.assertTrue(any("TC-1's steps change data" in w for w in warns), warns)
+        self.assertTrue(any("TC-2's steps change data" in w for w in warns), warns)
+        self.assertFalse(any("TC-3" in w for w in warns), warns)
+        self.assertFalse(approvals.case_is_read_only(cases[0]))
+        self.assertFalse(approvals.case_is_read_only(cases[1]))
+        self.assertTrue(approvals.case_is_read_only(cases[2]))

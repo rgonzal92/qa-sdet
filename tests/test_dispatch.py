@@ -1800,3 +1800,51 @@ class BriefLines(Base):
             "equivalent evidence already on hand",
         ):
             self.assertIn(phrase, text, phrase)
+
+    def test_single_ticket_plan_omitting_case_ticket_still_emits_test_data_acs_and_questions(self):
+        """Regression test: when a single-ticket plan omits `case.ticket`, the brief falls back to that one ticket's
+        key for TEST DATA, Acceptance criteria (`mine` and `rest`), and ticket-tagged questions/decisions."""
+        run = self.proj / "qa-out/tickets/PROJ-77"
+        run_folder.data(run).mkdir(parents=True)
+        case = {"id": "TC-1", "ac": "AC-1", "route": "/form", "title": "Save 130", "steps": ["Open"], "expected": "Ok"}
+        plan = {
+            "kind": "ticket",
+            "tickets": [
+                {
+                    "key": "PROJ-77",
+                    "acs": [
+                        {"id": "AC-1", "text": "Saves 130"},
+                        {"id": "AC-2", "text": "Rejects 131"},
+                    ],
+                    "plan": {"test_data": ["Zone qa-sdet-77"]},
+                }
+            ],
+            "cases": [case],
+            "questions": [
+                {"text": "Q1 [HIGH] Allow zero?", "ticket": "PROJ-77", "assumption": "0 is allowed"},
+                {"text": "Q2 [LOW] Trim spaces?", "ticket": "PROJ-77", "status": "resolved", "answer": "Yes"},
+            ],
+            "approvals": {"reviewed": True, "items": []},
+        }
+        text = self.brief(run, plan, case)
+        self.assertIn("TEST DATA", text)
+        self.assertIn("- PROJ-77: Zone qa-sdet-77", text)
+        self.assertIn("## Acceptance criteria your cases check\n- PROJ-77 AC-1: Saves 130", text)
+        self.assertIn("## Other acceptance criteria of their tickets", text)
+        self.assertIn("- PROJ-77 AC-2: Rejects 131", text)
+        self.assertIn("- Q1 [HIGH] Allow zero?", text)
+        self.assertIn("- Q2 [LOW] Trim spaces? → Yes", text)
+
+        # Control: multi-ticket plan with case omitting `ticket` does NOT guess either ticket
+        multi = {
+            **plan,
+            "tickets": [
+                *plan["tickets"],
+                {"key": "PROJ-78", "acs": [{"id": "AC-1", "text": "Other"}], "plan": {"test_data": ["Other data"]}},
+            ],
+        }
+        multi_text = self.brief(run, multi, case)
+        self.assertNotIn("TEST DATA", multi_text)
+        self.assertNotIn("Zone qa-sdet-77", multi_text)
+        self.assertNotIn("## Acceptance criteria", multi_text)
+        self.assertNotIn("Allow zero?", multi_text)

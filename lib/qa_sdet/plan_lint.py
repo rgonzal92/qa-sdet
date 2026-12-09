@@ -68,99 +68,6 @@ def refusals(
     )
 
 
-QUOTED = r"(?:'[^'\n]{1,80}'|\"[^\"\n]{1,80}\")"  # a title or label a step quotes
-CONTAINER = (
-    r"(?:modal|dialog|drawer|form|tab|panel|section|page|header|title|label|tooltip|card|screen|view|column|badge|menu"
-    r"|dropdown)"
-)
-COMMIT = (  # what makes a form's change stick: with none, Cancel undoes what a step typed
-    r"save|submit|confirm|apply|delete|remove|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import|"
-    r"publish|archive|restore|reset|revoke|invite|override"
-)
-WRITE_STEP_RE = re.compile(  # a step that changes the app's data, or takes an action a rule may gate, once cleaned
-    r"\bsetup:"
-    r"|\bset\s+enabled\s+to\s+off\b|\bturn\s+(?:off|on)\b|\bopt[- ]out\b|\bexport(?:s|ed|ing)?\b"
-    r"|\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|command|message|invite|test|report)s?\b"
-    r"|\b(?:click|press|tap|hit)\s+(?:the\s+|on\s+)?['\"]?(?:send|apply|confirm)\b"
-    r"|\bclear\s+(?:the\s+|an?\s+|all\s+)?(?:alarm|alert|event|override|schedule|queue|notification|assignment|device"
-    r"|record|rule|lock|data|history)s?\b"
-    r"|\badd\b[^.;]{0,40}?\band\s+(?:save|submit|confirm|apply)\b"
-    r"|\badd\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?!filters?\b|columns?\b|tab\s+view\b|sorts?\b|search\b|to\s+view\b)[a-z]\w*"
-    r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b"
-    r"|\b(?:create|save|edit|update|modify|delete|remove|upload|import|submit|publish|archive|restore|reset|revoke"
-    r"|invite|override|deactivate|disable|enable|toggle|assign|unassign|trigger|resync|synchronize|sync)\b",
-    re.I,
-)
-SOFT_WRITES = ("edit", "create", "update", "modify")  # opening a form and typing in it: Cancel undoes them
-# what a step only opens, reads or undoes, dropped before WRITE_STEP_RE reads it (found live: a modal's title, a
-# filter toggle and a cancelled edit each read as a write, while deactivate, export and send were missed)
-SCRUBS = tuple(
-    (re.compile(p, re.I), to)
-    for p, to in (
-        (rf"\b((?:open|inspect|view|hover(?:\s+over)?|see|find|navigate\s+to|go\s+to)\s+(?:the\s+)?){QUOTED}", r"\1"),
-        (rf"{QUOTED}(?=\s+{CONTAINER}\b)", " "),
-        (rf"{QUOTED}(?=\s+(?:button|link|icon)\s+(?:to\s+open|that\s+opens|opens)\b)", " "),
-        (
-            r"\btoggle\s+(?:the\s+)?(?:quick\s+)?(?:filters?|dark\s+mode|light\s+mode|theme|columns?|sidebar|drawer"
-            r"|panel|preview|sort(?:ing)?|view|details|expand|collapse|visibility|legend|map|layer|menu|dropdown"
-            r"|search|group(?:ing)?|compact|grid|list|show/hide)\b",
-            " ",
-        ),
-        (
-            r"\b(?:close|inspect|view|navigate\s+to|go\s+to|hover(?:\s+over)?)\s+(?:the\s+)?(?:edit|create|new"
-            r"|delete|add)\s+(?:form|modal|dialog|drawer|page|view|screen|panel|tab)\b",
-            " ",
-        ),
-        (
-            r"\b(?:is|are|stays|remains|appears|becomes|was|were)\s+(?:still\s+)?(?:not\s+)?(?:disabled|enabled|hidden"
-            r"|visible|shown|saved|unchanged|created|deleted|exported|sent|updated)\b",
-            " ",
-        ),
-        (
-            r"\b(?:nothing|not|never)\s+(?:is\s+|gets\s+|was\s+|been\s+)?(?:saved|created|edited|deleted|sent|exported"
-            r"|updated|removed)\b",
-            " ",
-        ),
-        (r"\bwithout\s+saving\b|\bdo\s+not\s+save\b|\bdon'?t\s+save\b|\bdiscard\w*", " "),
-        (r"\bin\s+sync\b", " "),
-        (
-            r"\b(?:sync|synchroni[sz]\w*)\s+(?:option|mode|setting|type|status|state|column|field|value|filter"
-            r"|dropdown|indicator|badge|label|header|section|tab|view|panel|source|interval|method|schedule|policy)s?\b",
-            " ",
-        ),
-        (
-            r"\b(?:disabled|enabled)\s+(?:button|state|badge|field|input|control|tab|alarm|receiver|device|record"
-            r"|rule|schedule|flag|option|item|row|entry)s?\b",
-            " ",
-        ),
-        (
-            r"\b(?:create|save|edit|update|delete|remove|export|import|upload|submit|deactivate|disable|enable|assign"
-            r"|sync)\s+(?:permission|access|role|title|label|header)s?\b",
-            " ",
-        ),
-        (r"\bwait\s+for\b[^.;]{0,80}", " "),  # a passive wait is CONDITIONAL_RE's and WAIT_RE's
-    )
-)
-CLICK_RE = re.compile(r"\b(?:click|press|tap|hit|select|choose|use)\b", re.I)
-NAMED_CONTROL_RE = re.compile(  # `Save button` in a step that clicks nothing: a control it only looks at
-    r"\b(?:create|save|edit|update|delete|remove|export|import|upload|submit|deactivate|disable|enable|assign|sync"
-    r"|send|apply|confirm)\s+(?:button|icon|link|tab|menu|option|item)s?\b",
-    re.I,
-)
-ASSERT_RE = re.compile(r"\s*(?:verify|confirm|check|assert|ensure|observe|inspect|read|note|expect|see)\b", re.I)
-CHAINED_RE = re.compile(  # an assertion step that goes on to change something: `Verify X, then click Save`
-    rf"(?:;|,?\s+(?:then|and))\s+(?=(?:click\s+(?:the\s+)?(?:{COMMIT})|create|save|delete|remove|deactivate|disable"
-    r"|export|send|sync|trigger|clear|assign|upload|import|submit)\b)",
-    re.I,
-)
-CANCEL_RE = re.compile(r"\b(?:click|press|tap|hit|choose|select)\s+(?:the\s+|on\s+)?['\"]?(?:cancel|close)\b", re.I)
-COMMIT_RE = re.compile(rf"\b(?:{COMMIT})\b", re.I)
-PREREQ_WRITE_RE = re.compile(  # a prerequisite written as an order: something the run would do, not find
-    r"\s*(?:create|save|delete|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import"
-    r"|run\s+(?:a\s+|the\s+)?command)\b",
-    re.I,
-)
-PASSIVE_RE = re.compile(r"\b(?:role|permission|access|flag|already|exists?|must\s+be|has|is|are)\b", re.I)
 CONDITIONAL_RE = re.compile(  # references/planning.md, Cases: no `if … otherwise`
     r"\bif\b[^.?!]{1,80}?\b(?:then|otherwise|becomes?|appears?|shows?|exists?|is\s+(?:enabled|disabled|visible"
     r"|present|available|shown|active|missing|absent))\b|\botherwise\b|\bif\s+(?:available|present|enabled"
@@ -234,14 +141,6 @@ LIMIT_RE = re.compile(
     re.I,
 )
 CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:to|[-–—]|through)\s*\d{1,2}:\d{2}\b", re.I)
-# Capitalized two-word UI option/label naming Sync (`Time Sync`, `Auto Sync`, `Sync Source`) is a label, not a sync
-# action; imperative verbs (`Click Sync`, `Trigger Sync`, `Force Sync`) and targets (`Sync Now`, `Sync All`) stay one.
-_SYNC_VERBS = r"Click|Press|Tap|Hit|Trigger|Run|Execute|Perform|Start|Force|Manual|Full|Retry|Initiate|Do|To|And|Then"
-_SYNC_ACT_NEXT = r"Now|All|Device|Devices|Receiver|Receivers|Controller|Controllers|Record|Records|Data|Schedule|Schedules|Unit|Units|Node|Nodes|Target|Targets"
-UI_SYNC_LABEL_RE = re.compile(
-    rf"(?<!\w)(?:(?!\b(?:{_SYNC_VERBS})\b)[A-Z][A-Za-z0-9-]*\s+Sync\b"
-    rf"|\bSync\s+(?!\b(?:{_SYNC_ACT_NEXT})\b)[A-Z][A-Za-z0-9-]*)"
-)
 BAN_RE = plan_file.BAN_RE
 APPROVAL_RE = plan_file.APPROVAL_RE
 CONDITIONAL_RULE_RE = plan_file.CONDITIONAL_RULE_RE
@@ -318,28 +217,16 @@ def rule_kinds(rules: str) -> RuleKinds:
     return kinds
 
 
-def _actions(step: str) -> str:
-    """What a step does, for WRITE_STEP_RE: a pure check (`Verify Save is disabled`) is nothing unless it goes on to
-    change something, and the titles it opens, the toggles that only change a view, the states it reads and a control
-    it only looks at are dropped."""
-    if ASSERT_RE.match(step):
-        if not (m := CHAINED_RE.search(step)):
-            return ""
-        step = step[m.end() :]
-    step = UI_SYNC_LABEL_RE.sub(" ", step)
-    for pattern, to in SCRUBS:
-        step = pattern.sub(to, step)
-    return step if CLICK_RE.search(step) else NAMED_CONTROL_RE.sub(" ", step)
-
-
 def _write_cue(case: CaseRead) -> str:
     """The first change a case's steps make, as written (lower case), or ''. Opening a create/edit form and cancelling
     is handled as an `operational` approval via `_open_form_cue` (edit mode can lock records; Enter can submit)."""
-    cancel_only = any(CANCEL_RE.search(s) for s in case.steps) and not any(COMMIT_RE.search(a) for a in case.acts)
+    cancel_only = any(approvals.CANCEL_RE.search(s) for s in case.steps) and not any(
+        approvals.COMMIT_RE.search(a) for a in case.acts
+    )
     for act in case.acts:
-        for m in WRITE_STEP_RE.finditer(act):
+        for m in approvals.WRITE_STEP_RE.finditer(act):
             cue = " ".join(m.group(0).lower().split())
-            if not (cancel_only and (cue in SOFT_WRITES or cue.startswith("add "))):
+            if not (cancel_only and (cue in approvals.SOFT_WRITES or cue.startswith("add "))):
                 return cue
     return ""
 
@@ -348,11 +235,11 @@ def _open_form_cue(case: CaseRead) -> str:
     """Opening a create/edit form or dialog (even if cancelled: edit mode can lock records or Enter can submit)."""
     if hit := approvals.open_edit_form_cue(case.steps):
         return hit
-    if any(CANCEL_RE.search(s) for s in case.steps):
+    if any(approvals.CANCEL_RE.search(s) for s in case.steps):
         for act in case.acts:
-            for m in WRITE_STEP_RE.finditer(act):
+            for m in approvals.WRITE_STEP_RE.finditer(act):
                 cue = " ".join(m.group(0).lower().split())
-                if cue in SOFT_WRITES or cue.startswith("add "):
+                if cue in approvals.SOFT_WRITES or cue.startswith("add "):
                     return cue
     return ""
 
@@ -366,11 +253,7 @@ def _prereq_cue(case: CaseRead) -> str:
     """A prerequisite that is an order (`Setup: create record qa-sdet-1`, `Create zone 7`), not a state the case finds
     (`Role: editor`, `Record exists`, `Setup: zone 7 exists`): the first, as written, or ''. The explorer never does
     what a prerequisite says (found in the fixture runs: `Setup: save zone ...` there left its case BLOCKED)."""
-    for part in (p for text in case.prereqs for p in text.split(";")):
-        _, setup, after = part.lower().rpartition("setup:")
-        if (m := PREREQ_WRITE_RE.match(after)) and not PASSIVE_RE.search(after):
-            return ("setup: " if setup else "") + " ".join(m.group(0).split())
-    return ""
+    return approvals.prereq_cue(case.prereqs)
 
 
 def _has_valid_live_checks(c: JsonObj) -> bool:
@@ -397,7 +280,7 @@ def _case_read(c: JsonObj, items: list[approvals.ApprovalItem], tickets: list[Js
         id=cid,
         title=plan_file.text(c.get("title")),
         steps=steps,
-        acts=[_actions(s) for s in steps],
+        acts=[approvals.step_acts(s) for s in steps],
         prereqs=plan_file.texts(c.get("prerequisites")),
         named=bool(mine),
         has_live_checks=_has_valid_live_checks(c),

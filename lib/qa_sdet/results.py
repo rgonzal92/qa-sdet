@@ -1294,11 +1294,28 @@ def kept(c: JsonObj) -> JsonObj:
     return {**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True}
 
 
+def _impact_entries_of(key: str, testing: Testing, cases: list[JsonObj]) -> Sequence[JsonObj]:
+    """Raw `impact_map` entries owned by ticket `key` when `testing.impact` was not built (`judged=False`),
+    applying the same ownership scoping as `_locations_of`."""
+    raw_entries = testing.impact_entries
+    keys = list(testing.known)
+    if len(keys) < 2:
+        return raw_entries
+    owner = {str(c["id"]): c.get("ticket") for c in cases}
+
+    def _pick(entry: JsonObj) -> str:
+        raw_cases = entry.get("covering_cases")
+        named = [str(c).strip() for c in raw_cases if str(c).strip()] if isinstance(raw_cases, list) else []
+        return next((str(owner[i]) for i in named if owner.get(i) in keys), keys[0])
+
+    return [entry for entry in raw_entries if _pick(entry) == key]
+
+
 def _ticket_excluded(ticket: JsonObj, cases: list[JsonObj], testing: Testing) -> list[tuple[str, str, str, bool]]:
-    """excluded_acs() for one ticket using its scoped impact_map locations (or raw impact_entries when unjudged)."""
+    """excluded_acs() for one ticket using its scoped impact_map locations (or scoped impact_entries when unjudged)."""
     key = ticket["key"]
     locs = _locations_of(key, testing, cases) if testing.impact is not None else ()
-    raw = () if testing.impact is not None else testing.impact_entries
+    raw = () if testing.impact is not None else _impact_entries_of(key, testing, cases)
     return excluded_acs(ticket, locs, raw)
 
 

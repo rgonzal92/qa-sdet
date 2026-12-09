@@ -206,6 +206,48 @@ class Targets(unittest.TestCase):
         self.assertEqual(approvals.for_cases(plan(item("A1", target="One receiver")), None).refusals, [])  # a warning
 
 
+class StepClassifier(unittest.TestCase):
+    """Shared step-action classifier (`step_acts`, `case_is_read_only`, `is_read_only_target_scope`) used by both
+    approvals and plan_lint so the two never disagree."""
+
+    def test_case_is_read_only_handles_chained_writes_exports_and_quoted_titles(self):
+        for steps, want in (
+            (["Verify the list, then click Save"], False),
+            (["Export the active alarms CSV"], False),
+            (["Verify row exists, then click 'Edit' button"], False),
+            (["View 'Update History' page"], True),
+            (["Select 'Time Sync' in Mode dropdown"], True),
+            (["Verify Save button is disabled"], True),
+            (["Toggle quick filter", "Observe Export button stays hidden"], True),
+        ):
+            with self.subTest(steps=steps):
+                self.assertIs(approvals.case_is_read_only({"steps": steps}), want, steps)
+        self.assertFalse(
+            approvals.case_is_read_only({"steps": ["Open the list"], "prerequisites": "Setup: create record qa-sdet-1"})
+        )
+        self.assertTrue(
+            approvals.case_is_read_only({"steps": ["Open the list"], "prerequisites": "Setup: zone qa-sdet-1 exists"})
+        )
+
+    def test_is_read_only_target_scope_never_drops_chained_write_or_export_and_drops_quoted_view(self):
+        cases = [
+            {"id": "TC-1", "route": "/a", "steps": ["Verify the list, then click Save"]},
+            {"id": "TC-2", "route": "/a", "steps": ["Export the active alarms CSV"]},
+            {"id": "TC-3", "route": "/a", "steps": ["View 'Update History' page"]},
+        ]
+        p = plan(
+            item("A1", kind="target_scope", status="pending", cases=["TC-1"]),
+            item("A2", kind="target_scope", status="pending", cases=["TC-2"]),
+            item("A3", kind="target_scope", status="pending", cases=["TC-3"]),
+            cases=cases,
+        )
+        scoped = approvals.for_cases(p, ["TC-1", "TC-2", "TC-3"])
+        self.assertEqual([i.id for i in scoped.dropped], ["A3"])
+        self.assertTrue(any(r.startswith("A1 ") for r in scoped.refusals), scoped.refusals)
+        self.assertTrue(any(r.startswith("A2 ") for r in scoped.refusals), scoped.refusals)
+        self.assertFalse(any(r.startswith("A3 ") for r in scoped.refusals), scoped.refusals)
+
+
 class OneReader(unittest.TestCase):
     def test_only_approvals_spells_the_plans_approvals_key(self):
         """#64: plan.json's `approvals` is read in one module, so the gate and the brief can't scope it two ways."""

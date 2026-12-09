@@ -48,7 +48,6 @@ if TYPE_CHECKING:  # NOSONAR
 
 # ---------- records, display ids, evidence, outcome; then the head and one builder per section.
 # A builder returns the section's blocks, [] when it has nothing to say; `report` gives each that has a heading.
-OUTCOMES = ("Failed", "Blocked", "Inconclusive", "Partially Passed", "Passed")  # an exploration's, worst first
 QA_STATUSES = ("FAILED", "BLOCKED", "PASSED")  # a ticket's (results.TicketVerdict.qa_status), worst first
 NOT_TESTED_YET = "Not tested yet"  # a plan, or a folder no run reported to yet: no verdict, no outcome (GLOSSARY)
 NOT_PLANNED_YET = "Not planned yet"  # an analysis

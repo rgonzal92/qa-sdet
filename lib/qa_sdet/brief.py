@@ -140,12 +140,25 @@ RULES_NOTE = (
 )
 
 
+def _single_ticket_key(plan: JsonObj) -> str:
+    """When a plan has exactly one ticket, return its canonical upper-cased key; else ''."""
+    tickets = plan_file.tickets(plan)
+    return plan_file.key(tickets[0]) if len(tickets) == 1 else ""
+
+
+def _given_ticket_keys(job: Job) -> set[str]:
+    """Ticket keys covered by `job.given`; on a single-ticket plan, a given case omitting `ticket` falls back to that
+    one ticket's key (matching `results.merged_cases` and `plan_lint._case_read`)."""
+    fallback = _single_ticket_key(job.plan)
+    return {k for c in job.given if (k := _flat(c.get("ticket")).upper() or fallback)}
+
+
 def _test_data(job: Job) -> list[str]:
     """A ticket brief's TEST DATA block: the plan's `test_data` of each ticket whose cases it gives, one line a ticket.
     Found live: the plan named a ticket's records, the brief didn't, and an explorer opened another shared record. Found
     live too: read as a closed list, it blocked read-only clicks on a kind it never named (a compare view's second
     variant), so it guards against substituting a record of a kind it names, and RULES limits the rest."""
-    keys = {_flat(c.get("ticket")).upper() for c in job.given}
+    keys = _given_ticket_keys(job)
     lines = []
     for t in plan_file.tickets(job.plan):
         v = (own if isinstance(own := t.get("plan"), dict) else {}).get("test_data")
@@ -432,7 +445,7 @@ def _plan_questions(job: Job):
     """The plan's questions a ticket brief prints: those of its given cases' tickets, and those of no ticket."""
     from . import results  # results sits below this module
 
-    keys = {_flat(c.get("ticket")).upper() for c in job.given}
+    keys = _given_ticket_keys(job)
     return [
         q for q in results.question_items(job.plan, "plan") if not q["ticket"] or _flat(q["ticket"]).upper() in keys
     ]
@@ -525,7 +538,7 @@ def _brief_cases(job: Job):
                 out.append(core.short(f"  Why: {why}", LINE_CHARS))
             expected = plan_file.text(c.get("expected"))
             out += [f"  {i}. {x}" for i, x in enumerate(steps, 1)] + ([f"  Expected: {expected}"] if expected else [])
-        keys = {_flat(c.get("ticket")).upper() for c in cases}
+        keys = _given_ticket_keys(job)
         acs = [
             (_flat(t.get("key")), a)
             for t in plan_file.tickets(job.plan)
@@ -536,7 +549,8 @@ def _brief_cases(job: Job):
             from . import results  # results sits below this module
 
             # found live: an explorer given one case checked three more AC of its ticket, all listed alike
-            own = {(_flat(c.get("ticket")).upper(), a) for c in cases for a in results.case_acs(c)}
+            fallback = _single_ticket_key(job.plan)
+            own = {(_flat(c.get("ticket")).upper() or fallback, a) for c in cases for a in results.case_acs(c)}
 
             def _ac_line(k: str, a: JsonObj) -> str:
                 ex = plan_file.ac_exclusion(a)

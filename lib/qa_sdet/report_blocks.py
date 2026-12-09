@@ -73,7 +73,6 @@ BLOCKED_FIX = {
     "other": "Resolve what blocked {0}, then retest {0}",
 }
 QUESTION_RANK = ("Blocking", "High", "Low")  # a question's rank in words, by results.question_rank
-COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 VIDEO_ATTACH_MB = 10  # a bug's video bigger than this is said in the handoff: Jira may refuse it as an attachment
 # a ticket's drift the plan gives no words for (results.drift_of), as the Jira comment and REPORT.md say it
 DRIFT_UNSAID = "the ticket changed in Jira after its test plan was made"
@@ -763,49 +762,10 @@ def location_said(x: Location, bugs):
     return word, "no case on its page" if x.status == "uncovered" else ""
 
 
-def ac_word(r: results.AcResult):
-    """An AC status as a sentence starts it: `Met`, `Not met`, `Requires clarification`."""
-    return r.status[:1] + r.status[1:].lower()
-
-
-def ac_note(r: results.AcResult):
-    """Why an AC has its status, in plain words, unescaped: `TC-2 failed (BUG-1)`, `Q1 (TC-4 inconclusive)`, `TC-8
-    blocked`, `TC-1 passed on an earlier build only; TC-3 not run`; '' for Met."""
-    ids = lambda xs: ", ".join(disp_id(x) for x in xs)
-    stuck = ", ".join(f"{disp_id(c)} {RESULT_SAID.get(st, 'not run')}" for c, st in r.stuck)
-    if r.status == "Not Met":
-        named = ", ".join(results.bug_in_line(b) for b in r.bugs)
-        return (f"{ids(r.failed)} failed" if r.failed else "") + (f" ({named})" if r.failed and named else named)
-    if r.status == "Requires Clarification":
-        if not r.asked:
-            return f"{', '.join(r.questions)} open"
-        return (
-            f"{', '.join(r.questions)} ({ids(r.asked)} inconclusive)" if r.questions else f"{ids(r.asked)} inconclusive"
-        )
-    if r.status == "Not Verified":
-        if r.excluded_reason:
-            return f"not tested: {r.excluded_reason}"
-        return {"no id": "no id, so no case can cover it"}.get(r.gap, r.gap) or stuck
-    gaps = [
-        f"{ids(r.prior)} passed on an earlier build only" if r.prior else "",
-        stuck,
-        "requirements changed" if r.drift else "",
-        f"not tested: {r.excluded_reason}" if r.excluded_reason else "",
-        ", ".join(f"{results.bug_in_line(b)} ({severity(b)})" for b in r.bugs),
-    ]
-    return "; ".join(x for x in gaps if x)
-
-
 # ---------- the words REPORT.md and the Jira comment both say, plain: each output escapes them once, where it writes
 def sentence(text):
     """Text ended as a sentence: a `.` unless it ends in one already (or `!`, `?`, `…`, `:`)."""
     return f"{text}." if text and text[-1] not in ".!?…:" else text
-
-
-def ac_result(r: results.AcResult):
-    """An AC's result: `Met`, `Not met: TC-2 failed (BUG-1)`, `Not verified: TC-8 blocked`, ..."""
-    note = ac_note(r)
-    return f"{ac_word(r)}: {note}" if note else ac_word(r)
 
 
 def fix_version(t):

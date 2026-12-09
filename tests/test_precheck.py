@@ -12,7 +12,7 @@ from pathlib import Path
 
 from support import MemBase, cli
 
-from qa_sdet import approvals, audit, brief, core, ops, plan_file, plan_lint, precheck, report, run_folder
+from qa_sdet import approvals, audit, brief, core, impact_map, ops, plan_file, plan_lint, precheck, report, run_folder
 
 
 def _ticket_plan(cases, items=(), reviewed=True, key="PROJ-900"):
@@ -523,6 +523,7 @@ class ResolutionPlansIssueC(MemBase):
                     "route": "/schedules",
                     "prerequisites": "No scheduled task due on Device-101",
                     "steps": ["Move Device-101 into temp group", "Save"],
+                    "impact_ids": ["IMP-1"],
                     "live_checks": [
                         {
                             "route": "/schedules",
@@ -535,6 +536,15 @@ class ResolutionPlansIssueC(MemBase):
             items=[apr],
             reviewed=False,
         )
+        plan["impact_map"] = [
+            {
+                "id": "IMP-1",
+                "area": "Schedules",
+                "component": "Device group",
+                "route": "/schedules",
+                "covering_cases": ["TC-1"],
+            }
+        ]
         run = self._make_run("PROJ-911-always", plan)
         code, out, err = cli(
             "precheck-record",
@@ -565,14 +575,27 @@ class ResolutionPlansIssueC(MemBase):
         self.assertEqual(plans[3]["label"], precheck.SKIP_LABEL)
         self.assertEqual(plans[3]["action"], "skip")
 
-        # Applying P3 (out_of_scope) marks AC-1 excluded by user, appends out_of_scope, removes TC-1, leaves lint clean
+        # Applying P3 (out_of_scope) marks AC-1 excluded by user, appends ticket-level plan.out_of_scope,
+        # updates impact_map.covering_cases + exclusion_reason, removes TC-1, leaves lint & report clean
         code, msg, err = cli("precheck-apply", str(run), "TC-1", "P3")
         self.assertEqual(code, 0, (msg, err))
         updated = plan_file.load(run)
         self.assertEqual(updated["cases"], [])
-        self.assertTrue(updated["out_of_scope"])
+        self.assertNotIn("out_of_scope", updated)
+        t_oos = updated["tickets"][0]["plan"]["out_of_scope"]
+        self.assertEqual(len(t_oos), 1)
+        self.assertIn("AC-1:", t_oos[0])
         self.assertEqual(updated["tickets"][0]["acs"][0]["excluded"]["decided_by"], "user")
+        self.assertEqual(updated["impact_map"][0]["covering_cases"], [])
+        self.assertTrue(updated["impact_map"][0]["exclusion_reason"])
+        self.assertEqual(updated["impact_map"][0]["decided_by"], "user")
+        imap = impact_map.read(updated, [], run)
+        self.assertEqual(imap.uncovered, [])
+        self.assertEqual(imap.locations[0].status, "excluded")
         self.assertEqual(plan_lint.uncovered_said(updated, updated["cases"], run), [])
+        rendered = report.render_report(run)
+        self.assertIn("Out of scope: AC-1:", rendered)
+        self.assertIn("Schedules, Device group: left out:", rendered)
 
     def test_skip_plan_records_blocked_without_explorer_run(self):
         plan = _ticket_plan(
@@ -735,6 +758,355 @@ class ResolutionPlansIssueC(MemBase):
         self.assertIn("warning: 10 min is under the 15-min realistic explorer runtime", why_short)
         self.assertIn("will likely run out", precheck.short_window_warning("2026-12-08 14:00-14:03 -06:00"))
         self.assertEqual(precheck.short_window_warning("2026-12-08 14:00-14:15 -06:00"), "")
+
+    def test_window_math_overnight_blackouts_dst_iso_and_compound_rules(self):
+        """Regression tests for overnight blackouts, DST fall-back/spring-forward, ISO parse_window ordering,
+        reversed explicit dates, semicolon-separated rules, and multiple blackouts per line."""
+        # 1. Overnight blackout (22:00-06:00) carried over from yesterday blocks 02:00 -> jumps to 06:00
+        win_night, _ = precheck.compute_window(
+            [], rules="- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
+        )
+        self.assertEqual(win_night, "2026-12-08 06:00-06:15 UTC")
+        # Overnight blackout starting same evening blocks 23:30 -> rolls to next day 06:00
+        win_late, _ = precheck.compute_window(
+            [], rules="- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 23, 30, tzinfo=UTC)
+        )
+        self.assertEqual(win_late, "2026-12-09 06:00-06:15 UTC")
+
+        # 2. DST fall-back (America/Chicago 2026-11-01): fold=1 (07:10 UTC = 01:10 CST -06:00) never emits expired -05:00
+        fb_now = datetime(2026, 11, 1, 7, 10, tzinfo=UTC)
+        win_fb, _ = precheck.compute_window([], now=fb_now, tz="America/Chicago")
+        self.assertEqual(win_fb, "2026-11-01 01:15-01:30 -06:00 (America/Chicago)")
+        parsed_fb = precheck.parse_window(win_fb or "", fb_now)
+        self.assertEqual(
+            parsed_fb, (datetime(2026, 11, 1, 7, 15, tzinfo=UTC), datetime(2026, 11, 1, 7, 30, tzinfo=UTC))
+        )
+        # Fall-back straddling boundary (06:50 UTC = 01:50 CDT -05:00 -> 01:55 -05:00 to 01:10 -06:00) round-trips
+        fb_straddle = datetime(2026, 11, 1, 6, 50, tzinfo=UTC)
+        win_fbs, _ = precheck.compute_window([], now=fb_straddle, tz="America/Chicago")
+        self.assertEqual(win_fbs, "2026-11-01T01:55-05:00 to 2026-11-01T01:10-06:00 (America/Chicago)")
+        self.assertEqual(
+            precheck.parse_window(win_fbs or "", fb_straddle),
+            (datetime(2026, 11, 1, 6, 55, tzinfo=UTC), datetime(2026, 11, 1, 7, 10, tzinfo=UTC)),
+        )
+
+        # 3. DST spring-forward (America/Chicago 2026-03-08): 02:00-02:59 does not exist -> never emitted
+        sf_now = datetime(2026, 3, 8, 7, 56, tzinfo=UTC)  # 01:56 CST
+        win_sf, _ = precheck.compute_window([], now=sf_now, tz="America/Chicago")
+        self.assertEqual(win_sf, "2026-03-08 03:00-03:15 -05:00 (America/Chicago)")
+        self.assertEqual(
+            precheck.parse_window(win_sf or "", sf_now),
+            (datetime(2026, 3, 8, 8, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 15, tzinfo=UTC)),
+        )
+        sf_straddle = datetime(2026, 3, 8, 7, 50, tzinfo=UTC)  # 01:50 CST -> 01:55 -06:00 to 03:10 -05:00
+        win_sfs, _ = precheck.compute_window([], now=sf_straddle, tz="America/Chicago")
+        self.assertEqual(win_sfs, "2026-03-08T01:55-06:00 to 2026-03-08T03:10-05:00 (America/Chicago)")
+        self.assertEqual(
+            precheck.parse_window(win_sfs or "", sf_straddle),
+            (datetime(2026, 3, 8, 7, 55, tzinfo=UTC), datetime(2026, 3, 8, 8, 10, tzinfo=UTC)),
+        )
+
+        # 4. parse_window: ISO without seconds parsed before _DATE_CLOCK_RANGE_RE; reversed explicit end date -> None
+        ref = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+        self.assertEqual(
+            precheck.parse_window("2026-12-08T14:00-06:00 to 2026-12-08T14:15-06:00", ref),
+            (datetime(2026, 12, 8, 20, 0, tzinfo=UTC), datetime(2026, 12, 8, 20, 15, tzinfo=UTC)),
+        )
+        self.assertIsNone(precheck.parse_window("2026-12-09 14:00 to 2026-12-08 14:15 UTC", ref))
+        self.assertIsNone(precheck.parse_window("2026-12-08 14:00 to 2026-12-08 13:00 UTC", ref))
+
+        # 5. parse_window_rules: semicolon clauses AND multiple blackouts on one line
+        wr_semi = precheck.parse_window_rules("- Allowed hours 08:00-17:00; avoid 12:00-13:00")
+        self.assertEqual(wr_semi.allowed_start, (8, 0))
+        self.assertEqual(wr_semi.allowed_end, (17, 0))
+        self.assertEqual(wr_semi.blackouts, (((12, 0), (13, 0)),))
+        wr_multi = precheck.parse_window_rules("- No testing 07:00-09:00 and 16:00-18:00")
+        self.assertEqual(wr_multi.blackouts, (((7, 0), (9, 0)), ((16, 0), (18, 0))))
+
+    def test_fill_parameters_pause_win_sibling_pending_and_regex_guards(self):
+        """Regression tests for _fill_parameters overwrites, immediate pause_win without alt slot in window param,
+        sibling pending approval preservation, and schedule/inactive regex edge cases."""
+        # Regex edge cases: bare `schedule`/`interval` are not windows; `schedule_window`/`time_interval` are
+        self.assertFalse(precheck.is_window_param("schedule"))
+        self.assertFalse(precheck.is_window_param("interval"))
+        self.assertTrue(precheck.is_window_param("schedule_window"))
+        self.assertTrue(precheck.is_window_param("time_interval"))
+        # Inactive device with scheduled task due during window stays a live device effect
+        mixed = "Move inactive device; scheduled task due during the approved window"
+        self.assertTrue(precheck.is_live_device_effect(mixed))
+        self.assertFalse(precheck.is_non_due_saved_record_change(mixed))
+        self.assertFalse(precheck.is_live_device_effect("Edit inactive scheduled task"))
+        self.assertTrue(precheck.is_non_due_saved_record_change("Edit inactive scheduled task"))
+        self.assertTrue(precheck.is_non_due_saved_record_change("Delete saved scheduler task (not due during the run)"))
+
+        # _fill_parameters overwrites stale window keys and fills blank `schedule` with target (not window!)
+        filled = precheck._fill_parameters(
+            {"window": "2026-12-08 09:00-09:15 UTC", "schedule": "", "cleanup": "keep old cleanup"},
+            window="2026-12-08 10:30-10:45 UTC",
+            baseline="rec base",
+            cleanup="new clean",
+            target="Schedule-7",
+        )
+        self.assertEqual(filled["window"], "2026-12-08 10:30-10:45 UTC")
+        self.assertEqual(filled["schedule"], "Schedule-7")
+        self.assertEqual(filled["cleanup"], "keep old cleanup")
+
+        # Target-switch plan overwrites stale target/baseline/cleanup/window on candidate approval_patch
+        fixed_now = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+        apr1 = {
+            "id": "APR-1",
+            "kind": "operational",
+            "summary": "Move Device-101 to temp group during window",
+            "target": "Device-101",
+            "cases": ["TC-1"],
+            "parameters": {
+                "window": "2026-12-08 10:00-10:15 UTC",
+                "target": "Device-101",
+                "baseline": "Old Device-101 baseline",
+                "cleanup": "Restore Device-101",
+            },
+            "status": "pending",
+        }
+        apr2 = {
+            "id": "APR-2",
+            "kind": "data_change",
+            "summary": "Edit sibling record",
+            "target": "Device-999",
+            "cases": ["TC-2"],
+            "parameters": {"cleanup": "Restore Device-999"},
+            "status": "pending",
+        }
+        plan = _ticket_plan(
+            [
+                {
+                    "route": "/schedules",
+                    "prerequisites": "No scheduled task due during the approved window",
+                    "steps": ["Move Device-101 into temp group", "Save"],
+                    "live_checks": [
+                        {"route": "/schedules", "check": "Check Device-101 schedules", "expect": "0 tasks due"}
+                    ],
+                },
+                {"route": "/devices", "steps": ["Edit Device-999", "Save"]},
+            ],
+            items=[apr1, apr2],
+            reviewed=False,
+        )
+        run = self._make_run("PROJ-915-params", plan)
+        precheck.record_check(
+            run,
+            precheck.RecordInput(
+                case_id="TC-1",
+                index=1,
+                status="fail",
+                observed="Busy 10:00-13:00 UTC on Device-101",
+                busy=("2026-12-08 10:00-13:00 UTC",),
+                candidates=("Device-202",),
+            ),
+        )
+        raw_pc = json.loads(run_folder.precheck(run).read_text())
+        raw_pc["checks"][0]["checked_at"] = "2026-12-08T10:00:00Z"
+        run_folder.precheck(run).write_text(json.dumps(raw_pc))
+
+        blockers = precheck.propose_plans(plan, run, now=fixed_now, rules="")
+        p1, p2 = blockers[0]["plans"][0], blockers[0]["plans"][1]
+        self.assertEqual(p1["approval_patch"]["parameters"]["window"], "2026-12-08 13:00-13:15 UTC")
+        p2_params = p2["approval_patch"]["parameters"]
+        self.assertEqual(p2_params["window"], "2026-12-08 13:00-13:15 UTC")
+        self.assertEqual(p2_params["target"], "Device-202")
+        self.assertIn("Device-202", p2_params["baseline"])
+        self.assertIn("Device-202", p2_params["cleanup"])
+
+        # Immediate pause-task plan (no candidates, alt free slot 3h ahead): window param must NOT embed alt free slot
+        precheck.record_check(
+            run,
+            precheck.RecordInput(
+                case_id="TC-1",
+                index=1,
+                status="fail",
+                observed="Busy 10:00-13:00 UTC on Device-101",
+                busy=("2026-12-08 10:00-13:00 UTC",),
+            ),
+        )
+        raw_pc = json.loads(run_folder.precheck(run).read_text())
+        raw_pc["checks"][0]["checked_at"] = "2026-12-08T10:00:00Z"
+        run_folder.precheck(run).write_text(json.dumps(raw_pc))
+        blockers_pause = precheck.propose_plans(plan, run, now=fixed_now, rules="")
+        pause_p2 = blockers_pause[0]["plans"][1]
+        self.assertNotIn("13:00", pause_p2["window"])
+        self.assertNotIn("13:00", pause_p2["approval_patch"]["parameters"]["window"])
+        self.assertIn("alt free slot: 2026-12-08 13:00-13:15 UTC", pause_p2["summary"])
+
+        # Applying P2 approves APR-1, keeps sibling APR-2 pending -> reviewed stays False, TC-1 not falsely stale
+        msg = precheck.apply_plan(run, "TC-1", "P2", now=fixed_now, rules="")
+        self.assertIn("reviewed=false", msg)
+        updated = plan_file.load(run)
+        ap = approvals.read(updated)
+        self.assertIs(ap.reviewed, False)
+        self.assertEqual(ap.items[0].status, "approved")
+        self.assertEqual(ap.items[1].status, "pending")
+        self.assertEqual(precheck.refusals(updated, run, ["TC-1"], now=fixed_now), [])
+
+    def test_multi_ticket_oos_scoping_and_stale_run_precheck_cleanup_and_per_case_build(self):
+        """Regression tests for multi-ticket (ticket, ac) OOS scoping, clearing stale run-precheck.json on
+        passing record_check or apply_plan, and per-case build + refreshed run_id in block_case."""
+        plan = {
+            "kind": "ticket",
+            "title": "PROJ-1, PROJ-2",
+            "tickets": [
+                {
+                    "key": "PROJ-1",
+                    "summary": "First ticket",
+                    "acs": [{"id": "AC-1", "text": "PROJ-1 AC-1"}],
+                    "plan": {"test_data": "Device-101"},
+                },
+                {
+                    "key": "PROJ-2",
+                    "summary": "Second ticket",
+                    "acs": [{"id": "AC-1", "text": "PROJ-2 AC-1"}],
+                    "plan": {"test_data": "Device-202"},
+                },
+            ],
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "ticket": "PROJ-1",
+                    "ac": "AC-1",
+                    "title": "Move Device-101",
+                    "route": "/schedules",
+                    "priority": "P1",
+                    "steps": ["Move Device-101", "Save"],
+                    "expected": "Saved",
+                    "live_checks": [
+                        {"route": "/schedules", "check": "Check 1", "expect": "ok"},
+                        {"route": "/schedules", "check": "Check 2", "expect": "ok"},
+                    ],
+                },
+                {
+                    "id": "TC-2",
+                    "ticket": "PROJ-2",
+                    "ac": "AC-1",
+                    "title": "Check Device-202",
+                    "route": "/devices",
+                    "priority": "P1",
+                    "steps": ["Inspect Device-202"],
+                    "expected": "Shown",
+                    "live_checks": [{"route": "/devices", "check": "Check 202", "expect": "ok"}],
+                },
+            ],
+            "impact_map": [
+                {"id": "IMP-1", "area": "Schedules", "route": "/schedules", "covering_cases": ["TC-1"]},
+                {"id": "IMP-2", "area": "Shared", "route": "/schedules", "covering_cases": ["TC-1", "TC-2"]},
+            ],
+            "approvals": {"reviewed": True, "items": []},
+        }
+        run = self._make_run("PROJ-1-PROJ-2-oos", plan)
+
+        # Record failure on build 1.0 and block TC-1, then record failure on build 2.0 and block TC-2
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-1", index=1, status="fail", observed="fail 1", build="1.0")
+        )
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-1", index=2, status="fail", observed="fail 2", build="1.0")
+        )
+        precheck.block_case(run, "TC-1")
+        pc1 = run_folder.load(run, run_folder.PRECHECK_RUN_SLUG)
+        self.assertIsInstance(pc1, dict)
+        rid1 = pc1["run_id"]
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-2", index=1, status="fail", observed="0 devices", build="2.0")
+        )
+        precheck.block_case(run, "TC-2")
+        pc2 = run_folder.load(run, run_folder.PRECHECK_RUN_SLUG)
+        self.assertIsInstance(pc2, dict)
+        self.assertNotEqual(pc2["run_id"], rid1)
+        by_id = {c["id"]: c for c in pc2["cases"]}
+        self.assertEqual(by_id["TC-1"]["build"], "1.0")
+        self.assertEqual(by_id["TC-2"]["build"], "2.0")
+
+        # Partial pass on TC-1 (1 of 2 checks) keeps TC-1 blocked; second pass removes ONLY TC-1 from run-precheck.json
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-1", index=1, status="pass", observed="ok 1", build="2.0")
+        )
+        self.assertEqual(precheck.blocked_ids(run), {"TC-1", "TC-2"})
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-1", index=2, status="pass", observed="ok 2", build="2.0")
+        )
+        self.assertEqual(precheck.blocked_ids(run), {"TC-2"})
+
+        # Passing TC-2 removes the last blocked case and deletes run-precheck.json
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-2", index=1, status="pass", observed="found", build="2.0")
+        )
+        self.assertEqual(precheck.blocked_ids(run), set())
+        self.assertFalse(run_folder.run_file(run, run_folder.PRECHECK_RUN_SLUG).exists())
+
+        # Now fail TC-1, mark out_of_scope via apply_plan -> ONLY PROJ-1 AC-1 excluded & PROJ-1 plan.out_of_scope set
+        precheck.record_check(
+            run,
+            precheck.RecordInput(
+                case_id="TC-1", index=1, status="fail", observed="always busy", busy=("always",), build="2.0"
+            ),
+        )
+        # Apply P3 (out_of_scope) on TC-1; also verify stale run-precheck entry for TC-1 is cleared if present
+        precheck.apply_plan(run, "TC-1", "P3")
+        updated = plan_file.load(run)
+        self.assertIn("excluded", updated["tickets"][0]["acs"][0])
+        self.assertNotIn("excluded", updated["tickets"][1]["acs"][0])
+        self.assertTrue(updated["tickets"][0]["plan"]["out_of_scope"])
+        self.assertNotIn("out_of_scope", updated["tickets"][1]["plan"])
+        self.assertEqual(updated["impact_map"][0]["covering_cases"], [])
+        self.assertTrue(updated["impact_map"][0]["exclusion_reason"])
+        self.assertEqual(updated["impact_map"][1]["covering_cases"], ["TC-2"])
+        self.assertNotIn("exclusion_reason", updated["impact_map"][1])
+
+        # Verify apply_plan with use_candidate removes a stale TC-1 entry in run-precheck.json (leaving sibling TC-9)
+        plan_cand = _ticket_plan(
+            [
+                {
+                    "route": "/devices",
+                    "steps": ["Inspect Device-101"],
+                    "live_checks": [{"route": "/devices", "check": "Check Device-101", "expect": "exists"}],
+                }
+            ],
+            reviewed=False,
+        )
+        # Single-ticket case omitting `ticket` exercises single-ticket fallback too
+        plan_cand["cases"][0].pop("ticket", None)
+        run_cand = self._make_run("PROJ-916-cand-clear", plan_cand)
+        precheck.record_check(
+            run_cand,
+            precheck.RecordInput(
+                case_id="TC-1", index=1, status="fail", observed="missing", candidates=("Device-202",), build="2.0"
+            ),
+        )
+        run_folder.save(
+            run_cand,
+            run_folder.PRECHECK_RUN_SLUG,
+            {
+                "run_id": "precheck-blocked-20261208-100000",
+                "mode": "precheck",
+                "target": "precheck",
+                "build": "2.0",
+                "status": "COMPLETED",
+                "cases": [
+                    {"id": "TC-1", "status": "BLOCKED", "notes": "stale entry", "build": "1.0"},
+                    {"id": "TC-9", "status": "BLOCKED", "blocked_by": "precheck", "notes": "other", "build": "2.0"},
+                ],
+            },
+        )
+        precheck.apply_plan(run_cand, "TC-1", "P1")
+        pc_after = run_folder.load(run_cand, run_folder.PRECHECK_RUN_SLUG)
+        self.assertEqual([c["id"] for c in pc_after["cases"]], ["TC-9"])
+
+        # Single-ticket fallback in out_of_scope when case omits `ticket`
+        precheck.record_check(
+            run_cand,
+            precheck.RecordInput(case_id="TC-1", index=1, status="fail", observed="missing again", build="2.0"),
+        )
+        precheck.apply_plan(run_cand, "TC-1", "P3")
+        updated_cand = plan_file.load(run_cand)
+        self.assertEqual(updated_cand["tickets"][0]["acs"][0]["excluded"]["decided_by"], "user")
+        self.assertTrue(updated_cand["tickets"][0]["plan"]["out_of_scope"])
 
 
 if __name__ == "__main__":

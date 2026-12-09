@@ -3322,3 +3322,57 @@ class ExcludedAndOmittedAcs(Rendering):
         self.assertEqual(code, 0, (out, err))
         saved = json.loads(run_folder.run_file(d4, "form").read_text())
         self.assertEqual(saved["cases"][0]["assumption"], "Q1")
+
+    def test_multi_ticket_unjudged_excluded_impact_does_not_leak_across_tickets(self):
+        """Regression test: when `judged=False` in a multi-ticket folder, an excluded `impact_map` entry owned by
+        PROJ-1 must never flip PROJ-2 from PASS to PASS WITH NOTES."""
+        plan = {
+            "kind": "ticket",
+            "title": "PROJ-1, PROJ-2",
+            "tickets": [
+                {
+                    "key": "PROJ-1",
+                    "summary": "Speed form",
+                    "acs": [{"id": "AC-1", "text": "Banner updates on /reports", "route": "/form"}],
+                },
+                {
+                    "key": "PROJ-2",
+                    "summary": "Incident list",
+                    "acs": [{"id": "AC-1", "text": "Filter resets on /list", "route": "/list"}],
+                },
+            ],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save speed", "route": "/form"},
+                {"id": "TC-2", "ticket": "PROJ-2", "ac": "AC-1", "title": "Reset filter", "route": "/list"},
+            ],
+            "impact_map": [
+                {
+                    "id": "IMP-1",
+                    "area": "Reports",
+                    "component": "Banner",
+                    "route": "/reports",
+                    "covering_cases": [],
+                    "exclusion_reason": "AC-1 reports banner skipped for now",
+                    "decided_by": "user",
+                }
+            ],
+        }
+        run_a = {"target": "/form", "status": "COMPLETED", "build": "1.42", "cases": [{"id": "TC-1", "status": "PASS"}]}
+        run_b = {"target": "/list", "status": "COMPLETED", "build": "1.42", "cases": [{"id": "TC-2", "status": "PASS"}]}
+        d = self.rundir("2026-12-09-multi-unjudged", plan=plan, runs=[("form", run_a), ("list", run_b)])
+        loaded = results.load_run(d)
+        judged = results.folder_results(d, loaded, judged=True)
+        unjudged = results.folder_results(d, loaded, judged=False)
+        self.assertEqual(judged.tickets["PROJ-1"].v, "PASS WITH NOTES")
+        self.assertEqual(judged.tickets["PROJ-2"].v, "PASS")
+        self.assertEqual(unjudged.tickets["PROJ-1"].v, "PASS WITH NOTES")
+        self.assertEqual(unjudged.tickets["PROJ-1"].qa_status, "BLOCKED")
+        self.assertEqual(unjudged.tickets["PROJ-2"].v, "PASS")
+        self.assertEqual(unjudged.tickets["PROJ-2"].qa_status, "PASSED")
+
+        # Dead report symbols are removed while tested helpers stay present
+        for dead in ("COVERAGE_ICON", "ac_word", "ac_note", "ac_result"):
+            self.assertFalse(hasattr(report_blocks, dead), dead)
+        self.assertFalse(hasattr(report_sections, "OUTCOMES"))
+        for kept in ("verified_said", "kept_said", "KEPT_VERB"):
+            self.assertTrue(hasattr(report_blocks, kept), kept)
