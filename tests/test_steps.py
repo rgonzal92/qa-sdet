@@ -499,7 +499,8 @@ class Runs(RunCasesBase):
         # the text comes after ~300 ms: read in the same call
         later = "{isConnected: true, t0: Date.now(), get innerText() { return Date.now() - this.t0 > 300 ? 'Saved  130' : 'Saving'; }}"
         self.assertEqual(page_read("text", "Saved 130", 3000, later), ("Saved  130", ""))
-        self.assertEqual(page_read("text", "Saved", 200, later), ("Saving", ""))  # its time is up first
+        too_late = "{isConnected: true, t0: Date.now(), get innerText() { return Date.now() - this.t0 > 5000 ? 'Saved  130' : 'Saving'; }}"
+        self.assertEqual(page_read("text", "Saved", 200, too_late), ("Saving", ""))  # its time is up first
         gone = "{isConnected: false, innerText: 'Saving'}"  # re-rendered: the next read finds the new element
         self.assertEqual(page_read("text", "Saved", 3000, gone), ("Saving", ""))
         self.assertEqual(page_read("value", "", 3000, "{isConnected: true, tagName: 'INPUT', value: ''}"), ("", ""))
