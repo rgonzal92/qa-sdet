@@ -145,6 +145,9 @@ TABLE = (
     ("Weekdays only.", ["window: weekdays only"], False, False),
     ("Verify agency clock in America/New_York.", ["timezone"], False, False),
     ("timezone: America/Chicago", ["timezone"], False, False),
+    # the audit: allowed hours that cross midnight were dropped whole, and RULES READ did not list the line
+    ("Live device commands only between 22:00 and 05:00.", ["window: allowed hours"], False, False),
+    ("No device commands before 22:00 or after 05:00.", ["window: earliest start", "window: latest end"], False, False),
     # nothing a check reads
     ("Be careful.", [], False, False),
     ("# Rules", [], False, False),
@@ -229,6 +232,26 @@ class AcrossLines(unittest.TestCase):
         self.assertTrue(both.window.weekdays_only)
         self.assertEqual(both.window.lines, (1, 2, 3, 4, 5, 6))
         self.assertEqual(vars(safety_rules.parse("- Be careful.").window), vars(safety_rules.WindowRules()))
+        # hours that cross midnight (found by the audit: the line was dropped whole, and a daytime window proposed):
+        # the day between them is a blackout, written as one range or as two limits that cross
+        for text in (
+            "- Live device commands only between 22:00 and 05:00.",
+            "- Allowed hours 22:00-05:00",
+            "- No device commands before 22:00.\n- No device commands after 05:00.",
+            "- Only after 22:00; only before 05:00",
+        ):
+            with self.subTest(text):
+                night = safety_rules.parse(text).window
+                self.assertEqual((night.allowed_start, night.allowed_end), (None, None))
+                self.assertEqual(night.blackouts, (((5, 0), (22, 0)),))
+        semi = safety_rules.parse("- Testing window: 22:00 to 06:00; avoid 01:00-02:00").window
+        self.assertEqual(semi.blackouts, (((6, 0), (22, 0)), ((1, 0), (2, 0))))
+        # a day range keeps its hours beside them, and one limit against a day range is no night: nothing made up
+        both = safety_rules.parse("- Allowed hours 08:00-17:00.\n- Only after 22:00.\n- Only before 05:00.").window
+        self.assertEqual((both.allowed_start, both.allowed_end), ((8, 0), (17, 0)))
+        self.assertEqual(both.blackouts, (((5, 0), (22, 0)),))
+        odd = safety_rules.parse("- Allowed hours 08:00-17:00.\n- No changes after 07:00.").window
+        self.assertEqual((odd.allowed_start, odd.allowed_end, odd.blackouts), ((8, 0), (7, 0), ()))
         for text, zone in (
             ("- Verify agency clock in America/New_York.", "America/New_York"),
             ("- timezone: America/Chicago\n- Agency in America/Denver", "America/Chicago"),  # the first one named

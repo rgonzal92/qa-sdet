@@ -102,6 +102,26 @@ class Solver(unittest.TestCase):
         win3, _ = windows.compute_window(seen, rules_wk, now=datetime(2026, 12, 12, 10, 0, tzinfo=UTC), duration_min=15)
         self.assertEqual(win3, "2026-12-14 08:00-08:10 UTC")
 
+    def test_hours_that_cross_midnight_keep_the_day_out(self):
+        """Found by the audit: `only between 22:00 and 05:00` was dropped whole, so at 14:00 a 14:05 window was
+        proposed; written as two limits it left no window at all."""
+        at = lambda h, m: datetime(2026, 12, 9, h, m, tzinfo=UTC)
+        for rules in (
+            "- Live device commands only between 22:00 and 05:00.",
+            "- No device commands before 22:00.\n- No device commands after 05:00.",
+        ):
+            with self.subTest(rules):
+                win, why = windows.compute_window([], rules, now=at(14, 0))
+                self.assertEqual(win, "2026-12-09 22:00-22:05 UTC", why)
+                self.assertIn("respects qa-rules.md", why)
+                self.assertEqual(windows.compute_window([], rules, now=at(2, 0))[0], "2026-12-09 02:05-02:10 UTC")
+                self.assertEqual(windows.compute_window([], rules, now=at(4, 52))[0], "2026-12-09 04:55-05:00 UTC")
+                self.assertEqual(windows.compute_window([], rules, now=at(4, 57))[0], "2026-12-09 22:00-22:05 UTC")
+                self.assertEqual(  # a window over midnight is inside the night
+                    windows.compute_window([], rules, now=at(23, 52), duration_min=10)[0],
+                    "2026-12-09 23:55 to 2026-12-10 00:05 UTC",
+                )
+
     def test_a_short_window_is_warned(self):
         """A rule-capped window under 5 min says it will likely run out; a 5-min one does not."""
         now = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)

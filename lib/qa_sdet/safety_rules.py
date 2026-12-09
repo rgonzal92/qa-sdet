@@ -141,7 +141,7 @@ class WindowRules:
 
     allowed_start: tuple[int, int] | None = None  # the latest start any allowed-hours line gives
     allowed_end: tuple[int, int] | None = None  # the earliest end any allowed-hours line gives
-    blackouts: tuple[tuple[tuple[int, int], tuple[int, int]], ...] = ()  # each range a line forbids
+    blackouts: tuple[tuple[tuple[int, int], tuple[int, int]], ...] = ()  # each forbidden range (night hours: the day)
     max_minutes: int | None = None  # the shortest maximum length a line gives
     min_minutes: int | None = None  # the longest minimum length a line gives
     weekdays_only: bool = False  # a line keeps the run to weekdays
@@ -271,9 +271,13 @@ def _to_minutes(num: str, unit: str) -> int:
 
 def _window(said: list[tuple[int, str]]) -> tuple[WindowRules, dict[int, list[str]]]:
     """The time-window constraints of the lines (allowed hours, blackouts, a start or end limit, min/max duration,
-    weekdays only), each line split into clauses at `;` and `. `, and each line's window marks."""
+    weekdays only), each line split into clauses at `;` and `. `, and each line's window marks. Hours that cross
+    midnight (`only between 22:00 and 05:00`, or a start limit later than the end limit) are no day range: the day
+    between them is a blackout (found by the audit: such a line was dropped whole, and a daytime window proposed)."""
     allowed_start: tuple[int, int] | None = None
     allowed_end: tuple[int, int] | None = None
+    not_before: tuple[int, int] | None = None  # the latest start limit (`no ... before`, `only after`)
+    not_after: tuple[int, int] | None = None  # the earliest end limit (`no ... after`, `only before`)
     blackouts: list[tuple[tuple[int, int], tuple[int, int]]] = []
     max_min: int | None = None
     min_min: int | None = None
@@ -297,13 +301,16 @@ def _window(said: list[tuple[int, str]]) -> tuple[WindowRules, dict[int, list[st
                     allowed_start = max(allowed_start, hm1) if allowed_start else hm1
                     allowed_end = min(allowed_end, hm2) if allowed_end else hm2
                     hit.add("window: allowed hours")
+                elif hm1 and hm2 and hm1 > hm2:  # over midnight: the day between is out
+                    blackouts.append((hm2, hm1))
+                    hit.add("window: allowed hours")
             for pat in (_NO_BEFORE_RE, _ONLY_AFTER_RE):
                 if (m := pat.search(clause)) and (hm := clock_hm(m.group(1))):
-                    allowed_start = max(allowed_start, hm) if allowed_start else hm
+                    not_before = max(not_before, hm) if not_before else hm
                     hit.add("window: earliest start")
             for pat in (_NO_AFTER_RE, _ONLY_BEFORE_RE):
                 if (m := pat.search(clause)) and (hm := clock_hm(m.group(1))):
-                    allowed_end = min(allowed_end, hm) if allowed_end else hm
+                    not_after = min(not_after, hm) if not_after else hm
                     hit.add("window: latest end")
             if (m := _MAX_DUR_RE.search(clause)) and (mins := _to_minutes(m.group(1), m.group(2))) > 0:
                 max_min = min(max_min, mins) if max_min is not None else mins
@@ -316,6 +323,15 @@ def _window(said: list[tuple[int, str]]) -> tuple[WindowRules, dict[int, list[st
                 hit.add("window: weekdays only")
         if hit:
             marks[n] = [m for m in WINDOW_MARKS if m in hit]
+    if not_before and not_after and not_before > not_after:
+        # shortcut: two limits that cross are one night window, whatever action each line is about; compare the
+        # lines' action kinds when a project time-limits different actions
+        blackouts.append((not_after, not_before))
+        not_before = not_after = None
+    if not_before:
+        allowed_start = max(allowed_start, not_before) if allowed_start else not_before
+    if not_after:
+        allowed_end = min(allowed_end, not_after) if allowed_end else not_after
     window = WindowRules(
         allowed_start=allowed_start,
         allowed_end=allowed_end,
