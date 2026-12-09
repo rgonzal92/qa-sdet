@@ -32,7 +32,7 @@ def main(tests: Path = ROOT / "tests", pattern: str = "test*.py", per_test: bool
     discover = [sys.executable, "-m", "unittest", "discover", "-s", str(tests), "-p"]
     units = [(f.name, [*discover, f.name]) for f in files]
     if per_test:
-        ids = [i for f in files for i in test_ids(unittest.defaultTestLoader.discover(str(tests), f.name))]
+        ids = [i for f in files for i in test_ids(unittest.TestLoader().discover(str(tests), f.name))]
         # a file that does not import is one unittest.loader._FailedTest: run the file, which shows its error
         units = [(i, [sys.executable, "-m", "unittest", i]) for i in ids if not i.startswith("unittest.")] + [
             (f.name, [*discover, f.name]) for f in files if any(i.endswith("." + f.stem) for i in ids)
