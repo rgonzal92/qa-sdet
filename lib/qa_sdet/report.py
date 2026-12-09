@@ -759,14 +759,13 @@ def _index_link(qa_out, run):
     return quote(run.relative_to(qa_out).as_posix(), safe="/+") + "/REPORT.md"
 
 
-def _write_history(run_dir, got, notices):
-    """The history file of a ticket run (run_folder.history; `got`: its judged read, the one REPORT.md is rendered
-    from): one line per ticket verdict, date (of the newest run file) and build. A report is rendered several times per
+def _write_history(run_dir, d, fr, notices):
+    """The history file of a ticket run (run_folder.history; `d` and `fr`: the folder's read and its results, the
+    judged read's, the ones REPORT.md is rendered from): one line per ticket verdict, date (of the newest run file) and build. A report is rendered several times per
     batch (each page's stop, the skill): a line for the same date, build and ticket replaces that ticket's last line,
     another date or build adds one. Best effort: never fails the report."""
     f = run_folder.history(run_dir)
     try:
-        d, fr = got.d, got.fr
         plan, runs = d.plan, d.runs
         if plan_file.kind(plan) != "ticket" or not (runs or d.unread) or f.parent.is_symlink() or f.is_symlink():
             return  # nothing ran yet, or a link: never written through
@@ -849,7 +848,8 @@ def write_report_with_handoff(
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
-    # The folder is worked out once (judged_read): its history line, REPORT.md and its index row say one verdict.
+    # The folder is worked out once (judged_read): its history line, REPORT.md and its index row say one verdict;
+    # when that read fails, the history line and the index row say the verdicts-only read's.
     qa_out, notices, cfg = core.qa_out_of(run_dir), [], core.config()
     with workspace.qa_out_lock(qa_out):
         try:
@@ -857,7 +857,13 @@ def write_report_with_handoff(
         except Exception:  # noqa: BLE001 - the render below names it in the report itself
             got = None
         if got is not None:
-            _write_history(run_dir, got, notices)
+            _write_history(run_dir, got.d, got.fr, notices)
+        else:  # the render can't judge the folder (it says so below): the line needs its verdicts alone
+            try:
+                d = results.load_run(run_dir)
+                _write_history(run_dir, d, results.folder_results(run_dir, d, judged=False), notices)
+            except Exception:  # noqa: BLE001, S110 - a folder that can't be read at all: the render names it
+                pass
         text, drafts, handoff = _render_or_notice(run_dir, cfg, got, notices, known, releases)
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; a stale JIRA*.md no longer due is removed. A failed render removes

@@ -579,6 +579,17 @@ class Report(Base):
             [(r["kind"], r["run"], r["error_type"]) for r in log], [("history_error", d.name, "IsADirectoryError")]
         )
 
+    def test_a_report_that_could_not_render_still_writes_its_history_line(self):
+        # the judged read fails on what only the render needs (here the signal triage): the verdicts alone still do
+        d = self.rundir("2026-11-23-good", plan=PLAN, runs=[("form", RUN_FORM)])
+        with mock.patch("qa_sdet.signals.triage_signals", side_effect=TypeError("boom")):
+            report.write_report(d)
+        self.assertIn("Could not render this report: TypeError: boom", (d / "REPORT.md").read_text())
+        lines = [json.loads(x) for x in run_folder.history(d).read_text().splitlines()]
+        fr = results.folder_results(d, results.load_run(d), judged=False)
+        self.assertEqual({x["ticket"]: x["verdict"] for x in lines}, {k: t.v for k, t in fr.tickets.items()})
+        self.assertTrue(lines)
+
     def test_a_ticket_folder_whose_plan_cant_be_read_is_blocked_in_the_index_as_in_the_inbox(self):
         """The inbox and trace read it as BLOCKED (no verdict can be made); the index said the run's own status."""
         run = {**RUN_FORM, "cases": [{"id": "TC-1", "status": "FAIL"}, {"id": "TC-2", "status": "PASS"}]}
