@@ -6,14 +6,17 @@ import re
 
 
 def cell(v):
-    """Text for one table cell or line: `|` escaped, newlines as <br>, and no raw HTML, images or links (an XSS payload,
-    `<!--` or `[text](https://…)` typed into a form must show as text, not hide the report or become a hidden-URL link;
-    breaking `](` and `]:` stops inline links, images and reference definitions while `[BLOCKING]` stays readable)."""
+    """Text for one table cell or line: `|` escaped, newlines as <br>, and no raw HTML, entities, images or links (an XSS
+    payload, `<!--` or `[text](https://…)` typed into a form must show as text, not hide the report or become a
+    hidden-URL link; a page's `&amp;` must show as typed, not as `&`, #200; breaking `](` and `]:` stops inline links,
+    images and reference definitions while `[BLOCKING]` stays readable). Escapes plain text once: never give it text
+    an md function escaped already."""
     return (
         str(v if v is not None else "")
         .replace("\\", "\\\\")
         .replace("|", "\\|")
         .replace("\r", "")
+        .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace("](", "]\\(")
         .replace("]:", "]\\:")

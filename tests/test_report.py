@@ -2156,7 +2156,7 @@ class Escaping(Rendering):
         planned = report.render_report(self.rundir("2026-11-23-plan-PROJ-1", plan=plan))
         self.assertIn("<summary>TC-1 a|b &lt;i&gt;x&lt;/i&gt; &amp; c\\d · P1 · AC-1</summary>", planned)  # HTML
         _, r = self.render_run([("form", {**RUN1, "target": "/f|g"})], plan=plan)
-        self.assertEqual(row(r, "TC-1")[0], "TC-1 a\\|b &lt;i>x&lt;/i> & c\\\\d (AC-1)")  # escaped once, in a cell
+        self.assertEqual(row(r, "TC-1")[0], "TC-1 a\\|b &lt;i>x&lt;/i> &amp; c\\\\d (AC-1)")  # escaped once, in a cell
         self.assertNotIn("<i>", r + planned)
 
     def test_reason_and_case_lines_escape_case_id_and_ac(self):  # the only place ids reached the report unescaped
@@ -3560,3 +3560,18 @@ class ExcludedAndOmittedAcs(Rendering):
         self.assertFalse(hasattr(report_sections, "OUTCOMES"))
         for kept in ("verified_said", "kept_said", "KEPT_VERB"):
             self.assertTrue(hasattr(report_blocks, kept), kept)
+
+
+class ReportReadsAsDecided(Rendering):
+    """What REPORT.md and JIRA.md say of a test, a criterion and a question is what results decided of it."""
+
+    def test_an_entity_on_the_page_reads_as_typed(self):
+        """#200: a double-encoding bug's `&amp;` stays visible in REPORT.md and its handoff, escaped once."""
+        run = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "Shows &amp; <b>"}]}
+        plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "title": "Save & close"}, PLAN1["cases"][1]]}
+        d, r = self.render_run([("form", run)], plan=plan)
+        self.assertEqual(row(r, "TC-2")[3], "Shows &amp;amp; &lt;b>.")
+        self.assertEqual(row(r, "TC-1")[0], "TC-1 Save &amp; close (AC-1)")
+        self.assertIn("<summary>TC-1 Save &amp; close · P1 · AC-1</summary>", r)  # HTML already: escaped once
+        for text in (r, self.handoff(d)):
+            self.assertNotRegex(text, r"&amp;(?:lt|gt|amp;amp);")  # never escaped twice
