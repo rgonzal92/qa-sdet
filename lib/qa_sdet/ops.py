@@ -1087,7 +1087,8 @@ def _repeat_blocked_summary(run: Path, slug: str) -> str:
     )
     return (
         f"REPEAT BLOCKED: {items} — plugin-log for {run.name}: {counts}. "
-        f"Diagnose qa-sdet (guard/brief/window math) vs app cause first (`qa-mem plugin-log show --run '{run.name}'`); "
+        f"Diagnose qa-sdet (guard/brief/window math) vs the case (run-setup.md, Repairing a case) vs app cause first "
+        f"(`qa-mem plugin-log show --run '{run.name}'`); "
         "if qa-sdet caused it, say so and log with `qa-mem plugin-log note --kind bug --severity high '<cause>'`; "
         "never ask for another window or a user workaround for a tool gap."
     )

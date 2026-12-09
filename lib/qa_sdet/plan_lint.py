@@ -110,6 +110,9 @@ PARAM_CHECK_RE = re.compile(  # an approval parameter that reads like a live che
     r"\b(?:confirm|verify|ensure(?:\s+no|\s+that)?|check\s+(?:that|no|if|whether)|make\s+sure)\b",
     re.I,
 )
+# an approval parameter that says what the run does around its change (the baseline it records before, the cleanup
+# after): it may say `confirm` or `verify` and is still no live check, which precheck can only read before the run
+RUN_STEP_PARAM_RE = re.compile(r"baseline|clean[-_ ]?up|restor|rollback|revert|teardown", re.I)
 FALLBACK_ELIGIBLE_RE = re.compile(  # a fallback picking an eligible/available record without eligibility live_checks
     r"\b(?:eligible|available|matching|suitable|compatible|any\s+(?:other\s+)?(?:device|record|receiver"
     r"|controller|unit|alarm|group|tenant))\b",
@@ -144,6 +147,26 @@ CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:to|[-–—]|through)\s*\d{1,2}:\d{
 BAN_RE = plan_file.BAN_RE
 APPROVAL_RE = plan_file.APPROVAL_RE
 CONDITIONAL_RULE_RE = plan_file.CONDITIONAL_RULE_RE
+_AN_APPROVAL = r"(?:an?\s+|any\s+|the\s+|prior\s+|explicit\s+|user(?:'?s)?\s+)*(?:approv\w*|permission)"
+# an approval a rule line waives rather than asks for (`needs no approval`, `does not require approval`): dropped
+# before the line is read, so its `not` bans nothing and its `approval` gates nothing (found in real use: `allowed
+# without approval` read as a gate made the lint ask for an approval the rules had just waived)
+WAIVED_RE = re.compile(
+    rf"\b(?:do(?:es)?\s+not|don'?t|doesn'?t|never)\s+(?:need|require)s?\s+{_AN_APPROVAL}"
+    rf"|\b(?:needs?|requires?)\s+no\s+{_AN_APPROVAL}"
+    rf"|\bno\s+{_AN_APPROVAL}\s+(?:is\s+)?(?:needed|required|necessary)\b"
+    rf"|\b{_AN_APPROVAL}\s+(?:is\s+not|isn'?t|is\s+never)\s+(?:needed|required|necessary)\b",
+    re.I,
+)
+# the same waiver said as a permission (`allowed without approval`, `may export without asking`): only in a line with
+# no ban and no negation, where `never X without approval` and `not allowed without approval` are gates
+NEGATED_RE = re.compile(r"\b(?:not|never|no|nor)\b|n't\b", re.I)
+ALLOWED_WITHOUT_RE = re.compile(
+    rf"\b(?:allowed|permitted|fine|ok(?:ay)?|free|can|may)\b[^.;]{{0,40}}?\bwithout\s+(?:asking\b|{_AN_APPROVAL})",
+    re.I,
+)
+# a condition left in a waiver's line (`... unless it holds personal data`, `... if under 100 rows`): the line still asks
+WAIVER_LIMIT_RE = re.compile(r"\b(?:unless|except|if|when|only|but)\b", re.I)
 ONE_TARGET_RE = re.compile(
     r"\b(?:only|single|one|dedicated|default|approved)\s+(?:\w+\s+){0,2}?(?:device|target|record|receiver|controller"
     r"|unit|tenant|site)s?\b|\btarget\s*scope\b|\bbeyond\s+the\s+default\b|\bother\s+(?:device|record|target|receiver"
@@ -167,6 +190,9 @@ ACTION_KINDS = {  # a rule-gated kind of action: (how a rule line names it, how 
     ),
     "delete or remove": (r"\b(?:delet|remov)\w*", r"\b(?:delete|remove)\b"),
 }
+# the ACTION_KINDS that change no data, whose approval a rule may waive: the others change data or a device, which the
+# explorer does only under a MAY CHANGE line, so a waiver can't spare their ask
+NO_DATA_CHANGE = ("export",)
 
 
 @core.record
@@ -176,6 +202,8 @@ class RuleKinds:
     clock: bool  # a rule limits time windows (`the shortest window`, `08:00 only`)
     banned: list[str]  # the ACTION_KINDS a rule bans, no approval allowing it
     gated: list[str]  # the ACTION_KINDS a rule allows only with an approval
+    allowed: list[str]  # the NO_DATA_CHANGE kinds a rule waives approval for, no other rule gating or banning them
+    read: dict[int, list[str]]  # each line that turned a check on (counted from the first line with text): its kinds
     one_target: bool  # a rule keeps actions on a default or dedicated target
     view_ban: bool = False  # a rule explicitly forbids viewing/reading beyond a target (otherwise reads are free)
 
@@ -198,34 +226,59 @@ def rule_kinds(rules: str) -> RuleKinds:
     """The kinds of rule qa-rules.md (its text, workspace.read_rules) declares, each line read alone, its bullet or
     heading mark dropped. Plain Markdown, no format of its own: a rule worded otherwise turns no check on, and the run's
     approval review still reads the file itself."""
-    kinds = RuleKinds(False, [], [], False, False)
-    for raw in rules.splitlines():
-        line = RULE_BULLET_RE.sub("", raw)
-        kinds.clock = kinds.clock or bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
-        kinds.one_target = kinds.one_target or bool(ONE_TARGET_RE.search(line))
-        kinds.view_ban = kinds.view_ban or bool(approvals.EXPLICIT_VIEW_BAN_RE.search(line))
+    kinds = RuleKinds(False, [], [], [], {}, False, False)
+    for n, raw in enumerate(rules.splitlines(), 1):
+        plain = RULE_BULLET_RE.sub("", raw)
+        line = WAIVED_RE.sub(" ", plain)
+        line = line if BAN_RE.search(line) or NEGATED_RE.search(line) else ALLOWED_WITHOUT_RE.sub(" ", line)
+        limited = line != plain and bool(WAIVER_LIMIT_RE.search(line))
+        waived = [
+            k for k in NO_DATA_CHANGE if line != plain and not limited and re.search(ACTION_KINDS[k][0], plain, re.I)
+        ]
+        kinds.allowed += [k for k in waived if k not in kinds.allowed]
+        clock = bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
+        one = bool(ONE_TARGET_RE.search(line))
+        view = bool(approvals.EXPLICIT_VIEW_BAN_RE.search(line))
+        kinds.clock, kinds.one_target, kinds.view_ban = (
+            kinds.clock or clock,
+            kinds.one_target or one,
+            kinds.view_ban or view,
+        )
+        marks = ["clock limit"] * clock + ["one target"] * one + ["view ban"] * view + [f"allowed: {k}" for k in waived]
         ban = bool(BAN_RE.search(line))
-        ask = bool(APPROVAL_RE.search(line) or (ban and CONDITIONAL_RULE_RE.search(line)))
+        ask = bool(APPROVAL_RE.search(line) or limited or (ban and CONDITIONAL_RULE_RE.search(line)))
         for label, (said, _) in ACTION_KINDS.items():
-            if not re.search(said, line, re.I):
+            if not re.search(said, line, re.I) or not (ban or ask):
                 continue
-            if ban and not ask and label not in kinds.banned:
-                kinds.banned.append(label)
-            elif ask and label not in kinds.gated:
-                kinds.gated.append(label)
+            mine = kinds.gated if ask else kinds.banned
+            marks.append(f"{'gated' if ask else 'banned'}: {label}")
+            mine += [label] * (label not in mine)
+        if marks:
+            kinds.read[n] = marks
     kinds.gated = [g for g in kinds.gated if g not in kinds.banned]  # a hard ban outranks an approval
+    kinds.allowed = [a for a in kinds.allowed if a not in kinds.gated + kinds.banned]  # so does any gate
     return kinds
 
 
-def _write_cue(case: CaseRead) -> str:
-    """The first change a case's steps make, as written (lower case), or ''. Opening a create/edit form and cancelling
-    is handled as an `operational` approval via `_open_form_cue` (edit mode can lock records; Enter can submit)."""
+def _cited(kinds: RuleKinds, mark: str) -> str:
+    """` line 9` or ` lines 9, 27`: where qa-rules.md turned the check `mark` on, for the warning that names the rule
+    (the reader checks that line says so: a rule the lint misread is reworded, never obeyed)."""
+    at = [str(n) for n, marks in kinds.read.items() if mark in marks]
+    return f" line{'s' * (len(at) > 1)} {', '.join(at)}" if at else ""
+
+
+def _write_cue(case: CaseRead, allowed: list[str]) -> str:
+    """The first change a case's steps make, as written (lower case), or ''; none of the kinds qa-rules.md lets the run
+    do without approval (`allowed`, RuleKinds). Opening a create/edit form and cancelling is handled as an
+    `operational` approval via `_open_form_cue` (edit mode can lock records; Enter can submit)."""
     cancel_only = any(approvals.CANCEL_RE.search(s) for s in case.steps) and not any(
         approvals.COMMIT_RE.search(a) for a in case.acts
     )
     for act in case.acts:
         for m in approvals.WRITE_STEP_RE.finditer(act):
             cue = " ".join(m.group(0).lower().split())
+            if any(re.search(ACTION_KINDS[a][1], cue, re.I) for a in allowed):
+                continue
             if not (cancel_only and (cue in approvals.SOFT_WRITES or cue.startswith("add "))):
                 return cue
     return ""
@@ -244,9 +297,10 @@ def _open_form_cue(case: CaseRead) -> str:
     return ""
 
 
-def _case_acts(case: CaseRead) -> bool:
-    """Whether `case` mutates data or opens a create/edit form (as opposed to pure read-only inspection)."""
-    return bool(_write_cue(case) or _open_form_cue(case) or _prereq_cue(case))
+def _case_acts(case: CaseRead, allowed: list[str]) -> bool:
+    """Whether `case` mutates data or opens a create/edit form (as opposed to pure read-only inspection), beyond what
+    qa-rules.md lets the run do without approval (`allowed`)."""
+    return bool(_write_cue(case, allowed) or _open_form_cue(case) or _prereq_cue(case))
 
 
 def _prereq_cue(case: CaseRead) -> str:
@@ -312,35 +366,35 @@ def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str
     acts, said = " ; ".join(case.acts), " ; ".join(case.steps + case.prereqs)
     if kinds.clock and (m := CLOCK_RE.search(said)) and not precheck.is_non_due_saved_record_change(said):
         out.append(
-            f"{case.id} uses a clock window ({m.group(0)}), and a safety rule (qa-rules.md) limits time windows: check "
+            f"{case.id} uses a clock window ({m.group(0)}), and a safety rule (qa-rules.md{_cited(kinds, 'clock limit')}) limits time windows: check "
             "the window it allows before the run, even for an unsaved preview"
         )
     for label in kinds.banned:
         if re.search(ACTION_KINDS[label][1], acts, re.I):
             sharper.add("write")  # "add a needed approval" would contradict it
             out.append(
-                f"{case.id} has a step of a kind a safety rule (qa-rules.md) bans ({label}): no approval allows it; "
+                f"{case.id} has a step of a kind a safety rule (qa-rules.md{_cited(kinds, 'banned: ' + label)}) bans ({label}): no approval allows it; "
                 "check the rule, then drop the step or make it an out_of_scope item"
             )
     for label in [] if case.named else kinds.gated:
         if re.search(ACTION_KINDS[label][1], acts, re.I):
             sharper.add("write")
             out.append(
-                f"{case.id} has a step of a kind a safety rule (qa-rules.md) allows only with approval ({label}): add "
+                f"{case.id} has a step of a kind a safety rule (qa-rules.md{_cited(kinds, 'gated: ' + label)}) allows only with approval ({label}): add "
                 f"a needed approval naming {case.id} with every parameter the rule asks for (references/planning.md, "
                 "Needed approvals)"
             )
     if (
         kinds.one_target
         and not case.named
-        and (_case_acts(case) or kinds.view_ban)
+        and (_case_acts(case, kinds.allowed) or kinds.view_ban)
         and (m := PICK_RE.search(said))
         and not _names(case.test_data, m.group(1))
     ):
         sharper.add("secondary")
         kind_hint = "an `operational` or `data_change` needed approval" if not kinds.view_ban else "a needed approval"
         out.append(
-            f"{case.id} picks {' '.join(m.group(0).lower().split())}, and a safety rule (qa-rules.md) keeps actions on "
+            f"{case.id} picks {' '.join(m.group(0).lower().split())}, and a safety rule (qa-rules.md{_cited(kinds, 'one target')}) keeps actions on "
             f"a default target: name it in its ticket's `test_data`, or add {kind_hint} naming {case.id}"
         )
     return out, sharper
@@ -352,7 +406,7 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
     out, sharper = _rule_warnings(case, kinds)
     cid = case.id
     if not case.named and "write" not in sharper:
-        if cue := _write_cue(case):
+        if cue := _write_cue(case, kinds.allowed):
             out.append(
                 f"{cid}'s steps change data ({cue}): if they do, add a needed approval naming {cid} "
                 "(references/planning.md, Needed approvals)"
@@ -407,7 +461,7 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
     said = " ; ".join(case.steps + case.prereqs)
     m = (
         None
-        if case.named or "secondary" in sharper or not (_case_acts(case) or kinds.view_ban)
+        if case.named or "secondary" in sharper or not (_case_acts(case, kinds.allowed) or kinds.view_ban)
         else SECONDARY_RE.search(said)
     )
     if m and not _names(case.test_data, m.group(1)):
@@ -488,7 +542,7 @@ def _item_warnings(
     item_blob = " ".join(x for x in (item.summary, item.target, *(ctexts.get(cid, "") for cid in item.cases)) if x)
     saved_only = precheck.is_non_due_saved_record_change(item_blob)
     for k, v in item.parameters.items():
-        if PARAM_CHECK_RE.search(k) or PARAM_CHECK_RE.search(v):
+        if not RUN_STEP_PARAM_RE.search(k) and (PARAM_CHECK_RE.search(k) or PARAM_CHECK_RE.search(v)):
             out.append(
                 f"{item.id} parameter `{k}` reads like a live check ({core.short(v or k, 60)}): move it into the "
                 "case's `live_checks` so precheck verifies it before approvals are asked"
@@ -753,8 +807,17 @@ def _component_checks(
     if not isinstance(sa, dict):
         return []
     case_routes = [r for c in cases if (r := workspace.flat(c.get("route")))]
+    checked = [  # a live check names a precondition precheck verifies before the run
+        workspace.flat(lc.get(k))
+        for c in cases
+        if isinstance(c.get("live_checks"), list)
+        for lc in c["live_checks"]
+        if isinstance(lc, dict)
+        for k in ("check", "expect")
+    ]
     corpus_parts = [
         *test_data.values(),
+        *checked,
         *(i.summary for i in items),
         *(i.target for i in items),
         *(str(v) for i in items for v in i.parameters.values()),
@@ -842,7 +905,8 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     return {
         "kind": plan_file.kind(plan),
         "run_dir": str(run_dir),
-        "rules_loaded": bool(workspace.read_rules(core.project_of(run_dir))),
+        "rules_loaded": bool(rules_text),
+        "rules_read": rule_kinds(rules_text).read,
         "case_count": len(cases),
         "test_data": test_data,
         "run_approvals": {
@@ -952,13 +1016,16 @@ def format_audit(summary: JsonObj) -> str:
             out.append(f"- {c['component']}{where}:")
             unaddr = set(c.get("unaddressed_preconditions") or ())
             for p in c.get("preconditions") or ():
-                mark = " [not in test_data or approvals]" if p in unaddr else ""
+                mark = " [not in test_data, live_checks or approvals]" if p in unaddr else ""
                 out.append(f"  precondition: {p}{mark}")
             for g in c.get("compatibility") or ():
                 out.append(f"  compatibility: {g}")
     ts = summary.get("trace_status")
     if isinstance(ts, dict) and ts.get("detail"):
         out += ["", f"TRACE MEMORY: {ts['detail']}"]
+    if read := summary.get("rules_read"):  # the lint's reading, for the reader to check a rule warning against
+        out += ["", "RULES READ (qa-rules.md, by line; a line not listed turns no check on):"]
+        out += [f"- {n}: {'; '.join(marks)}" for n, marks in read.items()]
     parts = (
         ("DISPATCH GATE REFUSALS:", summary["gate_refusals"]),
         ("AC FIDELITY WARNINGS:", summary.get("ac_fidelity") or []),
@@ -973,7 +1040,9 @@ def format_audit(summary: JsonObj) -> str:
                 [
                     *out,
                     "",
-                    "plan-lint: unaddressed component preconditions above — confirm target state or add test_data/approvals before running (warning only)",
+                    "plan-lint: unaddressed component preconditions above — add a read-only `live_checks` entry for "
+                    "each on a case on its route so precheck verifies it before the run, or name it in test_data or "
+                    "an approval (warning only)",
                 ]
             )
         if trace_pending:

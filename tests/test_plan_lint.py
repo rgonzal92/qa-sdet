@@ -8,7 +8,7 @@ from unittest import mock
 
 from support import PLAN, PLAN1, ROOT, Base, cli, core, git, git_repo
 
-from qa_sdet import impact_map, md, plan_file, plan_lint, results, run_folder
+from qa_sdet import approvals, impact_map, md, plan_file, plan_lint, results, run_folder
 
 
 def plain_words(plan):
@@ -535,6 +535,85 @@ class ApprovalScope(Base):
         for words in ("shortest", "dedicated", "Never export", "requires explicit"):
             self.assertNotIn(words, everything)  # a kind's label, never the rule's words (they reach the plugin log)
 
+    def test_each_rule_warning_cites_its_line_and_the_reading_of_every_line_is_kept(self):
+        """Found in real use: 6 of the 9 kinds the lint read in one project's qa-rules.md were wrong, and nothing said
+        which line a warning came from. Each reading is kept by line, so a misread line shows and can be reworded."""
+        gated = ["deactivate or disable", "outbound email, SMS or notification", "sync", "live command"]
+        self.assertEqual(
+            plan_lint.rule_kinds(RULES).read,
+            {2: ["clock limit"], 3: ["banned: export"], 4: [f"gated: {g}" for g in gated], 5: ["one target"]},
+        )
+        self.assertIn("a safety rule (qa-rules.md line 3) bans (export)", self.steps("Export CSV", rules=RULES)[0])
+        more = RULES + "- Texting a customer costs money: an SMS needs approval.\n- Exports need no approval.\n"
+        self.assertIn("(qa-rules.md lines 4, 6) allows only with approval", self.steps("Send SMS", rules=more)[0])
+        self.assertEqual(plan_lint.rule_kinds(more).read[7], ["allowed: export"])  # as read alone: line 3 still bans
+        window = self.steps("Set 08:00 to 12:00", rules=RULES)
+        self.assertIn("a safety rule (qa-rules.md line 2) limits time windows", window[0])
+        picked = self.steps("Select an existing receiver and edit its name", rules=RULES)
+        self.assertTrue(any("a safety rule (qa-rules.md line 5) keeps actions" in w for w in picked), picked)
+
+    def test_a_rule_that_allows_an_action_without_approval_turns_its_warnings_off(self):
+        """Found in real use: `Exports are allowed without approval` was read as an approval gate, so the lint asked
+        for an approval on every export step the rules had just allowed."""
+        for allow in (
+            "- Exporting reports is allowed without approval.",
+            "- Export needs no approval.",
+            "- Exports do not require approval.",
+            "- No approval is needed to export a report.",
+            "- You may export reports without asking the user.",
+            "- Approval is not needed for exports.",
+            "- Exports do not need the user's approval.",
+        ):
+            with self.subTest(allow):
+                kinds = plan_lint.rule_kinds(allow)
+                self.assertEqual((kinds.gated, kinds.banned, kinds.allowed), ([], [], ["export"]))
+                self.assertEqual(self.steps("Export CSV", rules=allow), [])  # nor the generic change warning
+        for gate in ("- Never export data without approval.", "- Exports require explicit approval.",
+                     "- Never export what may hold personal data without approval.",
+                     "- Exports don't need approval unless they hold personal data.",  # a waiver with a condition
+                     "- Export needs no approval if the report is under 100 rows.",
+                     "- Exports are not allowed without approval.", "- Export is not permitted without approval.",
+                     "- Exports may not happen without approval."):  # fmt: skip
+            with self.subTest(gate):
+                self.assertEqual(plan_lint.rule_kinds(gate).gated, ["export"])
+                said = self.steps("Export CSV", rules=gate)
+                self.assertTrue(any("allows only with approval (export)" in w for w in said), said)
+        disagree = plan_lint.rule_kinds("- Exports are allowed without approval.\n- Exports require explicit approval.")
+        self.assertEqual((disagree.gated, disagree.allowed), (["export"], []))  # two lines that disagree: still asked
+        banned = plan_lint.rule_kinds("- Exports are allowed without approval.\n- Never export data.")
+        self.assertEqual((banned.banned, banned.allowed), (["export"], []))  # a hard ban outranks it
+        said = self.steps("Export CSV", "Delete row 2", rules="- Export needs no approval.")
+        self.assertIn("TC-1's steps change data (delete)", " ".join(said))  # the case's other changes stay named
+        # a waiver spares only an action that changes no data: a write still needs its MAY CHANGE line
+        waived_write = plan_lint.rule_kinds("- Deleting your own qa-sdet records needs no approval.")
+        self.assertEqual((waived_write.gated, waived_write.allowed), ([], []))
+        self.assertIn(
+            "steps change data (delete)", " ".join(self.steps("Delete row 2", rules="- Deletes need no approval."))
+        )
+        self.assertIn("TC-1's steps change data (export)", " ".join(self.steps("Export CSV")))  # no rule: still asked
+
+    def test_a_rule_about_opening_an_edit_form_is_no_viewing_ban(self):
+        """A rule that keeps the run out of an edit or create form limits an action, not reading. Read as a viewing ban
+        it made every read-only pick an approval request and kept old read-only scope approvals."""
+        for line in (
+            "- Do not open the edit dialog on shared records.",
+            "- Never open edit mode on another device.",
+            "- Do not open a create form for shared groups.",
+            "- Requires approval to open the create dialog.",
+        ):
+            with self.subTest(line):
+                self.assertFalse(approvals.has_explicit_view_ban(line))
+                self.assertFalse(plan_lint.rule_kinds(line).view_ban)
+        for line in (
+            "- Never open another device.",
+            "- Do not view other tenants' data.",
+            "- Do not open other receivers.",
+        ):
+            with self.subTest(line):
+                self.assertTrue(approvals.has_explicit_view_ban(line))
+        rules = RULES + "\n- Do not open the edit dialog on shared receivers."
+        self.assertEqual(self.steps("Select an existing receiver", rules=rules), [])  # a read stays free
+
     def test_conditional_rules_are_gated_and_capitalized_sync_ui_labels_are_not_sync_actions(self):
         """Found in a digest: a conditional safety rule (`Never sync unless ...`) was misread as unconditionally banned,
         and capitalized two-word UI option names (`Time Sync`, `Sync Source`) tripped bare `sync`."""
@@ -638,6 +717,20 @@ class PlanLintCommand(Base):
                    "parameters": {"cleanup": ""}, "status": "pending"}  # fmt: skip
         self.messy = {**self.clean, "cases": [case, two], "approvals": {"reviewed": False, "items": [pending]}}
 
+    def test_it_shows_how_it_read_each_rules_line(self):
+        d = self.rundir("2026-12-07-PROJ-1", plan=self.clean)
+        _, out, _ = cli("plan-lint", str(d))
+        self.assertNotIn("RULES READ", out)  # no qa-rules.md: nothing to show
+        (self.proj / "qa-rules.md").write_text(
+            "# Rules\n- Be careful.\n- Never export data.\n- A sync needs approval.\n"
+        )
+        code, out, err = cli("plan-lint", str(d))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("RULES READ (qa-rules.md, by line; a line not listed turns no check on):\n"
+                      "- 3: banned: export\n- 4: gated: sync\n", out)  # fmt: skip
+        _, out, _ = cli("plan-lint", str(d), "--json")
+        self.assertEqual(json.loads(out)["rules_read"], {"3": ["banned: export"], "4": ["gated: sync"]})
+
     def test_it_prints_the_review_and_refusals_and_reads_given_cases(self):
         d = self.rundir("2026-12-07-PROJ-1", plan=self.messy)
         code, out, err = cli("plan-lint", str(d))
@@ -688,8 +781,9 @@ class PlanLintCommand(Base):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("COMPONENT PRECONDITIONS & COMPATIBILITY:", out)
         self.assertIn("- QuickCommandDialog (/form):", out)
-        self.assertIn("assigned timing profile [not in test_data or approvals]", out)
+        self.assertIn("assigned timing profile [not in test_data, live_checks or approvals]", out)
         self.assertIn("compatibility: Requires supportsQuickCommands boolean (firmware >= 5.0)", out)
+        self.assertIn("add a read-only `live_checks` entry", out)  # precheck then verifies it before the run
         self.assertIn("warning only", out)
         _, raw_json, _ = cli("plan-lint", str(d), "--json")
         summary = json.loads(raw_json)
@@ -703,8 +797,16 @@ class PlanLintCommand(Base):
         run_folder.plan(d).write_text(json.dumps(plan))
         _, clean_out, _ = cli("plan-lint", str(d))
         self.assertIn("COMPONENT PRECONDITIONS & COMPATIBILITY:", clean_out)
-        self.assertNotIn("[not in test_data or approvals]", clean_out)
+        self.assertNotIn("[not in test_data", clean_out)
         self.assertTrue(clean_out.rstrip().endswith("plan-lint: clean (no refusals or warnings)"), clean_out)
+        # A case's live check on the precondition addresses it too: precheck verifies it before the run
+        plan["tickets"][0]["plan"]["test_data"] = "role editor"
+        plan["cases"][0]["live_checks"] = [
+            {"route": "/form", "check": "Controller C-1 has an assigned timing profile", "expect": "a profile is named"}
+        ]
+        run_folder.plan(d).write_text(json.dumps(plan))
+        _, checked, _ = cli("plan-lint", str(d), "--json")
+        self.assertEqual(json.loads(checked)["component_checks"][0]["unaddressed_preconditions"], [])
 
     def test_plan_lint_surfaces_pending_and_stored_trace_memory_status(self):
         plan = json.loads(json.dumps(self.clean))

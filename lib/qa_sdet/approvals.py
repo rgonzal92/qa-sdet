@@ -24,11 +24,13 @@ KINDS = ("data_change", "target_scope", "operational")  # accepted on read; read
 STATUSES = ("pending", "approved", "declined")  # planning writes pending; the run, the user's decision
 DECIDED = ("approved", "declined")  # the statuses the user's decision leaves: a declined item never refuses
 WRITE_KINDS = ("data_change", "operational")  # the approved kinds the brief's MAY CHANGE block passes on
-# a qa-rules.md line that explicitly restricts viewing/reading (otherwise reads are free, ADR 0007)
+# a qa-rules.md line that explicitly restricts viewing/reading (otherwise reads are free, ADR 0007); opening an edit or
+# create form is an action, never a read (`do not open the edit dialog` bans no viewing)
+_OPEN_TO_READ = r"open(?!\s+(?:an?\s+|the\s+|any\s+)?(?:edit|create|new|add)\b)"
 EXPLICIT_VIEW_BAN_RE = re.compile(
     r"\b(?:do\s+not|don'?t|never|must\s+not|cannot|can'?t|forbid\w*|prohibit\w*|restrict\w*)\s+"
-    r"(?:to\s+)?(?:view|read|inspect|open|browse|list|access)\b"
-    r"|\b(?:requires?|needs?)\s+(?:explicit\s+)?(?:user\s+)?approval\s+to\s+(?:view|read|inspect|open)\b",
+    rf"(?:to\s+)?(?:view|read|inspect|{_OPEN_TO_READ}|browse|list|access)\b"
+    rf"|\b(?:requires?|needs?)\s+(?:explicit\s+)?(?:user\s+)?approval\s+to\s+(?:view|read|inspect|{_OPEN_TO_READ})\b",
     re.I,
 )
 # opening a create/edit form or dialog (even if cancelled, edit mode can lock records or Enter can submit: operational)

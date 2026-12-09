@@ -46,6 +46,14 @@ def _ticket_plan(cases, items=(), reviewed=True, key="PROJ-900"):
     }
 
 
+def _check_like(patch):
+    """The plan lint's `reads like a live check` warnings for a resolution plan's approval patch."""
+    item = {"id": "APR-1", "kind": "operational", "summary": "Resolution", "target": patch["target"],
+            "cases": ["TC-1"], "parameters": patch["parameters"], "status": "pending"}  # fmt: skip
+    plan = _ticket_plan([{}], items=[item], reviewed=False)
+    return [w for w in plan_lint.approval_warnings(plan) if "reads like a live check" in w]
+
+
 class PrecheckEvidenceFixtures(MemBase):
     """Regression fixtures for the 3 observed v0.94.0 BLOCKED (setup) evidence cases."""
 
@@ -58,6 +66,28 @@ class PrecheckEvidenceFixtures(MemBase):
         run_folder.data(run).mkdir(parents=True)
         run_folder.plan(run).write_text(json.dumps(plan))
         return run
+
+    def test_baseline_and_cleanup_parameters_are_run_steps_not_live_checks(self):
+        """Found in real use: each approval's `cleanup` (`... and verify removal`) was flagged as a live check to move
+        into `live_checks`, three warnings on one case. A cleanup runs after the action: precheck can't verify it."""
+        apr = {
+            "id": "APR-1",
+            "kind": "data_change",
+            "summary": "Create a zone",
+            "target": "zone qa-sdet-zone-1",
+            "cases": ["TC-1"],
+            "status": "pending",
+            "parameters": {
+                "baseline": "Confirm qa-sdet-zone-1 does not exist before creation",
+                "cleanup": "Delete it in the UI and verify removal after reload",
+                "restore_plan": "Make sure the list shows the original rows",
+                "precondition": "Confirm no task is due",
+            },
+        }
+        plan = _ticket_plan([{"steps": ["Create zone qa-sdet-zone-1", "Save"]}], items=[apr], reviewed=False)
+        said = [w for w in plan_lint.approval_warnings(plan) if "reads like a live check" in w]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("parameter `precondition`", said[0])
 
     def test_evidence_1_scheduled_conflict_in_window(self):
         """Evidence #1: prerequisite says no shared-group scheduled task is due during the approved window, and
@@ -459,6 +489,7 @@ class ResolutionPlansIssueC(MemBase):
                 self.assertTrue(patch["parameters"])
                 for k, v in patch["parameters"].items():
                     self.assertFalse(approvals.is_placeholder(v), (p["id"], k, v))
+                self.assertEqual(_check_like(patch), [], p["id"])  # its own baseline and cleanup pass its own lint
 
         # Apply P1 -> fills approval item + reviewed: true -> zero refusals at fixed_now!
         msg = precheck.apply_plan(run, "TC-1", "P1", now=fixed_now)
@@ -680,6 +711,9 @@ class ResolutionPlansIssueC(MemBase):
         self.assertEqual(b["plans"][1]["window"], precheck.NO_WINDOW_LABEL)
         self.assertNotIn("window", b["plans"][0]["approval_patch"]["parameters"])
         self.assertNotIn("window", b["plans"][1]["approval_patch"]["parameters"])
+        for p in b["plans"]:
+            if patch := p.get("approval_patch"):
+                self.assertEqual(_check_like(patch), [], p["id"])
 
     def test_agency_timezone_resolution_and_short_window_warning(self):
         """Item B (Q3): 3-tier agency timezone resolution (--tz / precheck -> config / qa-rules.md -> OS local),
@@ -950,6 +984,7 @@ class ResolutionPlansIssueC(MemBase):
         run_folder.precheck(run).write_text(json.dumps(raw_pc))
         blockers_pause = precheck.propose_plans(plan, run, now=fixed_now, rules="")
         pause_p2 = blockers_pause[0]["plans"][1]
+        self.assertEqual(_check_like(pause_p2["approval_patch"]), [])
         self.assertNotIn("13:00", pause_p2["window"])
         self.assertNotIn("13:00", pause_p2["approval_patch"]["parameters"]["window"])
         self.assertIn("alt free slot: 2026-12-08 13:00-13:05 UTC", pause_p2["summary"])
