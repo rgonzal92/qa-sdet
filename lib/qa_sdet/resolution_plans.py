@@ -434,9 +434,12 @@ def _next_apr_id(plan: JsonObj) -> str:
 
 
 def _approval_patch(d: _Draft, *, kind: str, summary: str, target: str, parameters: dict[str, str]) -> JsonObj:
-    """The approval item a plan writes: its blocker's item (or a new id), approved."""
+    """The approval item a plan writes, approved: its blocker's item, or a new id for none, or for an item that names
+    cases beyond the blocker's (#172: a pick for one case is no decision about the others, so their item, and the
+    picked case's own approval of it, are left as the user decided them)."""
+    shared = d.item is not None and bool(set(d.item.cases) - set(d.cases))
     return {
-        "id": d.item.id if d.item else _next_apr_id(d.plan),
+        "id": d.item.id if d.item and not shared else _next_apr_id(d.plan),
         "kind": kind if kind in approvals.ACTIVE_KINDS else "operational",
         "summary": summary,
         "target": target,

@@ -1013,6 +1013,34 @@ class AppliedAsPicked(Base):
             approvals.read(plan_file.load(run)).items[0].parameters["window"], "2026-12-08 10:10-10:15 UTC"
         )
 
+    def test_a_pick_for_some_of_an_items_cases_leaves_the_item_as_it_was(self):
+        """#172: APR-1 approves deleting three zones; only TC-1's live check failed. Its `approve` pick writes a new
+        item for TC-1 alone, and APR-1 stays as the user approved it, for TC-2 and TC-3 and for TC-1 too (ADR 0007: a
+        pick for one case is no decision about the others). Before, APR-1 was rewritten to TC-1's plan."""
+        apr = {"id": "APR-1", "kind": "data_change", "summary": "Delete test zones", "target": "qa-sdet-zone-1..3",
+               "cases": ["TC-1", "TC-2", "TC-3"], "parameters": {"cleanup": "none needed"}, "status": "approved"}  # fmt: skip
+        live = [{"route": "/devices", "check": "The zone exists", "expect": "1 row"}]
+        cases = [{"steps": [f"Delete zone qa-sdet-zone-{n}"], "live_checks": live} for n in (1, 2, 3)]
+        plan = _ticket_plan(cases, items=[apr], reviewed=True)
+        run = self._make_run("PROJ-960-shared", plan)
+        self._fail(run, "0 rows")
+        for cid in ("TC-2", "TC-3"):
+            precheck.record_check(run, precheck.RecordInput(case_id=cid, index=1, status="pass", observed="1 row"))
+        [b] = resolution_plans.propose(plan, run)
+        self.assertEqual((b.cases, b.approval_id), (("TC-1",), "APR-1"))
+        pick = next(p for p in b.plans if p.action == "approve")
+        msg = resolution_plans.apply(run, "TC-1", pick.id)
+        after = plan_file.load(run)
+        self.assertEqual(after["approvals"]["items"][0], apr)  # byte for byte as the user approved it
+        [new] = approvals.read(after).items[1:]
+        self.assertEqual((new.id, new.cases, new.status), ("APR-2", ["TC-1"], "approved"))
+        self.assertIn("applied to APR-2", msg)
+        for cid in ("TC-2", "TC-3"):
+            self.assertEqual(approvals.for_cases(after, [cid], ["/devices"]).may_change, [approvals.line(
+                approvals.read(after).items[0])])  # fmt: skip
+        mine = approvals.for_cases(after, ["TC-1"], ["/devices"]).may_change
+        self.assertEqual(len(mine), 2, mine)  # the original action and the picked plan's
+
     def test_the_patch_is_built_from_the_raw_plan(self):
         """A parameter the scrub masks (a `PIN`) is shown and saved masked, and plan.json keeps its value: the
         approval is built from the raw plan, never merged in from its scrubbed copy."""
