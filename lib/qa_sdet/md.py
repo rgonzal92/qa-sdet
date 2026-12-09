@@ -1,8 +1,7 @@
-"""Text made safe for Markdown: table cells and rows, list lines, paragraphs, <summary> lines and a Jira comment's
+"""Text made safe for Markdown: table cells and rows, list lines, paragraphs and a Jira comment's
 lines (jira_text); and the code names text written for people must not hold (code_names)."""
 
 import functools
-import html
 import re
 
 
@@ -60,12 +59,6 @@ def jira_text(v):
     those paste literally); '' for None or a bool."""
     s = "" if v is None or isinstance(v, bool) else " ".join(str(v).split())
     return _JIRA_ESCAPE_RE.sub(r"\\\1", s).replace("](", "]\\(")
-
-
-def summary_text(v):
-    """Text for a <details><summary> line: that line is an HTML block, where Markdown escapes (`\\|`) show as typed,
-    so it gets HTML escaping only (no tags, entities as text) and one line."""
-    return html.escape(" ".join(str(v if v is not None else "").split()), quote=False)
 
 
 # a source file's extension, as files are named (lowercase); `.html` is a page's URL, not code

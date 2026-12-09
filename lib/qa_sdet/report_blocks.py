@@ -110,7 +110,7 @@ class Folder:
 
 @core.record
 class TicketResult:
-    """One ticket's results as render_report_parts gathers them."""
+    """One ticket's results as report.render_report_bundle gathers them."""
 
     mine: list[JsonObj]  # its cases, as run here
     prior: list[JsonObj]  # its passes from an earlier build, not re-run here
@@ -181,8 +181,8 @@ def _indent(text, n):
 
 def bullets(items):
     """A tight list from its item texts (continuation lines indented by the caller): no blank line between items, but
-    one below an item that ends in a fence or a fold (a fold's HTML runs on to the next blank line)."""
-    gaps = ["\n\n" if item.rpartition("\n")[2].strip() in ("```", "</details>") else "\n" for item in items[:-1]]
+    one below an item that ends in a fence."""
+    gaps = ["\n\n" if item.rpartition("\n")[2].strip() == "```" else "\n" for item in items[:-1]]
     return "".join(item + gap for item, gap in zip(items, [*gaps, ""], strict=False))  # no items: one gap left over
 
 
@@ -192,12 +192,6 @@ def numbered(items):
         first, _, rest = item.partition("\n")
         out.append(f"{n}. {first}" + ("\n" + _indent(rest, len(f"{n}. ")) if rest else ""))
     return bullets(out)
-
-
-def fold(summary, blocks, opened=False):
-    """A <details> fold: `summary` is plain text (HTML-escaped here), `blocks` Markdown."""
-    head = f"<details{' open' if opened else ''}><summary>{md.summary_text(summary)}</summary>"
-    return "\n\n".join([head, *blocks, "</details>"])
 
 
 def _sh(lines):
@@ -539,7 +533,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
 
 
 def post_checks(t, i: TicketResult):
-    """What to check before posting a ticket's Jira comment (`i`: its results as render_report_parts gathers them), from
+    """What to check before posting a ticket's Jira comment (`i`: its results), from
     its caveats: an unknown build, passes not re-run here, executed cases without their image or error note; for a pass,
     the severe browser signals on its pages (a pass over a 5xx may hide a bug; the verdict never changes), then its
     other unexplained ones."""

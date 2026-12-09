@@ -667,14 +667,6 @@ def render_report_bundle(
     return text, rep.drafts, handoff
 
 
-def render_report_parts(
-    run_dir: str | Path, cfg: JsonObj | None = None, loaded: results.FolderRead | None = None, releases: object = None
-) -> tuple[str, dict[str, str]]:
-    """(REPORT.md text, {Jira comment file name: text}): render_report_bundle without the handoff."""
-    text, drafts, _ = render_report_bundle(run_dir, cfg, loaded, releases=releases)
-    return text, drafts
-
-
 def render_report(run_dir: str | Path) -> str:
     return render_report_bundle(run_dir)[0]
 

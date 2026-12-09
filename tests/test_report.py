@@ -887,11 +887,10 @@ class Layout(Rendering):
             "- ✅ TC-2 Reject 131\n",
         )
 
-    def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):
-        """A multi-line item put a blank line between every item: What to do read as a loose list. A fence or a fold
-        still needs one below it (a fold's HTML runs on to the next blank line and would swallow the next item)."""
+    def test_lists_are_tight_with_a_blank_line_only_below_a_fence(self):
+        """A multi-line item put a blank line between every item: What to do read as a loose list. A fence still
+        needs one below it."""
         fence = "Post it:\n\n```sh\ncmd\n```"
-        folded = "- **TC-1.** Saved\n\n  <details><summary>Steps</summary>\n\n  1. Open\n\n  </details>"
         self.assertEqual(
             report_blocks.numbered(["File it", "Check it:\nwhy", "Answer"]),
             "1. File it\n2. Check it:\n   why\n3. Answer",
@@ -900,9 +899,8 @@ class Layout(Rendering):
             report_blocks.numbered(["a", fence, "b", fence]),
             "1. a\n2. Post it:\n\n   ```sh\n   cmd\n   ```\n\n3. b\n4. Post it:\n\n   ```sh\n   cmd\n   ```",
         )  # nothing below the last item: the report's join puts the blank line there
-        self.assertEqual(report_blocks.bullets([folded, "- b"]), folded + "\n\n- b")
         self.assertEqual(report_blocks.bullets(["- a\n  more", "- b"]), "- a\n  more\n- b")
-        inline = ["- ```x``` inline", "- a\n  shown as </details>", "- b"]  # a fence or fold's mark inside a line
+        inline = ["- ```x``` inline", "- b"]  # a fence's mark inside a line
         self.assertEqual(report_blocks.bullets(inline), "\n".join(inline))
         self.assertEqual((report_blocks.bullets([]), report_blocks.numbered(["only"])), ("", "1. only"))
 
