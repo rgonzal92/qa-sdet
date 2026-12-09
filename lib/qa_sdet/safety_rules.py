@@ -180,7 +180,7 @@ def read(run_dir: str | Path | None) -> RuleKinds:
 
 
 def parse(rules: str) -> RuleKinds:
-    """The kinds of rule qa-rules.md (its text) declares, each line read alone: a waiver dropped first (_waived), then
+    """The kinds of rule qa-rules.md (its text) declares, each line read alone: a waiver dropped first (_reading), then
     its kinds, its hard-ban reading, its window constraints and the timezone it names."""
     kinds = RuleKinds(False, [], [], [], {}, False, False, (), WindowRules(), "")
     said = lines(rules)
@@ -188,10 +188,7 @@ def parse(rules: str) -> RuleKinds:
     zone, zone_at = _timezone(said)
     hard: list[int] = []
     for n, plain in said:
-        line, limited = _waived(plain)
-        waived = [
-            k for k in NO_DATA_CHANGE if line != plain and not limited and re.search(ACTION_KINDS[k], plain, re.I)
-        ]
+        line, limited, waived = _reading(plain)
         kinds.allowed += [k for k in waived if k not in kinds.allowed]
         clock = bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
         one = bool(ONE_TARGET_RE.search(line))
@@ -217,6 +214,29 @@ def parse(rules: str) -> RuleKinds:
     kinds.allowed = [a for a in kinds.allowed if a not in kinds.gated + kinds.banned]  # so does any gate
     kinds.hard_bans, kinds.window, kinds.timezone = tuple(hard), window, zone
     return kinds
+
+
+# where a line's clauses end: a `;`, or a sentence's `.`, `!` or `?` before a space or the line's end (never in `08:00`
+# or `1.5`); the end kept with its clause
+_CLAUSE_END_RE = re.compile(r"(;|[.!?](?=\s|$))")
+
+
+def _reading(plain: str) -> tuple[str, bool, list[str]]:
+    """A line as it is read for bans, gates, the view ban, the clock limit and the one-target rule, whether a waiver's
+    condition is left in it (then it still asks), and the NO_DATA_CHANGE kinds it waives approval for. A waiver is
+    scoped to its own clause (#161): in a line of two clauses or more, a clause that waives with no condition left
+    (_waived) is dropped whole, and only the kinds named in the clauses dropped are waived; the rest of the line, and
+    a line with no such clause or of one clause, is read whole as _waived reads it, its kinds waived when it waives
+    with no condition left."""
+    parts = _CLAUSE_END_RE.split(plain)
+    clauses = [(text, end) for text, end in zip(parts[::2], [*parts[1::2], ""], strict=True) if text.strip()]
+    free = [text for text, _ in clauses if (said := _waived(text))[0] != text and not said[1]]
+    if len(clauses) > 1 and free:
+        line, limited = _waived("".join(text + end for text, end in clauses if text not in free))
+        return line, limited, [k for k in NO_DATA_CHANGE if any(re.search(ACTION_KINDS[k], c, re.I) for c in free)]
+    line, limited = _waived(plain)
+    waived = line != plain and not limited
+    return line, limited, [k for k in NO_DATA_CHANGE if waived and re.search(ACTION_KINDS[k], plain, re.I)]
 
 
 def _waived(plain: str) -> tuple[str, bool]:
@@ -331,11 +351,12 @@ def _zone(name: str) -> str:
 
 def exclusion_error(ref: str, rules: str = "") -> str:
     """Why a `decided_by: "rule"` exclusion's `ref` is invalid, or '' when it quotes a hard ban: read as a rule line
-    is read (_waived, _ban_ask) and, with qa-rules.md's text, matched against its lines, one of them a hard ban."""
+    is read (_reading, _ban_ask) and, with qa-rules.md's text, matched against its lines, one of them a hard ban."""
     clean = _RULE_PREFIX_RE.sub("", RULE_BULLET_RE.sub("", ref)).strip()
     if not clean:
         return "needs a `ref` quoting a hard-ban rule from qa-rules.md"
-    ban, ask = _ban_ask(*_waived(clean))
+    line, limited, _ = _reading(clean)
+    ban, ask = _ban_ask(line, limited)
     if ask:
         return (
             "quotes an approval-gated or conditional rule, not a hard ban: make it a case with a pending `approvals` "

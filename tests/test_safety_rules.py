@@ -54,8 +54,32 @@ TABLE = (
     ("Exports may not happen without approval.", ["gated: export"], False, False),
     # #161: a ban and a waiver on one line: the waiver-aware reading wins, for the kinds and the hard ban alike
     # (before, the hard-ban reading saw `approval` and called the line approval-gated)
-    ("Never export customer data; viewing it needs no approval.", ["allowed: export", "banned: export"], True, 0),
     ("Never delete shared tenants; reading them needs no approval.", ["banned: delete or remove"], True, False),
+    # ... a waiver scoped to its own clause: a clause that waives with no condition is dropped whole, its kind allowed
+    # only when named in it (before: the words around a waiver read as banned, its kind allowed from anywhere)
+    ("Never export customer data; viewing it needs no approval.", ["banned: export"], True, False),
+    ("Never export reports; approval is not required to delete test records.", ["banned: export"], True, False),
+    (
+        "Never disable alarms; you don't need approval to export.",
+        ["allowed: export", "banned: deactivate or disable"],
+        True,
+        False,
+    ),
+    ("Deleting needs approval. Exporting needs no approval.", ["allowed: export", "gated: delete or remove"], 0, 0),
+    # ... and a line of one clause, or whose waiver keeps a condition, reads as a whole, as before
+    ("Exports need no approval, and reports are shared.", ALLOWED, False, False),
+    (
+        "Never delete devices; exports need no approval unless they hold personal data.",
+        ["gated: export", "gated: delete or remove"],
+        False,
+        False,
+    ),
+    (
+        "No approval is required to export, and you can't delete devices after 17:00.",
+        ["allowed: export", "banned: export", "banned: delete or remove", "window: latest end"],
+        True,
+        False,
+    ),
     # ... and the viewing ban: a waiver's `need approval to view` asks for nothing (before, approvals read it as a ban)
     ("You never need approval to view logs.", [], False, False),
     # a ban names its kind, never a word it shares (`shell commands`, `disabled controls`: found in real use)
@@ -166,6 +190,17 @@ class AcrossLines(unittest.TestCase):
                 [],
             ),
             ("- Export needs no approval.", [], [], ["export"]),
+        ):
+            with self.subTest(text):
+                rules = safety_rules.parse(text)
+                self.assertEqual((rules.gated, rules.banned, rules.allowed), (gated, banned, allowed))
+
+    def test_a_waiver_clause_allows_only_what_it_names(self):
+        for text, gated, banned, allowed in (
+            ("- Never export customer data; viewing it needs no approval.", [], ["export"], []),
+            ("- Never export reports; approval is not required to delete test records.", [], ["export"], []),
+            ("- Never disable alarms; you don't need approval to export.", [], ["deactivate or disable"], ["export"]),
+            ("- Deleting needs approval. Exporting needs no approval.", ["delete or remove"], [], ["export"]),
         ):
             with self.subTest(text):
                 rules = safety_rules.parse(text)
