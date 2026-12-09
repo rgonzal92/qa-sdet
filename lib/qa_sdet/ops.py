@@ -942,7 +942,7 @@ def page_start(url):
     live = _live_brief(url)
     # a section opens on its host page, whose states and links are the host's, not the section's: no map
     # an --open-record run starts on its list page: that page's states and links are not the detail page's either
-    here = live and core.norm_route(live[2].route) == page_route(url)
+    here = live and _keyed_page(live[2].route) == _keyed_page(url)  # a query-routed app's pages share a path (#222)
     explore = live if live and here and (m := run_folder.mode(live[2].mode)) and m.open_ended and not section else None
     looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
     started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if section else url, looks=looks)
@@ -957,6 +957,12 @@ def page_start(url):
         started["recorded"] = f
     print(json.dumps(started))
     return 0 if started["status"] == "ok" else 1
+
+
+def _keyed_page(r: object) -> tuple[str, str]:
+    """A route or a page URL as dispatch keys a page (core.keyed_route): its memory route (page_route) and its query,
+    so /index.php?page=incidents and ?page=incident are two pages."""
+    return page_route(r), core.route_key(r)[1]
 
 
 def _live_brief(url: str) -> LiveBrief | None:
@@ -1021,11 +1027,7 @@ def _record_start(live: LiveBrief, started, mapped):
         pages = have.get("pages")
         pages = pages if isinstance(pages, list) else []
         page = next(
-            (
-                p
-                for p in pages
-                if isinstance(p, dict) and core.norm_route(p.get("route")) == core.norm_route(fields.route)
-            ),
+            (p for p in pages if isinstance(p, dict) and _keyed_page(p.get("route")) == _keyed_page(fields.route)),
             {},
         )
         for key, field, norm in (("states", "key", str), ("transitions", "to", core.norm_route)):

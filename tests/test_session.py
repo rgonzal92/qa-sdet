@@ -1033,6 +1033,31 @@ class PageStart(Base):
         doc = json.loads(run_folder.run_file(d, "rec").read_text())
         self.assertEqual((doc["target"], doc["entry_route"]), ("/incidents/:id", "/incidents"))
 
+    def test_an_open_record_page_start_on_a_query_routed_app_maps_nothing_of_the_list_page(self):
+        """#222: on an app that routes by query, the list page and the detail page share a path; page-start compared
+        paths alone and mapped the list page's states into the detail page's run file."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/index.php?page=incidents"
+        route = "/index.php?id=%3Aid&page=incident"
+        d = self.rundir("2026-12-09-explore-incidents")
+        run_folder.brief(d, "rec").write_text(
+            f"# Explorer brief\nroute: {route}\ntarget: {url}\nslug: rec\nrun_id: explore-rec-1\nmode: explore\n"
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="rec")
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        looks = [{"top": {"v": [], "frames": 0}, "frames": []}]
+        code, out, mrun = self.start(
+            [done(0, out="opened"), done(0, out=json.dumps({**state, "looks": looks}))], url=url
+        )
+        self.assertEqual((code, "map" in out), (0, False))
+        asked = json.loads(mrun.call_args_list[1][0][0][-1].split("const D = ", 1)[1].split(";\n", 1)[0])["looks"]
+        self.assertEqual(len(asked), 1)  # the broken-output look only
+        doc = json.loads(run_folder.run_file(d, "rec").read_text())
+        self.assertFalse([p for p in doc.get("pages") or [] if p.get("states") or p.get("transitions")])
+
     def test_a_spot_check_page_start_maps_nothing_of_its_page(self):
         """ADR 0021: a spot-check checks one component of a secondary page; page-start maps the page only for a run
         that explores it whole (run_folder.MODES: open_ended). Found by the 2026-12-06 review: no test said so."""
