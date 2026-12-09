@@ -844,6 +844,58 @@ class Teardown(Closing):
             self.assertEqual(cli("teardown", *args)[0], 2, args)
 
 
+class CrashedAttempt(Base):
+    """A route dispatched again after its explorer's session died before its stop hook or teardown ingested its run
+    file. Found by audit: the new attempt started a fresh run file over the earlier one, and carry_prior merges back
+    only its cases, bugs, questions and changes, so that attempt's facts, locators, coverage and blind spots never
+    reached memory."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
+        self.run = ops.make_rundir(self.proj, "explore-form")
+        ops.init_explore_plan(self.run, "/form", "/form")
+
+    def test_the_earlier_attempts_page_knowledge_reaches_memory(self):
+        from qa_sdet import ingest, results, runfile
+
+        first = {  # the run file starts INCOMPLETE: its explorer never called finish
+            "facts": [{"text": "Speed takes 0 to 130", "kind": "rule", "source": "observed"}],
+            "coverage": [{"target": "Speed", "heuristic": "boundary", "result": "pass"}],
+            "locators": [{"name": "Save", "locator": "getByRole('button', { name: 'Save' })"}],
+            "not_tested": [{"category": "not_reached", "text": "the map panel"}],
+            "bugs": [{"route": "/form", "title": "Speed accepts 131", "symptom": "131 saved", "severity": "HIGH"}],
+        }
+        con = core.connect()
+        try:
+            slug = ops.dispatch(con, self.run, "/form")["slug"]
+            runfile.merge(self.run, slug, json.dumps(first))
+            ops.dispatch(con, self.run, "/form")  # its session died: no stop hook, no teardown
+            runfile.merge(self.run, slug, json.dumps({"facts": [{"text": "Save needs a name", "kind": "rule"}]}))
+        finally:
+            con.close()
+        results.carry_prior(self.run, slug, keep=True)  # the second explorer's stop hook
+        ingest.ingest_pending(self.run)
+        with FakeBrowser(Browser(is_open=False)):
+            code, out, err = cli("teardown", str(self.proj), str(self.run), slug, "--no-index")
+        self.assertEqual(code, 0, out + err)
+        con = core.connect()
+        try:
+            col = lambda sql: sorted(r[0] for r in con.execute(sql))
+            self.assertEqual(
+                col("SELECT text FROM facts WHERE page='/form'"), ["Save needs a name", "Speed takes 0 to 130"]
+            )
+            self.assertEqual(col("SELECT target FROM coverage WHERE page='/form'"), ["Speed"])
+            self.assertEqual(col("SELECT name FROM locators WHERE page='/form'"), ["Save"])
+            self.assertEqual(col("SELECT text FROM blind_spots WHERE page='/form'"), ["the map panel"])
+            self.assertEqual(len(col("SELECT id FROM runs")), 2)  # each attempt once
+            # the bug the earlier attempt saw, carried into the new file under its run id: one sighting
+            self.assertEqual(col("SELECT seen_count FROM bugs"), [1])
+            self.assertEqual(len(col("SELECT hash FROM sightings")), 1)
+        finally:
+            con.close()
+
+
 class Marker(Base):
     """`qa-mem marker`: the run marker the guard reads."""
 

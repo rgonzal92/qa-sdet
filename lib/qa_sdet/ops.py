@@ -407,8 +407,14 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """_dispatch under qa-out's lock: the inbox moves ticket folders under it, and must not move this one between the
     live-run check and the marker that keeps it in place. Notices are written after the lock releases (plugin_log takes
-    qa-out's lock too)."""
+    qa-out's lock too). First the run files not yet in memory are saved there, as teardown saves them: an explorer
+    whose session died before its stop hook or teardown left its run file unread, and the attempt dispatched here
+    starts a new one over it (carry_prior merges back its results alone, not its page knowledge). Nothing new: a
+    stat of each file, no DB."""
+    from . import ingest
+
     qa_out = core.qa_out_of(Path(run).resolve())
+    ingest.ingest_pending(qa_out)  # before qa-out's lock: its notices take it; never raises
     notices: list[tuple[Path, str, int, int, str]] = []
     dropped_notices: list[tuple[Path, str, list[str], str]] = []
     # before the lock, as `qa-mem marker stop` runs: ending a batch logs its run's summary
