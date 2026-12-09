@@ -171,7 +171,11 @@ class Targets(unittest.TestCase):
     """approvals.is_placeholder and is_vague_target. Found live: approved items with the target `TBD` or `One approved
     QA receiver` passed the dispatch gate, and their runs ended BLOCKED."""
 
-    BLANK = ("", "TBD", "?", "<device>", "none", "N/A", "na", "to be confirmed", "unknown", " Fill in ")
+    BLANK = (
+        *("", "TBD", "?", "<device>", "none", "N/A", "na", "to be confirmed", "unknown", " Fill in "),
+        # #238: the blank spellings that passed as filled values
+        *("TBD.", "TBD - ask user", "tbc: the lead decides", "[window]", "{window}", "-", "—", "...", "…", "n.a."),
+    )
 
     def test_a_blank_or_placeholder_value_is_missing_as_a_target_or_a_parameter(self):
         for v in self.BLANK:
@@ -179,7 +183,15 @@ class Targets(unittest.TestCase):
                 self.assertTrue(approvals.is_placeholder(v))
                 (i,) = approvals.read(plan(item("A1", parameters={"window": v}))).items
                 self.assertEqual(i.missing_params, ["window"])
-        for v in ("zone 10", "t", "reload", "nonexistent", "nab", "none needed after a reload"):
+        (said,) = approvals.for_cases(
+            plan(item("A1", cases=["TC-1"], parameters={"cleanup": "TBD."})), ["TC-1"]
+        ).refusals
+        self.assertEqual(said.text, "A1 (A1 act) is approved with no value for cleanup: ask the user for it")
+        for v in (
+            *("zone 10", "t", "reload", "nonexistent", "nab", "none needed after a reload", "10:00-10:30"),
+            "[REDACTED]",  # a value the scrub masked is filled: plan_file.read gives the gate its scrubbed copy
+            "tbdx",
+        ):
             with self.subTest(v=v):
                 self.assertFalse(approvals.is_placeholder(v))
 

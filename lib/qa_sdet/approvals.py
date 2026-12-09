@@ -144,7 +144,12 @@ UI_SYNC_LABEL_RE = re.compile(
     rf"|\bSync\s+(?!\b(?:{_SYNC_ACT_NEXT})\b)[A-Z][A-Za-z0-9-]*)"
 )
 PLACEHOLDER_RE = re.compile(  # a target or parameter value nobody filled in (fullmatch)
-    r"\s*(?:tbd|tbc|\?+|<[^>]*>|none|n/?a|unknown|unspecified|to\s+be\s+(?:confirmed|decided|determined)|fill\s+in)?\s*",
+    # a TBD, whatever it adds (`TBD - ask user`, #238)
+    r"\s*(?:tbd|tbc|to\s+be\s+(?:confirmed|decided|determined))\b.*"
+    # a blank word or mark, its end punctuation allowed (`TBD.`, `n.a.`, `[window]`, `-`, `...`); never the scrub's
+    # `[REDACTED]`: a masked value is filled, and the gate reads the plan's scrubbed copy
+    r"|\s*(?:\?+|<[^>]*>|\[(?!REDACTED)[^\]]*\]|\{[^}]*\}|none|n\.?\s*/?\s*a\.?|unknown|unspecified|fill\s+in|-+|[–—]"
+    r"|\.{2,}|…)?[\s.!?,;:]*",
     re.I,
 )
 # a target that names something concrete: a qa-sdet- record, a quoted name, a route, or any digit (an id, a number)
