@@ -235,10 +235,14 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
       cur = p;
     }
     x0 = Math.max(x0, 0); y0 = Math.max(y0, 0); x1 = Math.min(x1, innerWidth); y1 = Math.min(y1, innerHeight);
-    const cs = getComputedStyle(el);  // an iframe's document starts inside its border and its padding
+    // an iframe's document starts inside its border and its padding (ox, oy), and fills its content box (cw, ch): in
+    // this document's pixels, which a zoom around it or a transform shows smaller than its own (sx, sy: #246)
+    const cs = getComputedStyle(el), px = v => parseFloat(v) || 0, pl = px(cs.paddingLeft), pt = px(cs.paddingTop);
+    const sx = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1, sy = el.offsetHeight > 0 ? r.height / el.offsetHeight : 1;
     return {
       raw: [r.left, r.top, r.width, r.height], clip: [x0, y0, x1, y1], vp: [innerWidth, innerHeight],
-      ox: r.left + el.clientLeft + (parseFloat(cs.paddingLeft) || 0), oy: r.top + el.clientTop + (parseFloat(cs.paddingTop) || 0),
+      ox: r.left + (el.clientLeft + pl) * sx, oy: r.top + (el.clientTop + pt) * sy,
+      cw: (el.clientWidth - pl - px(cs.paddingRight)) * sx, ch: (el.clientHeight - pt - px(cs.paddingBottom)) * sy,
     };
   };
   const _hitCheck = (el, clip) => {
@@ -313,30 +317,35 @@ TARGET_HELPERS_JS = r"""const _visInfo = el => {
     }
     return chain;
   };
+  // the element's visible box in the page: each frame's pixels placed (ox, oy) and scaled (its content box against its
+  // own viewport: a zoom or a transform around the iframe, #246) into its parent's, and clipped there
   const _measure = async (handle, ownerFrame, chain) => {
     const local = await handle.evaluate(_visInfo).catch(() => null);
     if (!local || local.hidden) return {hidden: true};
-    let [x0, y0, x1, y1] = local.clip, vp = local.vp, dx = 0, dy = 0;
-    const layers = [];
+    let [x0, y0, x1, y1] = local.clip, vp = local.vp, sw = 1, sh = 1;
+    const layers = [];  // each frame's step into its parent: x' = ox + x * fx
     for (const item of chain) {
       const fi = await item.el.evaluate(_visInfo).catch(() => null);
       if (!fi || fi.hidden) return {hidden: true};
-      x0 = Math.max(x0 + fi.ox, fi.clip[0]); y0 = Math.max(y0 + fi.oy, fi.clip[1]);
-      x1 = Math.min(x1 + fi.ox, fi.clip[2]); y1 = Math.min(y1 + fi.oy, fi.clip[3]);
-      dx += fi.ox; dy += fi.oy; vp = fi.vp;
-      layers.push({el: item.el, frame: item.parent, ox: dx, oy: dy});
+      const fx = vp[0] > 0 && fi.cw > 0 ? fi.cw / vp[0] : 1, fy = vp[1] > 0 && fi.ch > 0 ? fi.ch / vp[1] : 1;
+      x0 = Math.max(fi.ox + x0 * fx, fi.clip[0]); y0 = Math.max(fi.oy + y0 * fy, fi.clip[1]);
+      x1 = Math.min(fi.ox + x1 * fx, fi.clip[2]); y1 = Math.min(fi.oy + y1 * fy, fi.clip[3]);
+      sw *= fx; sh *= fy; vp = fi.vp;
+      layers.push({el: item.el, frame: item.parent, ox: fi.ox, oy: fi.oy, fx, fy});
     }
     const visW = Math.max(0, x1 - x0), visH = Math.max(0, y1 - y0);
-    const maxW = Math.min(local.raw[2], vp[0]), maxH = Math.min(local.raw[3], vp[1]);
+    const maxW = Math.min(local.raw[2] * sw, vp[0]), maxH = Math.min(local.raw[3] * sh, vp[1]);
     const ratio = maxW > 0 && maxH > 0 ? (visW * visH) / (maxW * maxH) : 0;
-    const checks = [{el: handle, frame: ownerFrame, clip: [x0 - dx, y0 - dy, x1 - dx, y1 - dy]}];
-    let outerDx = 0, outerDy = 0;
+    // the visible box in each document's own pixels, the page's down to the element's frame (clips[0])
+    const clips = [];
+    let c = [x0, y0, x1, y1];
     for (let i = layers.length - 1; i >= 0; i--) {
+      clips[i + 1] = c;
       const ly = layers[i];
-      checks.push({el: ly.el, frame: ly.frame, clip: [x0 - outerDx, y0 - outerDy, x1 - outerDx, y1 - outerDy]});
-      outerDx += ly.ox - (i > 0 ? layers[i - 1].ox : 0);
-      outerDy += ly.oy - (i > 0 ? layers[i - 1].oy : 0);
+      c = [(c[0] - ly.ox) / ly.fx, (c[1] - ly.oy) / ly.fy, (c[2] - ly.ox) / ly.fx, (c[3] - ly.oy) / ly.fy];
     }
+    const checks = [{el: handle, frame: ownerFrame, clip: c}];
+    for (let i = layers.length - 1; i >= 0; i--) checks.push({el: layers[i].el, frame: layers[i].frame, clip: clips[i + 1]});
     const box = visW > 0 && visH > 0
       ? [Math.round(x0), Math.round(y0), Math.max(1, Math.round(visW)), Math.max(1, Math.round(visH))] : null;
     return {hidden: false, box, visW, visH, ratio, vp, checks};
@@ -942,11 +951,20 @@ TOOL_BOX_JS = (
     "return JSON.stringify({box: (shown ? [r.x, r.y, r.width, r.height] : [0, 0, 0, 0]).concat([innerWidth, "
     "innerHeight]).map(Math.round).join(','), covered, href: location.href}); }"
 )
+# The iframe's content box in the page: its place and its size, in the page's pixels. A zoomed page around it or a
+# transform shows the frame smaller than its own CSS pixels (#246): the scale is the shown box against the element's own
+# size (offsetWidth), and the frame's pixels inside it are scaled by its size against the frame's viewport (_tool_box).
 FRAME_BOX_JS = (
-    "el => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return JSON.stringify({box: [r.x + "
-    "el.clientLeft + (parseFloat(cs.paddingLeft) || 0), r.y + el.clientTop + (parseFloat(cs.paddingTop) || 0), "
-    "r.width, r.height, innerWidth, innerHeight].map(Math.round).join(','), href: location.href}); }"
+    "el => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el), px = v => parseFloat(v) || 0; "
+    "const sx = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1, sy = el.offsetHeight > 0 ? r.height / el.offsetHeight : 1; "
+    "const pl = px(cs.paddingLeft), pt = px(cs.paddingTop); return JSON.stringify({box: [r.x + (el.clientLeft + pl) * sx, "
+    "r.y + (el.clientTop + pt) * sy, (el.clientWidth - pl - px(cs.paddingRight)) * sx, "
+    "(el.clientHeight - pt - px(cs.paddingBottom)) * sy, innerWidth, innerHeight].map(Math.round).join(','), "
+    "href: location.href}); }"
 )
+# whether the browser tool's own locator finds an element (tool_places): a match answers, several fail strict, none
+# "does not match any elements"
+PROBE_JS = "el => 'found'"
 _FRAME_LOCATOR_RE = re.compile(rf"(?<![\w$])frameLocator\(\s*({locators.JS_STR})\s*\)\.", re.S)
 _STRICT_RE = re.compile(r"strict mode violation.*?resolved to (\d+) elements", re.S)
 
@@ -993,10 +1011,46 @@ def _tool_frame(loc: str) -> str | None:
     return re.sub(r"^(?:this\.)?page\.", "", f"{loc[: m.start()]}locator({m.group(1)})") if m else ""
 
 
-def _tool_box(t: dict[str, Any], timeout: float, env) -> dict[str, Any]:
-    """The box of target `t` ({kind, value, raw}) read through the tool's own locator: {box: [x, y, w, h] in the page's
-    viewport, vw, vh, href}; else why not, as _shoot says it ({status, target, ...}), or {failed: why}."""
+def tool_places(loc: str, frames, timeout: float, env=None) -> tuple[list[str], session.PageAnswer | None]:
+    """Where the browser tool's own locator finds `loc` on a framed app (`frames`: the brief's FRAME: frames, [prefix,
+    chain] each), looked for in each frame, then the top document, as the page script's _near looks: (each target it
+    is found at, a frame's prefix + loc or loc itself, in that order; None), or ([], the answer) when the browser
+    closed. A locator that names its frame (or a ref), or no frames: ([loc], None), unlooked (#245, #247: a locator
+    only the tool reads was looked for in the top page alone)."""
+    loc = loc.strip()
+    if not frames or locators.REF_RE.fullmatch(loc) or _tool_frame(loc) != "":
+        return [loc], None
+    found = []
+    for target in [*(f[0] + loc for f in frames), loc]:
+        a = session.page_script(PROBE_JS, target=target, timeout=timeout, env=env)
+        if a.failure == session.CLOSED:
+            return [], a
+        if not a.failure or _STRICT_RE.search(a.said):  # several: found, and its read says strict
+            found.append(target)
+    return found, None
+
+
+def twice(loc: str, found: list[str]) -> str:
+    """Why a locator found in more than one place (tool_places) is used in none, as the page script's _twice says it."""
+    loc = loc.strip()
+    places = ["the page outside its frames" if t == loc else f"`{t[: len(t) - len(loc)]}`" for t in found]
+    return f'"{loc}" matches in {" and ".join(places)}: name its frame or narrow it'
+
+
+def _tool_box(t: dict[str, Any], timeout: float, env, frames=None) -> dict[str, Any]:
+    """The box of target `t` ({kind, value, raw}) read through the tool's own locator, on a framed app where it is
+    (tool_places): {box: [x, y, w, h] in the page's viewport, vw, vh, href}; else why not, as _shoot says it ({status,
+    target, ...}), or {failed: why}."""
     loc, raw = t["raw"].strip(), t["raw"]
+    if t["kind"] == "locator":
+        found, closed = tool_places(loc, frames, timeout, env)
+        if closed is not None:
+            return {"failed": _lookup_failed(closed)}
+        if len(found) > 1:
+            return {"status": "ambiguous", "target": raw, "detail": twice(loc, found)}
+        if not found:
+            return {"status": "missing", "target": raw}
+        loc = found[0]
     frame = _tool_frame(loc)
     if frame is None:
         why = "a frame inside a frame, which the tool's read can't place in the page: write it with .contentFrame()"
@@ -1017,20 +1071,22 @@ def _tool_box(t: dict[str, Any], timeout: float, env) -> dict[str, Any]:
         f = _tool_read(frame, FRAME_BOX_JS, timeout, env)
         if "n" not in f:
             return f | ({"target": raw} if "status" in f else {})
-        x, y, vw, vh, href = x + f["n"][0], y + f["n"][1], f["n"][4], f["n"][5], f["href"]
+        fx, fy = (f["n"][2] / vw if vw > 0 else 1), (f["n"][3] / vh if vh > 0 else 1)  # the frame as shown (#246)
+        x, y, w, h = round(f["n"][0] + x * fx), round(f["n"][1] + y * fy), max(1, round(w * fx)), max(1, round(h * fy))
+        vw, vh, href = f["n"][4], f["n"][5], f["href"]
     if not (x < vw and y < vh and x + w > 0 and y + h > 0):
         return {"status": "offscreen", "target": raw, "href": href}
     return {"box": [x, y, w, h], "vw": vw, "vh": vh, "href": href}
 
 
-def _tool_boxed(shot: Shot, targets: list, timeout: float, env, plain: list | None) -> Taken:
+def _tool_boxed(shot: Shot, targets: list, timeout: float, env, plain: list | None, frames=None) -> Taken:
     """An image whose targets the page script can't build (locator_target's value None): each box read through the
-    browser tool's own locator (_tool_box), then the screenshot (one call more than a lookup of evidence's own). A
-    target with no box takes the image without boxes when `plain` lists its status, else none. Without Pillow it is
-    plain: no lookup of evidence's own draws the box."""
+    browser tool's own locator (_tool_box; on a framed app in `frames` first), then the screenshot (one call more than a
+    lookup of evidence's own). A target with no box takes the image without boxes when `plain` lists its status, else
+    none. Without Pillow it is plain: no lookup of evidence's own draws the box."""
     boxes, size, href = [], {}, None
     for t in targets:
-        got = _tool_box(t, timeout, env)
+        got = _tool_box(t, timeout, env, frames)
         href = got.get("href") or href
         if "failed" in got:
             return core.replace(finish(shot, None, got["failed"]), href=href)
@@ -1059,7 +1115,7 @@ def capture(
     if not targets and not shot.pillow:
         return screenshot(shot, timeout, env)
     if any(t["kind"] == "locator" and t["value"] is None for t in targets):
-        return _tool_boxed(shot, targets, timeout, env, plain)
+        return _tool_boxed(shot, targets, timeout, env, plain, frames)
     shot.png.parent.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {"targets": targets, "png": str(shot.to_write())}
     if mark and not shot.pillow:

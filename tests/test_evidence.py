@@ -1289,10 +1289,14 @@ class Pipeline(Base):
                 self.assertTrue(taken.error)
                 self.assertFalse(self.png.exists() or staged.exists())
 
-    def lookup(self, answer, *targets, pillow=True, box="100,40,50,20,1280,720", covered="", **kw):
+    def lookup(
+        self, answer, *targets, pillow=True, box="100,40,50,20,1280,720", covered="", missing=(),
+        frame_box="10,5,1280,720,1280,720", **kw,
+    ):  # fmt: skip
         """capture's Taken, the browser calls, the lookups' data and their time limits, for EVIDENCE_RC answering
         `answer` (a dict, or a done(...)); a screenshot command writes the image, and so does an answer saying shot.
-        The tool's own read of an element answers `box` (and what `covered` it), of an iframe 10,5,600,400."""
+        The tool's own read of an element answers `box` (and what `covered` it), of an iframe `frame_box` (its content
+        box's place and size in the page, the page's viewport); a target in `missing` matches nothing."""
         calls, data = [], []
 
         def fake(cmd):
@@ -1302,10 +1306,10 @@ class Pipeline(Base):
                 if isinstance(answer, dict) and answer.get("shot"):
                     shot_file(cmd[2:]).write_bytes(sample_png(1280, 720))
                 return done(0, out=json.dumps(answer) + "\n") if isinstance(answer, dict) else answer
+            if cmd[3:4] == ["eval"] and cmd[5:6] and cmd[5] in missing:
+                return done(1, err=f'### Error\n"{cmd[5]}" does not match any elements.')
             if cmd[3:4] == ["eval"]:  # the tool's own locator: its box, in that document
-                read = (
-                    {"box": box, "covered": covered} if "clientLeft" not in cmd[4] else {"box": "10,5,600,400,1280,720"}
-                )
+                read = {"box": box, "covered": covered} if "clientLeft" not in cmd[4] else {"box": frame_box}
                 return done(0, out=json.dumps(json.dumps(read | {"href": "http://h/x"})) + "\n")
             if cmd[2] == "screenshot":
                 shot_file(cmd).write_bytes(sample_png(1280, 720))
@@ -1548,6 +1552,40 @@ class Pipeline(Base):
         taken, calls, _, _, drawn = self.lookup({}, loc)
         self.assertEqual([c[3] for c in calls[:2]], [loc, "locator('#app')"])
         self.assertEqual((taken.error, drawn.call_args.args[1]), ("", [(110, 45, 50, 20)]))
+
+    def test_a_frame_locators_box_is_scaled_as_its_frame_is_shown(self):
+        """#246: a zoomed page around the iframe, or an iframe scaled by a transform, shows the frame's pixels smaller:
+        the box read in the frame was moved by the frame's place but kept the frame's own size, and missed the element.
+        The frame's content box in the page against its own viewport gives the scale."""
+        loc = "frameLocator('#app').getByRole('row', { name: /Total/ })"
+        taken, _, _, _, drawn = self.lookup({}, loc, box="100,40,50,20,600,400", frame_box="10,5,300,200,1280,720")
+        self.assertEqual((taken.error, drawn.call_args.args[1]), ("", [(60, 25, 25, 10)]))
+        self.assertIn("offsetWidth", evidence.FRAME_BOX_JS)
+        self.assertIn("offsetWidth", evidence.TARGET_HELPERS_JS.split("const _hitCheck", 1)[0])  # _visInfo's too
+
+    def test_a_tool_read_locator_on_a_framed_app_is_looked_for_in_its_frames_first(self):
+        """#247: a locator only the tool reads (a regex name) was looked for in the top page alone: the element in the
+        brief's frame was not found, and the image taken with no box. It is looked for in each frame, then the top
+        document, as the page script's own lookup looks (_near); found in both, it is refused as ambiguous."""
+        frame = "locator('#module').contentFrame()."
+        frames = [[frame, [["css", "#module"], ["frame"]]]]
+        loc = "getByRole('button', { name: /Save/i })"
+        taken, calls, data, _, drawn = self.lookup({}, loc, frames=frames, plain=["missing"], missing={loc})
+        self.assertEqual(data, [])
+        evals = [c[3] for c in calls if c[:2] == ["--raw", "eval"]]
+        self.assertEqual(evals, [frame + loc, loc, frame + loc, "locator('#module')"])
+        self.assertEqual((taken.error, drawn.call_args.args[1]), ("", [(110, 45, 50, 20)]))
+        taken, calls, *_ = self.lookup({}, loc, frames=frames)
+        self.assertIn(f'"{loc}" matches in `{frame}` and the page outside its frames', taken.error)
+        self.assertNotIn("screenshot", [c[0] for c in calls])
+        taken, calls, *_ = self.lookup({}, loc, frames=frames, missing={loc, frame + loc}, plain=["missing"])
+        self.assertEqual((taken.error, taken.boxes), ("", 0))  # nowhere: the statuses it takes unboxed
+        for named in ("frameLocator('#app').getByText(/T/)", "e12"):  # its own frame, a ref: read as written
+            with self.subTest(named):
+                taken, calls, *_ = self.lookup({}, loc, named, frames=frames, missing={loc})
+                evals = [c[3] for c in calls if c[:2] == ["--raw", "eval"]]
+                self.assertEqual(evals[4], named)  # after loc's two looks, its box and its frame's place
+                self.assertNotIn(frame + named, evals)
 
     def test_a_frame_in_a_frame_or_a_frames_ref_beside_a_tool_read_locator_is_refused_clearly(self):
         """#70 C2: the tool's read gives a box in its own frame's pixels; a frame inside a frame, or a frame's snapshot

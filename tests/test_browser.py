@@ -1676,6 +1676,33 @@ class Evidence(Images, ScriptBase):
         )
         self.assertIn("has no size on the page", taken.error)
 
+    def test_the_box_lands_on_a_frames_element_when_the_page_is_zoomed_or_the_frame_scaled(self):
+        """#246: the box was moved by the frame's place but kept the frame's own pixels: with the page zoomed around the
+        iframe, or the iframe scaled, it missed the element. Both the page script's lookup and the tool's own read
+        (a locator only it reads, #247: looked for in the brief's frame) box it where it shows."""
+        from qa_sdet import evidence
+
+        frames = [["locator('#cur').contentFrame().", [["css", "#cur"], ["frame"]]]]
+        for n, style in enumerate(("document.documentElement.style.zoom = '0.8'",
+                                   "Object.assign(document.getElementById('cur').style, {transform: 'scale(0.5)', "
+                                   "transformOrigin: '0 0'})")):  # fmt: skip
+            with self.subTest(style=style):
+                self.open("/frames.html")
+                self.js(f"(() => {{ {style}; document.getElementById('old').remove(); }})()")
+                code, out, err, png = self.shot(
+                    f"TC-{20 + n}", "--locator", "locator('#cur').contentFrame().locator('#msg')"
+                )
+                self.assertEqual((code, out and out["boxes"]), (0, 1), err)
+                img = self.rgb(png)
+                self.assertTrue(self.boxed(img, self.block(img, self.BLUE)))
+                shot = evidence.Shot(
+                    png=png.with_name(f"TC-{30 + n}.png"), label="Saved at 131 in the module", pillow=True
+                )
+                taken = evidence.capture(shot, [evidence.locator_target("getByText(/Saved at/)")], 30, frames=frames)
+                self.assertEqual((taken.error, taken.boxes), ("", 1))
+                img = self.rgb(shot.png)
+                self.assertTrue(self.boxed(img, self.block(img, self.BLUE)))
+
     def test_a_box_read_while_a_panel_slides_in_is_read_again_where_it_ends(self):
         """#70 C7: animations: 'disabled' ran the 1500 ms transition to its end for the screenshot, so the box read
         before it was about 170 px from the button. Read again after the screenshot, the image is taken again."""
