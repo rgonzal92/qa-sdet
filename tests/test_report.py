@@ -3580,6 +3580,38 @@ class ReportReadsAsDecided(Rendering):
         self.assertTrue(j.startswith("**QA Status: FAIL** ❌"), j)
         self.assertIn("- ❌ AC-2 Rejects 131 — excluded: Backend only\n", j)
 
+    def test_a_tickets_count_is_its_verdicts_and_a_test_of_no_plan_ticket_is_said_apart(self):
+        """#187: REPORT.md counts a ticket's tests as its verdict (and the handoff) does; a test naming a ticket the plan
+        lacks is listed under the first ticket, and said apart from its count."""
+        plan = {
+            **PLAN1_ANSWERED,
+            "tickets": [*PLAN1["tickets"], {"key": "PROJ-2", "summary": "Other", "acs": [{"id": "AC-1", "text": "x"}]}],
+            "cases": [
+                PLAN1["cases"][0],
+                {**PLAN1["cases"][1], "id": "TC-3", "ticket": "PROJ-9"},
+                {**PLAN1["cases"][0], "id": "TC-5", "ticket": "PROJ-2"},
+            ],
+        }
+        cases = [
+            {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+            {"id": "TC-3", "status": "FAIL", "actual": "131 saved"},
+            {"id": "TC-5", "status": "PASS", "actual": "Saved"},
+        ]
+        d, r = self.render_run([("form", {**RUN1, "cases": cases})], plan=plan)
+        one = section(r, "Tests")
+        self.assertTrue(one.startswith("\n**BLOCKED** · 1 of 1 test passed · "), one)
+        self.assertIn("\n\nNot counted for PROJ-1: TC-3, which names no ticket of this plan.\n", one)
+        self.assertEqual(row(one, "TC-3")[1], "❌ Failed")  # still listed
+        self.assertIn("1 of 1 case passed", self.handoff(d).split("## PROJ-1")[1])
+        single = {**PLAN1_ANSWERED, "cases": [*PLAN1["cases"], {**PLAN1["cases"][1], "id": "TC-3", "ticket": "PROJ-9"}]}
+        cases = [*RUN1["cases"], {"id": "TC-3", "status": "FAIL", "actual": "131 saved"}]
+        d, r = self.render_run([("form", {**RUN1, "cases": cases})], plan=single)
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · ", r)
+        self.assertIn("2 of 2 cases passed", self.handoff(d))
+        self.assertTrue(
+            section(r, "Tests").startswith("\nNot counted for PROJ-1: TC-3, which names no ticket of this plan.\n")
+        )
+
     def test_a_pass_that_saw_what_was_expected_says_it_once_whatever_its_source(self):
         """#188: an expected result with its source, and a pass that saw it: Actual is left blank."""
         plan = {

@@ -279,7 +279,18 @@ def _what_waits(rep: Report):
 
 def _passed(cases):
     """`1 of 3 tests passed`."""
-    return f"{sum(c['status'] == 'PASS' for c in cases)} of {plural(len(cases), 'test')} passed"
+    return _passed_of(sum(c["status"] == "PASS" for c in cases), len(cases))
+
+
+def _passed_of(passed, total):
+    return f"{passed} of {plural(total, 'test')} passed"
+
+
+def _ticket_passed(rep: Report, t):
+    """A ticket's `1 of 3 tests passed`, as its verdict (and the handoff) counts them: its own tests, a pass kept from
+    an earlier build among them (#187)."""
+    v = rep.info[t["key"]].verdict
+    return _passed_of(v.passed, v.total)
 
 
 def head(rep: Report):
@@ -295,7 +306,8 @@ def head(rep: Report):
         ac_tested = sum(rep.info[t["key"]].verdict.acs_tested for t in rep.tickets)
         ac_total = sum(rep.info[t["key"]].verdict.acs_total for t in rep.tickets)
         ac_bit = [f"Tested {ac_tested} of {ac_total} ticket ACs"] if ac_total else []
-        first = [f"**{outcome}**", *([_passed(cases)] if cases else []), *ac_bit, plural(n, "bug") if n else "no bugs"]
+        said = _ticket_passed(rep, rep.tickets[0]) if rep.single else _passed(cases)  # one ticket: its verdict's
+        first = [f"**{outcome}**", *([said] if cases else []), *ac_bit, plural(n, "bug") if n else "no bugs"]
     url, browser = env_parts(rep.folder.plan, rep.runs)
     env = [
         f"Build {build_text(rep)}" if rep.runs else "",
@@ -596,20 +608,34 @@ def _shared_said(rep: Report, t):
     return [md.paragraph(f"Shared with {k}, and listed there: {_and(ids)}.") for k, ids in by.items()]
 
 
+def _not_counted(rep: Report, t, cases):
+    """`Not counted for PROJ-1: TC-3, which names no ticket of this plan.`: the tests listed under ticket `t` that its
+    count leaves out (#187); none in an exploration."""
+    if t is None:
+        return []
+    own = {c["id"] for c in _ticket_cases(rep, t)}
+    if not (apart := [disp_id(c["id"]) for c in cases if c["id"] not in own]):
+        return []
+    which = "which names" if len(apart) == 1 else "which name"
+    return [md.paragraph(f"Not counted for {t['key']}: {_and(apart)}, {which} no ticket of this plan.")]
+
+
 def tests_section(rep: Report, t):
     """A ticket's tests: before a run each one's steps and expected result; after one, beside other tickets its QA
-    Status first, the legend over a failed or blocked test, one row per test, then the steps of each test that has
-    any; beside other tickets, the cases it shares listed under an earlier one named last."""
+    Status and count first, the tests listed here that its count leaves out, the legend over a failed or blocked test,
+    one row per test, then the steps of each test that has any; beside other tickets, the cases it shares listed under
+    an earlier one named last."""
     cases = _cases_of(rep, t)
     shared = _shared_said(rep, t) if rep.multi else []
     if unrun(rep):
         return [x for c in cases for x in _case_block(rep, c)] + shared
-    said = _passed(cases + (_shared_elsewhere(rep, t) if rep.multi else [])) if cases or shared else "no tests"
     blocks: list[str] = []
     if rep.multi and t is not None:
         v = rep.info[t["key"]].verdict
+        said = _ticket_passed(rep, t) if cases or shared else "no tests"
         ac_part = f" · Tested {v.acs_tested} of {v.acs_total} ticket ACs" if v.acs_total else ""
         blocks = [f"**{v.qa_status}** · {said}{ac_part}"]
+    blocks += _not_counted(rep, t, cases)
     if not cases:
         return blocks + shared
     blocks += [md.paragraph(LEGEND)] if any(c["status"] in ("FAIL", "BLOCKED") for c in cases) else []
