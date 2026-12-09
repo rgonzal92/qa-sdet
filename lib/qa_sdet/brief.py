@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import approvals, brief_format, codemap, core, impact_map, plan_file, run_folder
+from . import approvals, brief_format, codemap, core, impact_map, plan_file, precheck, run_folder
 from .workspace import LINE_CHARS, read_rules
 from .workspace import flat as _flat
 
@@ -73,6 +73,7 @@ class Job:
     done: dict[str, str | None]  # {case id: its status} in that file
     given: list[JsonObj]  # the cases it runs
     held: list[str]  # the ids of the cases it leaves alone
+    live_checks: list[precheck.LiveCheck] | None = None  # precheck mode: the route's checks this explorer runs
 
     @property
     def run_mode(self) -> run_folder.RunMode:
@@ -85,7 +86,9 @@ class Job:
 def _approved(job: Job) -> approvals.Scoped:
     """What the plan's run approvals say for the given cases on this page: the gate read the same answer
     (approvals.for_cases)."""
-    return approvals.for_cases(job.plan, [_flat(c.get("id")) for c in job.given], job.routes)
+    return approvals.for_cases(
+        job.plan, [_flat(c.get("id")) for c in job.given], job.routes, rules=read_rules(core.project_of(job.run))
+    )
 
 
 def _approval_blocks(job: Job) -> list[str]:
@@ -93,6 +96,16 @@ def _approval_blocks(job: Job) -> list[str]:
     target-scope expansions the user approved, never MAY CHANGE lines: a write on a read-only run must still show as
     unapproved, signals.run_changes) and DECLINED APPROVALS (a case that needs one blocks), each of the given cases'
     items and those naming no case, and left out when it has none."""
+    if job.run_mode.precheck:
+        out = [
+            "",
+            f"{brief_format.NOTHING} (read-only precheck pass before approvals: change nothing, never save/submit/toggle "
+            "persisted state, and never click Edit / enter edit mode)",
+        ]
+        tenants = list(dict.fromkeys(lc.tenant for lc in (job.live_checks or ()) if lc.tenant))
+        if tenants:
+            out += ["", f"PRECHECK TENANTS (read-only scope confirmed before dispatch): {', '.join(tenants)}"]
+        return out
     a = _approved(job)
     if not a.may_change:
         out = [
@@ -116,8 +129,9 @@ def _approval_blocks(job: Job) -> list[str]:
 # size budget (tests/test_docs.py)
 RULES_NOTE = (
     "Of the RULES below, a hard ban outranks every approval (a case it stops is BLOCKED, --blocked-by rule); a rule "
-    "that asks for approval is met by a MAY CHANGE or APPROVED SCOPE line naming that action with every parameter the "
-    "rule asks for, else the case is BLOCKED, --blocked-by approval."
+    "that asks for approval governs writes and actions (read-only viewing across pages, records, tenants and devices "
+    "needs no approval unless a rule explicitly forbids viewing) and is met by a MAY CHANGE or APPROVED SCOPE line "
+    "naming that action with every parameter the rule asks for, else the case is BLOCKED, --blocked-by approval."
 )
 
 
@@ -135,10 +149,10 @@ def _test_data(job: Job) -> list[str]:
             lines.append(f"- {_flat(t.get('key'))}: {said}")
     if not lines:
         return []
-    head = (  # a substitution guard for the kinds it names, not a closed list (ADR 0007, amended 2026-12-07)
-        "TEST DATA (the plan's: use the records, targets, roles and tenants named here for their kind: do not "
-        "substitute another; read-only inspection of other unrestricted kinds or sub-records is allowed unless RULES "
-        "restricts them, which requires APPROVED SCOPE or MAY CHANGE):"
+    head = (  # a substitution guard for actions on kinds it names; reads are free (ADR 0007, amended 2026-12-08)
+        "TEST DATA (the plan's: for writes and actions, use the records, targets, roles and tenants named here for "
+        "their kind and do not substitute another; read-only viewing of any page, record, tenant, device, log or "
+        "export relevant to the ticket is allowed without approval unless RULES explicitly forbids viewing):"
     )
     return ["", head, core.short("\n".join(lines), TEST_DATA_CAP)]
 
@@ -148,7 +162,13 @@ SPOT_CHECK_LINE = (
     "plus that component's own edge cases; explore nothing else here and stop once they are done. A component your "
     "role, tenant or flags hide: BLOCKED, --blocked-by setup, not a bug."
 )
-MODE_LINES = {"spot-check": SPOT_CHECK_LINE}  # a run mode's own line under the brief's head: what to run, when to stop
+PRECHECK_LINE = (
+    "PRECHECK (read-only): verify only the LIVE CHECKS below against the live app before approvals are asked. "
+    "Change nothing: never create, edit, delete, submit, save, toggle a persisted setting, or click Edit / enter "
+    "edit mode (edit mode can acquire server locks). Record each check with `qa-mem precheck-record`, take no "
+    "screenshots or bug drafts, and stop once every check is recorded."
+)
+MODE_LINES = {"spot-check": SPOT_CHECK_LINE, "precheck": PRECHECK_LINE}  # a run mode's own line under the brief's head
 
 
 def _section_line(section: core.Section, cases: bool = True) -> str:
@@ -203,6 +223,9 @@ def _brief_head(job: Job):
         line(bf.FAULTS, "yes" if job.order.faults else "no"),
         _cases_line(job),
     ]
+    if job.run_mode.precheck:
+        tokens = [f"{lc.case_id}#{lc.index}" for lc in (job.live_checks or ())]
+        out.append(line(bf.LIVE_CHECKS, ", ".join(tokens) or bf.NO_CASES))
     if tenant := core.last_tenant(job.con):  # the card's: `record` says so when the run's env.tenant differs
         out.append(line(bf.TENANT, _flat(tenant)))
     if section := core.section_of(job.page):
@@ -437,16 +460,38 @@ def _known_bugs(plan: JsonObj) -> str:
     return text or "\n".join(lines)
 
 
-def _questions_block(qs):
-    """The plan questions a brief prints: open ones (a case's "See Q1" needs Q1: found live, its behaviour was filed as
-    a CONFIRMED bug), then answered ones, from the plan itself (the card has them only once ingested, never on a first
-    visit, and at most 5; a decision for one tenant says which, ADR 0016: the card's label, before memory has it)."""
-    from . import cards
+def _questions_block(qs, cases=()):
+    """The plan questions a brief prints: open ones WITH their `assumption` oracle and affected cases (so the explorer
+    judges PASS/FAIL against the assumption instead of returning QUESTION; Issue B), then answered ones as DECISIONS."""
+    from . import cards, results
 
     out = []
-    if open_qs := [q["text"] for q in qs if not q["resolved"]]:
-        out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]
-        out += [f"- {q}" for q in open_qs]
+    open_qs = [q for q in qs if not q["resolved"]]
+    if open_qs:
+        out += [
+            "",
+            '## Open plan questions (if a question has an assumption, judge PASS/FAIL against it and note "per Q<n> '
+            'assumption" in actual — a FAIL against an assumption is SUSPECTED, not CONFIRMED; end QUESTION only when '
+            "the question has no assumption or the page contradicts both the ticket and the assumption)",
+        ]
+        for q in open_qs:
+            n = results.own_number(q["text"])
+            qid = f"Q{n}" if n else ""
+            affected: list[str] = []
+            if qid:
+                pat = re.compile(rf"\b{re.escape(qid)}\b", re.I)
+                for c in cases:
+                    blob = " ".join(
+                        plan_file.text(c.get(k)) for k in ("title", "prerequisites", "steps", "expected", "notes")
+                    )
+                    if pat.search(blob) and (cid := _flat(c.get("id"))):
+                        affected.append(cid)
+            aff = f" (affects: {', '.join(affected)})" if affected else ""
+            out.append(f"- {q['text']}{aff}")
+            if assump := _flat(q.get("assumption")):
+                out.append(f"  Until answered, judge against: {assump}")
+            else:
+                out.append("  No assumption recorded: end affected cases QUESTION.")
     answered = [
         f"- {cards.scope_label(q['scope'])}{q['text']} → {q['answer'] or '(answered)'}" for q in qs if q["resolved"]
     ]
@@ -500,7 +545,7 @@ def _brief_cases(job: Job):
             if rest:
                 head = "Other acceptance criteria of their tickets (context: other cases check them, you don't)"
                 out += ["", f"## {head}" if mine else "## Acceptance criteria of their tickets", *rest]
-    out += _questions_block(_printed_questions(job))
+    out += _questions_block(_printed_questions(job), cases)
     # the Known bugs search, given here or stored once in plan.json for every dispatch of the run
     known = job.order.known_bugs or _known_bugs(job.plan)
     if known.strip():
@@ -512,8 +557,32 @@ def _brief_cases(job: Job):
     return out
 
 
+def _brief_live_checks(job: Job) -> list[str]:
+    """The live checks a `--mode precheck` explorer must verify read-only and record via `qa-mem precheck-record`."""
+    checks = job.live_checks or []
+    if not checks:
+        return []
+    out = [
+        "",
+        "## Live checks (read-only; record each with `qa-mem precheck-record` and stop)",
+        "For scheduled/window checks, report the observed upcoming due times or earliest conflict-free window in `--observed`.",
+    ]
+    for lc in checks:
+        tenant = f" [tenant: {lc.tenant}]" if lc.tenant else ""
+        out.append(f"- {lc.case_id} #{lc.index}{tenant}: {lc.check}")
+        out.append(f"  Expect: {lc.expect}")
+        t_opt = f" --tenant '{lc.tenant}'" if lc.tenant else ""
+        out.append(
+            f"  Record: `qa-mem precheck-record '{job.run}' {lc.case_id} {lc.index} pass|fail|error "
+            f"--observed '<what you saw>'{t_opt}`"
+        )
+    return out
+
+
 def lines(job: Job) -> list[str]:
     """The brief of one explorer's job, line by line and not yet scrubbed: its head (target, run id, flags, config,
     rules, charter), the page's card, the cases it gets with their tickets' AC and test data, the impact focus and any
-    component profile."""
+    component profile. Precheck mode emits only the head, card and live checks."""
+    if job.run_mode.precheck:
+        return _brief_head(job) + _brief_card(job) + _brief_live_checks(job)
     return _brief_head(job) + _brief_card(job) + _brief_cases(job) + _brief_impact(job) + _brief_component_profile(job)

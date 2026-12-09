@@ -19,10 +19,52 @@ if TYPE_CHECKING:  # NOSONAR
     from .contracts import JsonObj
 
 
-KINDS = ("data_change", "target_scope", "operational")  # a run approval's `kind` (references/planning.md)
+ACTIVE_KINDS = ("data_change", "operational")  # run approval kinds for new plans (target_scope retired, ADR 0007)
+KINDS = ("data_change", "target_scope", "operational")  # accepted on read; read-only target_scope is auto-dropped
 STATUSES = ("pending", "approved", "declined")  # planning writes pending; the run, the user's decision
 DECIDED = ("approved", "declined")  # the statuses the user's decision leaves: a declined item never refuses
 WRITE_KINDS = ("data_change", "operational")  # the approved kinds the brief's MAY CHANGE block passes on
+# a qa-rules.md line that explicitly restricts viewing/reading (otherwise reads are free, ADR 0007)
+EXPLICIT_VIEW_BAN_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|never|must\s+not|cannot|can'?t|forbid\w*|prohibit\w*|restrict\w*)\s+"
+    r"(?:to\s+)?(?:view|read|inspect|open|browse|list|access)\b"
+    r"|\b(?:requires?|needs?)\s+(?:explicit\s+)?(?:user\s+)?approval\s+to\s+(?:view|read|inspect|open)\b",
+    re.I,
+)
+# opening a create/edit form or dialog (even if cancelled, edit mode can lock records or Enter can submit: operational)
+OPEN_EDIT_FORM_RE = re.compile(
+    r"\b(?:open|click|enter|launch|start|switch\s+to)\b[^.;]{0,60}\b(?:edit|create|new|add)\b[^.;]{0,40}"
+    r"\b(?:form|modal|dialog|drawer|mode|panel|wizard)\b"
+    r"|\b(?:click|press|tap|hit)\s+(?:the\s+|on\s+)?['\"](?:edit|create|new|add)[^'\"]{0,40}['\"]\s*"
+    r"(?:button|link|icon)?(?:\s+to\s+open\b[^.;]{0,30})?"
+    r"|\b(?:open|enter)\s+edit\s+mode\b",
+    re.I,
+)
+_ACTION_CUE_RE = re.compile(
+    r"\bsetup:\s*(?:create|save|edit|update|delete|remove|deactivate|disable|export|send|sync|trigger|clear|assign"
+    r"|upload|import|run\s+(?:a\s+|the\s+)?command)\b"
+    r"|\b(?:create|save|edit|update|modify|delete|remove|upload|import|submit|publish|archive|restore|reset|revoke"
+    r"|invite|override|deactivate|disable|enable|assign|unassign|trigger|resync|synchronize|sync|opt[- ]out)\b"
+    r"|\b(?:click|press|tap|hit)\s+(?:the\s+|on\s+)?['\"]?(?:send|apply|confirm|save|submit|delete)\b"
+    r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?(?:command|email|e-mail|sms|alert"
+    r"|notification|message|invite)\b"
+    r"|\bset\s+enabled\s+to\s+off\b|\bturn\s+(?:off|on)\b",
+    re.I,
+)
+_ASSERT_ONLY_RE = re.compile(r"^\s*(?:verify|confirm|check|assert|ensure|observe|inspect|read|note|expect|see)\b", re.I)
+_VIEW_TOGGLE_RE = re.compile(
+    r"\btoggle\s+(?:the\s+)?(?:quick\s+)?(?:filters?|dark\s+mode|light\s+mode|theme|columns?|sidebar|drawer"
+    r"|panel|preview|sort(?:ing)?|view|details|expand|collapse|visibility|legend|map|layer|menu|dropdown"
+    r"|search|group(?:ing)?|compact|grid|list|show/hide)\b",
+    re.I,
+)
+_PASSIVE_STATE_RE = re.compile(
+    r"\b(?:is|are|stays|remains|appears|becomes|was|were)\s+(?:still\s+)?(?:not\s+)?(?:disabled|enabled|hidden"
+    r"|visible|shown|saved|unchanged|created|deleted|exported|sent|updated)\b"
+    r"|\b(?:disabled|enabled)\s+(?:button|state|badge|field|input|control|tab|alarm|receiver|device|record"
+    r"|rule|schedule|flag|option|item|row|entry)s?\b",
+    re.I,
+)
 PLACEHOLDER_RE = re.compile(  # a target or parameter value nobody filled in (fullmatch)
     r"\s*(?:tbd|tbc|\?+|<[^>]*>|none|n/?a|unknown|unspecified|to\s+be\s+(?:confirmed|decided|determined)|fill\s+in)?\s*",
     re.I,
@@ -77,14 +119,108 @@ class Scoped:
 
     refusals: list[str]  # the dispatch gate's (ADR 0013's fourth refusal), each a phrase it names
     may_change: list[str]  # the legacy `may_change` lines, then the approved data-change and operational items' lines
-    scope: list[str]  # the approved target-scope items' lines: read only, never MAY CHANGE
+    scope: list[str]  # the approved target-scope items' lines (legacy non-read-only or view-ban only)
     declined: list[str]  # the declined items' lines, each after the cases it blocks
+    dropped: tuple[ApprovalItem, ...] = ()  # legacy read-only target_scope items auto-dropped (ADR 0007)
+
+
+def has_explicit_view_ban(rules: str) -> bool:
+    """Whether `qa-rules.md` explicitly forbids viewing/reading (otherwise reads are free, ADR 0007)."""
+    return any(EXPLICIT_VIEW_BAN_RE.search(plan_file.RULE_BULLET_RE.sub("", line)) for line in rules.splitlines())
+
+
+def open_edit_form_cue(steps: Iterable[str]) -> str:
+    """First cue that a case opens a create/edit form or dialog (even if cancelled -> operational approval), or ''."""
+    for s in steps:
+        if _ASSERT_ONLY_RE.match(s):
+            continue
+        if m := OPEN_EDIT_FORM_RE.search(s):
+            return " ".join(m.group(0).lower().split())
+    return ""
+
+
+def case_is_read_only(case: JsonObj) -> bool:
+    """Whether `case`'s steps and prerequisites perform only reads (no writes and no create/edit form entry)."""
+    steps = plan_file.texts(case.get("steps"))
+    if open_edit_form_cue(steps):
+        return False
+    for s in steps:
+        if _ASSERT_ONLY_RE.match(s):
+            continue
+        cleaned = _PASSIVE_STATE_RE.sub(" ", _VIEW_TOGGLE_RE.sub(" ", s))
+        if _ACTION_CUE_RE.search(cleaned):
+            return False
+    for p in plan_file.texts(case.get("prerequisites")):
+        if _ACTION_CUE_RE.search(p) and "setup:" in p.lower():
+            return False
+    return True
+
+
+def is_read_only_target_scope(item: ApprovalItem, plan: JsonObj, rules: str = "") -> bool:
+    """Whether a legacy `target_scope` item covers only read-only cases and hits no explicit view ban in `rules`."""
+    if item.kind != "target_scope" or has_explicit_view_ban(rules):
+        return False
+    all_cases = plan_file.entries(plan, "cases")
+    if item.cases:
+        want = set(item.cases)
+        covered = [c for c in all_cases if workspace.flat(c.get("id")) in want]
+    elif item.routes:
+        covered = [c for c in all_cases if (r := workspace.flat(c.get("route"))) and workspace.covers(item.routes, [r])]
+    else:
+        covered = all_cases
+    return bool(covered) and all(case_is_read_only(c) for c in covered)
 
 
 def skeleton(reviewed: bool = False) -> JsonObj:
     """A new plan's approvals block: prep's plan skeleton (planning records needed approvals; the run decides), or a
     new exploration's (`reviewed`: nothing to decide until the run adds an item for a page)."""
     return {"approvals": {"reviewed": reviewed, "items": []}}
+
+
+def mark_reviewed_if_clear(plan_raw: JsonObj) -> None:
+    """Mark `plan_raw`'s approvals block `reviewed: true` when no item remains `pending`."""
+    block = plan_raw.get("approvals")
+    if not isinstance(block, dict):
+        return
+    items = [x for x in (block.get("items") or []) if isinstance(x, dict)]
+    if not any(workspace.flat(x.get("status")).lower() == "pending" for x in items):
+        block["reviewed"] = True
+
+
+def decline_for_cases(plan_raw: JsonObj, cases: Iterable[str]) -> None:
+    """Mark any approval item whose cases are all in `cases` as `declined`, then mark `reviewed: true` if clear."""
+    case_set = {workspace.flat(x) for x in cases if workspace.flat(x)}
+    block = plan_raw.get("approvals")
+    if isinstance(block, dict) and isinstance(block.get("items"), list):
+        for it in block["items"]:
+            if isinstance(it, dict):
+                icases = [workspace.flat(x) for x in (it.get("cases") or []) if workspace.flat(x)]
+                if icases and all(x in case_set for x in icases):
+                    it["status"] = "declined"
+        mark_reviewed_if_clear(plan_raw)
+
+
+def upsert_item(plan_raw: JsonObj, patch: JsonObj, *, reviewed: bool = True) -> None:
+    """Insert or replace one approval item by id in `plan_raw`, setting `reviewed` (used by `precheck.apply_plan`)."""
+    block = plan_raw.get("approvals")
+    if not isinstance(block, dict):
+        block = {"reviewed": reviewed, "items": []}
+        plan_raw["approvals"] = block
+    items = block.get("items")
+    if not isinstance(items, list):
+        items = []
+        block["items"] = items
+    pid = workspace.flat(patch.get("id")).upper()
+    replaced = False
+    for idx, it in enumerate(items):
+        if isinstance(it, dict) and workspace.flat(it.get("id")).upper() == pid:
+            items[idx] = {**it, **patch}
+            replaced = True
+            break
+    if not replaced:
+        items.append(dict(patch))
+    if reviewed:
+        block["reviewed"] = True
 
 
 def reset_run_approvals(run: str | Path) -> bool:
@@ -205,24 +341,33 @@ def line(item: ApprovalItem) -> str:
     return f"{head} ({'; '.join(parts)})" if parts else head
 
 
-def for_cases(plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[str] = ()) -> Scoped:
+def for_cases(
+    plan: JsonObj,
+    given_ids: Iterable[str] | None,
+    routes: Iterable[str] = (),
+    *,
+    rules: str = "",
+) -> Scoped:
     """What the plan's run approvals say for a dispatch of the cases `given_ids` on the page `routes` names (None: the
     whole plan, as the plan lint and the handoff read it). An item covers the dispatch when it names one of those
     cases, or names no case and one of `routes`, or names neither; the legacy `may_change` lines name neither, so they
-    reach every brief. Found by the fact check: an approval TC-2's dispatch would refuse reached TC-1's brief as MAY
-    CHANGE, the gate and the brief scoping it two ways; found by audit: an exploration's write approval for one page
-    reached every page of the batch, so an unapproved write on the others was never flagged."""
+    reach every brief. Legacy `target_scope` items whose covered cases are read-only are auto-dropped (returned in
+    `dropped`, omitted from refusals/scope/declined) unless `rules` explicitly forbids viewing (ADR 0007)."""
     a = read(plan)
     mine = _mine(a.items, None if given_ids is None else set(given_ids), list(routes))
+    dropped = tuple(i for i in mine if is_read_only_target_scope(i, plan, rules))
+    dropped_ids = {id(i) for i in dropped}
+    active = [i for i in mine if id(i) not in dropped_ids]
     return Scoped(
-        refusals=_refusals(a, mine),
-        may_change=_changes(plan, mine)[:MAY_CHANGE_LINES],
-        scope=list(dict.fromkeys(line(i) for i in mine if i.status == "approved" and i.kind == "target_scope")),
+        refusals=_refusals(a, active),
+        may_change=_changes(plan, active)[:MAY_CHANGE_LINES],
+        scope=list(dict.fromkeys(line(i) for i in active if i.status == "approved" and i.kind == "target_scope")),
         declined=[  # led by its cases, else by an exploration's pages (found by audit: it named neither)
             (f"{', '.join(named)}: " if (named := i.cases or i.routes) else "") + line(i)
-            for i in mine
+            for i in active
             if i.status == "declined"
         ],
+        dropped=dropped,
     )
 
 

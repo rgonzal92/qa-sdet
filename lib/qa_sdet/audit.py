@@ -67,10 +67,10 @@ def _ac(v):
     return f"AC-{int(m.group(1))}" if m else results.ac_key(v)
 
 
-def oracle_issues(draft: bug_draft.Draft, plan):
-    """[(critical, problem)] of a draft's oracle (its bug_draft.parse) against the plan: an AC it names exists and is quoted word for word,
-    and its case rests on no open plan question. Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule"
-    while only open Q1 asked about that behaviour."""
+def oracle_issues(draft: bug_draft.Draft, plan, classification: str = ""):
+    """[(critical, problem)] of a draft's oracle (its bug_draft.parse) against the plan: an AC it names exists and is
+    quoted word for word, and its case rests on no open plan question without an assumption (an open question WITH an
+    assumption permits a SUSPECTED bug citing it, never CONFIRMED)."""
     if not isinstance(plan, dict):
         return []
     flat = lambda s: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(s).lower()).split())
@@ -92,17 +92,27 @@ def oracle_issues(draft: bug_draft.Draft, plan):
             )
         elif texts and not all(any(q in x for x in texts) for q in quotes):
             out.append((False, f"draft oracle quote is not the text of {', '.join(dict.fromkeys(named))}"))
+    cls = results.first_word(classification or draft.classification)
     cases = set(draft.cases)  # every case that failed on the bug: "TC-3, TC-6"
-    open_q = {
-        mq.group(0).upper()
-        for q in results.question_items(plan, "plan")
-        if not q["resolved"] and (mq := re.match(r"Q\d+\b", q["text"], re.I))
-    }
+    open_q: dict[str, bool] = {}  # {Q1: has_assumption}
+    for q in results.question_items(plan, "plan"):
+        if not q["resolved"] and (mq := re.match(r"Q\d+\b", q["text"], re.I)):
+            qid = mq.group(0).upper()
+            open_q[qid] = open_q.get(qid, False) or bool(core.as_text(q.get("assumption")).strip())
     for c in results.entries(plan, "cases") if cases else []:
         if str(c.get("id")).upper() in cases:
             said = " ".join(core.as_text(c.get(k)) for k in ("title", "steps", "expected", "notes"))
-            for q in sorted(open_q & {x.upper() for x in re.findall(r"\bQ\d+\b", said, re.I)}):
-                out.append((False, f"draft case {c['id']} rests on open {q}: a QUESTION naming it, not a bug"))
+            for qid in sorted(set(open_q) & {x.upper() for x in re.findall(r"\bQ\d+\b", said, re.I)}):
+                if open_q[qid]:
+                    if cls != "suspected":
+                        out.append(
+                            (
+                                False,
+                                f"draft case {c['id']} rests on open {qid}'s assumption: classify as SUSPECTED citing {qid}, not CONFIRMED",
+                            )
+                        )
+                else:
+                    out.append((False, f"draft case {c['id']} rests on open {qid}: a QUESTION naming it, not a bug"))
     return out
 
 
@@ -171,7 +181,7 @@ def _audited(run_dir, runs, plan, unapproved, names=None):
         else:
             text = bug_draft.load(draft)
             parsed = bug_draft.parse(text)
-            issues += bug_draft.lint(text) + oracle_issues(parsed, plan)
+            issues += bug_draft.lint(text) + oracle_issues(parsed, plan, core.as_text(b.get("classification")))
             said, want = parsed.hash, results.stored_hash(b)
             if not said:
                 issues.append((False, "draft has no **qa-mem hash:** line"))
@@ -254,6 +264,11 @@ def owed(run_dir: str | Path, slug: str, as_closed: bool = False, known: Known |
     as `finish` would close it (COMPLETED unless BLOCKED), so the checks of a completed run fire before it is closed,
     not in the stop hook after."""
     run_dir = Path(run_dir)
+    if run_folder.is_precheck(run_folder.brief_fields(run_dir, slug).mode):
+        from . import precheck
+
+        blocked, todo = precheck.owed_checks(run_dir, slug)
+        return Owed(todo=todo, writes=[], open=not blocked and bool(todo), known={})
     run, why = run_folder.attempt_state(run_dir, slug)
     if run is None:
         return Owed(todo=[_no_run(run_dir, slug, why)], writes=[], open=True, known={})
@@ -467,7 +482,9 @@ def at_stop(stop: Stop) -> list[str]:
 
     ingest.PARKED.clear()
     ingest.LAST_SUMMARY.clear()
-    if stop.page:  # the copy stays: a bounced explorer may write its file again (the report or dispatch drops it)
+    if stop.page and not run_folder.is_precheck(
+        run_folder.brief_fields(*stop.page).mode
+    ):  # the copy stays: a bounced explorer may write its file again
         results.carry_prior(*stop.page, keep=True)
     known: Known = {}  # memory's triage of each run file it saves: owed takes it for the same run
     # #147: only qa-mapper's stop (or manual CLI ingest) may ingest code maps; an explorer's stop never does

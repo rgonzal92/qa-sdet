@@ -531,14 +531,15 @@ class RunModes(unittest.TestCase):
     by the 2026-12-06 review: 15 comparisons in 5 modules and 4 copies of the valid set; adding spot-check meant editing
     10 lines in 9 modules)."""
 
-    def test_each_mode_answers_the_four_questions(self):
-        said = {m.name: (m.open_ended, m.ticketed, m.visit, m.stop_reason) for m in run_folder.MODES}
+    def test_each_mode_answers_the_five_questions(self):
+        said = {m.name: (m.open_ended, m.ticketed, m.visit, m.stop_reason, m.precheck) for m in run_folder.MODES}
         self.assertEqual(
             said,
             {
-                "ticket": (False, True, True, False),  # its given cases, then bugs around them; a ticket's ACs
-                "explore": (True, False, True, True),  # the whole page, until its stop condition
-                "spot-check": (False, False, False, True),  # one component of a secondary page (ADR 0021)
+                "ticket": (False, True, True, False, False),  # its given cases, then bugs around them; a ticket's ACs
+                "explore": (True, False, True, True, False),  # the whole page, until its stop condition
+                "spot-check": (False, False, False, True, False),  # one component of a secondary page (ADR 0021)
+                "precheck": (False, False, False, False, True),  # read-only live checks before approvals (ADR 0013)
             },
         )
         self.assertEqual(run_folder.MODE_NAMES, tuple(said))

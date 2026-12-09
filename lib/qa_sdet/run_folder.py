@@ -42,19 +42,27 @@ class RunMode:
     ticketed: bool  # it belongs to a ticket: its ACs, its test data and the whole dispatch gate
     visit: bool  # it counts as a visit of its page in memory (a spot-check checked one component: ADR 0021)
     stop_reason: bool  # its explorer says why its loop ended (a ticket run stops after its cases)
+    precheck: bool = False  # read-only live-check pass before approvals: writes .data/precheck.json, never run-*.json
 
 
 MODES = (
     RunMode("ticket", open_ended=False, ticketed=True, visit=True, stop_reason=False),
     RunMode("explore", open_ended=True, ticketed=False, visit=True, stop_reason=True),
     RunMode("spot-check", open_ended=False, ticketed=False, visit=False, stop_reason=True),
+    RunMode("precheck", open_ended=False, ticketed=False, visit=False, stop_reason=False, precheck=True),
 )
+PRECHECK_RUN_SLUG = "precheck"  # run-precheck.json: coordinator-recorded BLOCKED (blocked_by: precheck) cases
 MODE_NAMES = tuple(m.name for m in MODES)
 
 
 def mode(name: object) -> RunMode | None:
     """The run mode `name` spells, as written; None for one that is no mode (an older version's map or locators run)."""
     return next((m for m in MODES if m.name == name), None)
+
+
+def is_precheck(name: object) -> bool:
+    """Whether `name` is the read-only live-precheck mode (RunMode.precheck)."""
+    return bool((m := mode(name)) and m.precheck)
 
 
 SLUG = r"[\w.-]+"  # a page's slug: one file-name word (workspace.route_slug writes it; '/.well-known' keeps its dot)
@@ -133,6 +141,11 @@ def jira_dups(run: str | Path) -> Path:
 def releases(run: str | Path) -> Path:
     """Optional externally resolved release metadata for JIRA.md (never written by qa-mem)."""
     return data(run) / "releases.json"
+
+
+def precheck(run: str | Path) -> Path:
+    """The run folder's live precheck results (.data/precheck.json), written only by qa-mem (ADR 0005)."""
+    return data(run) / "precheck.json"
 
 
 def raw(run: str | Path) -> Path:
@@ -670,7 +683,7 @@ def check_report_fields(run: JsonObj) -> None:
     for c in core.dicts(run, "cases"):
         if not core.txt(c.get("id"), "cases.id"):
             raise ValueError("every case needs an 'id' (TC-n from the plan)")
-        for f in ("status", "actual", "notes", "bug", "blocked_by"):
+        for f in ("status", "actual", "notes", "bug", "blocked_by", "assumption"):
             core.txt(c.get(f), f"cases.{f}")
         if c.get("blocked_by") not in (None, "", *core.BLOCK_REASONS):
             raise ValueError(f"case {c['id']}: 'blocked_by' must be one of {', '.join(core.BLOCK_REASONS)}")

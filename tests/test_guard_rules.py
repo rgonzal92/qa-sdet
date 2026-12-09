@@ -546,6 +546,28 @@ class Explorer(Case):
         self.assertEqual(run(f"qa-mem plan-lint '{ERUN}'"), "allow")
         self.assertEqual(run(f"qa-mem plan-lint '{ERUN}' --cases TC-1 --json"), "allow")
 
+    def test_precheck_block_is_the_coordinators_and_precheck_record_is_the_explorers(self):
+        for cmd in ("precheck-block", "precheck-plans", "precheck-apply"):
+            self.assertIn(cmd, g.EXPLORER_BLOCKED_QAMEM)
+        self.assertNotIn("precheck-record", g.EXPLORER_BLOCKED_QAMEM)
+        self.assertEqual(ex(f"qa-mem precheck-block '{ERUN}' TC-1"), "deny")
+        self.assertEqual(ex(f"qa-mem precheck-plans '{ERUN}'"), "deny")
+        self.assertEqual(ex(f"qa-mem precheck-apply '{ERUN}' TC-1 P1"), "deny")
+        self.assertEqual(run(f"qa-mem precheck-block '{ERUN}' TC-1 --note '3 tasks due'"), "allow")
+        self.assertEqual(run(f"qa-mem precheck-plans '{ERUN}' --json"), "allow")
+        self.assertEqual(run(f"qa-mem precheck-apply '{ERUN}' TC-1 P1"), "allow")
+        self.assertEqual(
+            ex(
+                f"qa-mem precheck-record '{ERUN}' TC-1 1 fail --observed 'task due 14:00-14:30' "
+                f"--busy '14:00-14:30' --candidate 'Device B-02'"
+            ),
+            "allow",
+        )
+        self.assertEqual(
+            ex(f"qa-mem case '{ERUN}' --slug form TC-1 PASS --note 'ok per Q1 assumption' --assumption Q1"),
+            "allow",
+        )
+
     def test_a_jira_bug_is_created_only_by_the_user_in_the_main_session(self):  # qa-bug, 0.38
         submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
         for cmd in ("qa-mem bug-context '/p' --query 'x'", "qa-mem bug-stage '/p' '/p/t.md'", submit):
@@ -829,7 +851,7 @@ class Explorer(Case):
         drafts = ERUN / "qa-out/bug-drafts"
         drafts.mkdir(parents=True, exist_ok=True)
         (drafts / "x.json").write_text("{}")
-        owned = [OUT / ".data" / n for n in ("prior-form.json", "consumers.json", "consumers-routes.json",
+        owned = [OUT / ".data" / n for n in ("prior-form.json", "precheck.json", "consumers.json", "consumers-routes.json",
                  "jira-dups.json", "history.jsonl", "next-action.json", "bodies-form.json")]  # fmt: skip
         for path in [*owned, drafts / "x.json", drafts / "new.md"]:
             with self.subTest(path=path):

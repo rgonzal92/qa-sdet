@@ -12,8 +12,8 @@ from . import core
 
 # the head's `key: value` lines (head_line), in the order brief._brief_head writes them: each a BriefHead field
 ROUTE, TARGET, OUT, SLUG, RUN_ID, REFS = "route", "target", "out", "slug", "run_id", "refs"
-MODE, FAULTS, CASES, TENANT, SECTION = "mode", "faults", "cases", "tenant", "section"
-HEAD_KEYS = (ROUTE, TARGET, OUT, SLUG, RUN_ID, REFS, MODE, FAULTS, CASES, TENANT, SECTION)
+MODE, FAULTS, CASES, TENANT, SECTION, LIVE_CHECKS = "mode", "faults", "cases", "tenant", "section", "live_checks"
+HEAD_KEYS = (ROUTE, TARGET, OUT, SLUG, RUN_ID, REFS, MODE, FAULTS, CASES, TENANT, SECTION, LIVE_CHECKS)
 NO_CASES = "none"  # the `cases:` line of a brief that gives no case: a head line needs a value
 HEAD_END = "## "  # the head ends at the first section heading: the card and page text below it never name the run
 
@@ -52,6 +52,7 @@ class BriefHead:
     cases: list[str] | None = None  # the given cases' ids ([] for `none`); None for a brief written before the line
     tenant: str = ""  # the tenant memory saw last (core.last_tenant)
     section: str = ""  # how the explorer reaches a section that keeps its host page's URL (ADR 0015)
+    live_checks: list[str] | None = None  # precheck mode: `TC-1#1, TC-2#1` checks owed by this explorer
 
 
 def head_line(key: str, value: object) -> str:
@@ -76,7 +77,9 @@ def head(text: str) -> BriefHead:
     ids = (
         None if cases is None else [] if cases == NO_CASES else [x for x in (c.strip() for c in cases.split(",")) if x]
     )
-    return BriefHead(**said, cases=ids)
+    lc = said.pop(LIVE_CHECKS, None)
+    lc_ids = None if lc is None else [] if lc == NO_CASES else [x for x in (c.strip() for c in lc.split(",")) if x]
+    return BriefHead(**said, cases=ids, live_checks=lc_ids)
 
 
 _MAY_CHANGE = re.compile(

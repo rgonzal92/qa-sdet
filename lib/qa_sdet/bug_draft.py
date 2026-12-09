@@ -58,6 +58,7 @@ class Draft:
     hash: str  # its `**qa-mem hash:**`, as written
     route: str  # its `**Route:**`
     network: str  # the call its Evidence's Network line names: `POST /api/zones`
+    classification: str = ""  # its `**Classification:**`, upper case (CONFIRMED / SUSPECTED), else ''
 
 
 def _one_line(lines: list[str]) -> str:
@@ -97,6 +98,7 @@ def parse(text: str) -> Draft:
         hash=_first(r"\*\*qa-mem hash:\*\*\s*`?#?([0-9a-fA-F]{4,12})\b", text),
         route=_first(r"\*\*Route:\*\*\s*(\S+)", text),
         network=_first(r"Network:\s*`?([A-Z]+ /[^\s`]+)", text),
+        classification=_first(r"\*\*Classification:\*\*\s*([A-Za-z]+)", text).upper(),
     )
 
 

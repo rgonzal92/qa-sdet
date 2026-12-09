@@ -185,7 +185,11 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str],
     )
     failed = results.bug_cases({**entry, "id": bid}, merged.cases)
     dups = jira_dups.load_dups(run).get(bid)
-    warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(parsed, d.plan)]
+    warnings = [
+        p
+        for _, p in bug_draft.lint(text)
+        + audit.oracle_issues(parsed, d.plan, core.as_text(entry.get("classification")))
+    ]
     files = _run_files(run, bid, entry)
     out = {
         "run_dir": str(run.resolve()),

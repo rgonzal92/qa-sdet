@@ -242,6 +242,81 @@ def cmd_body_check(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_precheck_record(args: list[str]) -> int | None:
+    o = usage.parse("precheck-record", args)
+    if len(o["_"]) != 4 or "--observed" not in o:
+        raise core.BadInput(f"usage: qa-mem precheck-record {usage.COMMANDS['precheck-record']}")
+    try:
+        idx = int(o["_"][2])
+    except ValueError as e:
+        raise core.BadInput(f"precheck-record: check index must be an integer >= 1, got {o['_'][2]!r}") from e
+    from . import precheck
+
+    print(
+        precheck.record_check(
+            o["_"][0],
+            precheck.RecordInput(
+                case_id=o["_"][1],
+                index=idx,
+                status=o["_"][3],
+                observed=o["--observed"],
+                tenant=o.get("--tenant") or "",
+                build=o.get("--build") or "",
+                busy=tuple(o.get("--busy") or ()),
+                candidates=tuple(o.get("--candidate") or ()),
+            ),
+        )
+    )
+    return 0
+
+
+def cmd_precheck_block(args: list[str]) -> int | None:
+    o = usage.parse("precheck-block", args)
+    if len(o["_"]) != 2:
+        raise core.BadInput(f"usage: qa-mem precheck-block {usage.COMMANDS['precheck-block']}")
+    from . import precheck
+
+    print(precheck.block_case(o["_"][0], o["_"][1], note=o.get("--note") or ""))
+    return 0
+
+
+def cmd_precheck_plans(args: list[str]) -> int | None:
+    o = usage.parse("precheck-plans", args)
+    if len(o["_"]) != 1:
+        raise core.BadInput(f"usage: qa-mem precheck-plans {usage.COMMANDS['precheck-plans']}")
+    from . import plan_file, precheck
+
+    run = run_folder.require_dir(o["_"][0], "precheck-plans")
+    plan, why = plan_file.read(run)
+    if not isinstance(plan, dict):
+        raise core.BadInput(f"precheck-plans: {run_folder.plan(run)} is {why or 'no JSON object'}")
+    blockers = precheck.propose_plans(plan, run)
+    if o.get("--json"):
+        print(json.dumps(blockers, indent=1, ensure_ascii=False))
+    else:
+        if not blockers:
+            missing = [ev for ev in precheck.evaluate(plan, run) if ev.state == "missing"]
+            if missing:
+                routes = ", ".join(dict.fromkeys(ev.item.route or "<route>" for ev in missing))
+                print(
+                    f"No failed prechecks yet; {len(missing)} live check(s) still missing a precheck result on "
+                    f"{routes}. Run `qa-mem dispatch '{run}' --route '<route>' --mode precheck` first."
+                )
+                return 0
+        print(precheck.format_plans(blockers, run))
+    return 0
+
+
+def cmd_precheck_apply(args: list[str]) -> int | None:
+    o = usage.parse("precheck-apply", args)
+    if len(o["_"]) != 3:
+        raise core.BadInput(f"usage: qa-mem precheck-apply {usage.COMMANDS['precheck-apply']}")
+    from . import precheck
+
+    print(precheck.apply_plan(o["_"][0], o["_"][1], o["_"][2]))
+    return 0
+
+
 def cmd_case(args: list[str]) -> int | None:
     o = usage.parse("case", args)
     if len(o["_"]) != 3 or not o.get("--slug") or "--note" not in o:
@@ -260,6 +335,7 @@ def cmd_case(args: list[str]) -> int | None:
         o.get("--evidence-error") or "",
         o.get("--blocked-by") or "",
         tuple(o.get("--check") or ()),
+        o.get("--assumption") or "",
     )
     print(runfile.set_case(o["_"][0], o["--slug"], said))
     return 0
@@ -830,6 +906,10 @@ HANDLERS = {
     "report": cmd_report,
     "body-check": cmd_body_check,
     "case": cmd_case,
+    "precheck-record": cmd_precheck_record,
+    "precheck-block": cmd_precheck_block,
+    "precheck-plans": cmd_precheck_plans,
+    "precheck-apply": cmd_precheck_apply,
     "record": cmd_record,
     "finish": cmd_finish,
     "run-cases": cmd_run_cases,

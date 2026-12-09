@@ -278,10 +278,13 @@ def _head_blocks(rep: Report, open_qs):
     if rep.kind in ("analysis", "plan"):
         return _plan_head(rep, open_qs) + _plan_post(rep)
     blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
-    may = approvals.for_cases(rep.folder.plan, None).may_change  # plan-wide: the handoff reports the whole folder
+    rules = workspace.read_rules(core.project_of(rep.folder.run_dir))
+    may = approvals.for_cases(
+        rep.folder.plan, None, rules=rules
+    ).may_change  # plan-wide: the handoff reports the whole folder
     if may and rep.runs and not any(c and c["allowed"] for _, c in rep.changed):  # no brief says what was approved
         blocks.append(f"**Approved data changes** for this test: {md.one_line('; '.join(may))}.")
-    if scope := report_blocks.approved_scope_line(rep.folder.plan):
+    if scope := report_blocks.approved_scope_line(rep.folder.plan, rules=rules):
         blocks.append(scope)
     if rep.folder.plan or rep.runs:
         todo = _todo(rep, open_qs)

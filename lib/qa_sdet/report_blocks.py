@@ -48,6 +48,7 @@ RESULT_SAID = {
 BLOCKED_SAID = {
     "approval": "Needs your approval:",
     "declined": "You declined this approval:",
+    "precheck": "Precheck failed before dispatch:",
     "setup": "Needs test data or setup first:",
     "compatibility": "Target software or capability does not support this feature:",
     "sign-in": "Could not sign in:",
@@ -61,6 +62,7 @@ BLOCKED_SAID = {
 BLOCKED_FIX = {
     "approval": "Approve the change {0} needs, then retest {0}",
     "declined": "Approve the change {0} needs when the run asks, then retest {0}",
+    "precheck": "Satisfy the live precondition for {0}, re-run precheck, then retest {0}",
     "setup": "Set up the test data {0} needs, then retest {0}",
     "compatibility": "Retest {0} on a compatible target or after a target software update",
     "sign-in": "Sign in to the QA app again, then retest {0}",
@@ -273,9 +275,9 @@ def approval_plan_lines(plan: JsonObj) -> list[str]:
     ]
 
 
-def approved_scope_line(plan: JsonObj) -> str:
+def approved_scope_line(plan: JsonObj, rules: str = "") -> str:
     """After a run's approval review, the read-only target scope the user approved for it, plan-wide ('' for none)."""
-    lines = approvals.for_cases(plan, None).scope
+    lines = approvals.for_cases(plan, None, rules=rules).scope
     return f"**Approved scope** for this test (read only): {md.one_line('; '.join(lines))}." if lines else ""
 
 
@@ -297,10 +299,10 @@ def approval_todos(cases: list[JsonObj]) -> list[str]:
     return out
 
 
-def declined_todos(plan: JsonObj) -> list[str]:
+def declined_todos(plan: JsonObj, rules: str = "") -> list[str]:
     """The What to do line for what the user declined: those cases ended BLOCKED; approving it on the next run tests
     them. Plan-wide: the handoff reports the whole folder."""
-    lines = approvals.for_cases(plan, None).declined
+    lines = approvals.for_cases(plan, None, rules=rules).declined
     if not lines:
         return []
     return [

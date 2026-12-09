@@ -396,7 +396,12 @@ def next_section(rep: Report, t=None):
     return [numbered([md.paragraph(x) for x in items])] if items else []
 
 
-RUN_KINDS = {"explore": "explored", "spot-check": "spot-check", "ticket": "ticket run"}  # a run's mode, in words
+RUN_KINDS = {
+    "explore": "explored",
+    "spot-check": "spot-check",
+    "ticket": "ticket run",
+    "precheck": "precheck",
+}  # a run's mode, in words
 
 
 def explored_section(rep: Report, t):
@@ -447,8 +452,11 @@ def _test_name(rep: Report, c):
 
 
 def result_cell(c):
-    """A test's Result: `✅ Passed`, `❌ Failed`, ...; a pass kept from an earlier build `✅ Passed (build 1.41)`."""
+    """A test's Result: `✅ Passed`, `❌ Failed`, ...; an assumption-judged result appends `(on assumption Q1)`;
+    a pass kept from an earlier build appends `(build 1.41)`."""
     word = RESULT_CELL[c["status"]]
+    if qid := results.case_assumption(c):
+        word = f"{word} (on assumption {qid})"
     return f"{word} (build {c.get('build') or core.UNKNOWN})" if c.get("prior") or c.get("kept") else word
 
 

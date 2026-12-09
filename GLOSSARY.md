@@ -77,11 +77,11 @@ A route the consumer finder reached that the plan places outside the change's ef
 _Avoid_: excluded route, ignored route
 
 **Plan lint**:
-The warnings qa-sdet gives while a plan is written, about its cases, AC fidelity (missing ticket AC ids and trimmed AC text), needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
+The warnings qa-sdet gives while a plan is written, about its cases, AC fidelity (missing ticket AC ids and trimmed AC text), live checks (live-state prerequisites, implicit existing-data steps, check-like approval parameters and eligible-record fallbacks), needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
 _Avoid_: plan check, plan validation
 
 **Dispatch gate**:
-The check that refuses to start a ticket's run while its plan leaves an acceptance criterion (neither covered by a case nor a valid excluded AC), an affected location (or an AC-named excluded location without a valid decision and reference), a route the consumer finder reached or a needed approval unaccounted for.
+The check that refuses to start a ticket's run while its plan leaves an acceptance criterion (neither covered by a case nor a valid excluded AC), an affected location (or an AC-named excluded location without a valid decision and reference), a route the consumer finder reached, a needed approval, a case's live check (missing, failed or stale) or a case citing an open question with no assumption oracle unaccounted for.
 _Avoid_: preflight, plan gate
 
 **Feature Guide**:
@@ -100,13 +100,29 @@ _Avoid_: requirement (that is an acceptance criterion), setup assumption
 A role, capability, license, feature-flag or target software-version rule that determines whether a component or action is available for a given user or target entity, together with how to check it read-only before acting.
 _Avoid_: version check (alone), permission check (alone)
 
+**Live check**:
+A case's declared read-only check of live app state (record existence, count, protocol, capability, license, membership or absence of a scheduled item in a window) that must hold in the QA environment before approvals are asked. Distinct from a precondition or compatibility gate (the underlying requirement), a live check is the concrete observation that verifies it live.
+_Avoid_: preflight check, live assertion
+
+**Precheck**:
+The read-only browser pass run before approvals are asked that executes a plan's live checks and records their observed results without changing app data, so unmet live preconditions are caught before the user approves targets or windows and before a test explorer is spent.
+_Avoid_: dry run, setup check
+
+**Resolution plan**:
+One of 2 to 4 concrete, complete options drafted by the coordinator after a failed or stale precheck—naming exact changes, exact target, earliest and shortest conflict-free time window (or why no window is possible), baseline, cleanup, residual risk and unblocked cases—so the user picks an option instead of supplying parameters by hand. Always ends with the option to skip writes and accept the case as blocked.
+_Avoid_: workaround, fallback option
+
 **Ticket bundle**:
 What a plan or a Feature Guide starts from, gathered in one call: the tickets from Jira, the project's rules, the source folders and what memory knows that the user's words, then the tickets', point at. Each of its blocks has a cap, or says it has none.
 _Avoid_: prep output, context bundle
 
 **Question**:
-Something a ticket leaves unclear that QA asks the user, ranked BLOCKING, HIGH or LOW. Until it is answered, the report states what it assumes.
+Something a ticket leaves unclear that QA asks the user, ranked BLOCKING, HIGH or LOW. Until it is answered, its assumption acts as the run's oracle when present.
 _Avoid_: clarification, query
+
+**Assumption oracle**:
+The stated assumption attached to an open question that an explorer judges a case against until the question is answered. A case that passes or fails on an assumption oracle is rendered distinctly from a confirmed result, caps the internal verdict below a plain pass, and turns a failure into a suspected bug rather than a confirmed one.
+_Avoid_: guessed expected, provisional verdict
 
 **Question status**:
 Whether a question is open or resolved.
@@ -125,11 +141,11 @@ The records, roles, tenants and flags a ticket's plan names for its cases to use
 _Avoid_: fixtures, allowed targets
 
 **Needed approval**:
-An approval-gated action a plan's cases require—a data change, a target-scope expansion or an action a safety rule gates—recorded during planning and awaiting the user's decision before a run.
+An approval-gated action a plan's cases require—a data change or an operational action (including opening a create or edit form or dialog, even when cancelled)—recorded during planning and awaiting the user's decision before a run. Pure reads across pages, records, tenants, devices, logs or exports never require an approval unless a project safety rule explicitly forbids viewing them.
 _Avoid_: preflight check, proposed approval
 
 **Run approval**:
-An action the user approved for one run: an approved change, a read-only target-scope expansion or a rule-gated operational action. It reaches only its cases' briefs, or every brief when it names no case.
+An action the user approved for one run: an approved change or a rule-gated operational action. It reaches only its cases' briefs, or every brief when it names no case.
 _Avoid_: permission, may-change line
 
 **Approved change**:
@@ -178,7 +194,7 @@ One explorer's pass over one page, from start until it reaches its stop conditio
 _Avoid_: session, page run
 
 **Run mode**:
-What a run is for: ticket mode (it runs a ticket's given cases, then looks for bugs around them), explore mode (a bug hunt on a page with no ticket) or spot-check mode (a component-only verification pass on a secondary page). "Explore run" means one run in explore mode, never a whole exploration.
+What a run is for: ticket mode (it runs a ticket's given cases, then looks for bugs around them), explore mode (a bug hunt on a page with no ticket), spot-check mode (a component-only verification pass on a secondary page) or precheck mode (a read-only pass before approvals that runs only a route's live checks). "Explore run" means one run in explore mode, never a whole exploration.
 
 **Run status**:
 How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
@@ -248,7 +264,7 @@ What one case showed: PASS, FAIL, BLOCKED, NOT_RUN (not run yet) or QUESTION (th
 _Avoid_: status, case status, INCONCLUSIVE, NOT EXECUTED
 
 **Block reason**:
-Why a BLOCKED case could not finish, one of a fixed list: it needs an approval nobody was asked for, an approval the user declined, test data or setup, a compatible target software version or capability, a sign-in, a page that opens, a fix for another bug, a person, or a project rule forbids it; else other. The reports say each in plain words.
+Why a BLOCKED case could not finish, one of a fixed list: it needs an approval nobody was asked for, an approval the user declined, a live precheck failed before dispatch, test data or setup, a compatible target software version or capability, a sign-in, a page that opens, a fix for another bug, a person, or a project rule forbids it; else other. The reports say each in plain words.
 _Avoid_: blocker, cause
 
 **Prior pass**:

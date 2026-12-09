@@ -622,6 +622,36 @@ class AuditBugs(Rendering):
             self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
         self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
 
+    def test_oracle_issues_allows_suspected_bug_on_open_question_with_assumption(self):
+        """Issue B2: a FAIL against an open question's assumption is a SUSPECTED bug (accepted by audit), never
+        CONFIRMED (still doubted); an open question with NO assumption is always doubted."""
+        from qa_sdet import bug_draft
+
+        plan_assump = {
+            **PLAN1,
+            "cases": [{**PLAN1["cases"][0], "expected": "Rejects 0; See Q1"}],
+            "questions": [{"text": "Q1 [HIGH] Should 0 be rejected?", "assumption": "Reject 0"}],
+        }
+        plan_no_assump = {
+            **PLAN1,
+            "cases": [{**PLAN1["cases"][0], "expected": "Rejects 0; See Q1"}],
+            "questions": [{"text": "Q1 [HIGH] Should 0 be rejected?"}],
+        }
+        with_case = lambda text: text.replace("**Ticket:** PROJ-1", "**Ticket:** PROJ-1 · **Case:** TC-1")
+        draft_suspected = bug_draft.parse(
+            with_case(good_draft(self.H, cls="SUSPECTED", oracle=" — **Oracle:** Q1 assumption"))
+        )
+        draft_confirmed = bug_draft.parse(
+            with_case(good_draft(self.H, cls="CONFIRMED", oracle=" — **Oracle:** Q1 assumption"))
+        )
+        self.assertEqual(audit.oracle_issues(draft_suspected, plan_assump), [])
+        issues_conf = audit.oracle_issues(draft_confirmed, plan_assump)
+        self.assertEqual(len(issues_conf), 1)
+        self.assertIn("classify as SUSPECTED citing Q1, not CONFIRMED", issues_conf[0][1])
+        issues_no_a = audit.oracle_issues(draft_suspected, plan_no_assump)
+        self.assertEqual(len(issues_no_a), 1)
+        self.assertIn("rests on open Q1: a QUESTION naming it, not a bug", issues_no_a[0][1])
+
     def test_a_leftover_review_from_the_removed_reviewer_is_ignored(self):  # a run folder from before 0.18.0
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         for review in (

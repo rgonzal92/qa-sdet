@@ -333,7 +333,12 @@ class LibMirrorsGuard(unittest.TestCase):
     def test_the_guard_names_qa_mems_files_as_lib_does(self):  # #22, #39: the explorer writes any other in qa-out
         from qa_sdet import plugin_log, run_folder
 
-        owned = [run_folder.run_file("r", "form"), run_folder.plan("r"), run_folder.brief("r", "form")]
+        owned = [
+            run_folder.run_file("r", "form"),
+            run_folder.plan("r"),
+            run_folder.precheck("r"),
+            run_folder.brief("r", "form"),
+        ]
         owned += [run_folder.prior("r", "form"), run_folder.consumers("r"), run_folder.consumers_routes("r")]
         owned += [run_folder.jira_dups("r"), run_folder.releases("r")]
         owned += [run_folder.history("r"), run_folder.next_action("r"), run_folder.browser_file("r", "form", "bodies")]

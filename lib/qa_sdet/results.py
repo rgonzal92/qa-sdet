@@ -377,12 +377,15 @@ def merged_cases(
             merged["evidence"] = [str(x) for x in res["evidence"] if isinstance(x, str) and x.strip()]
         if isinstance(res.get("evidence_error"), str) and res["evidence_error"].strip():
             merged["evidence_error"] = res["evidence_error"].strip()
-        # recorded execution checks come only from the run file, never from plan.json
+        # recorded execution checks and assumption id come only from the run file, never from plan.json
         merged.pop("checks", None)
         if isinstance(res.get("checks"), list):
             checks = [" ".join(str(x).split()) for x in res["checks"] if isinstance(x, str) and x.strip()]
             if checks:
                 merged["checks"] = checks
+        merged.pop("assumption", None)
+        if isinstance(res.get("assumption"), str) and res["assumption"].strip():
+            merged["assumption"] = res["assumption"].strip().upper()
         ran_on = core.norm_build(res["build"] if isinstance(res.get("build"), str) else run_build.get(cid))
         if (
             tk in keys
@@ -761,6 +764,22 @@ def _failed_reason(fails):
     return failed
 
 
+CASE_ASSUMPTION_RE = re.compile(r"\b(?:per\s+(Q\d+)\s+assumption|on\s+assumption\s+(Q\d+)|assumption\s+(Q\d+))\b", re.I)
+
+
+def case_assumption(c: JsonObj) -> str:
+    """The open question id (e.g. `Q1`) whose assumption judged a PASS/FAIL case, else ''."""
+    if core.case_status(c.get("status")) not in ("PASS", "FAIL"):
+        return ""
+    raw = core.as_text(c.get("assumption")).strip()
+    if raw and (m := re.fullmatch(r"Q\d+", raw, re.I)):
+        return m.group(0).upper()
+    for field in ("actual", "notes"):
+        if m := CASE_ASSUMPTION_RE.search(core.as_text(c.get(field))):
+            return next(g for g in m.groups() if g).upper()
+    return ""
+
+
 LOST_WORD = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "has an open question"}
 
 
@@ -918,6 +937,7 @@ def verdict(
         + [f"{m.group(1)} open blocking question" for q in blocking if (m := qid(q))]
         + ([f"{unnumbered} open blocking question{'s' * (unnumbered != 1)}"] if unnumbered else [])
         + [f"{c['id']} open question" for c in mine if st(c) == "QUESTION"]
+        + [f"{c['id']} passed on assumption {aq}" for c in mine if st(c) == "PASS" and (aq := case_assumption(c))]
         + [
             _bug_word(b) + (" found on its page, not by its cases" if is_serious(b) and b not in own else "")
             for b in its_bugs

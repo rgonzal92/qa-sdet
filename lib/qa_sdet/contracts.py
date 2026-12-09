@@ -43,7 +43,7 @@ ReasonKind = Literal[
 ]
 # why a case is BLOCKED (GLOSSARY, Block reason), spelled once: core.BLOCK_REASONS
 BlockReason = Literal[
-    "approval", "declined", "setup", "compatibility", "sign-in", "page", "bug", "person", "rule", "other"
+    "approval", "declined", "precheck", "setup", "compatibility", "sign-in", "page", "bug", "person", "rule", "other"
 ]
 BugRefKind = Literal["draft", "hash", "jira", "none"]  # what a bug reference names (core.BugRef)
 WalkState = Literal[

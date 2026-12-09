@@ -41,7 +41,7 @@ Per CONFIRMED or SUSPECTED bug write `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<
 <possible cause, clearly a hypothesis; related pages>
 ```
 
-An AC oracle quotes the AC's own words (the brief's "Acceptance criteria" lines), not a rule read into it. A behaviour an open plan question asks about (the brief's "Open plan questions") is a QUESTION naming it, never a bug. `qa-mem audit-bugs` flags an AC oracle without the AC's quoted words, and a draft whose `Case:` names a case that cites an open question; any other draft on such a behaviour it can't tell.
+An AC oracle quotes the AC's own words (the brief's "Acceptance criteria" lines), not a rule read into it. A behaviour an open plan question WITHOUT an assumption asks about is a QUESTION naming it, never a bug; when an open plan question carries an `assumption`, a failure against that assumption is a `SUSPECTED` bug citing `Q<n>`, never `CONFIRMED`. `qa-mem audit-bugs` flags an AC oracle without the AC's quoted words, a draft whose `Case:` names a case resting on an open question with no assumption, and a `CONFIRMED` draft resting on an open question's assumption.
 
 Repro spec: the recorded code with locators from the card or `generate-locator` (role, label, test id). First lines:
 ```ts

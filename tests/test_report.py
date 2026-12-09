@@ -392,6 +392,7 @@ class Report(Base):
         items[0] |= {"status": "declined", "parameters": {"cleanup": "delete it"}}
         items[1] |= {"status": "approved"}
         plan = {**PLAN, "approvals": {"reviewed": True, "items": items}}
+        (self.proj / "qa-rules.md").write_text("- Do not view device D-2 without approval.\n")
         d = self.rundir(plan=plan, runs=[("form", RUN_FORM)])
         h = report.render_handoff(d)
         self.assertNotIn("Approvals needed", h)
@@ -3255,3 +3256,69 @@ class ExcludedAndOmittedAcs(Rendering):
         self.assertIn("- ⚠️ AC-5 — not tested: moving test device into temporary group\n", j)
         self.assertIn("- ⚠️ AC-6 — not tested: omitted from test plan\n", j)
         self.assertIn("⚠️ PASS WITH NOTES", self.handoff(d))
+
+    def test_cases_judged_on_assumption_render_distinctly_and_cap_verdict(self):
+        """Issue B5/B6: cases judged against an open question's assumption show `Passed (on assumption Q<n>)` /
+        `Failed (on assumption Q<n>)` in REPORT.md and `(on assumption Q<n>)` in JIRA.md, capping internal verdict at
+        PASS WITH NOTES while keeping QA Status PASSED for [HIGH]/[LOW] and BLOCKED for [BLOCKING]."""
+        # 1) PASS on [HIGH] question assumption (via explicit `assumption` field AND via `per Q2 assumption` text)
+        plan_high = {
+            **PLAN1,
+            "questions": [
+                {"text": "Q1 [HIGH] Is 0 valid?", "assumption": "0 is valid per AC-1"},
+                {"text": "Q2 [LOW] Show inline hint?", "assumption": "Inline error text sufficient"},
+            ],
+        }
+        run_pass = {
+            "target": "/form",
+            "status": "COMPLETED",
+            "build": "1.42",
+            "cases": [
+                {"id": "TC-1", "status": "PASS", "actual": "Saved 0", "assumption": "Q1"},
+                {"id": "TC-2", "status": "PASS", "actual": "Rejected 131 (per Q2 assumption)"},
+            ],
+        }
+        d, r = self.render_run([("form", run_pass)], plan=plan_high)
+        self.assertIn("| ✅ Passed (on assumption Q1) |", r)
+        self.assertIn("| ✅ Passed (on assumption Q2) |", r)
+        self.assertIn("\n**PASSED** · 2 of 2 tests passed", r)  # [HIGH]/[LOW] keeps QA Status PASSED
+        h = self.handoff(d)
+        self.assertIn("⚠️ PASS WITH NOTES", h)
+        self.assertIn("TC-1 passed on assumption Q1", h)
+        j = (d / "JIRA.md").read_text()
+        self.assertIn("- ✅ TC-1 Save 130 (on assumption Q1)\n", j)
+        self.assertIn("- ✅ TC-2 Reject 131 (on assumption Q2)\n", j)
+
+        # 2) PASS on [BLOCKING] question assumption -> QA Status stays BLOCKED
+        plan_block = {
+            **PLAN1,
+            "questions": [{"text": "Q1 [BLOCKING] Is 0 valid?", "assumption": "0 is valid"}],
+        }
+        d2, r2 = self.render_run([("form", run_pass)], plan=plan_block)
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed", r2)
+        self.assertIn("| ✅ Passed (on assumption Q1) |", r2)
+
+        # 3) FAIL on assumption -> renders Failed (on assumption Q1), FAIL / FAILED
+        run_fail = {
+            "target": "/form",
+            "status": "COMPLETED",
+            "build": "1.42",
+            "cases": [
+                {"id": "TC-1", "status": "FAIL", "actual": "0 was rejected (per Q1 assumption)", "bug": "BUG-1"},
+                {"id": "TC-2", "status": "PASS", "actual": "Rejected 131"},
+            ],
+        }
+        d3, r3 = self.render_run([("form", run_fail)], plan=plan_high)
+        self.assertIn("| ❌ Failed (on assumption Q1) |", r3)
+        self.assertIn("\n**FAILED** · 1 of 2 tests passed", r3)
+        self.assertIn("- ❌ TC-1 Save 130 (on assumption Q1)\n", (d3 / "JIRA.md").read_text())
+
+        # 4) `qa-mem case --assumption Q1` persists `assumption` into the run file
+        d4 = self.rundir("2026-12-08-PROJ-case-assump", plan=plan_high)
+        run_folder.brief(d4, "form").write_text("mode: ticket\ncases: TC-1\nrun_id: r1\n")
+        code, out, err = cli(
+            "case", str(d4), "--slug", "form", "TC-1", "PASS", "--note", "Saved 0", "--assumption", "Q1"
+        )
+        self.assertEqual(code, 0, (out, err))
+        saved = json.loads(run_folder.run_file(d4, "form").read_text())
+        self.assertEqual(saved["cases"][0]["assumption"], "Q1")

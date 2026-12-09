@@ -345,8 +345,11 @@ def _case_bullets(c: JsonObj) -> list[str]:
 
 
 def _case_head(c: JsonObj) -> str:
-    """`TC-2 <short title>`."""
-    return plan_file.text(c["id"]) + (f" {title}" if (title := plan_file.text(c.get("title"))) else "")
+    """`TC-2 <short title>`, appending `(on assumption Q1)` when judged against an open question's assumption."""
+    head = plan_file.text(c["id"]) + (f" {title}" if (title := plan_file.text(c.get("title"))) else "")
+    if qid := results.case_assumption(c):
+        return f"{head} (on assumption {qid})"
+    return head
 
 
 def _test_cases(i: TicketResult) -> str:

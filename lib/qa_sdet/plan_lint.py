@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import approvals, core, impact_map, md, plan_file, results, run_folder, saved_walk, workspace
+from . import approvals, core, impact_map, md, plan_file, precheck, results, run_folder, saved_walk, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -53,10 +53,19 @@ def refusals(
     """What the gate refuses a gated plan for: each AC no case of its ticket covers, then the impact map's refusals
     (an uncovered affected location, a saved-walk route the plan leaves unaccounted, a saved walk that can't be
     read), then its run approvals not yet decided for the cases given (approvals.for_cases, the answer the brief's
-    MAY CHANGE reads too)."""
+    MAY CHANGE reads too), then missing, failed or stale live checks (precheck.refusals)."""
     impact = impact or impact_map.read(plan, None, run_dir)
-    approved = approvals.for_cases(plan, given_ids, routes)
-    return uncovered_said(plan, results.merged_cases(plan, [], []), run_dir) + impact.refusals + approved.refusals
+    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
+    approved = approvals.for_cases(plan, given_ids, routes, rules=rules)
+    live = precheck.refusals(plan, run_dir, given_ids) if run_dir is not None else []
+    unassumed = unassumed_question_refusals(plan, given_ids)
+    return (
+        uncovered_said(plan, results.merged_cases(plan, [], []), run_dir)
+        + impact.refusals
+        + approved.refusals
+        + live
+        + unassumed
+    )
 
 
 QUOTED = r"(?:'[^'\n]{1,80}'|\"[^\"\n]{1,80}\")"  # a title or label a step quotes
@@ -98,7 +107,7 @@ SCRUBS = tuple(
             " ",
         ),
         (
-            r"\b(?:open|close|inspect|view|navigate\s+to|go\s+to|hover(?:\s+over)?)\s+(?:the\s+)?(?:edit|create|new"
+            r"\b(?:close|inspect|view|navigate\s+to|go\s+to|hover(?:\s+over)?)\s+(?:the\s+)?(?:edit|create|new"
             r"|delete|add)\s+(?:form|modal|dialog|drawer|page|view|screen|panel|tab)\b",
             " ",
         ),
@@ -167,6 +176,37 @@ WAIT_RE = re.compile(  # a wait for something only the app's own traffic or anot
 UNVERIFIED_RE = re.compile(r"\bprecondition\s+unverified\b|\bunverified\s+precondition\b", re.I)
 MAYBE_ABSENT_RE = re.compile(
     r"\b(?:if\s+(?:absent|missing|not\s+present|unavailable|none\s+exists?)|may\s+not\s+exist)\b", re.I
+)
+LIVE_PREREQ_RE = re.compile(  # prerequisite referencing live app state that precheck should verify
+    r"\bno\b[^.;]{0,60}\b(?:scheduled|due|pending|running|active)\b"
+    r"|\b(?:scheduled\s+(?:task|job|item|run|event|action)s?|during\s+(?:the\s+)?(?:approved\s+)?window)\b"
+    r"|\b(?:license|protocol|capability|firmware|software\s+version)\b"
+    r"|\b(?:at\s+least\s+one|count\s*>\s*0|belongs?\s+to|member\s+of|opted[- ]out)\b"
+    r"|\b(?:active|existing|eligible|assigned|unassigned)\s+(?:alarm|alert|event|incident|task|job|schedule"
+    r"|device|receiver|controller|unit|record|group|tenant|sensor|zone|node|peer|report|rule|item)s?\b"
+    r"|\b(?:has|with)\s+(?:an?\s+|no\s+)?(?:active|existing|assigned|enabled|disabled|scheduled|eligible)\b",
+    re.I,
+)
+IMPLICIT_LIVE_STEP_RE = re.compile(  # step implicitly depending on live state (not generic target selection)
+    r"\bcompare\b[^.;]{0,60}\b(?:active|existing|live|current|historical|scheduled|alarm|alert|event|incident"
+    r"|report|record|schedule|device|variant|baseline)s?\b"
+    r"|\b(?:active|open|triggered|firing|scheduled|due|opted[- ]out|eligible|assigned|unassigned|licensed"
+    r"|unlicensed)\s+(?:alarm|alert|event|incident|task|job|schedule|device|receiver|controller|unit|record"
+    r"|group|tenant|sensor|zone|node|peer|report|rule|item)s?\b"
+    r"|\b(?:requires?|needs?|must\s+have)\s+(?:an?\s+|at\s+least\s+one\s+)?(?:active|existing|live|scheduled"
+    r"|eligible|assigned|opted[- ]out|open)\b"
+    r"|\b(?:protocol|capability|license|firmware)\b[^.;]{0,40}\b(?:off|on|enabled|disabled|supported|unsupported"
+    r"|v?\d|device|tenant)\b",
+    re.I,
+)
+PARAM_CHECK_RE = re.compile(  # an approval parameter that reads like a live check rather than a chosen parameter
+    r"\b(?:confirm|verify|ensure(?:\s+no|\s+that)?|check\s+(?:that|no|if|whether)|make\s+sure)\b",
+    re.I,
+)
+FALLBACK_ELIGIBLE_RE = re.compile(  # a fallback picking an eligible/available record without eligibility live_checks
+    r"\b(?:eligible|available|matching|suitable|compatible|any\s+(?:other\s+)?(?:device|record|receiver"
+    r"|controller|unit|alarm|group|tenant))\b",
+    re.I,
 )
 NOUNS = (
     r"(device|receiver|unit|controller|signal|variant|record|schedule|alarm|group|tenant|agency|site|account|user"
@@ -237,7 +277,8 @@ class RuleKinds:
     clock: bool  # a rule limits time windows (`the shortest window`, `08:00 only`)
     banned: list[str]  # the ACTION_KINDS a rule bans, no approval allowing it
     gated: list[str]  # the ACTION_KINDS a rule allows only with an approval
-    one_target: bool  # a rule keeps runs on a default or dedicated target
+    one_target: bool  # a rule keeps actions on a default or dedicated target
+    view_ban: bool = False  # a rule explicitly forbids viewing/reading beyond a target (otherwise reads are free)
 
 
 @core.record
@@ -250,7 +291,7 @@ class CaseRead:
     acts: list[str]  # each step as _actions leaves it: what it does, its titles, reads and checks dropped
     prereqs: list[str]  # its prerequisites, each a text
     named: bool  # a needed approval names it
-    covered: bool  # a data_change or target_scope item names it, or one with a fallback
+    has_live_checks: bool  # the case declares at least one valid read-only live_check
     test_data: str  # its ticket's test data, as one line
 
 
@@ -258,11 +299,12 @@ def rule_kinds(rules: str) -> RuleKinds:
     """The kinds of rule qa-rules.md (its text, workspace.read_rules) declares, each line read alone, its bullet or
     heading mark dropped. Plain Markdown, no format of its own: a rule worded otherwise turns no check on, and the run's
     approval review still reads the file itself."""
-    kinds = RuleKinds(False, [], [], False)
+    kinds = RuleKinds(False, [], [], False, False)
     for raw in rules.splitlines():
         line = RULE_BULLET_RE.sub("", raw)
         kinds.clock = kinds.clock or bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
         kinds.one_target = kinds.one_target or bool(ONE_TARGET_RE.search(line))
+        kinds.view_ban = kinds.view_ban or bool(approvals.EXPLICIT_VIEW_BAN_RE.search(line))
         ban = bool(BAN_RE.search(line))
         ask = bool(APPROVAL_RE.search(line) or (ban and CONDITIONAL_RULE_RE.search(line)))
         for label, (said, _) in ACTION_KINDS.items():
@@ -291,8 +333,8 @@ def _actions(step: str) -> str:
 
 
 def _write_cue(case: CaseRead) -> str:
-    """The first change a case's steps make, as written (lower case), or ''. A case that clicks Cancel or Close and
-    commits nothing only opened a form and typed in it: its edit or create is undone."""
+    """The first change a case's steps make, as written (lower case), or ''. Opening a create/edit form and cancelling
+    is handled as an `operational` approval via `_open_form_cue` (edit mode can lock records; Enter can submit)."""
     cancel_only = any(CANCEL_RE.search(s) for s in case.steps) and not any(COMMIT_RE.search(a) for a in case.acts)
     for act in case.acts:
         for m in WRITE_STEP_RE.finditer(act):
@@ -300,6 +342,24 @@ def _write_cue(case: CaseRead) -> str:
             if not (cancel_only and (cue in SOFT_WRITES or cue.startswith("add "))):
                 return cue
     return ""
+
+
+def _open_form_cue(case: CaseRead) -> str:
+    """Opening a create/edit form or dialog (even if cancelled: edit mode can lock records or Enter can submit)."""
+    if hit := approvals.open_edit_form_cue(case.steps):
+        return hit
+    if any(CANCEL_RE.search(s) for s in case.steps):
+        for act in case.acts:
+            for m in WRITE_STEP_RE.finditer(act):
+                cue = " ".join(m.group(0).lower().split())
+                if cue in SOFT_WRITES or cue.startswith("add "):
+                    return cue
+    return ""
+
+
+def _case_acts(case: CaseRead) -> bool:
+    """Whether `case` mutates data or opens a create/edit form (as opposed to pure read-only inspection)."""
+    return bool(_write_cue(case) or _open_form_cue(case) or _prereq_cue(case))
 
 
 def _prereq_cue(case: CaseRead) -> str:
@@ -311,6 +371,17 @@ def _prereq_cue(case: CaseRead) -> str:
         if (m := PREREQ_WRITE_RE.match(after)) and not PASSIVE_RE.search(after):
             return ("setup: " if setup else "") + " ".join(m.group(0).split())
     return ""
+
+
+def _has_valid_live_checks(c: JsonObj) -> bool:
+    raw = c.get("live_checks")
+    return isinstance(raw, list) and any(
+        isinstance(x, dict)
+        and workspace.flat(x.get("route"))
+        and workspace.flat(x.get("check"))
+        and workspace.flat(x.get("expect"))
+        for x in raw
+    )
 
 
 def _case_read(c: JsonObj, items: list[approvals.ApprovalItem], tickets: list[JsonObj]) -> CaseRead:
@@ -329,7 +400,7 @@ def _case_read(c: JsonObj, items: list[approvals.ApprovalItem], tickets: list[Js
         acts=[_actions(s) for s in steps],
         prereqs=plan_file.texts(c.get("prerequisites")),
         named=bool(mine),
-        covered=any(i.kind in ("data_change", "target_scope") or _fallback(i) for i in mine),
+        has_live_checks=_has_valid_live_checks(c),
         test_data="; ".join(data),
     )
 
@@ -376,12 +447,18 @@ def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str
                 f"a needed approval naming {case.id} with every parameter the rule asks for (references/planning.md, "
                 "Needed approvals)"
             )
-    if kinds.one_target and not case.named and (m := PICK_RE.search(said)) and not _names(case.test_data, m.group(1)):
+    if (
+        kinds.one_target
+        and not case.named
+        and (_case_acts(case) or kinds.view_ban)
+        and (m := PICK_RE.search(said))
+        and not _names(case.test_data, m.group(1))
+    ):
         sharper.add("secondary")
+        kind_hint = "an `operational` or `data_change` needed approval" if not kinds.view_ban else "a needed approval"
         out.append(
-            f"{case.id} picks {' '.join(m.group(0).lower().split())}, and a safety rule (qa-rules.md) keeps runs on a "
-            f"default target: name it in its ticket's `test_data`, or add a `target_scope` needed approval naming "
-            f"{case.id}"
+            f"{case.id} picks {' '.join(m.group(0).lower().split())}, and a safety rule (qa-rules.md) keeps actions on "
+            f"a default target: name it in its ticket's `test_data`, or add {kind_hint} naming {case.id}"
         )
     return out, sharper
 
@@ -395,6 +472,12 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
         if cue := _write_cue(case):
             out.append(
                 f"{cid}'s steps change data ({cue}): if they do, add a needed approval naming {cid} "
+                "(references/planning.md, Needed approvals)"
+            )
+        elif cue := _open_form_cue(case):
+            out.append(
+                f"{cid}'s steps open a create/edit form or dialog ({cue}; even if cancelled, edit mode can lock "
+                f"records or Enter can submit): add an `operational` needed approval naming {cid} "
                 "(references/planning.md, Needed approvals)"
             )
         if cue := _prereq_cue(case):
@@ -415,38 +498,81 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
         )
     unverified = any(UNVERIFIED_RE.search(s) for s in [case.title, *case.steps, *case.prereqs])
     unverified = unverified or any(MAYBE_ABSENT_RE.search(p) for p in case.prereqs)
-    if unverified and not case.covered:
+    if unverified and not case.has_live_checks:
         out.append(
-            f"{cid} rests on an unverified precondition: before the run, ask the user to name the record, approve a "
-            "fallback (`target_scope` for another eligible record, or `data_change` to set it up, recorded in "
-            f"`parameters`), or run it read only and accept BLOCKED if it is absent ({approvals.DOC})"
+            f"{cid} rests on an unverified precondition (an approval covers the action, not the live state): add a "
+            "read-only `live_checks` entry so precheck verifies it before approvals are asked, or accept BLOCKED "
+            f"({approvals.DOC})"
         )
+    elif not case.has_live_checks:
+        if hit := next(filter(None, map(LIVE_PREREQ_RE.search, case.prereqs)), None):
+            out.append(
+                f"{cid}'s prerequisites reference live state ({core.short(hit.group(0), 50)}) with no `live_checks`: "
+                "add a read-only `live_checks` entry so precheck verifies it before approvals (references/planning.md, "
+                "Live checks)"
+            )
+        else:
+            non_setup = [
+                s for s in case.steps if not (s.lstrip().lower().startswith("setup:") and FIXTURE_RE.search(s))
+            ]
+            if hit := next(filter(None, map(IMPLICIT_LIVE_STEP_RE.search, non_setup)), None):
+                out.append(
+                    f"{cid}'s steps implicitly depend on live data ({core.short(hit.group(0), 50)}) with no "
+                    "`live_checks`: add a read-only `live_checks` entry so precheck verifies it exists before "
+                    "approvals (references/planning.md, Live checks)"
+                )
     said = " ; ".join(case.steps + case.prereqs)
-    m = None if case.named or "secondary" in sharper else SECONDARY_RE.search(said)
+    m = (
+        None
+        if case.named or "secondary" in sharper or not (_case_acts(case) or kinds.view_ban)
+        else SECONDARY_RE.search(said)
+    )
     if m and not _names(case.test_data, m.group(1)):
         out.append(
-            f"{cid} uses {' '.join(m.group(0).lower().split())}, which its ticket's `test_data` doesn't name: add it "
-            f"there, or a `target_scope` needed approval naming {cid} if the rules restrict it"
+            f"{cid} acts on {' '.join(m.group(0).lower().split())}, which its ticket's `test_data` doesn't name: add "
+            f"it there, or an `operational`/`data_change` needed approval naming {cid} if the rules restrict it"
         )
     return out
 
 
-def _item_warnings(item: approvals.ApprovalItem) -> list[str]:
-    """What a needed approval's target says to the plan lint: none or a placeholder (an approved one the gate refuses),
-    or a pick by kind alone with no fallback (approvals.is_vague_target): the explorer would choose the record."""
+def _item_warnings(item: approvals.ApprovalItem, cases_with_checks: set[str] | None = None) -> list[str]:
+    """What a needed approval's target and parameters say to the plan lint: missing/placeholder/vague target,
+    check-like parameters that belong in `live_checks`, and eligible-record fallbacks with no `live_checks`."""
+    out: list[str] = []
     if item.status != "approved" and not item.target:
-        return [f"{item.id} has no `target`: name the record, device, tenant or page"]
-    if item.status != "approved" and approvals.is_placeholder(item.target):
-        return [
+        out.append(f"{item.id} has no `target`: name the record, device, tenant or page")
+    elif item.status != "approved" and approvals.is_placeholder(item.target):
+        out.append(
             f"{item.id} has placeholder `target` ({core.short(item.target, 40)}): name the concrete record, device, "
             "tenant or page"
-        ]
-    if item.status != "declined" and approvals.is_vague_target(item.target) and not _fallback(item):
-        return [
+        )
+    elif item.status != "declined" and approvals.is_vague_target(item.target) and not _fallback(item):
+        out.append(
             f"{item.id} has a vague `target` ({core.short(item.target, 60)}): name a concrete record or ID, or "
             "confirm a fallback selection rule in `parameters` (`fallback`) before running"
-        ]
-    return []
+        )
+    have_checks = cases_with_checks if cases_with_checks is not None else set()
+    for k, v in item.parameters.items():
+        if PARAM_CHECK_RE.search(k) or PARAM_CHECK_RE.search(v):
+            out.append(
+                f"{item.id} parameter `{k}` reads like a live check ({core.short(v or k, 60)}): move it into the "
+                "case's `live_checks` so precheck verifies it before approvals are asked"
+            )
+        if (
+            item.status != "declined"
+            and k.strip().lower() == "fallback"
+            and not approvals.is_placeholder(v)
+            and FALLBACK_ELIGIBLE_RE.search(v)
+        ):
+            missing = [cid for cid in item.cases if cid not in have_checks]
+            if missing or (not item.cases and not have_checks):
+                who = ", ".join(missing) if missing else "its cases"
+                out.append(
+                    f"{item.id} fallback picks an eligible record ({core.short(v, 60)}) without `live_checks` on "
+                    f"{who}: state the eligibility criteria as `live_checks` so precheck verifies an eligible record "
+                    "exists before approvals"
+                )
+    return out
 
 
 def approval_warnings(
@@ -464,12 +590,13 @@ def approval_warnings(
     if not explore and (kind not in ("plan", "ticket") or not impact_map.has_cases(plan)):
         return []
     a = approvals.read(plan)
+    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
     if explore:
-        out = [f"{r}: dispatch refuses its run until the user's decision is recorded" for r in _whole(plan)]
+        out = [f"{r}: dispatch refuses its run until the user's decision is recorded" for r in _whole(plan, rules)]
     elif kind == "ticket":
         out = [
             f"{r}: dispatch refuses the plan until the run records the user's decision (qa-plan never sets it)"
-            for r in _whole(plan)
+            for r in _whole(plan, rules)
         ]
     elif not a.present:
         out = ['`approvals` is missing: record each needed approval of the cases, `"reviewed": false` and every item '
@@ -483,20 +610,27 @@ def approval_warnings(
     out += [f"`approvals`: {m}" if m.startswith("`") else m for m in a.malformed]
     cases = plan_file.entries(plan, "cases")
     have = {workspace.flat(c.get("id")) for c in cases}
+    cases_with_checks = {workspace.flat(c.get("id")) for c in cases if _has_valid_live_checks(c)}
     pages = {
         core.norm_route(x.get("route")) for x in [*cases, *plan_file.entries(plan, "impact_map")] if x.get("route")
     } | {
         core.norm_route(t) for t in plan_file.targets(plan)
     }  # found by audit: a batch with no case yet has its targets
     want = None if given_ids is None else set(given_ids)
+    kinds = rule_kinds(rules)
     for i in a.items if want is None else [i for i in a.items if not i.cases or want & set(i.cases)]:
         out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
         if not explore:
             out += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
         elif not i.cases and not i.routes and len(pages) > 1:
             out.append(f"{i.id} names no case or route: on a plan of several pages it reaches every page's brief")
-        out += _item_warnings(i)
-    kinds = rule_kinds(workspace.read_rules(core.project_of(run_dir)) if run_dir else "")
+        if approvals.is_read_only_target_scope(i, plan, rules):
+            out.append(
+                f"{i.id} uses retired `target_scope` for read-only cases ({', '.join(i.cases) or 'all'}): reads need "
+                "no approval (dispatch auto-drops this item; remove it from `approvals.items`)"
+            )
+            continue
+        out += _item_warnings(i, cases_with_checks)
     tickets = plan_file.tickets(plan)
     for c in cases:
         case = _case_read(c, a.items, tickets)
@@ -513,7 +647,7 @@ def approval_warnings(
     return out
 
 
-def _whole(plan: JsonObj) -> list[str]:
+def _whole(plan: JsonObj, rules: str = "") -> list[str]:
     """What the gate refuses some dispatch of the plan for, on its run approvals (approvals.for_cases of it all),
     leaving out `reviewed: false` and `pending` items: reset_run_approvals puts a ticket plan back into that state
     between runs, and Stage 3's `qa-mem plan-lint` and `dispatch` gate enforce it (ADR 0013)."""
@@ -523,7 +657,7 @@ def _whole(plan: JsonObj) -> list[str]:
     }
     return [
         r
-        for r in approvals.for_cases(plan, None).refusals
+        for r in approvals.for_cases(plan, None, rules=rules).refusals
         if not (a.reviewed is False and r.startswith("`approvals.reviewed` is not true:"))
         and not any(r.startswith(p) for p in pending)
     ]
@@ -536,15 +670,22 @@ def gate(
     `routes` names: BadInput for an analysis run as a ticket run (no cases yet), else naming each refusal that keeps a
     gated plan's cases from running. A plan made before the finder (no saved walk) is gated on its ACs and entries
     only, and told so. An explore or spot-check run is gated on the plan's run approvals alone, when it has them."""
+    if run_folder.is_precheck(mode):
+        return
     if _ticketed(mode) and not impact_map.has_cases(plan):
         raise core.BadInput(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
         )
     if not _ticketed(mode) and (approvals.present(plan) or plan_file.kind(plan) in ("plan", "ticket")):
-        if said := approvals.for_cases(plan, given_ids, routes).refusals:
+        rules = workspace.read_rules(core.project_of(run))
+        said = approvals.for_cases(plan, given_ids, routes, rules=rules).refusals + precheck.refusals(
+            plan, run, given_ids
+        )
+        if said:
             raise core.BadInput(
                 f"dispatch: {run_folder.plan(run)} is not reconciled: record the user's decision on each needed "
-                f"approval of this page ({approvals.DOC}), then dispatch again:\n" + "\n".join(f"- {g}" for g in said)
+                f"approval and live precheck of this page ({approvals.DOC}), then dispatch again:\n"
+                + "\n".join(f"- {g}" for g in said)
             )
         return
     if not is_gated(plan, mode):
@@ -597,6 +738,7 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
             f"naming its `routes` ({approvals.DOC})."
         )
     warnings += [w + "." for w in approval_warnings(doc, run_dir)]
+    warnings += [w + "." for w in precheck.case_lint_warnings(doc)]
     impact = impact_map.read(doc, None, run_dir)
     warnings += [w + "." for w in impact.warnings]
     warnings += [w + "." for w in plan_shape_warnings(doc)]
@@ -610,6 +752,7 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
             )
             for w in uncovered_said(doc, cases, run_dir)
         ]
+        warnings += [w + "." for w in unassumed_question_refusals(doc)]
     warnings += [w + "." for w in ac_fidelity_warnings(doc)]
     warnings += [w + "." for w in unknown_acs(plan_file.tickets(doc), cases)]
     warnings += [w + "." for w in plain_words_warnings(doc, impact)]
@@ -727,10 +870,14 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     cases = [c for c in plan_file.entries(plan, "cases") if want is None or workspace.flat(c.get("id")) in want]
     keys = {_ticket_of(c) for c in cases}
     mine = [t for t in tickets if want is None or plan_file.key(t) in keys or ("" in keys and len(tickets) == 1)]
+    rules_text = workspace.read_rules(core.project_of(run_dir))
     if is_gated(plan):
         refused = refusals(plan, run_dir, None, ids)
     else:
-        refused = approvals.for_cases(plan, ids).refusals if approvals.present(plan) else []
+        refused = (
+            approvals.for_cases(plan, ids, rules=rules_text).refusals if approvals.present(plan) else []
+        ) + precheck.refusals(plan, run_dir, ids)
+    live_checks = precheck.audit_data(plan, run_dir, ids)
     whole = approval_warnings(plan, run_dir)
     test_data = {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))}
     scoped_items = [i for i in a.items if want is None or not i.cases or want & set(i.cases)]
@@ -763,11 +910,13 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
                     "missing_target": approvals.is_placeholder(i.target),
                     "vague_target": approvals.is_vague_target(i.target),
                     "missing_params": i.missing_params,
+                    "auto_dropped": approvals.is_read_only_target_scope(i, plan, rules_text),
                 }
                 for i in scoped_items
             ],
         },
         "component_checks": _component_checks(plan, cases, test_data, scoped_items, want is not None),
+        "live_checks": live_checks,
         "trace_status": trace_status,
         "gate_refusals": refused,
         "ac_fidelity": fidelity,
@@ -794,20 +943,57 @@ def format_audit(summary: JsonObj) -> str:
     reviewed = (
         "missing" if not block["present"] else {True: "true", False: "false"}.get(block["reviewed"], "unreadable")
     )
+    live_checks = summary.get("live_checks") or []
+    by_case_lc: dict[str, list[JsonObj]] = {}
+    for lc in live_checks:
+        by_case_lc.setdefault(lc["case_id"], []).append(lc)
     out += ["", f"APPROVALS (reviewed: {reviewed}):"]
     for i in block["items"]:
+        if i.get("auto_dropped"):
+            out.append(
+                f"- {i['id']} {i['kind'] or '?'} [auto-dropped: read-only, no approval needed]: target "
+                f"{i['target'] or '(none)'}; cases {', '.join(i['cases']) or '(none)'}"
+            )
+            continue
         lacks = ["placeholder target"] * i["missing_target"] + ["vague target"] * i["vague_target"]
         lacks += [f"no value for {', '.join(i['missing_params'])}"] if i["missing_params"] else []
         params = "; ".join(f"{k}: {v or '(blank)'}" for k, v in i["parameters"].items())
+        linked = [lc for cid in i["cases"] for lc in by_case_lc.get(cid, ())]
+        if linked:
+            bad_lc = [lc for lc in linked if lc["state"] != "pass"]
+            if not bad_lc:
+                pc = f"precheck: {len(linked)}/{len(linked)} pass"
+            else:
+                pc = "precheck: " + ", ".join(
+                    f"{lc['case_id']}#{lc['index']} {lc['state'].upper()}"
+                    + (f" ({core.short(lc['observed'] or lc['reason'], 40)})" if lc["state"] != "missing" else "")
+                    for lc in bad_lc
+                )
+        else:
+            pc = ""
         out.append(
             f"- {i['id']} {i['kind'] or '?'} {i['status'] or '?'}: target {i['target'] or '(none)'}; cases "
             f"{', '.join(i['cases']) or '(none)'}"
             + (f"; routes {', '.join(i['routes'])}" if i["routes"] else "")
             + (f"; {params}" if params else "")
+            + (f"; {pc}" if pc else "")
             + (f" [{'; '.join(lacks)}]" if lacks else "")
         )
     if not block["items"]:
         out.append("- none")
+    if live_checks:
+        out += ["", "LIVE CHECKS / PRECHECK:"]
+        for lc in live_checks:
+            tenant = f" [tenant: {lc['tenant']}]" if lc.get("tenant") else ""
+            tag = lc["state"].upper()
+            if lc.get("accepted_blocked"):
+                tag += " (accepted BLOCKED)"
+            detail = lc["observed"] or lc["reason"]
+            when = f" at {lc['checked_at']}" if lc.get("checked_at") else ""
+            out.append(
+                f"- {lc['case_id']}#{lc['index']} ({lc['route']}{tenant}): {lc['check']} [expect: {lc['expect']}] "
+                f"-> {tag}: {detail}{when}"
+            )
     checks = summary.get("component_checks") or []
     if checks:
         out += ["", "COMPONENT PRECONDITIONS & COMPATIBILITY:"]
@@ -1159,6 +1345,7 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     return (
         _case_warnings(plan, cases, tickets)
         + _ac_exclusion_warnings(plan, cases, tickets, run_dir)
+        + unsourced_expected_warnings(plan, cases, tickets)
         + _risk_warnings(plan, cases, tickets)
         + _trace_warnings(plan, run_dir, tickets)
         + _duplicates(cases)
@@ -1179,6 +1366,179 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
             and not any(plan_file.original_repro(c) and _owned(c, t, tickets) for c in cases)
         ]
     )
+
+
+_QID_RE = re.compile(r"\bQ(\d+)\b", re.I)
+_EXAMPLE_PHRASE_RE = re.compile(
+    r"(?:for\s+example|e\.g\.|such\s+as)\s+[^.;)\n]+|'Example:[^']*'|\"Example:[^\"]*\"",
+    re.I,
+)
+_CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?:\s*(?:to|[-–—])\s*\d{1,2}:\d{2})?\b", re.I)
+_ENTITY_NUM_RE = re.compile(
+    r"\b(?:plan|pattern|program|corridor|detector|row|item|step|tab|page|column|signal|intersection|zone|device"
+    r"|group|schedule|option)\s+\d+\b",
+    re.I,
+)
+_RANGE_VAL_RE = re.compile(r"(?<![:\w.-])\b\d+(?:\.\d+)?\s*(?:to|[-–—]|through|\.\.)\s*\d+(?:\.\d+)?\b(?![:\w.])", re.I)
+_LIMIT_NUM_RE = re.compile(
+    r"(?:(?:max(?:imum)?|min(?:imum)?|at\s+least|at\s+most|up\s+to|over|under|above|below|exceed(?:s|ing)?|"
+    r"limit(?:\s+of)?|cap(?:ped\s+at)?|<=?|>=?|±)\s*(\d+(?:\.\d+)?)"
+    r"|(?<![A-Za-z0-9_.-])(\d+(?:\.\d+)?)\s*(?:%|px|em|rem|ms|sec(?:ond)?s?|min(?:ute)?s?|h(?:our)?s?|days?|"
+    r"weeks?|months?|kb|mb|gb|chars?|characters?|bytes?|digits?|words?|decimals?|km/h|mph)\b"
+    r"|(?<![A-Za-z0-9_.-])(\d+(?:\.\d+)?)\s+(?:is\s+)?(?:rejected|refused|blocked|disallowed|invalid|accepted|"
+    r"allowed|clamped|truncated|capped)\b"
+    r"|\b(?:reject(?:s|ed)?|refus(?:e[sd]?|ing)|block(?:s|ed)?|accept(?:s|ed)?|allow(?:s|ed)?|clamp(?:s|ed)?)\s+"
+    r"(?:values?\s+)?(\d+(?:\.\d+)?)\b)",
+    re.I,
+)
+_NUM_VAL_RE = re.compile(r"(?<![A-Za-z0-9_.:-])\d+(?:\.\d+)?(?![A-Za-z0-9_.:-])")
+_FORMAT_VAL_RE = re.compile(
+    r"\b(?:YYYY[-/]MM[-/]DD|MM[-/]DD[-/]YYYY|DD[-/]MM[-/]YYYY|HH:MM(?::SS)?|ISO[- ]?8601|RFC[- ]?3339)\b"
+)
+_QUOTED_ERR_RE = re.compile(
+    r"\b(?:error|validation|warning|alert|toast|banner|reject\w*|refus\w*|invalid|limit)\b[^.;\n]{0,20}"
+    r"(?<!\w)(?:'([^'\n]{4,100})'|\"([^\"\n]{4,100})\")(?!\w)",
+    re.I,
+)
+_ID_PREFIX_RE = re.compile(r"\b(?:TC|AC|IMP|BUG|PROJ|QA|R|Q|V|I)-?\d+\b", re.I)
+_BARE_INT_RE = re.compile(r"\b\d+\b")
+
+
+def unassumed_question_refusals(plan: JsonObj, given_ids: Iterable[str] | None = None) -> list[str]:
+    """Refuse a case whose `expected` cites an open plan question (`See Q<n>`) with no `assumption` (ADR 0013):
+    running it would burn an explorer pass and end QUESTION with no oracle."""
+    open_no_assump: set[str] = set()
+    for q in results.question_items(plan, "plan"):
+        if q["resolved"] or workspace.flat(q.get("assumption")):
+            continue
+        if n := results.own_number(q["text"]):
+            open_no_assump.add(f"Q{n}")
+    if not open_no_assump:
+        return []
+    want = None if given_ids is None else {workspace.flat(x) for x in given_ids}
+    out: list[str] = []
+    for c in plan_file.entries(plan, "cases"):
+        cid = workspace.flat(c.get("id"))
+        if not cid or (want is not None and cid not in want):
+            continue
+        exp = plan_file.text(c.get("expected"))
+        cited = list(dict.fromkeys(f"Q{m.group(1)}" for m in _QID_RE.finditer(exp)))
+        for qid in cited:
+            if qid in open_no_assump:
+                out.append(
+                    f"{cid}'s `expected` cites open {qid} which has no `assumption`: add an `assumption` on {qid} "
+                    f"(oracle for this run) or resolve {qid} before dispatch"
+                )
+    return out
+
+
+def _ticket_oracle_corpus(plan: JsonObj, case: JsonObj, tickets: list[JsonObj]) -> str:
+    """Authoritative text for `case`: its ticket's summary, overview, ACs, source ACs, resolved questions, and
+    assumptions of open questions cited by `case`."""
+    parts: list[str] = []
+    key = _ticket_of(case)
+    own = [t for t in tickets if plan_file.key(t) == key] if key else tickets if len(tickets) == 1 else []
+    for t in own:
+        parts += [plan_file.text(t.get("summary")), plan_file.text(t.get("overview"))]
+        parts += [plan_file.text(a.get("text")) for a in plan_file.entries(t, "acs")]
+        parts += list(plan_file.source_acs(t).values())
+    if len(tickets) == 1 and (obj := plan_file.text(plan.get("objective"))):
+        parts.append(obj)
+    case_qids = {
+        f"Q{m.group(1)}"
+        for f in ("title", "expected", "steps", "prerequisites", "notes")
+        for m in _QID_RE.finditer(plan_file.text(case.get(f)))
+    }
+    for q in results.question_items(plan, "plan"):
+        if q["resolved"]:
+            parts += [q["text"], q.get("answer") or ""]
+        elif (n := results.own_number(q["text"])) and f"Q{n}" in case_qids and q.get("assumption"):
+            parts.append(q["assumption"])
+    return " ".join(p for p in parts if p)
+
+
+def _unsourced_tokens(expected: str, steps_text: str, corpus: str) -> list[str]:
+    """Concrete values, ranges, formats or quoted error messages in `expected` absent from `corpus` (warning-only)."""
+    stripped = _EXAMPLE_PHRASE_RE.sub(" ", expected)
+    clean_exp = _ENTITY_NUM_RE.sub(" ", _CLOCK_TIME_RE.sub(" ", _ID_PREFIX_RE.sub(" ", stripped)))
+    corpus_low = corpus.lower()
+    corpus_ints = {int(x) for x in _BARE_INT_RE.findall(_ID_PREFIX_RE.sub(" ", corpus))}
+    found: list[str] = []
+    covered_spans: list[tuple[int, int]] = []
+
+    def add(tok: str) -> None:
+        if tok not in found:
+            found.append(tok)
+
+    def num_sourced(num_str: str) -> bool:
+        if num_str in corpus:
+            return True
+        val = float(num_str)
+        return val.is_integer() and any(abs(int(val) - ci) <= 1 for ci in corpus_ints)
+
+    for m in _RANGE_VAL_RE.finditer(clean_exp):
+        raw = m.group(0)
+        nums = re.findall(r"\d+(?:\.\d+)?", raw)
+        if not all(num_sourced(n) for n in nums):
+            add(raw)
+        covered_spans.append(m.span())
+
+    for m in _FORMAT_VAL_RE.finditer(stripped):
+        if m.group(0).lower() not in corpus_low:
+            add(m.group(0))
+
+    for m in _LIMIT_NUM_RE.finditer(clean_exp):
+        if any(a <= m.start() and m.end() <= b for a, b in covered_spans):
+            continue
+        num_str = next((g for g in m.groups() if g), "")
+        if num_str and not num_sourced(num_str):
+            add(m.group(0).strip())
+        covered_spans.append(m.span())
+
+    for m in _NUM_VAL_RE.finditer(clean_exp):
+        if any(a <= m.start() and m.end() <= b for a, b in covered_spans):
+            continue
+        num_str = m.group(0)
+        val = float(num_str)
+        # Bare single-digit integers (0..9) without a limit/unit/range/reject cue are usually counts or labels
+        if val.is_integer() and 0 <= int(val) <= 9:
+            continue
+        if not num_sourced(num_str):
+            add(num_str)
+
+    steps_low = steps_text.lower()
+    for m in _QUOTED_ERR_RE.finditer(stripped):
+        qtext = (m.group(1) or m.group(2) or "").strip()
+        if not qtext or qtext.lower() in corpus_low or qtext.lower() in steps_low:
+            continue
+        words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", re.sub(r"<[^>]+>", " ", qtext)) if len(w) >= 3]
+        if len(words) < 2:
+            continue
+        if not any(w in corpus_low or w in steps_low for w in words):
+            add(f"'{core.short(qtext, 40)}'")
+    return found
+
+
+def unsourced_expected_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
+    """Warning-only check (ADR 0013): flag concrete values/limits/formats/messages in `case.expected` not found in
+    the ticket or resolved questions (skipping cases with `expected_source`, `(from code)`, or tickets with no text)."""
+    out: list[str] = []
+    for c in cases:
+        cid = workspace.flat(c.get("id")) or "a case"
+        exp = plan_file.text(c.get("expected"))
+        if not exp or _filled(c.get("expected_source")) or "(from code)" in exp.lower():
+            continue
+        corpus = _ticket_oracle_corpus(plan, c, tickets)
+        if len(corpus.split()) < 6:  # stub/minimal test ticket with no real AC text
+            continue
+        steps_text = plan_file.text(c.get("steps"))
+        if bad := _unsourced_tokens(exp, steps_text, corpus):
+            out.append(
+                f"{cid}'s `expected` states concrete value(s) ({', '.join(bad[:4])}) not found in the ticket or a "
+                "resolved question: verify against the ticket, cite `expected_source`, or raise a plan question with "
+                "an `assumption` (references/planning.md)"
+            )
+    return out
 
 
 def _ac_exclusion_warnings(

@@ -358,11 +358,8 @@ class ApprovalScope(Base):
 
     def test_what_only_opens_reads_or_cancels_is_no_change(self):
         for step in (
-            "Open 'Create Notification Schedule' modal",
-            "Click 'Create Schedule' button to open dialog",
             "Toggle quick filter",
             "Toggle dark mode",
-            "Open edit form, enter values, click Cancel",
             "Verify Save button is disabled",
             "Confirm Delete is not shown",
             "Observe Export button stays hidden",
@@ -373,6 +370,18 @@ class ApprovalScope(Base):
         for prereq in ("Role: editor", "Feature flag enabled", "Record exists", "Setup: zone qa-sdet-zone-1 exists"):
             with self.subTest(prereq):
                 self.assertEqual(self.warned(self.plan({"steps": ["Open the list"], "prerequisites": prereq})), [])
+        # Issue A4: opening a create/edit form or dialog (even if cancelled) is NOT read-only -> operational approval
+        for step in (
+            "Open 'Create Notification Schedule' modal",
+            "Click 'Create Schedule' button to open dialog",
+            "Open edit form, enter values, click Cancel",
+        ):
+            with self.subTest(open_form=step):
+                said = self.steps(step)
+                self.assertTrue(
+                    any("open a create/edit form or dialog" in w and "`operational`" in w for w in said), said
+                )
+                self.assertEqual(self.steps(step, items=[self.item(kind="operational")]), [])
 
     def test_each_change_is_named_until_an_approval_names_its_case(self):
         for step, cue in (
@@ -413,11 +422,31 @@ class ApprovalScope(Base):
         self.assertFalse([w for w in self.steps("Setup: trigger a test alarm", wait) if "waits for" in w])
 
     def test_a_second_record_its_test_data_does_not_name_is_named(self):
+        # Issue A2/A4: pure read of a second tenant/device/variant yields NO approval warning
         for step in ("Open a second variant in the compare view", "Pick another device", "Open the other receiver"):
-            with self.subTest(step):
-                self.assertTrue(any("which its ticket's `test_data` doesn't name" in w for w in self.steps(step)))
-                self.assertEqual(self.steps(step, test_data="device D-1 and its second variant; receivers R1, R2"), [])
-                self.assertEqual(self.steps(step, items=[self.item(kind="target_scope")]), [])
+            with self.subTest(read_only=step):
+                self.assertEqual(self.steps(step), [])
+        # Acting on a second record still warns unless test_data or an approval names it
+        for step in ("Edit another device", "Update the other receiver"):
+            with self.subTest(acting=step):
+                said = self.steps(step)
+                self.assertTrue(any("which its ticket's `test_data` doesn't name" in w for w in said), said)
+                self.assertFalse(
+                    [
+                        w
+                        for w in self.steps(step, test_data="device D-1 and another device; receivers R1, R2")
+                        if "test_data" in w
+                    ]
+                )
+                self.assertEqual(self.steps(step, items=[self.item(kind="data_change")]), [])
+        # Explicit view-ban rule in qa-rules.md still guards read-only second-record picks
+        view_ban = "- Do not view another device without approval."
+        self.assertTrue(
+            any(
+                "which its ticket's `test_data` doesn't name" in w
+                for w in self.steps("Pick another device", rules=view_ban)
+            )
+        )
         for step in ("Type a word, then pick another word", "Choose another value", "Compare its time with UTC"):
             with self.subTest(step):
                 self.assertEqual(self.steps(step), [])
@@ -439,7 +468,8 @@ class ApprovalScope(Base):
         self.assertTrue(any("APR-1 has placeholder `target` (TBD)" in w for w in
                             self.warned(self.plan({"steps": ["Open the list"]}, items=[placeholder]))))  # fmt: skip
 
-    def test_an_unverified_precondition_is_named_until_a_fallback_is_decided(self):
+    def test_an_unverified_precondition_is_never_silenced_by_an_approval_and_clears_with_live_checks(self):
+        lc = [{"route": "/list", "check": "Group North exists", "expect": "1 matching row"}]
         for case in (
             {"title": "List shows group North (precondition unverified)", "steps": ["Open the list"]},
             {"steps": ["Open the list"], "prerequisites": "Group North; if missing, use another group"},
@@ -448,12 +478,15 @@ class ApprovalScope(Base):
             with self.subTest(case=case):
                 said = lambda *items, c=case: [w for w in self.warned(self.plan(c, items=items)) if "unverified" in w]
                 self.assertEqual(len(said()), 1)
-                self.assertEqual(said(self.item(kind="target_scope")), [])
-                self.assertEqual(said(self.item()), [])
+                # An approval covers the action, never the live state: none of these may silence the warning
+                self.assertEqual(len(said(self.item(kind="target_scope"))), 1)
+                self.assertEqual(len(said(self.item())), 1)
                 self.assertEqual(
-                    said(self.item(kind="operational", parameters={"fallback": "any group of tenant A"})), []
+                    len(said(self.item(kind="operational", parameters={"fallback": "any group of tenant A"}))), 1
                 )
                 self.assertEqual(len(said(self.item(kind="operational"))), 1)
+                # Adding a valid live_check clears the warning
+                self.assertEqual(said(c=case | {"live_checks": lc}), [])
 
     def test_the_project_rules_turn_on_their_own_checks_by_kind(self):
         window = self.steps("Set 08:00 to 12:00", "Set 13:00 to 17:00 in the unsaved preview", rules=RULES)
@@ -472,11 +505,26 @@ class ApprovalScope(Base):
             said = self.steps("Export CSV", rules=RULES, items=items)
             self.assertEqual(len(said), 1, said)
             self.assertIn("bans (export): no approval allows it", said[0])
-        picked = self.steps("Select an existing receiver", rules=RULES)
-        self.assertEqual(len(picked), 1, picked)
-        self.assertIn("picks an existing receiver", picked[0])
-        self.assertEqual(self.steps("Select an existing receiver", rules=RULES, test_data="receiver R1"), [])
-        self.assertEqual(self.steps("Select an existing receiver", rules=RULES, items=[self.item()]), [])
+        # Issue A2: default-target rule restricts actions, not pure reads (unless explicit view ban)
+        self.assertEqual(self.steps("Select an existing receiver", rules=RULES), [])
+        picked = self.steps("Select an existing receiver and edit its name", rules=RULES)
+        self.assertTrue(any("picks an existing receiver" in w for w in picked), picked)
+        self.assertFalse(
+            [
+                w
+                for w in self.steps(
+                    "Select an existing receiver and edit its name", rules=RULES, test_data="receiver R1"
+                )
+                if "picks" in w
+            ]
+        )
+        self.assertEqual(
+            self.steps("Select an existing receiver and edit its name", rules=RULES, items=[self.item()]), []
+        )
+        view_ban = RULES + "\n- Do not view other receivers."
+        self.assertTrue(
+            any("picks an existing receiver" in w for w in self.steps("Select an existing receiver", rules=view_ban))
+        )
         for step in ("Type 08:00 to 17:00", "Select an existing receiver"):
             self.assertEqual(self.steps(step), [])  # no qa-rules.md: no rule check
         everything = " ".join(
@@ -1582,3 +1630,116 @@ class AcExclusionsAndFidelity(Base):
         fidelity = retest_bundle["plan_state"]["ac_fidelity"]
         self.assertIn("PROJ-900", fidelity)
         self.assertTrue(any("AC-5, AC-6, AC-7, AC-8, AC-9" in w for w in fidelity["PROJ-900"]), fidelity)
+
+
+class IssueBAssumptionAndUnsourced(Base):
+    """Issue B (B3, B6): dispatch refuses a case citing an open question with no assumption; lint warns on concrete
+    values, ranges, formats or quoted error messages in `expected` not grounded in the ticket or a resolved question."""
+
+    def _plan(self, cases, questions=(), acs=None):
+        return {
+            "kind": "ticket",
+            "approvals": {"reviewed": True, "items": []},
+            "tickets": [
+                {
+                    "key": "PROJ-810",
+                    "summary": "Speed limit input validation",
+                    "overview": "Users enter a speed limit on the zone form and save it.",
+                    "acs": acs
+                    or [
+                        {
+                            "id": "AC-1",
+                            "text": "The speed limit field accepts valid values and saves them.",
+                            "route": "/form",
+                        }
+                    ],
+                }
+            ],
+            "cases": cases,
+            "questions": list(questions),
+        }
+
+    def test_open_question_without_assumption_warns_and_refuses_dispatch(self):
+        case = {
+            "id": "TC-1",
+            "ticket": "PROJ-810",
+            "ac": "AC-1",
+            "title": "Negative speed behavior",
+            "route": "/form",
+            "priority": "P1",
+            "steps": ["Type -1", "Click Save"],
+            "expected": "See Q1",
+        }
+        plan_no_a = self._plan([case], questions=[{"text": "Q1 [HIGH] Should -1 be rejected?"}])
+        d = self.rundir("2026-12-08-PROJ-810", plan=plan_no_a)
+        refs = plan_lint.refusals(plan_no_a, d)
+        self.assertTrue(any("cites open Q1 which has no `assumption`" in r for r in refs), refs)
+        warns = plan_lint.write_warnings(plan_no_a, d)
+        self.assertTrue(any("cites open Q1 which has no `assumption`" in w for w in warns), warns)
+        with self.assertRaises(core.BadInput):
+            plan_lint.gate(plan_no_a, d, "ticket", ["TC-1"])
+
+        # Adding an assumption on Q1 clears the refusal so the assumption acts as the run oracle
+        plan_with_a = self._plan(
+            [case],
+            questions=[{"text": "Q1 [HIGH] Should -1 be rejected?", "assumption": "Reject negative values"}],
+        )
+        self.assertEqual(plan_lint.refusals(plan_with_a, d), [])
+        plan_lint.gate(plan_with_a, d, "ticket", ["TC-1"])
+
+    def test_unsourced_concrete_values_ranges_formats_and_errors_warn_only(self):
+        for label, expected in (
+            ("invented boundary", "Value 250 is rejected"),
+            ("invented range", "Accepts values 1-50 and rejects anything higher"),
+            ("invented format", "Timestamp displays in YYYY-MM-DD format"),
+            ("invented error text", "Error 'Quota exceeds monthly allowance' is shown"),
+            ("small limit with unit", "Field caps text at 5 characters"),
+        ):
+            with self.subTest(label=label):
+                plan = self._plan(
+                    [
+                        {
+                            "id": "TC-1",
+                            "ticket": "PROJ-810",
+                            "ac": "AC-1",
+                            "title": "Check limit",
+                            "route": "/form",
+                            "priority": "P1",
+                            "steps": ["Enter value", "Click Save"],
+                            "expected": expected,
+                        }
+                    ]
+                )
+                d = self.rundir("2026-12-08-PROJ-810-u", plan=plan)
+                warns = plan_lint.quality_warnings(plan, d)
+                self.assertTrue(any("states concrete value(s)" in w for w in warns), (label, warns))
+                # Warning-only: never blocks dispatch
+                self.assertEqual(plan_lint.refusals(plan, d), [])
+
+        # Sourced values, BVA +-1 offsets, expected_source, (from code), and cited question assumptions stay clean
+        ac_with_limit = [{"id": "AC-1", "text": "Speed limit accepts 0 to 130 and rejects higher.", "route": "/form"}]
+        for label, case_extra, qs in (
+            ("bva offset", {"expected": "131 is rejected"}, []),
+            ("expected_source", {"expected": "Value 250 is rejected", "expected_source": "API spec v2"}, []),
+            ("from code", {"expected": "Value 250 is rejected (from code)"}, []),
+            (
+                "question assumption",
+                {"expected": "Value 250 is rejected; See Q1"},
+                [{"text": "Q1 [HIGH] Upper bound?", "assumption": "Reject values above 250"}],
+            ),
+        ):
+            with self.subTest(clean=label):
+                case = {
+                    "id": "TC-1",
+                    "ticket": "PROJ-810",
+                    "ac": "AC-1",
+                    "title": "Check limit",
+                    "route": "/form",
+                    "priority": "P1",
+                    "steps": ["Enter value", "Click Save"],
+                    **case_extra,
+                }
+                plan = self._plan([case], questions=qs, acs=ac_with_limit)
+                d = self.rundir("2026-12-08-PROJ-810-ok", plan=plan)
+                warns = [w for w in plan_lint.quality_warnings(plan, d) if "concrete value" in w]
+                self.assertEqual(warns, [], (label, warns))

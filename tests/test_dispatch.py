@@ -560,8 +560,9 @@ class Dispatch(Base):
 
     def test_the_brief_splits_run_approvals_into_writes_read_only_scope_and_declined(self):
         """Structured run approvals (ADR 0007): approved data changes and operational actions are MAY CHANGE lines with
-        their target and parameters; an approved target-scope expansion is APPROVED SCOPE only, so a write on that
-        read-only run still shows as unapproved; a declined item of a given case is named so its case blocks."""
+        their target and parameters; legacy read-only target_scope items are auto-dropped and logged unless qa-rules.md
+        explicitly forbids viewing (in which case APPROVED SCOPE is emitted without approving writes); a declined item
+        of a given case is named so its case blocks."""
         from qa_sdet import brief_format
 
         plan = run_folder.plan(self.run_dir)
@@ -569,6 +570,20 @@ class Dispatch(Base):
         base = {"id": "APR-1", "kind": "target_scope", "summary": "Read device D-2 as well", "target": "device D-2",
                 "cases": ["TC-1"], "parameters": {}, "status": "approved"}  # fmt: skip
         brief = lambda: Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
+        # Issue A3: without an explicit view-ban rule, a read-only target_scope item is auto-dropped (even if pending)
+        plan.write_text(json.dumps({**data, "approvals": {"reviewed": True, "items": [base | {"status": "pending"}]}}))
+        code, payload, err = self.dispatch("/list?a=1")
+        self.assertEqual(code, 0, (payload, err))
+        self.assertEqual(payload.get("auto_dropped_approvals"), ["APR-1"])
+        said = Path(payload["brief"]).read_text()
+        self.assertIn("\nMAY CHANGE: nothing (", said)
+        self.assertNotIn("\nAPPROVED SCOPE (", said)
+        log = (self.proj / "qa-out/plugin-log.jsonl").read_text()
+        self.assertIn("target_scope_auto_dropped", log)
+        cli("marker", "stop", str(self.proj))
+        # With an explicit view-ban rule in qa-rules.md, legacy target_scope renders into APPROVED SCOPE (read only)
+        orig_rules = (self.proj / "qa-rules.md").read_text()
+        (self.proj / "qa-rules.md").write_text(orig_rules + "\n- Do not view other devices without approval.\n")
         plan.write_text(json.dumps({**data, "approvals": {"reviewed": True, "items": [base]}}))
         said = brief()
         self.assertIn("\nMAY CHANGE: nothing (", said)
@@ -577,6 +592,7 @@ class Dispatch(Base):
         self.assertEqual(brief_format.may_change(said), [])  # a write on this run is still unapproved
         self.assertIn("NOT APPLICABLE", Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text())
         cli("marker", "stop", str(self.proj))
+        (self.proj / "qa-rules.md").write_text(orig_rules)
         write = base | {"kind": "operational", "summary": "Send one test command", "parameters": {"window": "10:00"}}
         declined = base | {"id": "APR-2", "kind": "data_change", "summary": "Delete all zones", "status": "declined"}
         other = declined | {"id": "APR-3", "summary": "Edit group", "cases": ["TC-2"]}  # no case of this brief
@@ -611,9 +627,9 @@ class Dispatch(Base):
         ]
         plan.write_text(json.dumps({**data, "tickets": tickets}))
         head = (
-            "\nTEST DATA (the plan's: use the records, targets, roles and tenants named here for their kind: do not "
-            "substitute another; read-only inspection of other unrestricted kinds or sub-records is allowed unless "
-            "RULES restricts them, which requires APPROVED SCOPE or MAY CHANGE):\n"
+            "\nTEST DATA (the plan's: for writes and actions, use the records, targets, roles and tenants named here for "
+            "their kind and do not substitute another; read-only viewing of any page, record, tenant, device, log or "
+            "export relevant to the ticket is allowed without approval unless RULES explicitly forbids viewing):\n"
         )
         one = brief("/list?a=1")  # TC-1, a PROJ-1 case
         self.assertIn(head + "- PROJ-1: role editor; qa-sdet-zone-10 Authorization: [REDACTED]\n\n", one)
@@ -692,6 +708,42 @@ class Dispatch(Base):
         self.assertFalse((self.run_dir / "scratch").exists())
         self.dispatch("/list?a=1")
         self.assertTrue((self.run_dir / "scratch").is_dir())
+
+    def test_open_question_with_assumption_reaches_brief_and_without_assumption_refuses_dispatch(self):
+        """Issue B1/B3/B6: brief prints open question's assumption and affected cases as an oracle; a case citing an
+        open question with no assumption is refused by dispatch."""
+        plan = run_folder.plan(self.run_dir)
+        data = json.loads(plan.read_text())
+        cases = [{**data["cases"][0], "expected": "Saved; See Q1"}, *data["cases"][1:]]
+        # Open Q1 without assumption -> dispatch refuses TC-1
+        plan.write_text(
+            json.dumps({**data, "cases": cases, "questions": [{"text": "Q1 [HIGH] Is 0 allowed?", "ticket": "PROJ-1"}]})
+        )
+        code, payload, err = self.dispatch("/list?a=1")
+        self.assertEqual(code, 2, (payload, err))
+        self.assertIn("cites open Q1 which has no `assumption`", err)
+        # Adding assumption -> dispatch succeeds and brief prints the assumption oracle and affected case
+        plan.write_text(
+            json.dumps(
+                {
+                    **data,
+                    "cases": cases,
+                    "questions": [
+                        {
+                            "text": "Q1 [HIGH] Is 0 allowed?",
+                            "ticket": "PROJ-1",
+                            "assumption": "Treat 0 as valid per AC-1 until confirmed",
+                        }
+                    ],
+                }
+            )
+        )
+        code, payload, err = self.dispatch("/list?a=1")
+        self.assertEqual(code, 0, (payload, err))
+        said = Path(payload["brief"]).read_text()
+        self.assertIn("Until answered, judge against: Treat 0 as valid per AC-1 until confirmed", said)
+        self.assertIn("(affects: TC-1)", said)
+        self.assertIn("SUSPECTED", said)
 
     def test_dispatch_gives_the_explorer_the_folders_it_writes_into(self):
         """rundir makes only .data/: the explorer's folders come with its setup, since a shell redirect

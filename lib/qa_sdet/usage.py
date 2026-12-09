@@ -121,7 +121,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark|keyboard | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",
-    "dispatch": "<run-folder> --route <route> [--mode ticket|explore|spot-check] [--focus <charter>] "
+    "dispatch": "<run-folder> --route <route> [--mode ticket|explore|spot-check|precheck] [--focus <charter>] "
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> ([--selector <css>]... [--locator <pw-locator>]... [--ref <ref>]... | --no-box) [--keep-raw] --label <text>",
@@ -135,9 +135,14 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "body-check": "<run-folder> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
     "case": "<run-folder> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--check <text>]... "
-    "[--evidence <png>]... [--unannotated] [--evidence-error '<why>'] [--bug <id>] [--blocked-by "
+    "[--evidence <png>]... [--unannotated] [--evidence-error '<why>'] [--bug <id>] [--assumption Q<n>] [--blocked-by "
     + "|".join(core.BLOCK_REASONS)
     + "]",
+    "precheck-record": "<run-folder> <TC-id> <index> pass|fail|error --observed '<line>' [--busy '<range>']... "
+    "[--candidate '<record>']... [--tenant <name>] [--build <build>]",
+    "precheck-block": "<run-folder> <TC-id> [--note '<line>']",
+    "precheck-plans": "<run-folder> [--json]",
+    "precheck-apply": "<run-folder> <TC-id> <plan-id>",
     "record": "<run-folder> --slug <slug> '<json fragment>'",
     "finish": "<run-folder> --slug <slug> [--close]",
     "run-cases": "<run-folder> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",

@@ -372,9 +372,11 @@ def _earlier_run(run, slug):
 def _given_cases(case_ids, all_cases, earlier, run, cases, done):
     """(the cases this explorer runs, the ids of those it leaves alone): the ids asked for, every case, or on a re-run the
     ones without a PASS, FAIL or QUESTION yet, or with one kept from an earlier build (a new build's re-run stopped on
-    this page)."""
-    from . import results
+    this page). Cases already accepted as BLOCKED by precheck (`qa-mem precheck-block`) are held back on default
+    dispatches so no explorer run is spent on them."""
+    from . import precheck, results
 
+    pre_blocked = precheck.blocked_ids(run)
     now = results.now_build(results.load_run(run).runs) if earlier is not None else None
     if case_ids is not None:
         have = [_flat(c.get("id")) for c in cases]
@@ -383,13 +385,16 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
                 f"dispatch: --cases {','.join(case_ids)}: give ids of this route's plan cases ({', '.join(have) or 'none'})"
             )
         given = [c for c in cases if _flat(c.get("id")) in case_ids]
-    elif all_cases or earlier is None or (stale := results.stale_results(earlier, now))[0]:
+    elif all_cases:
         given = cases
+    elif earlier is None or (stale := results.stale_results(earlier, now))[0]:
+        given = [c for c in cases if _flat(c.get("id")) not in pre_blocked]
     else:
         given = [
             c
             for c in cases
-            if done.get(cid := _flat(c.get("id"))) not in ("PASS", "FAIL", "QUESTION") or cid in stale[1]
+            if _flat(c.get("id")) not in pre_blocked
+            and (done.get(cid := _flat(c.get("id"))) not in ("PASS", "FAIL", "QUESTION") or cid in stale[1])
         ]
     held = [_flat(c.get("id")) for c in cases if c not in given]
     return given, held
@@ -401,10 +406,13 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     qa-out's lock too)."""
     qa_out = core.qa_out_of(Path(run).resolve())
     notices: list[tuple[Path, str, int, int, str]] = []
+    dropped_notices: list[tuple[Path, str, list[str], str]] = []
     with _locked(qa_out) if qa_out.is_dir() and not qa_out.is_symlink() else contextlib.nullcontext():
-        out = _dispatch(con, run, route, order, notices)
+        out = _dispatch(con, run, route, order, notices, dropped_notices)
     for args in notices:
         _held_notice(*args)
+    for dargs in dropped_notices:
+        _dropped_scope_notice(*dargs)
     return out
 
 
@@ -414,6 +422,7 @@ def _dispatch(
     route: str,
     order: Order | None,
     notices: list[tuple[Path, str, int, int, str]] | None = None,
+    dropped_notices: list[tuple[Path, str, list[str], str]] | None = None,
 ) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes its brief (run_folder.brief: target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
@@ -431,7 +440,7 @@ def _dispatch(
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page)."""
     from . import brief as briefs  # its card, code map and gaps reads cost a call that dispatches nothing
-    from . import plan_lint, results
+    from . import plan_lint, precheck, results
 
     order = order or briefs.Order()
     run, plan = _plan_of_run(run)
@@ -457,6 +466,28 @@ def _dispatch(
     # impact entries (found by audit: dispatched at /ops/zones, a plan's /zones got none of them)
     aliases = tuple(dict.fromkeys([*said, *spellings]))
     keys = {core.route_key(r) for r in aliases}
+    if run_folder.is_precheck(mode):
+        slug = _brief_slug(run, page, f"{tag}-precheck" if tag else "precheck")
+        used = [x for x in (brief_format.head(_read_text(run_folder.brief(run, slug))).run_id,) if x]
+        job = briefs.Job(
+            con=con,
+            cfg=cfg,
+            plan=plan,
+            run=run,
+            order=order,
+            mode="precheck",
+            page=page,
+            routes=aliases,
+            target=target,
+            slug=slug,
+            used=used,
+            run_id=_run_id("precheck", slug, used),
+            earlier=None,
+            done={},
+            given=[],
+            held=[],
+        )
+        return _dispatch_precheck(job, asked, agent)
     cases = [c for c in plan_file.entries(plan, "cases") if core.route_key(c.get("route")) in keys]
     run_mode = run_folder.mode(mode)
     if run_mode and not run_mode.open_ended and not run_mode.ticketed and not cases:  # it has no charter but its cases
@@ -474,6 +505,11 @@ def _dispatch(
     slug = _brief_slug(run, page, tag)
     earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
+    if cases and not given and held and set(held) <= precheck.blocked_ids(run):
+        raise core.BadInput(
+            f"dispatch: every case on {asked} is already recorded BLOCKED by precheck ({', '.join(held)}); "
+            "skip this route, or pass --cases / --all to run them anyway"
+        )
     if run_mode and not run_mode.open_ended and not run_mode.ticketed and not given:  # found by audit: it ran none
         raise core.BadInput(
             f"dispatch: {asked} runs as a spot-check, and every plan case on {asked} already has a result "
@@ -482,6 +518,9 @@ def _dispatch(
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
     given_ids = [_flat(c.get("id")) for c in given]
     plan_lint.gate(plan, run, mode, given_ids, aliases)
+    from . import approvals, workspace
+
+    dropped = approvals.for_cases(plan, given_ids, aliases, rules=workspace.read_rules(core.project_of(run))).dropped
     # what the gate lets through but the plan lint still names for these cases (a write no approval names, a rule's
     # kind, a conditional step): never a refusal, so a coordinator who skipped `qa-mem plan-lint` still sees it
     warnings = [w for w in plan_lint.approval_warnings(plan, run, given_ids) if "dispatch refuses" not in w]
@@ -523,18 +562,61 @@ def _dispatch(
             notices.append((run, slug, len(given), len(held), job.run_id))
         else:
             _held_notice(run, slug, len(given), len(held), job.run_id)
+    if dropped:
+        if dropped_notices is not None:
+            dropped_notices.append((run, slug, [i.id for i in dropped], job.run_id))
+        else:
+            _dropped_scope_notice(run, slug, [i.id for i in dropped], job.run_id)
     marker_start(core.qa_out_of(run).parent, order.faults, run_dir=run, slug=slug, mode=mode, run_id=job.run_id)
+    return (
+        {
+            "slug": slug,
+            "target": target,
+            "brief": str(brief),
+            "mode": mode,
+            "case_count": len(given),
+            "held": len(held),
+            "agent": agent,  # the Agent call's subagent_type, model and effort (null: leave it to the platform)
+            # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
+            "prompt": f"brief={brief}\nmode={mode}\nrefs={briefs.REFS}\ntarget={target}",
+        }
+        | ({"warnings": warnings} if warnings else {})
+        | ({"auto_dropped_approvals": [i.id for i in dropped]} if dropped else {})
+    )
+
+
+def _dispatch_precheck(job, asked, agent):
+    """Read-only precheck pass (`--mode precheck`): runs before approvals, writes no run-*.json, never resets
+    approvals, and dispatches only the route's declared `live_checks`."""
+    from . import brief as briefs
+    from . import precheck
+
+    checks = [
+        c for c in precheck.plan_checks(job.plan, case_ids=job.order.case_ids, routes=job.routes) if not c.malformed
+    ]
+    if not checks:
+        raise core.BadInput(f"dispatch: {asked} has no valid `live_checks` in plan.json to run in precheck mode")
+    owner_ids = {c.case_id for c in checks}
+    given = [c for c in plan_file.entries(job.plan, "cases") if _flat(c.get("id")) in owner_ids]
+    job = core.replace(job, given=given, live_checks=checks)
+    brief = run_folder.brief(job.run, job.slug)
+    out = briefs.lines(job)
+    (job.run / "scratch").mkdir(exist_ok=True)
+    core.write(brief, scrub.redact("\n".join(out)) + "\n")
+    marker_start(
+        core.qa_out_of(job.run).parent, False, run_dir=job.run, slug=job.slug, mode="precheck", run_id=job.run_id
+    )
     return {
-        "slug": slug,
-        "target": target,
+        "slug": job.slug,
+        "target": job.target,
         "brief": str(brief),
-        "mode": mode,
+        "mode": "precheck",
+        "check_count": len(checks),
         "case_count": len(given),
-        "held": len(held),
-        "agent": agent,  # the Agent call's subagent_type, model and effort (null: leave it to the platform)
-        # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
-        "prompt": f"brief={brief}\nmode={mode}\nrefs={briefs.REFS}\ntarget={target}",
-    } | ({"warnings": warnings} if warnings else {})
+        "held": 0,
+        "agent": agent,
+        "prompt": f"brief={brief}\nmode=precheck\nrefs={briefs.REFS}\ntarget={job.target}",
+    }
 
 
 def _run_id(mode, slug, used):
@@ -558,6 +640,23 @@ def _held_notice(run, slug, given, held, run_id):
 
         fields = {"kind": "cases_held", "run": run.name, "slug": slug, "run_id": run_id, "given": given, "held": held}
         plugin_log.append_event(run, "notice", fields)  # the log of the qa-out the run is in
+    except Exception:  # noqa: BLE001, S110 - a notice must never break the dispatch
+        pass
+
+
+def _dropped_scope_notice(run, slug, items, run_id):
+    """A `target_scope_auto_dropped` notice: legacy read-only `target_scope` approvals auto-dropped at dispatch."""
+    try:
+        from . import plugin_log
+
+        fields = {
+            "kind": "target_scope_auto_dropped",
+            "run": run.name,
+            "slug": slug,
+            "run_id": run_id,
+            "items": items,
+        }
+        plugin_log.append_event(run, "notice", fields)
     except Exception:  # noqa: BLE001, S110 - a notice must never break the dispatch
         pass
 
@@ -608,7 +707,21 @@ def _log_run_summary(root, run, lines):
         doc = run_folder.attempt(rdir, slug, run.run_id)
         if run_id := run.run_id or str((doc or {}).get("run_id") or ""):
             fields["run_id"] = run_id
-        if doc is None:
+        if run_folder.is_precheck(run.marker.get("mode") or run_folder.brief_fields(rdir, slug).mode):
+            from . import precheck
+
+            pdoc = precheck.load(rdir)
+            fields |= {
+                "mode": "precheck",
+                "route": core.norm_route(run_folder.brief_fields(rdir, slug).route),
+                "status": "BLOCKED" if pdoc.status == "blocked" else "COMPLETED",
+                "block_scope": pdoc.block_scope,
+                "build_known": core.norm_build(pdoc.build) != core.UNKNOWN,
+                "bugs_found": 0,
+                "audit_issues": 0,
+                "missing_run_file": False,
+            }
+        elif doc is None:
             fields |= {
                 "status": "MISSING",
                 "missing_run_file": True,
@@ -844,6 +957,14 @@ def _record_start(live: LiveBrief, started, mapped):
     from . import runfile  # here: only page-start loads it
 
     run, slug, fields = live
+    if run_folder.is_precheck(fields.mode):
+        from . import precheck
+
+        try:
+            return precheck.record_start(run, slug, fields.run_id, started)
+        except core.BadInput as e:
+            session.notice("start_record_failed", {"detail": str(e)})
+            return ""
     if started["status"] != "blocked":
         fragment = {"build": started.get("build") or core.UNKNOWN}
         have = run_folder.attempt(run, slug, fields.run_id) or {}  # an earlier attempt's file is not merged
@@ -906,6 +1027,8 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
                 f"teardown: another run is live: {named}; cannot tear down {run} (page {slug}) while it runs "
                 f"(tear down the live run, or stop its marker with `qa-mem marker stop '{proj}'`)"
             )
+    if run_folder.is_precheck(run_folder.brief_fields(run, slug).mode):
+        return _teardown_precheck(proj, run, slug)
     owed, closed = audit.at_teardown(run, slug)  # an explorer that never closed its run: its signals saved
     marker_stop(project)
     path, handoff = report.write_report_with_handoff(run, index=index, known=owed.known)  # its triage taken
@@ -920,6 +1043,39 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     print("\n" + report.handoff_digest(handoff))
     print(f"\nREPORT: {path}")
     warm = "the browser stays warm for the next page or run (qa-mem session-close closes it)"
+    print(f"pruned {pruned} snapshot and temp files; " + (f"the explorer's browser: {closed}" if closed else warm))
+    print("next-action: " + json.dumps(nxt))
+    return 0
+
+
+def _teardown_precheck(proj: Path, run: Path, slug: str) -> int:
+    """Lightweight teardown for a `--mode precheck` explorer: stops marker, prunes temp files, prints precheck
+    summary + next-action, keeps browser warm unless session/browser blocked, and never writes REPORT.md, ingests
+    page visits, or resets approvals."""
+    from . import precheck
+
+    doc = precheck.load(run)
+    marker_stop(proj)
+    pruned = prune(proj, run=run)
+    closed = ""
+    if doc.status == "blocked" and doc.block_scope == "session":
+        nxt = {"action": "recover_sso", "block_scope": "session", "reason": doc.summary or "session expired"}
+        closed = session.close_qa_safely(reason="expired")
+    elif doc.status == "blocked" and doc.block_scope == "browser":
+        nxt = {"action": "abort", "block_scope": "browser", "reason": doc.summary or "browser failed"}
+        closed = session.close_qa_safely(reason="crashed")
+    else:
+        nxt = {
+            "action": "continue",
+            "block_scope": doc.block_scope if doc.status == "blocked" else "",
+            "reason": doc.summary if doc.status == "blocked" else "",
+        }
+    print(f"PRECHECK ({run.name}, {slug}): {len(doc.checks)} check(s) recorded")
+    for r in doc.checks:
+        print(f"- {r.case_id}#{r.index} {r.status.upper()}: {r.observed}")
+    if doc.status == "blocked":
+        print(f"PRECHECK BLOCKED ({doc.block_scope or 'page'}): {doc.summary}")
+    warm = "the browser stays warm for the next precheck or run (qa-mem session-close closes it)"
     print(f"pruned {pruned} snapshot and temp files; " + (f"the explorer's browser: {closed}" if closed else warm))
     print("next-action: " + json.dumps(nxt))
     return 0

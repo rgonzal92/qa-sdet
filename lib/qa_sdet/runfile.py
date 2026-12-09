@@ -56,6 +56,7 @@ class CaseResult:
     evidence_error: str = ""  # why screenshot capture failed (kept separate from app FAIL)
     blocked_by: str = ""  # a BLOCKED case's reason, one of core.BLOCK_REASONS (GLOSSARY, Block reason); '' otherwise
     checks: tuple[str, ...] = ()  # concise recorded execution bullets (setup, controls, inputs, save/reload/cleanup)
+    assumption: str = ""  # optional Q<n> when judged against an open plan question's assumption (ADR 0010)
 
 
 # ---------- the file ----------
@@ -176,12 +177,16 @@ def _validate_case(
     # fail closed: an image is annotated only when it is a whole PNG with the marker; one that is no PNG is plain
     ev_ann = {rel: not result.unannotated and evidence.png_annotated(run / rel) is True for rel in ev_list}
     all_plain = result.unannotated or (bool(ev_ann) and all(v is False for v in ev_ann.values()))
+    assumption = " ".join(str(result.assumption or "").split()).upper()
+    if assumption and not re.fullmatch(r"Q\d+", assumption):
+        raise core.BadInput(f"{what}: --assumption must be a question id like Q1, not {result.assumption!r}")
     entry: JsonObj = {
         "id": cid,
         "status": status,
         ("actual" if status in SEEN else "notes"): note,
         **({"bug": bug} if bug else {}),
         **({"blocked_by": blocked_by} if blocked_by else {}),
+        **({"assumption": assumption} if assumption else {}),
         **({"evidence": ev_list} if ev_list else {}),
         **({"evidence_annotated": ev_ann} if ev_ann else {}),
         **({"evidence_error": ev_err} if ev_err else {}),
@@ -196,7 +201,7 @@ def _record_cases(run: Path, raw_cases: list[JsonObj]) -> list[JsonObj]:
     owners = _plan_owners(run)
     out: list[JsonObj] = []
     for c in raw_cases:
-        for f in ("id", "status", "actual", "notes", "bug", "blocked_by", "evidence_error"):
+        for f in ("id", "status", "actual", "notes", "bug", "blocked_by", "evidence_error", "assumption"):
             if c.get(f) is not None and not isinstance(c[f], str):
                 raise core.BadInput(f"record: `cases.{f}` must be a string")
         ev = c.get("evidence")
@@ -225,6 +230,7 @@ def _record_cases(run: Path, raw_cases: list[JsonObj]) -> list[JsonObj]:
                 unannotated=bool(ev_tuple and c.get("annotated") is False),
                 evidence_error=str(c.get("evidence_error") or ""),
                 checks=tuple(chk) if chk else (),
+                assumption=str(c.get("assumption") or ""),
             ),
             what="record",
             owners=owners,
