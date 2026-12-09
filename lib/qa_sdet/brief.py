@@ -153,11 +153,19 @@ def _single_ticket_key(plan: JsonObj) -> str:
     return plan_file.key(tickets[0]) if len(tickets) == 1 else ""
 
 
+def _case_ticket_keys(c: JsonObj, fallback: str) -> list[str]:
+    """The upper-cased ticket keys case `c` names, each of a shared case's ("PROJ-1, PROJ-2": results.ticket_keys, the
+    report's rule); a case naming none: `fallback`, the plan's one ticket (`_single_ticket_key`), if any."""
+    from . import results  # results sits below this module
+
+    return results.ticket_keys(c.get("ticket")) or ([fallback] if fallback else [])
+
+
 def _given_ticket_keys(job: Job) -> set[str]:
-    """Ticket keys covered by `job.given`; on a single-ticket plan, a given case omitting `ticket` falls back to that
-    one ticket's key (matching `results.merged_cases` and `plan_lint._case_read`)."""
+    """Ticket keys covered by `job.given`, each of a shared case's; on a single-ticket plan, a given case omitting
+    `ticket` falls back to that one ticket's key (matching `results.merged_cases` and `plan_lint._case_read`)."""
     fallback = _single_ticket_key(job.plan)
-    return {k for c in job.given if (k := _flat(c.get("ticket")).upper() or fallback)}
+    return {k for c in job.given for k in _case_ticket_keys(c, fallback)}
 
 
 def _test_data(job: Job) -> list[str]:
@@ -391,11 +399,12 @@ def _brief_component_profile(job: Job) -> list[str]:
     if not isinstance(comps, list):
         return []
     on_page = lambda route: any(core.same_page(route, r) for r in (job.page, *job.routes))
-    plan_routes = {core.norm_route(r) for c in plan_file.entries(job.plan, "cases") if (r := _flat(c.get("route")))}
+    # a page with its query: a query-routed app's pages are not one page (#199)
+    plan_routes = {core.keyed_route(r) for c in plan_file.entries(job.plan, "cases") if (r := _flat(c.get("route")))}
     page_components = {
         _name_key(plan_file.text(x.entry.get("component")))
         for x in impact_map.read(job.plan).locations
-        if x.route and on_page(x.route) and plan_file.text(x.entry.get("component"))
+        if x.page and on_page(x.page) and plan_file.text(x.entry.get("component"))
     }
     single_page = len(plan_routes) <= 1
 
@@ -452,7 +461,7 @@ def _brief_impact(job: Job):
     lines = [
         _impact_line(x.entry)
         for x in impact_map.read(job.plan).locations
-        if (x.route and on_page(x.route)) or given & {str(c.get("id")) for c in x.cases}
+        if (x.page and on_page(x.page)) or given & {str(c.get("id")) for c in x.cases}
     ]
     return ["", "## Impact focus (route dependencies to watch)", *lines[:IMPACT_LINES]] if lines else []
 
@@ -463,7 +472,9 @@ def _plan_questions(job: Job):
 
     keys = _given_ticket_keys(job)
     return [
-        q for q in results.question_items(job.plan, "plan") if not q["ticket"] or _flat(q["ticket"]).upper() in keys
+        q
+        for q in results.question_items(job.plan, "plan")
+        if not q["ticket"] or keys & set(results.ticket_keys(q["ticket"]))
     ]
 
 
@@ -566,7 +577,7 @@ def _brief_cases(job: Job):
 
             # found live: an explorer given one case checked three more AC of its ticket, all listed alike
             fallback = _single_ticket_key(job.plan)
-            own = {(_flat(c.get("ticket")).upper() or fallback, a) for c in cases for a in results.case_acs(c)}
+            own = {(k, a) for c in cases for k in _case_ticket_keys(c, fallback) for a in results.case_acs(c)}
 
             def _ac_line(k: str, a: JsonObj) -> str:
                 ex = plan_file.ac_exclusion(a)

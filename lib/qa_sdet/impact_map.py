@@ -50,6 +50,8 @@ class Location:
     entry: JsonObj  # its impact_map entry, as plan.json gives it
     id: str  # its IMP-<n>
     route: str  # its route, normalized; '' for none: a case on any route covers it
+    page: str  # its route with its query (core.keyed_route), what a page is compared by: a query-routed app's
+    # /index.php?page=zones is not ?page=maps
     named: list[str]  # the case ids its covering_cases lists, in order
     cases: list[JsonObj]  # the named cases the plan has that run on its route, each once: the only ones that cover it
     unknown: list[str]  # the named ids the plan has no case for: they cover nothing
@@ -178,6 +180,7 @@ def _location(
         entry=x,
         id=str(x["id"]),
         route=route,
+        page=core.keyed_route(x.get("route")),
         named=named,
         cases=on,
         unknown=[i for i in dict.fromkeys(named) if i not in own],
