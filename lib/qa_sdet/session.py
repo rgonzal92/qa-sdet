@@ -20,6 +20,12 @@ from urllib.parse import urlsplit
 
 from . import core, workspace
 
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Callable, Sequence
+
+    from .contracts import JsonObj
+
 # ---------- the browser profiles: one per app, qaBaseUrl origin and browser ----------
 LEGACY = "main"  # the one profile of versions before 0.42: moved to its config's own the first time a browser opens
 
@@ -715,37 +721,6 @@ def page_signed_in(cfg, parsed):
     return not (is_sso or parsed.get("login", parsed.get("hasPassword"))), status
 
 
-def _sign_in_state(cfg, hosts, env, js=None, verb="eval", session="qa"):
-    """(signed_in, problem, status, off, parsed) of the page the `qa` session shows: problem is a 'browser tool failed:
-    …' line when the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the
-    HTTP status of the page's own document (0 when the browser doesn't expose it); off is the page's host when it is
-    outside allowedHosts (a sign-in page of a host other than ssoHost, a redirect away from the app: not a page to test),
-    else ''; parsed is the eval's whole result. `js`: a script whose result holds PAGE_STATE_JS's (start_code), else that
-    alone; with `verb` run-code, page-start's whole first look (start_code)."""
-    js = js or f"JSON.stringify({PAGE_STATE_JS})"
-    try:
-        r = pw_run([f"-s={session}", "--raw", verb, js], env, 30 if verb == "eval" else 60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f"browser tool failed: session-check eval failed ({e})", 0, "", {}
-    if r.returncode != 0:
-        detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
-        return None, f"browser tool failed: session-check eval failed ({detail})", 0, "", {}
-    parsed = unwrap_raw(r.stdout)
-    if isinstance(parsed, str):
-        parsed = unwrap_raw(parsed)
-    if not isinstance(parsed, dict) or "host" not in parsed:
-        return (
-            None,
-            f"browser tool failed: unexpected session-check output ({core.short(r.stdout.strip(), 120)})",
-            0,
-            "",
-            {},
-        )
-    signed_in, status = page_signed_in(cfg, parsed)
-    host = str(parsed.get("host") or "")
-    return signed_in, None, status, "" if core.url_allowed(f"https://{host}/", hosts) else host or "?", parsed
-
-
 def stored_build():
     """The build the user last recorded with `qa-mem stale`, or None. Read-only: never creates the DB."""
     try:
@@ -1083,7 +1058,7 @@ def _expired_reason(signed_in, off):
     )
 
 
-SIGNED_IN, EXPIRED = ("valid", "refreshed"), ("expired", "missing_auth", "off_host")  # auth_state's answers
+SIGNED_IN, EXPIRED = ("valid", "refreshed"), ("expired", "missing_auth", "off_host")  # SignIn.state's
 DISCONNECTED_RE = re.compile(
     r"\bbrowser(?:\s+['\"][^'\"]+['\"])?\s+is not open"
     r"|target (?:page, context or browser )?(?:has been )?closed"
@@ -1094,28 +1069,96 @@ DISCONNECTED_RE = re.compile(
 )
 
 
-def auth_state(cfg, hosts, sign_in):
-    """(state, reason) of a sign-in check (`sign_in`: _sign_in_state's 5 values): valid; refreshed (a silent sign-in
-    redirect landed back); expired (a sign-in page, an HTTP 401); missing_auth (that, with no sign-in on record:
-    /qa-sdet:qa-login never ran for this profile); off_host (another host than allowedHosts and ssoHost);
-    transient_error (HTTP 5xx, the app unreachable: an outage is no sign-in); browser_disconnected (the browser went
-    away under the check). A sign-in is said expired only for the first three."""
-    signed_in, problem, status, off, parsed = sign_in
-    if problem:
-        return ("browser_disconnected" if DISCONNECTED_RE.search(problem) else "browser_error"), problem
+@core.record
+class SignInAsk:
+    """What a caller asks of check_sign_in: the choices that are its own."""
+
+    url: str  # the page checked: qaBaseUrl, or page-start's url
+    stage: str = ""  # the plugin log's name of the step asking: the check's notices go under it; "": it says none
+    session: str = "qa"  # the playwright-cli session checked: `qa`, or qa-login's sign-in window
+    read_build: bool = False  # read the build of a signed-in page (buildSource): in the check's own call when it can
+    page_errors_block: bool = False  # page-start's: a page's own HTTP error (403, 404) blocks it, so no build is read
+    looks: Sequence[JsonObj] = ()  # page-start's probes, read in the same call on a signed-in page of the app
+    reopen: Callable[[], None] | None = None  # the caller's cold open, run once if the browser went away; None: never
+
+
+@core.record
+class SignIn:
+    """A sign-in check's answer (check_sign_in)."""
+
+    state: str  # SIGNED_IN's, EXPIRED's, transient_error (an outage), browser_disconnected or browser_error
+    reason: str  # why the page is no signed-in one of the app, in words; "" when it is
+    status: int  # the HTTP status of the page's own document: 0 when the browser doesn't expose it or nothing answered
+    build: str | None  # the build, when asked and the page is signed in (none of a page its own HTTP error blocks)
+    page: JsonObj  # start_code's whole answer: the page state, its `builds` and `looks`; {} when the check failed
+
+
+def check_sign_in(cfg, hosts, env, ask: SignInAsk) -> SignIn:
+    """The one sign-in check (session-check, page-start, login-finish's sign-in window and its hand-off): start_code's
+    run-code on the page `ask.session` shows, read as a state (_state_of) and said in the plugin log under `ask.stage`
+    (_said); then, when asked, the build of a signed-in page (_start_build). A browser that went away under the check
+    (browser_disconnected) opens again once with the caller's `ask.reopen`, after a session_recovered notice; a reopen
+    that fails raises, and the check ends with it."""
+    for attempt in range(2):
+        pairs, build = _build_sources(cfg, hosts) if ask.read_build else ([], None)
+        sign = _page_state(cfg, hosts, env, start_code(ask.url, pairs, ask.looks, cfg.get("ssoHost")), ask.session)
+        if sign.state != "browser_disconnected" or attempt or ask.reopen is None:
+            break
+        notice("session_recovered", {"cause": "browser_reopened", "stage": ask.stage})
+        ask.reopen()
+    if ask.stage:
+        _said(sign.state, ask.stage, sign.page)
+    if ask.read_build and sign.state in SIGNED_IN and not (ask.page_errors_block and sign.status >= 400):
+        sign = core.replace(sign, build=_start_build(cfg, hosts, env, pairs, sign.page) if pairs else build)
+    return sign
+
+
+def _page_state(cfg, hosts, env, js, session) -> SignIn:
+    """One read of the page `session` shows (`js`: start_code's run-code) and its state (_state_of); a read that got no
+    page is a browser state, its reason a 'browser tool failed: …' line."""
+    try:
+        r = pw_run([f"-s={session}", "--raw", "run-code", js], env, 60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return _no_page(f"browser tool failed: session-check eval failed ({e})")
+    if r.returncode != 0:
+        detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
+        return _no_page(f"browser tool failed: session-check eval failed ({detail})")
+    parsed = unwrap_raw(r.stdout)
+    if isinstance(parsed, str):
+        parsed = unwrap_raw(parsed)
+    if not isinstance(parsed, dict) or "host" not in parsed:
+        return _no_page(f"browser tool failed: unexpected session-check output ({core.short(r.stdout.strip(), 120)})")
+    return _state_of(cfg, hosts, parsed)
+
+
+def _no_page(problem) -> SignIn:
+    """A check that got no page: browser_disconnected when the browser went away under it, else browser_error."""
+    return SignIn("browser_disconnected" if DISCONNECTED_RE.search(problem) else "browser_error", problem, 0, None, {})
+
+
+def _state_of(cfg, hosts, parsed) -> SignIn:
+    """The state of the page start_code read: valid; refreshed (a silent sign-in redirect landed back); expired (ssoHost,
+    a page with a sign-in password field, an HTTP 401); missing_auth (that, with no sign-in on record: /qa-sdet:qa-login
+    never ran for this profile); off_host (a host outside allowedHosts: another provider's sign-in page, a redirect away
+    from the app, not a page to test); transient_error (HTTP 5xx, the app unreachable: an outage is no sign-in);
+    browser_error (the page script failed). A sign-in is said expired only for expired, missing_auth and off_host."""
+    signed_in, status = page_signed_in(cfg, parsed)
+    host = str(parsed.get("host") or "")
+    off = "" if core.url_allowed(f"https://{host}/", hosts) else host or "?"
+    said = lambda state, reason="": SignIn(state, reason, status, None, parsed)
     if parsed.get("error"):
-        return "browser_error", f"browser tool failed: {core.short(str(parsed['error']), 200)}"
+        return said("browser_error", f"browser tool failed: {core.short(str(parsed['error']), 200)}")
     if parsed.get("netError") or not parsed.get("host"):
-        return "transient_error", "the app could not be reached (a network error, not a sign-in): try again later"
+        return said("transient_error", "the app could not be reached (a network error, not a sign-in): try again later")
     if signed_in and not off and 500 <= status < 600:
-        return "transient_error", f"the app answered HTTP {status} (an outage, not a sign-in): try again later"
+        return said("transient_error", f"the app answered HTTP {status} (an outage, not a sign-in): try again later")
     if not signed_in or off or status == 401:
         if not signed_in and not signed_in_stamp(cfg).is_file():
-            return "missing_auth", "not signed in yet: run /qa-sdet:qa-login"
+            return said("missing_auth", "not signed in yet: run /qa-sdet:qa-login")
         if off and signed_in:
-            return "off_host", _expired_reason(True, off)
-        return "expired", _expired_reason(False, off)
-    return ("refreshed" if parsed.get("refreshed") else "valid"), ""
+            return said("off_host", _expired_reason(True, off))
+        return said("expired", _expired_reason(False, off))
+    return said("refreshed" if parsed.get("refreshed") else "valid")
 
 
 def _said(state, stage, parsed):
@@ -1127,6 +1170,17 @@ def _said(state, stage, parsed):
         notice("session_expired", {"stage": stage, "cause": cause})
     elif state == "transient_error":
         notice("session_transient_error", {"stage": stage, "status": parsed.get("status") or 0})
+
+
+def _stamp_sign_in(cfg):
+    """A sign-in on record: its stamp (the user's local date: stored times use core.now(), UTC), and the sign-in page's
+    captures deleted (_drop_sign_in_captures)."""
+    _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005
+    _drop_sign_in_captures(cfg)
+
+
+class _NotOpened(Exception):
+    """A caller's cold open of the `qa` browser failed; its one argument says why (none: browser-open said it)."""
 
 
 def qa_config(what):
@@ -1151,37 +1205,36 @@ def session_check(record=False, read_build=False, keep_open=False):
             f"session-check: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})"
         )
     env, ok, opened = pw_env(), False, False
-    state = ""
+    sign: SignIn | None = None
+
+    def open_cold():  # browser-open says on stderr why it could not
+        nonlocal opened
+        if session_open("qa"):
+            close_qa_safely(cfg)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if browser_open(base_url, settle=None if keep_open else 0):
+                raise _NotOpened
+        opened = True
+
     try:
-        for attempt in range(2):
-            if attempt or not warm_start(cfg, base_url, env):
-                if session_open("qa"):
-                    close_qa_safely(cfg)
-                with contextlib.redirect_stdout(io.StringIO()):
-                    rc = browser_open(base_url, settle=None if keep_open else 0)
-                if rc:
-                    return 2
-                opened = True
-            pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)  # read in the sign-in check
-            sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, pairs, (), cfg.get("ssoHost")), "run-code")
-            state, reason = auth_state(cfg, hosts, sign_in)
-            if state != "browser_disconnected" or attempt:
-                break
-            notice("session_recovered", {"cause": "browser_reopened", "stage": "session_check"})
-        _said(state, "session_check", sign_in[4])
-        if state not in SIGNED_IN:
-            print(reason, file=sys.stderr)
-            return 1 if state in EXPIRED else 2
-        build = _start_build(cfg, hosts, env, pairs, sign_in[4]) if pairs else build
+        try:
+            if not warm_start(cfg, base_url, env):
+                open_cold()
+            ask = SignInAsk(base_url, "session_check", read_build=read_build, reopen=open_cold)
+            sign = check_sign_in(cfg, hosts, env, ask)
+        except _NotOpened:
+            return 2
+        if sign.state not in SIGNED_IN:
+            print(sign.reason, file=sys.stderr)
+            return 1 if sign.state in EXPIRED else 2
         if record:
             ensure_profile_dir(cfg)
-            _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
-            _drop_sign_in_captures(cfg)
-        print(f"ok  build={build}" if read_build else "ok")
+            _stamp_sign_in(cfg)
+        print(f"ok  build={sign.build}" if read_build else "ok")
         ok = True
         return 0
     finally:
-        if (opened and not (ok and keep_open)) or state in EXPIRED:  # a check's own browser, or a dead sign-in
+        if (opened and not (ok and keep_open)) or (sign and sign.state in EXPIRED):  # its own browser, a dead sign-in
             close_qa(env, cfg)
 
 
@@ -1277,38 +1330,38 @@ def start_page(cfg, hosts, url, settle=None, looks=()):
     call when the page is the app's, signed in. A warm browser is reused (warm_start); one that went away under the
     check opens again, once. A dead sign-in closes the browser; an outage (HTTP 5xx, the app unreachable) or a page's
     own HTTP error keeps it: the next page, or the next run, still has the session."""
-    out = lambda d: (d | {"browser": cfg.get("browser")}, parsed)
-    parsed: dict = {}
+    out = lambda d, sign=None: (d | {"browser": cfg.get("browser")}, sign.page if sign else {})
     env = pw_env()
-    for attempt in range(2):
-        if attempt or settle is not None or not warm_start(cfg, url, env):
-            if session_open("qa"):
-                close_qa_safely(cfg)
-            err = io.StringIO()
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                rc = browser_open(url, settle=settle)
-            if rc:
-                first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
-                return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
-        pairs, build = _build_sources(cfg, hosts)
-        sign_in = _sign_in_state(cfg, hosts, env, start_code(url, pairs, looks, cfg.get("ssoHost")), "run-code")
-        parsed = sign_in[4]
-        state, reason = auth_state(cfg, hosts, sign_in)
-        if state != "browser_disconnected" or attempt:
-            break
-        notice("session_recovered", {"cause": "browser_reopened", "stage": "page_start"})
-    _said(state, "page_start", parsed)
+
+    def open_cold():
+        if session_open("qa"):
+            close_qa_safely(cfg)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = browser_open(url, settle=settle)
+        if rc:
+            first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
+            raise _NotOpened(core.short(first, 300))
+
+    ask = SignInAsk(url, "page_start", read_build=True, page_errors_block=True, looks=looks, reopen=open_cold)
+    try:
+        if settle is not None or not warm_start(cfg, url, env):
+            open_cold()
+        sign = check_sign_in(cfg, hosts, env, ask)
+    except _NotOpened as e:
+        return out({"status": "blocked", "block_scope": "browser", "reason": str(e)})
+    state, reason = sign.state, sign.reason
     if state in ("browser_disconnected", "browser_error") or state in EXPIRED:
         close_qa(env, cfg)
-        return out({"status": "blocked", "block_scope": "session" if state in EXPIRED else "browser", "reason": reason})
+        scope = "session" if state in EXPIRED else "browser"
+        return out({"status": "blocked", "block_scope": scope, "reason": reason}, sign)
     if state == "transient_error":  # the session stays: an outage is no sign-in
-        scope = "page" if parsed.get("status") else "browser"
-        return out({"status": "blocked", "block_scope": scope, "reason": reason})
-    status = sign_in[2]
-    if status >= 400:  # this page only (a 403, 404): the coordinator goes on with the other pages
-        return out({"status": "blocked", "block_scope": "page", "reason": f"the page returned HTTP {status}"})
-    build = _start_build(cfg, hosts, env, pairs, parsed) if pairs else build
-    return out({"status": "ok", "build": build or core.UNKNOWN, "url": url})
+        scope = "page" if sign.page.get("status") else "browser"
+        return out({"status": "blocked", "block_scope": scope, "reason": reason}, sign)
+    if sign.status >= 400:  # this page only (a 403, 404): the coordinator goes on with the other pages
+        reason = f"the page returned HTTP {sign.status}"
+        return out({"status": "blocked", "block_scope": "page", "reason": reason}, sign)
+    return out({"status": "ok", "build": sign.build or core.UNKNOWN, "url": url}, sign)
 
 
 # ---------- qa-login's hand-off to the warm headless browser, and the session's close and reset ----------
@@ -1422,21 +1475,20 @@ def login_finish(read_build=False) -> int:
     base_url = str(cfg.get("qaBaseUrl") or "").strip()
     if not core.url_allowed(base_url, hosts):
         raise core.BadInput(f"login-finish: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts")
-    env, sso = pw_env(), cfg.get("ssoHost")
+    env = pw_env()
     with profile_lock(cfg):
         if not session_open("qa-login"):
             notice("session_handoff", {"mode": "profile_only_fallback"})
             return session_check(record=True, read_build=read_build, keep_open=True)
-        sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, [], (), sso), "run-code", "qa-login")
-        state, reason = auth_state(cfg, hosts, sign_in)
-        if state in EXPIRED:  # the window stays open: MFA or a consent page may still wait
+        sign = check_sign_in(cfg, hosts, env, SignInAsk(base_url, session="qa-login"))  # no notice, never reopened
+        if sign.state in EXPIRED:  # the window stays open: MFA or a consent page may still wait
             print(
                 "still on the sign-in page: finish signing in (and MFA) in the browser window, then reply done",
                 file=sys.stderr,
             )
             return 1
-        if state not in SIGNED_IN:
-            print(reason, file=sys.stderr)
+        if sign.state not in SIGNED_IN:
+            print(sign.reason, file=sys.stderr)
             return 2
         _handoff_dir()  # a refusal comes now, while the window still holds the sign-in
         got = _capture(cfg, hosts, env)
@@ -1467,26 +1519,22 @@ def _handed_over(cfg, hosts, got, read_build) -> int:
         print(f"browser tool failed: the hand-off to the headless browser failed ({type(e).__name__})", file=sys.stderr)
         close_qa(env, cfg)
         return 2
-    pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)
-    sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, pairs, (), cfg.get("ssoHost")), "run-code")
-    state, reason = auth_state(cfg, hosts, sign_in)
-    if state == "transient_error":  # the app is down, not the sign-in: the warm browser keeps the session
-        _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005
-        _drop_sign_in_captures(cfg)
-        print(f"{reason}; the sign-in is kept in the warm browser: run qa-mem session-check once the app is back",
+    # never reopened; it says nothing itself: a sign-in that failed is said below, an outage and a silent redirect never
+    sign = check_sign_in(cfg, hosts, env, SignInAsk(base_url, read_build=read_build))
+    if sign.state == "transient_error":  # the app is down, not the sign-in: the warm browser keeps the session
+        _stamp_sign_in(cfg)
+        print(f"{sign.reason}; the sign-in is kept in the warm browser: run qa-mem session-check once the app is back",
               file=sys.stderr)  # fmt: skip
         return 2
-    if state not in SIGNED_IN:
-        notice("session_expired", {"stage": "login_finish", "cause": state})
+    if sign.state not in SIGNED_IN:
+        _said(sign.state, "login_finish", sign.page)  # an expiry's cause as the other stages say it; an error: none
         close_qa(env, cfg)
         print(
-            f"the headless browser was not signed in after the hand-off ({reason}): run /qa-sdet:qa-login again",
+            f"the headless browser was not signed in after the hand-off ({sign.reason}): run /qa-sdet:qa-login again",
             file=sys.stderr,
         )
-        return 1 if state in EXPIRED else 2
-    build = _start_build(cfg, hosts, env, pairs, sign_in[4]) if pairs else build
-    _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date
-    _drop_sign_in_captures(cfg)
+        return 1 if sign.state in EXPIRED else 2
+    _stamp_sign_in(cfg)
     for c in ("console", "requests"):  # the sign-in's noise is no page's
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             pw_run(["-s=qa", c, "--clear"], env, WARM_SECONDS)
@@ -1497,7 +1545,7 @@ def _handed_over(cfg, hosts, got, read_build) -> int:
         if isinstance(counts.get(k), int)
     }
     notice("session_handoff", {"mode": "full" if fields else "unconfirmed", "ua_matched": True, **fields})
-    print(f"ok  build={build}" if read_build else "ok")
+    print(f"ok  build={sign.build}" if read_build else "ok")
     return 0
 
 

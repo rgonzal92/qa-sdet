@@ -826,29 +826,6 @@ class SessionCheck(Base):
         self.assertTrue(session.signed_in_stamp().exists())
         self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
 
-    def test_the_sign_in_check_reads_every_build_source_in_its_own_eval(self):
-        """As page-start's: one run-code, not one more a source (each waits the session's settle)."""
-        sources = [{"type": "selector", "value": "footer .version"}, {"type": "url", "value": "/version.txt"}]
-        self.config(**{**self.CFG, "buildSource": sources})
-        state = {"host": "qa.example.com", "hasPassword": False, "builds": [{"text": "1.43.0"}, {"text": "mod-1.0"}]}
-        seq = [done(0, out="opened"), done(0, out=json.dumps(state)), done(0)]
-        with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
-            code, out, err = cli("session-check", "--build")
-        self.assertEqual((code, out, err), (0, "ok  build=1.43.0+mod-1.0\n", ""))
-        js = mrun.call_args_list[1][0][0][-1]
-        self.assertEqual(mrun.call_args_list[1][0][0][:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
-        for part in (
-            "footer .version",
-            "/version.txt",
-            '"host": "qa.example.com"',
-            "checkVisibility",
-            '"settle": 10000',
-        ):
-            self.assertIn(part, js)
-        failed = {**state, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]}
-        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=json.dumps(failed)), done(0)]):
-            self.assertEqual(cli("session-check", "--build")[1], "ok  build=unknown\n")
-
     def test_keep_open_leaves_the_browser_for_the_first_page_start(self):
         """--keep-open: the check's browser opens the explorer's way (the default settle, recorded) and stays open, so
         the first page-start reuses it; without it the check opens with no settle and closes."""
@@ -869,78 +846,59 @@ class SessionCheck(Base):
             self.assertEqual(cli("session-check", "--keep-open")[0], 1)
         self.assertEqual(mrun.call_args_list[-1].args[0], ["playwright-cli", "-s=qa", "close"])  # nothing to keep
 
-    def test_expired_sso_host_or_password_form_returns_1_without_stamp(self):
+    def test_a_page_that_is_no_signed_in_one_exits_1_records_nothing_and_closes(self):
+        """Expired, never signed in, or another host (an account picker of another provider was `ok` and recorded as
+        the sign-in): exit 1 with the check's reason, no stamp, the browser closed. An outage is no sign-in: exit 2.
+        Each state itself: SignInCheck."""
         self.config(**self.CFG)
-        for payload in (
-            '{"host":"login.microsoftonline.com","hasPassword":false}',
-            '{"host":"LOGIN.MICROSOFTONLINE.COM:443","hasPassword":false}',
-            '{"host":"qa.example.com","hasPassword":true}',
+        for page, said in (
+            ({"host": "login.microsoftonline.com"}, "session expired, run /qa-sdet:qa-login"),
+            ({"host": "qa.example.com", "hasPassword": True}, "session expired"),
+            ({"host": "idp.corp.example", "status": 200}, "outside allowedHosts"),
+            ({"host": "qa.example.com", "status": 503}, "HTTP 503 (an outage, not a sign-in)"),
         ):
-            for stamped, said in ((True, "session expired"), (False, "not signed in yet: run /qa-sdet:qa-login")):
-                session.signed_in_stamp().unlink(missing_ok=True)
-                if stamped:  # signed in before: expired; never: missing_auth
-                    session.ensure_profile_dir()
-                    session.signed_in_stamp().write_text("2026-12-01 09:00\n")
-                seq = [done(0), done(0, out=payload), done(0)]
-                with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
-                    code, out, err = cli("session-check")
-                self.assertEqual(code, 1, payload)
-                self.assertIn(said, err)
-                self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
-
-    def test_a_page_on_a_host_outside_allowedHosts_is_no_sign_in(self):
-        """An expired session that lands on a sign-in page of a host other than ssoHost, with no password field (an
-        account picker), was `ok` and recorded as the sign-in: the page is not the app (crawl's _land skips it)."""
-        self.config(**self.CFG)
-        for payload in (
-            '{"host":"idp.corp.example","hasPassword":false,"status":200}',
-            '{"host":"qa.example.com.evil.example","hasPassword":false,"status":200}',
-        ):
-            session.signed_in_stamp().unlink(missing_ok=True)
-            seq = [done(0), done(0, out=payload), done(0)]
-            with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
-                code, out, err = cli("session-check", "--record")
-            self.assertEqual(code, 1, payload)
-            self.assertIn("outside allowedHosts", err)
-            self.assertFalse(session.signed_in_stamp().exists())
-            self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
-
-    def test_an_ssoHost_written_with_its_default_port_still_names_the_sign_in_page(self):
-        """doctor accepts ssoHost with a port; location.host leaves out 443 and 80, so the sign-in page read as signed in."""
-        for sso, host in (
-            ("login.example.com:443", "login.example.com"),
-            ("login.example.com:8443", "login.example.com:8443"),
-            ("login.example.com.:8443", "login.example.com:8443"),  # its trailing dot, as without a port
-            ("login.example.com:8443", "login.example.com.:8443"),
-            ("login.example.com:", "login.example.com"),
-        ):
-            self.config(**{**self.CFG, "ssoHost": sso})
             session.ensure_profile_dir()
-            session.signed_in_stamp().write_text("2026-12-01 09:00\n")  # signed in before: an expired session
-            seq = [done(0), done(0, out=json.dumps({"host": host, "hasPassword": False})), done(0)]
-            with mock.patch.object(subprocess, "run", side_effect=seq):
-                code, _, err = cli("session-check")
-            self.assertEqual((code, "session expired" in err), (1, True), sso)
-        # another port of that host is not it (the host is allowed here: a page outside allowedHosts is no sign-in either)
-        self.config(
-            **{**self.CFG, "ssoHost": "login.example.com:8443", "allowedHosts": ["qa.example.com", "login.example.com"]}
+            session.signed_in_stamp().write_text("2026-12-01 09:00\n")  # signed in before: kept unless signed in now
+            stamp = session.signed_in_stamp().stat().st_mtime_ns
+            with mock.patch.object(
+                subprocess, "run", side_effect=[done(0), done(0, out=json.dumps(page)), done(0)]
+            ) as mrun:
+                code, out, err = cli("session-check", "--record")
+            self.assertEqual((code, out), (2 if "503" in said else 1, ""), page)
+            self.assertIn(said, err)
+            self.assertEqual(session.signed_in_stamp().stat().st_mtime_ns, stamp)
+            self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
+        session.signed_in_stamp().unlink()
+        with mock.patch.object(
+            subprocess, "run", side_effect=[done(0), done(0, out='{"host":"qa.example.com","login":true}'), done(0)]
+        ):
+            code, _, err = cli("session-check", "--record")
+        self.assertEqual(
+            (code, err.strip(), session.signed_in_stamp().exists()),
+            (1, "not signed in yet: run /qa-sdet:qa-login", False),
         )
-        seq = [done(0), done(0, out='{"host":"login.example.com:9443","hasPassword":false}'), done(0)]
-        with mock.patch.object(subprocess, "run", side_effect=seq):
-            self.assertEqual(cli("session-check")[0], 0)
 
-    def test_a_build_eval_that_fails_prints_build_unknown_as_page_start_does(self):
-        """qa-run picks `--all` for a known build not run before: `build=None` was such a build."""
+    def test_a_browser_that_went_away_opens_again_once(self):  # as page-start's; login-finish's never
         self.config(**self.CFG)
-        seq = [
-            done(0),
-            done(0, out='{"host":"qa.example.com","hasPassword":false}'),
-            done(1, err="boom"),
-            done(0),
-        ]
-        with mock.patch.object(subprocess, "run", side_effect=seq):
-            code, out, _ = cli("session-check", "--build")
-        self.assertEqual((code, out.strip()), (0, "ok  build=unknown"))
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        closed = done(1, err="Error: Target page, context or browser has been closed")
+        page = done(0, out='{"host":"qa.example.com","hasPassword":false}')
+        seq = [done(0, out="opened"), closed, done(0, out="opened"), page, done(0)]
+        with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
+            code, out, err = cli("session-check")
+        self.assertEqual((code, out, err), (0, "ok\n", ""))
+        verbs = [c.args[0][2] if c.args[0][2] != "--raw" else c.args[0][3] for c in mrun.call_args_list]
+        self.assertEqual(verbs, ["open", "run-code", "open", "run-code", "close"])
+        self.assertEqual(
+            [(n["kind"], n["cause"]) for n in notices(self.home)], [("session_recovered", "browser_reopened")]
+        )
+        seq = [done(0, out="opened"), closed, done(1, err="Error: chrome can't start"), done(0)]
+        with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
+            code, _, err = cli("session-check")
+        self.assertEqual(code, 2)
+        self.assertIn("can't start", err)
+        self.assertEqual(mrun.call_args_list[-1].args[0], ["playwright-cli", "-s=qa", "close"])  # the one it opened
 
     def test_error_paths_profile_in_use_non_allowlisted_and_close_on_eval_error(self):
         self.config(**{**self.CFG, "allowedHosts": ["other.example.com"]})
@@ -1245,18 +1203,6 @@ class PageStart(Base):
         self.assertEqual((notice["kind"], notice["source"]), ("build_unreadable", "url"))
         self.assertIn("Failed to fetch", notice["detail"])
 
-    def test_a_page_sign_in_blocks_reports_no_build(self):
-        """The build sources run only on the target's own host with no password field: a sign-in page (or a host
-        outside allowedHosts) never gets them, and a build that came back anyway is not reported."""
-        self.config(**self.CFG)
-        sso = {"host": "login.microsoftonline.com", "hasPassword": False, "builds": None}
-        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(sso)), done(0)])
-        self.assertEqual((code, out["block_scope"], "build" in out), (1, "session", False))
-        self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])  # no build eval
-        form = {"host": "qa.example.com", "hasPassword": True, "builds": [{"text": "1.43.0"}]}
-        code, out, _ = self.start([done(0, out="opened"), done(0, out=json.dumps(form)), done(0)])
-        self.assertEqual((code, out["block_scope"], "build" in out), (1, "session", False))
-
     def test_an_open_page_records_its_build_in_the_run_file(self):
         """Found by the perf review: the explorer's step 3 was a turn of its own to copy page-start's build into its
         run file. page-start records it there, for the page the live run marker names, as it records a blocker."""
@@ -1283,35 +1229,26 @@ class PageStart(Base):
             self.assertEqual((run["run_id"], run["build"], run["status"]), ("ticket-form-1", "1.43.0", "INCOMPLETE"))
             run_folder.run_file(d, "form").unlink()
 
-    def test_sign_in_page_is_a_session_blocker_and_closes(self):
+    def test_a_page_that_is_no_signed_in_one_is_a_session_blocker_that_closes_with_no_build(self):
+        """A sign-in page, or a redirect to another host (the explorer would test, and click in, a page that is not the
+        app): blocked on the session, the browser closed, no build reported (one that came back anyway included). Each
+        state itself: SignInCheck."""
         self.config(**self.CFG)
-        code, out, mrun = self.start(
-            [done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
-        )
-        self.assertEqual((code, out["status"], out["block_scope"], out["browser"]), (1, "blocked", "session", "chrome"))
-        self.assertIn("/qa-sdet:qa-login", out["reason"])
-        self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
-
-    def test_a_page_that_lands_outside_allowedHosts_is_a_session_blocker_and_closes(self):
-        """The redirect of an expired session to a sign-in host that is not ssoHost, or of the page to another host:
-        the explorer would test (and click in) a page that is not the app. A host on allowedHosts, or under one, is fine."""
-        self.config(**self.CFG)
-        code, out, mrun = self.start(
-            [done(0), done(0, out='{"host":"idp.corp.example","hasPassword":false,"status":200}'), done(0)]
-        )
-        self.assertEqual((code, out["status"], out["block_scope"]), (1, "blocked", "session"), out)
-        self.assertIn("idp.corp.example", out["reason"])
-        self.assertIn("allowedHosts", out["reason"])
-        self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
-        for host in ("qa.example.com", "QA.example.com:443", "api.qa.example.com"):
-            code, out, _ = self.start(
-                [
-                    done(0),
-                    done(0, out=json.dumps({"host": host, "hasPassword": False, "status": 200})),
-                    done(0, out="1.43.0\n"),
-                ]
+        for page, said in (
+            ({"host": "login.microsoftonline.com", "hasPassword": False, "builds": None}, "/qa-sdet:qa-login"),
+            ({"host": "qa.example.com", "hasPassword": True, "builds": [{"text": "1.43.0"}]}, "/qa-sdet:qa-login"),
+            (
+                {"host": "idp.corp.example", "hasPassword": False, "status": 200},
+                "idp.corp.example, outside allowedHosts",
+            ),
+        ):
+            code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(page)), done(0)])
+            self.assertEqual(
+                (code, out["status"], out["block_scope"], out["browser"], "build" in out),
+                (1, "blocked", "session", "chrome", False),
             )
-            self.assertEqual((code, out["status"]), (0, "ok"), host)
+            self.assertIn(said, out["reason"])
+            self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])  # no build eval
 
     def test_an_error_status_is_a_page_blocker_that_leaves_the_browser_open(self):  # the explorer's step 9 closes it
         self.config(**self.CFG)
@@ -1544,6 +1481,65 @@ class PageStart(Base):
         self.assertEqual((code, out), (2, None))
         mrun.assert_not_called()
 
+    def start_warm(self, seq):
+        """page-start in a warm browser, with the browser's answers in seq: (its JSON, each command's verb and args)."""
+        self.config(**self.CFG)
+        session.ensure_profile_dir()
+        session.signed_in_stamp().write_text("2026-12-01 09:00\n")
+        session.open_stamp().write_text(json.dumps(
+            {"browser": "chrome", "settle": None, "headed": False, "profile_key": session.profile_key(core.config())}
+        ))  # fmt: skip
+        opened = {"qa"}
+        it = iter(seq)
+
+        def run(cmd, **kw):
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            if cmd[-2:] == ["-s=qa", "close"] and r.returncode == 0:
+                opened.discard("qa")
+            elif "-s=qa" in cmd and "open" in cmd and r.returncode == 0:
+                opened.add("qa")
+            return r
+
+        with (
+            mock.patch.object(subprocess, "run", side_effect=run) as mrun,
+            mock.patch.object(session, "session_open", side_effect=lambda n: n in opened),
+            mock.patch.object(session, "warm_start", return_value=True),
+        ):
+            code, out, err = cli("page-start", "https://qa.example.com/app/form")
+        return json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
+
+    def test_an_outage_keeps_the_warm_browser_and_says_no_expiry(self):
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        down = done(0, out=json.dumps({"host": "qa.example.com", "status": 503, "retried": True}))
+        out, calls = self.start_warm([down])
+        self.assertEqual((out["status"], out["block_scope"]), ("blocked", "page"), out)
+        self.assertIn("HTTP 503", out["reason"])
+        self.assertNotIn("expired", out["reason"])
+        self.assertNotIn(["close"], calls)  # the session stays for the next page
+        gone = done(0, out=json.dumps({"host": "", "netError": True}))
+        out, calls = self.start_warm([gone])
+        self.assertEqual((out["block_scope"], ["close"] in calls), ("browser", False), out)
+        said = [(n["kind"], n["stage"]) for n in notices(self.home)]
+        self.assertEqual(said, [("session_transient_error", "page_start")] * 2)
+
+    def test_a_browser_that_went_away_opens_again_once(self):  # as session-check's; login-finish's never
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        closed = done(1, err="Error: Target page, context or browser has been closed")
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        signed_in = done(0, out='{"host":"qa.example.com","status":200}')
+        out, calls = self.start_warm([closed, done(0), opened, signed_in, done(0, out="1.43.0\n"), NO_HITS])
+        self.assertEqual(out["status"], "ok", out)
+        self.assertEqual([c[0] for c in calls if c and c[0] in ("close", "open")], ["close", "open"])
+        said = [(n["kind"], n["cause"], n["stage"]) for n in notices(self.home)]
+        self.assertEqual(said, [("session_recovered", "browser_reopened", "page_start")])
+        out, calls = self.start_warm([closed, done(0), done(1, err="Error: chrome can't start")])
+        self.assertEqual((out["status"], out["block_scope"]), ("blocked", "browser"), out)  # it did not open again
+        self.assertIn("can't start", out["reason"])
+
 
 class WarmStart(Base):
     """page-start reuses tab 0 of the warm `qa` browser an earlier page-start or run left open: its sign-in, session
@@ -1715,115 +1711,199 @@ class WarmStart(Base):
         self.assertFalse(session.open_stamp().exists())
 
 
-class AuthStates(Base):
-    """The sign-in check's seven answers, and what each does to the warm browser: a silent sign-in redirect is no
-    expiry, an outage (HTTP 5xx, the app unreachable) keeps the session and is no expiry, a browser that went away
-    opens again once, a dead sign-in closes the browser."""
+class SignInCheck(Base):
+    """session.check_sign_in, the one sign-in check session-check, page-start and login-finish's two checks ask: one
+    run-code reads the page, its state comes back in a SignIn with its reason, HTTP status, build and the page's answer.
+    The caller chooses the session, whether the build is read, the stage its notices are said under and whether a
+    browser that went away opens again once."""
 
     URL = "https://qa.example.com/app/form"
+    CLOSED = done(1, err="Error: Target page, context or browser has been closed")
+    SIGNED_IN = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
 
     def setUp(self):
         super().setUp()
         self.config(**SESSION_CFG)
         session.ensure_profile_dir()
-        session.signed_in_stamp().write_text("2026-12-01 09:00\n")
+        session.signed_in_stamp().write_text("2026-12-01 09:00\n")  # signed in before: a sign-in page is an expiry
 
-    def state(self, parsed, problem=None):
-        signed_in, status = session.page_signed_in(core.config(), parsed)
-        host = str(parsed.get("host") or "")
-        off = "" if core.url_allowed(f"https://{host}/", core.allowed_hosts(core.config())) else host or "?"
-        return session.auth_state(core.config(), None, (signed_in, problem, status, off, parsed))[0]
+    def check(self, *replies, **ask):
+        """check_sign_in with the browser's answers in order: (its SignIn, the commands it ran)."""
+        cfg = core.config()
+        with mock.patch.object(subprocess, "run", side_effect=list(replies)) as mrun:
+            got = session.check_sign_in(
+                cfg, core.allowed_hosts(cfg), session.pw_env(), session.SignInAsk(ask.pop("url", self.URL), **ask)
+            )
+        return got, [c.args[0] for c in mrun.call_args_list]
+
+    def state(self, page, **ask):
+        got, _ = self.check(done(0, out=json.dumps(page)), **ask)
+        return got.state, got.status
+
+    def said(self):
+        log = self.home / "plugin-log.jsonl"
+        n = len(log.read_text().splitlines()) if log.is_file() else 0
+        return lambda: [{k: v for k, v in r.items() if k in ("kind", "cause", "stage", "status")}
+                        for r in notices(self.home)[n:]]  # fmt: skip
 
     def test_each_state_from_what_the_page_shows(self):
-        for parsed, want in (
-            ({"host": "qa.example.com", "status": 200}, "valid"),
-            ({"host": "qa.example.com", "status": 200, "refreshed": True}, "refreshed"),
-            ({"host": "login.microsoftonline.com", "status": 200}, "expired"),
-            ({"host": "qa.example.com", "login": True, "status": 200}, "expired"),
-            ({"host": "qa.example.com", "hasPassword": True, "login": False, "status": 200}, "valid"),  # change pw
-            ({"host": "qa.example.com", "status": 401}, "expired"),
-            ({"host": "idp.corp.example", "status": 200}, "off_host"),
-            ({"host": "qa.example.com", "status": 503}, "transient_error"),
-            ({"host": "", "netError": True}, "transient_error"),
-            ({"host": "qa.example.com", "status": 404}, "valid"),  # the page's own error: page-start blocks the page
+        for page, want in (
+            ({"host": "qa.example.com", "status": 200}, ("valid", 200)),
+            ({"host": "QA.example.com:443", "status": 200}, ("valid", 200)),
+            ({"host": "api.qa.example.com", "status": 200}, ("valid", 200)),  # under an allowed host
+            ({"host": "qa.example.com", "status": 200, "refreshed": True}, ("refreshed", 200)),
+            ({"host": "login.microsoftonline.com", "status": 200}, ("expired", 200)),
+            ({"host": "LOGIN.MICROSOFTONLINE.COM:443", "hasPassword": False}, ("expired", 0)),
+            ({"host": "qa.example.com", "login": True, "status": 200}, ("expired", 200)),
+            ({"host": "qa.example.com", "hasPassword": True}, ("expired", 0)),  # an older answer: no `login`
+            ({"host": "qa.example.com", "hasPassword": True, "login": False}, ("valid", 0)),  # a change-password form
+            ({"host": "qa.example.com", "status": 401}, ("expired", 401)),
+            ({"host": "idp.corp.example", "status": 200}, ("off_host", 200)),  # another provider's sign-in page
+            ({"host": "qa.example.com.evil.example", "status": 200}, ("off_host", 200)),
+            ({"host": "qa.example.com", "status": 503}, ("transient_error", 503)),
+            ({"host": "", "netError": True}, ("transient_error", 0)),
+            ({"host": "qa.example.com", "status": 404}, ("valid", 404)),  # the page's own error: page-start blocks it
         ):
-            with self.subTest(parsed=parsed):
-                self.assertEqual(self.state(parsed), want)
+            with self.subTest(page=page):
+                self.assertEqual(self.state(page), want)
+        got, calls = self.check(done(0, out=json.dumps(json.dumps({"host": "idp.corp.example"}))))  # --raw quotes it
+        self.assertEqual((got.state, got.page), ("off_host", {"host": "idp.corp.example"}))
+        self.assertIn("the page is on idp.corp.example, outside allowedHosts", got.reason)
+        self.assertEqual(calls[0][:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
+        self.assertEqual(self.check(self.SIGNED_IN)[0].reason, "")
+        self.assertEqual(self.check(self.SIGNED_IN, session="qa-login")[1][0][:2], ["playwright-cli", "-s=qa-login"])
+        for page in ({"host": "qa.example.com", "status": 503}, {"host": "", "netError": True}):
+            self.assertIn("not a sign-in", self.check(done(0, out=json.dumps(page)))[0].reason)
+        got, _ = self.check(done(0, out='{"host":"login.microsoftonline.com"}'))
+        self.assertEqual(got.reason, "session expired, run /qa-sdet:qa-login")
+        session.signed_in_stamp().unlink()  # never signed in: missing_auth, not expired
+        for page in ({"host": "login.microsoftonline.com"}, {"host": "qa.example.com", "login": True}):
+            got, _ = self.check(done(0, out=json.dumps(page)))
+            self.assertEqual((got.state, got.reason), ("missing_auth", "not signed in yet: run /qa-sdet:qa-login"))
+        self.assertEqual(self.state({"host": "idp.corp.example"})[0], "off_host")  # signed in somewhere else
+
+    def test_an_ssoHost_written_with_its_default_port_still_names_the_sign_in_page(self):
+        """doctor accepts ssoHost with a port; location.host leaves out 443 and 80, so the sign-in page read as signed in."""
+        for sso, host in (
+            ("login.example.com:443", "login.example.com"),
+            ("login.example.com:8443", "login.example.com:8443"),
+            ("login.example.com.:8443", "login.example.com:8443"),  # its trailing dot, as without a port
+            ("login.example.com:8443", "login.example.com.:8443"),
+            ("login.example.com:", "login.example.com"),
+        ):
+            self.config(**{**SESSION_CFG, "ssoHost": sso})
+            self.assertEqual(self.state({"host": host, "hasPassword": False})[0], "expired", sso)
+        # another port of that host is not it (the host is allowed here: a page outside allowedHosts is no sign-in either)
+        self.config(
+            **{
+                **SESSION_CFG,
+                "ssoHost": "login.example.com:8443",
+                "allowedHosts": ["qa.example.com", "login.example.com"],
+            }
+        )
+        self.assertEqual(self.state({"host": "login.example.com:9443", "hasPassword": False})[0], "valid")
+
+    def test_a_check_that_failed_is_a_browser_state(self):
+        for reply, state, said in (
+            (done(1, err="boom"), "browser_error", "browser tool failed: session-check eval failed (boom)"),
+            (subprocess.TimeoutExpired("playwright-cli", 60), "browser_error", "session-check eval failed"),
+            (done(0, out="### Result\nnope"), "browser_error", "unexpected session-check output (### Result"),
+            (done(0, out='{"error":"the page never answered"}'), "browser_error", "unexpected session-check output"),
+            (done(0, out='{"host":"qa.example.com","error":"boom"}'), "browser_error", "browser tool failed: boom"),
+            (self.CLOSED, "browser_disconnected", "has been closed"),
+        ):
+            with self.subTest(said=said):
+                got, calls = self.check(reply)
+                self.assertEqual((got.state, got.status, got.build, len(calls)), (state, 0, None, 1))
+                self.assertIn(said, got.reason)
+        self.assertEqual(self.check(done(1, err="boom"))[0].page, {})
+
+    def test_each_state_is_said_under_the_callers_stage_and_none_without_one(self):
+        """The plugin log names a state's kind and numbers, never a URL: an expiry's cause is missing_auth, off_host or
+        sso_or_form; a check with no stage (login-finish's) says nothing itself."""
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        expired = lambda cause: [{"kind": "session_expired", "stage": "page_start", "cause": cause}]
+        for page, said in (
+            ({"host": "qa.example.com", "status": 200}, []),
+            ({"host": "qa.example.com", "status": 404}, []),
+            ({"host": "qa.example.com", "status": 200, "refreshed": True},
+             [{"kind": "session_recovered", "cause": "silent_sso_redirect", "stage": "page_start"}]),
+            ({"host": "login.microsoftonline.com"}, expired("sso_or_form")),
+            ({"host": "qa.example.com", "status": 401}, expired("sso_or_form")),
+            ({"host": "idp.corp.example"}, expired("off_host")),
+            ({"host": "qa.example.com", "status": 503},
+             [{"kind": "session_transient_error", "stage": "page_start", "status": 503}]),
+            ({"host": "", "netError": True}, [{"kind": "session_transient_error", "stage": "page_start", "status": 0}]),
+        ):  # fmt: skip
+            with self.subTest(page=page):
+                new = self.said()
+                self.state(page, stage="page_start")
+                self.assertEqual(new(), said)
+                self.state(page)
+                self.assertEqual(new(), said)  # no stage: nothing more
+        new = self.said()
+        self.check(done(1, err="boom"), stage="session_check")
+        self.assertEqual(new(), [])  # a browser error is no sign-in state
         session.signed_in_stamp().unlink()
-        self.assertEqual(self.state({"host": "login.microsoftonline.com", "status": 200}), "missing_auth")
-        self.assertEqual(
-            self.state({}, "browser tool failed: Target page, context or browser has been closed"),
-            "browser_disconnected",
-        )
+        self.state({"host": "login.microsoftonline.com"}, stage="session_check")
+        self.assertEqual(new(), [{"kind": "session_expired", "stage": "session_check", "cause": "missing_auth"}])
 
-    def page_start(self, seq, warm=False):
-        if warm:
-            session.open_stamp().write_text(json.dumps(
-                {"browser": "chrome", "settle": None, "headed": False, "profile_key": session.profile_key(core.config())}
-            ))  # fmt: skip
-        opened = {"qa"} if warm else set()
-        it = iter(seq)
+    def test_a_browser_that_went_away_opens_again_once_when_the_caller_asks(self):
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        reopen = mock.Mock()
+        new = self.said()
+        got, calls = self.check(self.CLOSED, self.SIGNED_IN, stage="page_start", reopen=reopen)
+        self.assertEqual((got.state, len(calls), reopen.call_count), ("valid", 2, 1))
+        self.assertEqual(new(), [{"kind": "session_recovered", "cause": "browser_reopened", "stage": "page_start"}])
+        got, calls = self.check(self.CLOSED, self.CLOSED, stage="session_check", reopen=reopen)
+        self.assertEqual((got.state, len(calls), reopen.call_count), ("browser_disconnected", 2, 2))  # once a check
+        got, calls = self.check(self.CLOSED, stage="session_check")
+        self.assertEqual((got.state, len(calls)), ("browser_disconnected", 1))  # not asked: never
+        got, calls = self.check(done(1, err="boom"), stage="session_check", reopen=reopen)
+        self.assertEqual((got.state, len(calls), reopen.call_count), ("browser_error", 1, 2))  # gone only
 
-        def run(cmd, **kw):
-            r = next(it)
-            if isinstance(r, Exception):
-                raise r
-            if cmd[-2:] == ["-s=qa", "close"] and r.returncode == 0:
-                opened.discard("qa")
-            elif "-s=qa" in cmd and "open" in cmd and r.returncode == 0:
-                opened.add("qa")
-            return r
+        class Stop(Exception):
+            pass
 
-        with (
-            mock.patch.object(subprocess, "run", side_effect=run) as mrun,
-            mock.patch.object(session, "session_open", side_effect=lambda n: n in opened),
-            mock.patch.object(session, "warm_start", return_value=warm),
+        with self.assertRaises(Stop):  # a reopen that failed ends the check: the caller says why
+            self.check(self.CLOSED, stage="page_start", reopen=mock.Mock(side_effect=Stop))
+        said = [n["stage"] for n in new() if n["cause"] == "browser_reopened"]
+        self.assertEqual(said, ["page_start", "session_check", "page_start"])  # each reopen, under its caller's stage
+
+    def test_the_build_is_read_in_the_same_call_on_a_signed_in_page_when_asked(self):
+        """As page-start's: one run-code, not one more a source (each waits the session's settle); a source that failed
+        leaves it unknown; none is read for a page that is no signed-in one, nor unless asked."""
+        sources = [{"type": "selector", "value": "footer .version"}, {"type": "url", "value": "/version.txt"}]
+        self.config(**{**SESSION_CFG, "buildSource": sources})
+        page = {"host": "qa.example.com", "hasPassword": False, "builds": [{"text": "1.43.0"}, {"text": "mod-1.0"}]}
+        got, calls = self.check(done(0, out=json.dumps(page)), read_build=True)
+        self.assertEqual((got.state, got.build, len(calls)), ("valid", "1.43.0+mod-1.0", 1))
+        for part in (
+            "footer .version",
+            "/version.txt",
+            '"host": "qa.example.com"',
+            "checkVisibility",
+            '"settle": 10000',
         ):
-            code, out, err = cli("page-start", self.URL)
-        return json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
-
-    def test_an_outage_keeps_the_warm_browser_and_says_no_expiry(self):
-        self.home.mkdir()
-        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        down = done(0, out=json.dumps({"host": "qa.example.com", "status": 503, "retried": True}))
-        out, calls = self.page_start([down], warm=True)
-        self.assertEqual((out["status"], out["block_scope"]), ("blocked", "page"), out)
-        self.assertIn("HTTP 503", out["reason"])
-        self.assertNotIn("expired", out["reason"])
-        self.assertNotIn(["close"], calls)  # the session stays for the next page
-        gone = done(0, out=json.dumps({"host": "", "netError": True}))
-        out, calls = self.page_start([gone], warm=True)
-        self.assertEqual((out["block_scope"], ["close"] in calls), ("browser", False), out)
-        self.assertEqual([n["kind"] for n in notices(self.home)], ["session_transient_error"] * 2)
-
-    def test_a_silent_sign_in_redirect_is_logged_as_recovered_not_expired(self):
-        self.home.mkdir()
-        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        landed = done(0, out=json.dumps({"host": "qa.example.com", "status": 200, "refreshed": True}))
-        out, _ = self.page_start([landed, done(0, out="1.43.0\n"), NO_HITS], warm=True)
-        self.assertEqual(out["status"], "ok", out)
-        self.assertEqual(
-            [(n["kind"], n["cause"]) for n in notices(self.home)], [("session_recovered", "silent_sso_redirect")]
-        )
-
-    def test_a_browser_that_went_away_opens_again_once(self):
-        self.home.mkdir()
-        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        closed = done(1, err="Error: Target page, context or browser has been closed")
-        opened = done(0, out="### Browser `qa` opened with pid 7.")
-        signed_in = done(0, out='{"host":"qa.example.com","status":200}')
-        out, calls = self.page_start([closed, done(0), opened, signed_in, done(0, out="1.43.0\n"), NO_HITS], warm=True)
-        self.assertEqual(out["status"], "ok", out)
-        self.assertEqual([c[0] for c in calls if c and c[0] in ("close", "open")], ["close", "open"])
-        self.assertEqual(
-            [n["cause"] for n in notices(self.home) if n["kind"] == "session_recovered"], ["browser_reopened"]
-        )
-
-    def test_a_dead_sign_in_closes_the_browser(self):
-        expired = done(0, out='{"host":"login.microsoftonline.com","status":200}')
-        out, calls = self.page_start([expired, done(0)], warm=True)
-        self.assertEqual((out["status"], out["block_scope"]), ("blocked", "session"), out)
-        self.assertIn(["close"], calls)
+            self.assertIn(part, calls[0][-1])
+        failed = {**page, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]}
+        self.assertEqual(self.check(done(0, out=json.dumps(failed)), read_build=True)[0].build, "unknown")
+        got, calls = self.check(done(0, out=json.dumps(page)))
+        self.assertEqual((got.build, "footer .version" in calls[0][-1]), (None, False))  # not asked
+        for off in ({"host": "login.microsoftonline.com", "builds": None}, {"host": "qa.example.com", "status": 503}):
+            got, calls = self.check(done(0, out=json.dumps(off)), read_build=True)
+            self.assertEqual((got.build, len(calls)), (None, 1), off)
+        # its own HTTP error: the call read none, so each source is read on its own, unless the caller blocks the page
+        error = done(0, out='{"host":"qa.example.com","status":404}')
+        got, calls = self.check(error, done(0, out="1.43.0\n"), done(0, out="mod-1.0\n"), read_build=True)
+        self.assertEqual((got.build, [c[3] for c in calls[1:]]), ("1.43.0+mod-1.0", ["eval", "eval"]))
+        got, calls = self.check(error, read_build=True, page_errors_block=True)
+        self.assertEqual((got.state, got.status, got.build, len(calls)), ("valid", 404, None, 1))
+        self.config(**SESSION_CFG)  # one source, read on its own (another allowed host), that failed: unknown
+        moved = done(0, out='{"host":"api.qa.example.com","hasPassword":false}')
+        self.assertEqual(self.check(moved, done(1, err="boom"), read_build=True)[0].build, "unknown")
 
 
 class LoginFinish(Base):
@@ -1938,6 +2018,40 @@ class LoginFinish(Base):
         self.assertIn("kept", err)
         self.assertNotIn(["-s=qa", "close"], [c[-2:] for c in calls])
         self.assertTrue(session.signed_in_stamp().is_file())  # you did sign in
+
+    def test_a_hand_off_that_did_not_sign_in_is_said_as_the_other_stages_say_it(self):
+        """#164: its session_expired notice named the raw state as its cause (expired, browser_error); it is said as
+        session-check's and page-start's are: missing_auth, off_host or sso_or_form, and a browser error is no expiry.
+        Neither of login-finish's checks opens a browser that went away again."""
+        signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
+        handed = [signed_in, done(0, out=json.dumps(self.captured())), done(0), done(0, out="opened"),
+                  done(0, out="{}"), done(0)]  # fmt: skip
+        closed = done(1, err="Error: Target page, context or browser has been closed")
+        for page, code, cause, stamped in (
+            ({"host": "login.microsoftonline.com", "status": 200}, 1, "missing_auth", False),
+            ({"host": "login.microsoftonline.com", "status": 200}, 1, "sso_or_form", True),
+            ({"host": "idp.corp.example", "status": 200}, 1, "off_host", False),
+            (None, 2, None, False),
+            (closed, 2, None, False),
+        ):
+            with self.subTest(page=page, stamped=stamped):
+                session.signed_in_stamp().unlink(missing_ok=True)
+                if stamped:
+                    session.ensure_profile_dir()
+                    session.signed_in_stamp().write_text("2026-12-01 09:00\n")
+                n = len(notices(self.home))
+                answer = (
+                    done(1, err="boom") if page is None else page if page is closed else done(0, out=json.dumps(page))
+                )
+                got, _, err, calls, _ = self.finish([*handed, answer, done(0)])
+                self.assertEqual(got, code, err)
+                self.assertIn("run /qa-sdet:qa-login again", err)
+                self.assertEqual(calls[-1][-2:], ["-s=qa", "close"])  # no second check: it closes
+                said = [(e["stage"], e["cause"]) for e in notices(self.home)[n:] if e["kind"] == "session_expired"]
+                self.assertEqual(said, [("login_finish", cause)] if cause else [])
+        code, _, err, calls, _ = self.finish([closed])  # the sign-in window: checked once
+        self.assertEqual((code, len(calls)), (2, 1), err)
+        self.assertIn("has been closed", err)
 
     def test_a_hand_off_whose_counts_never_came_back_is_not_said_full(self):
         signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
