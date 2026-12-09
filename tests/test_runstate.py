@@ -294,7 +294,7 @@ class NewestRun(Rendering):
         self.rundir("2026-11-25-PROJ-1", plan=PLAN1, runs=run("FAIL"))
         report.write_report(old)
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["name"], "2026-11-25-PROJ-1")
-        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
+        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "FAIL"})
 
     def test_the_newest_run_wins_when_only_an_older_run_names_the_fix_version(self):
         run = lambda st: [
@@ -312,7 +312,7 @@ class NewestRun(Rendering):
         no_version = {**PLAN1, "tickets": [{k: v for k, v in PLAN1["tickets"][0].items() if k != "fix_version"}]}
         self.rundir("2026-11-25-PROJ-1", plan=no_version, runs=run("FAIL"))
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["name"], "2026-11-25-PROJ-1")
-        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
+        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "FAIL"})
 
     def test_a_ticket_whose_newest_run_file_cannot_be_read_is_blocked(self):  # it showed the older folder's PASS
         passed = {"target": "/form", "build": "1.42", "status": "COMPLETED", "cases": RUN1["cases"]}
@@ -320,7 +320,7 @@ class NewestRun(Rendering):
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED)
         for cut in ('{"target": "/form", "cases": [{"id": "TC-2", "status": "FA', "", "null"):
             run_folder.run_file(d, "form").write_text(cut)  # the explorer was interrupted while it wrote
-            self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})["PROJ-1"], "⛔ BLOCKED", cut)
+            self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})["PROJ-1"], "BLOCKED", cut)
 
 
 class TicketFolder(Rendering):
@@ -478,7 +478,7 @@ class TicketFolder(Rendering):
         self.rundir("PROJ-1", plan=PLAN1, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["name"], "PROJ-1")
         self.assertEqual(
-            runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⚠️ PASS WITH NOTES"}
+            runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "PASS WITH NOTES"}
         )  # the ticket's folder
 
     def test_index_and_header_date_a_ticket_folder_by_its_newest_run_file(self):
@@ -512,7 +512,7 @@ class TicketFolder(Rendering):
         self.assertIn("❌ FAIL", report.render_handoff(d).splitlines()[2])
         self.assertIn("kind `plan`", (d / "REPORT.md").read_text())  # said, not hidden: in Not covered
         self.assertEqual(len(self.history(d)), 1)
-        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
+        self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "FAIL"})
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["reusable_plan"], None)
         plan_only = self.rundir("PROJ-2", plan={**PLAN1, "kind": "plan"})  # control: nothing ran, a plan only
         self.assertEqual(report.run_summary(plan_only)[2], "plan only (2 cases)")

@@ -1507,7 +1507,7 @@ class CarryPrior(Rendering):
             self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
             self.assertIn("\n- ⚠️ TC-2 Reject 131\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
-            self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
+            self.assertEqual(runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "BLOCKED"})
 
 
 class ReSightedDraft(Rendering):

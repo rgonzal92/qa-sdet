@@ -176,7 +176,8 @@ def _run_state(run_dir):
 
 
 def qa_verdicts_by_key(qa_out, keys):
-    """Newest local QA status/verdict per ticket key from `<project>/qa-out/`."""
+    """Each ticket key's state in its newest local run folder in `<project>/qa-out/` (results.ticket_state: `analysis`,
+    `plan` or its Verdict, a word), the inbox's Last QA."""
     if not keys or not qa_out.is_dir():
         return {}
     dirs = plan_folders(qa_out)
@@ -189,11 +190,9 @@ def qa_verdicts_by_key(qa_out, keys):
             continue  # nothing here for the search: its results are never worked out
         fr = results.folder_results(p, d, judged=False)  # its verdicts alone
         if fr.lost in keys and fr.lost not in found:
-            found[fr.lost] = results.VERDICT_ICON["BLOCKED"]
+            found[fr.lost] = results.ticket_state(fr, fr.lost)
         for t in matching:
-            found[plan_file.key(t)] = (
-                fr.kind if fr.kind in ("analysis", "plan") else results.VERDICT_ICON[fr.tickets[t["key"]].v]
-            )
+            found[plan_file.key(t)] = results.ticket_state(fr, t["key"])
         if len(found) == len(keys):
             break
     return found

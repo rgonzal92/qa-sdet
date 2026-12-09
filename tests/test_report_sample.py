@@ -159,7 +159,7 @@ class Sample(Rendering):
 
     def test_every_sample_validates(self):
         for d, _ in self.sample():
-            rep = report._gather(d, core.config(), results.load_run(d))
+            rep = report._gather(d, core.config(), report.judged_read(d, core.config()))
             text = (d / "REPORT.md").read_text()
             self.assertEqual(report.validate_report_artifacts(rep, text, rep.drafts, rep.evidence), [], d.name)
             self.assertEqual(report_invariants.written(d), [], d.name)

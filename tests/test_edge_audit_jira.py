@@ -13,7 +13,7 @@ from test_inbox import acli as prep_acli
 
 from support import PLAN1, RUN1, Base, MemBase, Rendering, cli, core, done, fake_acli, run
 
-from qa_sdet import bug_ticket, ingest, jira, jira_dups, report, results, scrub
+from qa_sdet import bug_ticket, ingest, jira, jira_dups, report, scrub
 
 ERROR_ENVELOPE = {"errorMessages": ["Issue PROJ-99 does not exist or you do not have permission to see it."]}
 
@@ -235,7 +235,7 @@ class ReportSecrets(Rendering):
     def test_json_secrets_and_a_dirty_handoff_are_named(self):
         d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
         report.write_report(d)
-        rep = report._gather(d, core.config(), results.load_run(d))
+        rep = report._gather(d, core.config(), report.judged_read(d, core.config()))
         r = (d / "REPORT.md").read_text()
         said = report.validate_report_artifacts(rep, r + '\n{"password": "hunter2-xyz"}\n', rep.drafts, rep.evidence)
         self.assertIn("REPORT.md holds a secret-shaped value the scrubber would redact", said)

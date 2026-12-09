@@ -434,23 +434,24 @@ def inbox_run(
             if show_updated:
                 cols.append(x["updated"][:10])
             if show_qa:
-                cols.append(qa_map.get(x["key"], "—"))
+                state = qa_map.get(x["key"], "—")
+                cols.append(results.VERDICT_ICON.get(state, state))  # a Verdict with its icon; analysis, plan as said
             lines.append(md.row(*cols))
     else:
         lines.append("No open tickets in the inbox search.")
     urgent = [x["key"] for x in items if x["tag"] in ("NEW", "CHANGED")]
-    unpassed = [x["key"] for x in items if qa_map.get(x["key"]) != results.VERDICT_ICON["PASS"]]
+    unpassed = [x["key"] for x in items if qa_map.get(x["key"]) != "PASS"]
     # found live: Next named two tickets already tested while four untested ones sat lower in the list
     # an analysis or a plan that never ran (qa-plan, qa-plan --analyze-only, a --review) leaves its ticket untested: Last QA says
     # analysis, plan or NOT STARTED
-    never_ran = (None, "analysis", "plan", results.VERDICT_ICON["NOT STARTED"])
+    never_ran = (None, "analysis", "plan", "NOT STARTED")
     untested = [x["key"] for x in items if qa_map.get(x["key"]) in never_ran] if qa_map else []
     fresh = [k for k in urgent if k in untested] or untested[:3]
     pick = fresh or urgent or unpassed[:3]  # every ticket passed here, none new or changed: nothing to pick
     p = str(prefix or "").strip().rstrip("-")
     p = p.upper() if p.isascii() else ""
     num = lambda k: k[len(p) + 1 :] if p and k.startswith(p + "-") else k
-    planned = ("plan", results.VERDICT_ICON["NOT STARTED"])  # a plan, nothing run yet: qa-run runs it
+    planned = ("plan", "NOT STARTED")  # a plan, nothing run yet: qa-run runs it
     runs = [num(k) for k in pick if qa_map.get(k) in planned]
     verifies = [num(k) for k in pick if qa_map.get(k) not in planned]
     said = [f"/qa-sdet:{cmd} {' '.join(ks)}" for cmd, ks in (("qa-run", runs), ("qa-verify", verifies)) if ks]

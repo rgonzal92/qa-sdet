@@ -551,7 +551,7 @@ class Report(Base):
             mock.patch.object(
                 report,
                 "run_summary",
-                lambda p: (_ for _ in ()).throw(TypeError("x")) if p.name == bad.name else real(p),
+                lambda p, got=None: (_ for _ in ()).throw(TypeError("x")) if p.name == bad.name else real(p, got),
             ),
             mock.patch.object(report, "render_report_bundle", side_effect=TypeError("boom")),
         ):
@@ -2490,12 +2490,10 @@ class Validation(Rendering):
     surface in the handoff and the plugin log."""
 
     def rendered(self):
-        from qa_sdet import results
-
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1_FAIL)])
         (d / "evidence/TC-2.png").write_bytes(b"png")
         report.write_report(d)
-        rep = report._gather(d, core.config(), results.load_run(d))
+        rep = report._gather(d, core.config(), report.judged_read(d, core.config()))
         return d, rep, (d / "REPORT.md").read_text()
 
     def test_a_clean_render_has_no_issue_and_each_defect_is_named(self):
@@ -2658,7 +2656,7 @@ class Validation(Rendering):
         d = self.rundir("runs/2026-12-01-form", plan=PLAN1, runs=[("form", RUN1)])
         with (
             mock.patch.object(report, "render_report_bundle", side_effect=ValueError("boom")),
-            mock.patch.object(report.results, "folder_results", side_effect=KeyError("history")),
+            mock.patch.object(report, "_history_stamp", side_effect=KeyError("history")),
         ):
             _, free = self.lock_free_at_each_notice(d)
         self.assertEqual(free, [True, True])  # history_error and report_error
@@ -3228,10 +3226,6 @@ class ExcludedAndOmittedAcs(Rendering):
             "- ⚠️ AC-2 Rejects 131 and updates Group detail badge — not tested: Shares the same code as Speed form badge\n",
             (d2 / "JIRA.md").read_text(),
         )
-        # Also verify judged=False (run index / inbox) agrees with judged=True!
-        fr_unjudged = results.folder_results(d2, results.load_run(d2), judged=False)
-        self.assertEqual(fr_unjudged.tickets["PROJ-1"].v, "PASS WITH NOTES")
-        self.assertEqual(fr_unjudged.tickets["PROJ-1"].qa_status, "BLOCKED")
 
     def test_omitted_source_ac_ids_never_pass_and_count_in_total_ticket_acs(self):
         """Reproduces the v0.82.1 regression: 9 numbered ticket ACs, planner kept only 4 and moved 5 out of scope."""
@@ -3338,53 +3332,89 @@ class ExcludedAndOmittedAcs(Rendering):
         saved = json.loads(run_folder.run_file(d4, "form").read_text())
         self.assertEqual(saved["cases"][0]["assumption"], "Q1")
 
-    def test_multi_ticket_unjudged_excluded_impact_does_not_leak_across_tickets(self):
-        """Regression test: when `judged=False` in a multi-ticket folder, an excluded `impact_map` entry owned by
-        PROJ-1 must never flip PROJ-2 from PASS to PASS WITH NOTES."""
-        plan = {
-            "kind": "ticket",
-            "title": "PROJ-1, PROJ-2",
+    def test_any_depth_of_read_gives_the_verdict_report_md_states(self):
+        """#160: an excluded impact-map entry naming an AC caps the Verdict by the impact map's one rule, so the
+        verdicts-only read (the inbox's Last QA, the run index, history.jsonl) states what REPORT.md states. Each shape
+        once diverged: a covering case the plan lacks or one on another route covers nothing (the entry is excluded);
+        an entry with no IMP-<n> id is no affected location; beside another ticket, the entry is its first named
+        case's ticket's, else the first ticket's."""
+        from qa_sdet import runstate
+
+        def one(key, entry):  # one ticket, two ACs, both cases PASS, one excluded entry naming AC-2
+            t = {**PLAN1_ANSWERED["tickets"][0], "key": key}
+            impact = {"area": "Reports", "route": "/reports", "exclusion_reason": "AC-2 banner skipped", **entry}
+            plan = {
+                **PLAN1_ANSWERED,
+                "title": key,
+                "tickets": [t],
+                "cases": [{**c, "ticket": key} for c in PLAN1_ANSWERED["cases"]],
+                "impact_map": [impact],
+            }
+            return plan, [("form", RUN1)]
+
+        two = {
+            **PLAN1_ANSWERED,
+            "title": "PROJ-4, PROJ-5",
             "tickets": [
-                {
-                    "key": "PROJ-1",
-                    "summary": "Speed form",
-                    "acs": [{"id": "AC-1", "text": "Banner updates on /reports", "route": "/form"}],
-                },
-                {
-                    "key": "PROJ-2",
-                    "summary": "Incident list",
-                    "acs": [{"id": "AC-1", "text": "Filter resets on /list", "route": "/list"}],
-                },
+                {"key": "PROJ-4", "summary": "Speed form", "acs": [{"id": "AC-1", "text": "Saves", "route": "/form"}]},
+                {"key": "PROJ-5", "summary": "Incidents", "acs": [{"id": "AC-1", "text": "Resets", "route": "/list"}]},
             ],
             "cases": [
-                {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save speed", "route": "/form"},
-                {"id": "TC-2", "ticket": "PROJ-2", "ac": "AC-1", "title": "Reset filter", "route": "/list"},
+                {"id": "TC-1", "ticket": "PROJ-4", "ac": "AC-1", "title": "Save speed", "route": "/form"},
+                {"id": "TC-2", "ticket": "PROJ-5", "ac": "AC-1", "title": "Reset filter", "route": "/list"},
             ],
             "impact_map": [
                 {
                     "id": "IMP-1",
                     "area": "Reports",
-                    "component": "Banner",
                     "route": "/reports",
                     "covering_cases": [],
-                    "exclusion_reason": "AC-1 reports banner skipped for now",
+                    "exclusion_reason": "AC-1 banner skipped",
                     "decided_by": "user",
                 }
             ],
         }
-        run_a = {"target": "/form", "status": "COMPLETED", "build": "1.42", "cases": [{"id": "TC-1", "status": "PASS"}]}
-        run_b = {"target": "/list", "status": "COMPLETED", "build": "1.42", "cases": [{"id": "TC-2", "status": "PASS"}]}
-        d = self.rundir("2026-12-09-multi-unjudged", plan=plan, runs=[("form", run_a), ("list", run_b)])
-        loaded = results.load_run(d)
-        judged = results.folder_results(d, loaded, judged=True)
-        unjudged = results.folder_results(d, loaded, judged=False)
-        self.assertEqual(judged.tickets["PROJ-1"].v, "PASS WITH NOTES")
-        self.assertEqual(judged.tickets["PROJ-2"].v, "PASS")
-        self.assertEqual(unjudged.tickets["PROJ-1"].v, "PASS WITH NOTES")
-        self.assertEqual(unjudged.tickets["PROJ-1"].qa_status, "BLOCKED")
-        self.assertEqual(unjudged.tickets["PROJ-2"].v, "PASS")
-        self.assertEqual(unjudged.tickets["PROJ-2"].qa_status, "PASSED")
+        ran = lambda target, cid: {**RUN1, "target": target, "cases": [{"id": cid, "status": "PASS", "actual": "x"}]}
+        capped, clean = ("PASS WITH NOTES", "BLOCKED"), ("PASS", "PASSED")
+        shapes = {
+            "a covering case the plan lacks": (
+                *one("PROJ-1", {"id": "IMP-1", "covering_cases": ["TC-9"]}),
+                {"PROJ-1": capped},
+            ),
+            "its case on another route": (
+                *one("PROJ-2", {"id": "IMP-1", "covering_cases": ["TC-2"]}),
+                {"PROJ-2": capped},
+            ),
+            "no IMP-<n> id": (*one("PROJ-3", {"id": "X-1", "covering_cases": []}), {"PROJ-3": clean}),
+            "beside another ticket": (
+                two,
+                [("form", ran("/form", "TC-1")), ("list", ran("/list", "TC-2"))],
+                {"PROJ-4": capped, "PROJ-5": clean},
+            ),
+        }
+        qa_out = self.proj / "qa-out"
+        for n, (name, (plan, runs, want)) in enumerate(shapes.items(), 1):
+            with self.subTest(name):
+                d = self.rundir(f"2026-12-09-shape-{n}", plan=plan, runs=runs)
+                report.write_report(d)
+                judged = report.judged_read(d, core.config()).fr  # REPORT.md's
+                unjudged = results.folder_results(d, results.load_run(d), judged=False)
+                history = {
+                    x["ticket"]: (x["verdict"], x["qa_status"])
+                    for x in map(json.loads, run_folder.history(d).read_text().splitlines())
+                }
+                for key, (v, qa_status) in want.items():
+                    self.assertEqual((judged.tickets[key].v, judged.tickets[key].qa_status), (v, qa_status), key)
+                    self.assertEqual((unjudged.tickets[key].v, unjudged.tickets[key].qa_status), (v, qa_status), key)
+                    self.assertEqual(history[key], (v, qa_status), key)
+                    self.assertEqual(runstate.qa_verdicts_by_key(qa_out, {key}), {key: v})  # the inbox's Last QA
+                row = ", ".join(f"{k} {results.VERDICT_ICON[v]}" for k, (v, _) in want.items())
+                self.assertEqual(report.run_summary(d)[2], row)
+                self.assertIn(f"| {row} |", (qa_out / "README.md").read_text())
+                if len(want) == 1:
+                    self.assertIn(f"\n**{next(iter(want.values()))[1]}** · ", (d / "REPORT.md").read_text())
 
+    def test_dead_report_symbols_stay_removed(self):
         # Dead report symbols are removed while tested helpers stay present
         for dead in ("COVERAGE_ICON", "ac_word", "ac_note", "ac_result"):
             self.assertFalse(hasattr(report_blocks, dead), dead)

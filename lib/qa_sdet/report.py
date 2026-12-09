@@ -526,12 +526,10 @@ def judged_read(
     return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr, evidence=names)
 
 
-def _gather(
-    run_dir: Path, cfg: JsonObj, d: results.FolderRead, known: Known | None = None, releases: object = None
-) -> Report:
-    """The Report record of a folder `d` (results.load_run's read of it), built from its judged read (judged_read)."""
-    got = judged_read(run_dir, cfg, d, known)
-    fr, runs, triaged, changed = got.fr, d.runs, got.triaged, got.changed
+def _gather(run_dir: Path, cfg: JsonObj, got: Judged, releases: object = None) -> Report:
+    """The Report record of a folder, built from its judged read `got` (judged_read)."""
+    d, fr, triaged, changed = got.d, got.fr, got.triaged, got.changed
+    runs = d.runs
     kind, bugs, tickets = fr.kind, fr.bugs, plan_file.tickets(d.plan)
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     warnings = list(fr.warnings)
@@ -649,14 +647,16 @@ def render_report_bundle(
     loaded: results.FolderRead | None = None,
     known: Known | None = None,
     releases: object = None,
+    judged: Judged | None = None,
 ) -> tuple[str, dict[str, str], str]:
-    """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: one
-    results.load_run (none when the caller passes `loaded`), one triage of each run file's signals (none for one in
-    `known`: _triage) and at most one read-only open of the memory DB. Each ticket with a verdict gets one Jira comment,
-    Markdown for Jira Cloud's paste: JIRA.md, or JIRA-<KEY>.md beside other tickets."""
-    run_dir = Path(run_dir)
-    d = results.load_run(run_dir) if loaded is None else loaded
-    rep = _gather(run_dir, core.config() if cfg is None else cfg, d, known, releases)
+    """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: its judged read
+    (`judged`, the caller's; else judged_read's here: one results.load_run, none when the caller passes `loaded`, one
+    triage of each run file's signals, none for one in `known`: _triage, and at most one read-only open of the memory
+    DB). Each ticket with a verdict gets one Jira comment, Markdown for Jira Cloud's paste: JIRA.md, or JIRA-<KEY>.md
+    beside other tickets."""
+    run_dir, cfg = Path(run_dir), core.config() if cfg is None else cfg
+    got = judged_read(run_dir, cfg, loaded, known) if judged is None else judged
+    rep = _gather(run_dir, cfg, got, releases)
     text = render_markdown(rep)
     issues = validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
     handoff = _handoff(rep, issues)
@@ -682,22 +682,26 @@ def render_handoff(run_dir: str | Path, cfg: JsonObj | None = None, loaded: resu
     return render_report_bundle(run_dir, cfg, loaded)[2]
 
 
-def run_summary(run_dir: str | Path, loaded: results.FolderRead | None = None) -> tuple[str, str, str, int, str]:
+def run_summary(run_dir: str | Path, got: Judged | None = None) -> tuple[str, str, str, int, str]:
     """(date, kind, verdict text, bug count, label) for the qa-out/README.md index: the label is `KEY — summary` for a
-    one-ticket plan (a ticket's folder), else the folder's name. `loaded`: results.load_run's read of it, when the
-    caller has one."""
-    d = results.load_run(run_dir) if loaded is None else loaded
+    one-ticket plan (a ticket's folder), else the folder's name. `got`: its judged read, when the caller has one (the
+    report's own folder), else its verdicts alone are read here: both give each ticket the same Verdict."""
+    if got is None:
+        d = results.load_run(run_dir)
+        fr = results.folder_results(run_dir, d, judged=False)  # its verdicts, cases and bugs alone
+    else:
+        d, fr = got.d, got.fr
     plan, runs = d.plan, d.runs
-    fr = results.folder_results(run_dir, d, judged=False)  # its verdicts, cases and bugs alone
     kind, cases, tickets = fr.kind, fr.cases, plan_file.tickets(plan)
+    state = lambda k: f"{k} {results.VERDICT_ICON[results.ticket_state(fr, k)]}"
     if kind == "analysis":
         verdicts = f"analysis only ({report_blocks.plural(sum(len(results.entries(t, 'acs')) for t in tickets), 'AC')})"
     elif kind == "plan":
         verdicts = f"plan only ({len(cases)} cases)"
     elif tickets:
-        verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[fr.tickets[t['key']].v]}" for t in tickets)
+        verdicts = ", ".join(state(t["key"]) for t in tickets)
     elif fr.lost:  # its plan.json can't be read: BLOCKED, as the inbox says
-        verdicts = f"{fr.lost} {results.VERDICT_ICON['BLOCKED']}"
+        verdicts = state(fr.lost)
     else:
         verdicts = ", ".join(str(r.get("status") or "?") for _, r in runs) or "not run yet"
     t = tickets[0] if len(tickets) == 1 else {}
@@ -705,11 +709,11 @@ def run_summary(run_dir: str | Path, loaded: results.FolderRead | None = None) -
     return _run_date(run_dir, plan), kind, verdicts, len(fr.bugs), label
 
 
-def render_index(qa_out, loaded=None):
+def render_index(qa_out, judged=None):
     """qa-out/README.md: every ticket's (in tickets/, or an older one at qa-out's top) and plan's folder with a
     REPORT.md or a plan, newest first, each linked by its path in qa-out (an explore folder an older version left in
-    qa-out is not listed; a folder that can't be read is, as unreadable). `loaded`: {folder: results.load_run's read
-    of it} the caller has already (write_report's own folder)."""
+    qa-out is not listed; a folder that can't be read is, as unreadable). `judged`: {folder: its judged read} the
+    caller has already (write_report's own folder: its row reads the result REPORT.md was rendered from)."""
     qa_out = Path(qa_out)
     runs = [
         p
@@ -723,7 +727,7 @@ def render_index(qa_out, loaded=None):
     for p in runs:
         n: int | str  # the bug count, or "?" for a folder that can't be read
         try:
-            date, kind, verdicts, n, label = run_summary(p, (loaded or {}).get(p.resolve()))
+            date, kind, verdicts, n, label = run_summary(p, (judged or {}).get(p.resolve()))
             ts = when(p)
         except Exception as e:  # one odd folder must not break the index  # noqa: BLE001 - the error is shown, not swallowed
             m = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
@@ -754,17 +758,17 @@ def _index_link(qa_out, run):
     return quote(run.relative_to(qa_out).as_posix(), safe="/+") + "/REPORT.md"
 
 
-def _write_history(run_dir, d, notices):
-    """The history file of a ticket run (run_folder.history; d: results.load_run's read of it): one line per ticket verdict, date (of the
-    newest run file) and build. A report is rendered several times per batch (each page's stop, the skill): a line for
-    the same date, build and ticket replaces that ticket's last line, another date or build adds one. Best effort:
-    never fails the report."""
+def _write_history(run_dir, got, notices):
+    """The history file of a ticket run (run_folder.history; `got`: its judged read, the one REPORT.md is rendered
+    from): one line per ticket verdict, date (of the newest run file) and build. A report is rendered several times per
+    batch (each page's stop, the skill): a line for the same date, build and ticket replaces that ticket's last line,
+    another date or build adds one. Best effort: never fails the report."""
     f = run_folder.history(run_dir)
     try:
+        d, fr = got.d, got.fr
         plan, runs = d.plan, d.runs
         if plan_file.kind(plan) != "ticket" or not (runs or d.unread) or f.parent.is_symlink() or f.is_symlink():
             return  # nothing ran yet, or a link: never written through
-        fr = results.folder_results(run_dir, d, judged=False)  # its verdicts and cases alone
         date, build = _history_stamp(run_dir, runs)
         lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
 
@@ -807,11 +811,12 @@ def _error_notice(run_dir, kind, e):
     return kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)}
 
 
-def _render_or_notice(run_dir, loaded, notices, known=None, releases=None):
-    """render_report_bundle's three texts; on a crash, a REPORT.md and a handoff that say what went wrong, and no Jira
-    comment (no verdict stands behind one), its notice added to `notices`."""
+def _render_or_notice(run_dir, cfg, got, notices, known=None, releases=None):
+    """render_report_bundle's three texts from the judged read `got` (None: one it could not make, made again there to
+    say why); on a crash, a REPORT.md and a handoff that say what went wrong, and no Jira comment (no verdict stands
+    behind one), its notice added to `notices`."""
     try:
-        return render_report_bundle(run_dir, loaded=loaded, known=known, releases=releases)
+        return render_report_bundle(run_dir, cfg, known=known, releases=releases, judged=got)
     except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
         notices.append(_error_notice(run_dir, "report_error", e))
         said = (
@@ -843,15 +848,16 @@ def write_report_with_handoff(
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
-    qa_out, notices = core.qa_out_of(run_dir), []
+    # The folder is worked out once (judged_read): its history line, REPORT.md and its index row say one verdict.
+    qa_out, notices, cfg = core.qa_out_of(run_dir), [], core.config()
     with workspace.qa_out_lock(qa_out):
         try:
-            loaded = results.load_run(run_dir)
+            got: Judged | None = judged_read(run_dir, cfg, known=known)
         except Exception:  # noqa: BLE001 - the render below names it in the report itself
-            loaded = None
-        if loaded is not None:
-            _write_history(run_dir, loaded, notices)
-        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices, known, releases)
+            got = None
+        if got is not None:
+            _write_history(run_dir, got, notices)
+        text, drafts, handoff = _render_or_notice(run_dir, cfg, got, notices, known, releases)
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; a stale JIRA*.md no longer due is removed. A failed render removes
         # them all so an earlier pass does not stay postable after the run turned FAIL. Previously generated
@@ -859,13 +865,13 @@ def write_report_with_handoff(
         for name, body in drafts.items():
             core.write(run_dir / name, body)
         # only a name a render writes (the user's own JIRA-edited.md or JIRA-draft-2.md is untouched)
-        theirs = {f"JIRA-{t['key']}" for t in plan_file.tickets(loaded.plan)} if loaded else set()
+        theirs = {f"JIRA-{t['key']}" for t in plan_file.tickets(got.d.plan)} if got else set()
         for old in run_dir.glob("JIRA*.md"):
             mine = (_COMMENT_FILE_RE.fullmatch(old.name) or old.stem in theirs) and old.name not in drafts
             if mine and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
         if index and run_dir.parent.name in ("qa-out", core.TICKETS_DIR):  # tickets and plans; explore runs have none
-            core.write(qa_out / "README.md", render_index(qa_out, {run_dir: loaded}))
+            core.write(qa_out / "README.md", render_index(qa_out, {run_dir: got} if got else None))
     if "\n## Report validation warnings\n" in handoff:
         issues = handoff.split("\n## Report validation warnings\n", 1)[1].strip().splitlines()
         notices.append(("report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}))

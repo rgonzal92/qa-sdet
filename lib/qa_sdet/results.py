@@ -648,14 +648,11 @@ def _strip_ac_prefix(aid: str, line: str) -> str:
     return cleaned or line
 
 
-def excluded_acs(
-    ticket: JsonObj,
-    locations: Sequence[Location] = (),
-    impact_entries: Sequence[JsonObj] = (),
-) -> list[tuple[str, str, str, bool]]:
+def excluded_acs(ticket: JsonObj, locations: Sequence[Location] = ()) -> list[tuple[str, str, str, bool]]:
     """[(display AC id, ac_key, reason, omitted)] for each ticket AC not tested because it is `excluded`, named in
-    `plan.out_of_scope`, named or area/component-matched in an excluded `impact_map` entry (including 'shares the same
-    code'), or listed in `source_ac_ids` yet omitted from `plan.acs`. Deduplicated by ac_key, first reason wins."""
+    `plan.out_of_scope`, named or area/component-matched in an excluded affected location (`locations`, the impact
+    map's: its one rule of which entry is excluded; 'shares the same code' included), or listed in `source_ac_ids` yet
+    omitted from `plan.acs`. Deduplicated by ac_key, first reason wins."""
     plan_acs = entries(ticket, "acs")
     by_key = {ac_key(aid): aid for a in plan_acs if (aid := ac_id(a))}
     seen: set[str] = set()
@@ -678,11 +675,6 @@ def excluded_acs(
         if loc.status == "excluded" and loc.named_acs:
             for aid in loc.named_acs:
                 add(aid, loc.excluded)
-    if not locations and impact_entries:
-        for entry in impact_entries:
-            if not entry.get("covering_cases") and (ex := plan_file.impact_exclusion(entry)).reason:
-                for aid in plan_file.impact_named_acs(entry, plan_acs):
-                    add(aid, ex.reason)
     for aid in plan_file.source_ac_ids(ticket):
         if ac_key(aid) not in by_key:
             add(aid, "omitted from test plan")
@@ -809,11 +801,11 @@ class Testing:
     questions: Sequence[JsonObj] = ()  # the plan's, as question_items gives them: an open [BLOCKING] one is a note
     unread: Sequence[str] = ()  # run files that couldn't be read (load_run): nothing passes while one is unknown
     asked: Sequence[Question] = ()  # every question entry (question_entries)
-    impact: ImpactMap | None = None  # the impact map; None: not judged (no AC statuses, locations or gaps)
+    impact: ImpactMap | None = None  # the impact map, the one source of its affected locations; None: no plan read
     checks: Checks | None = None  # what the report read beside the run files (signals, the audit); None: nothing
     no_evidence: frozenset[str] = frozenset()  # executed cases with no image nor error note (evidence_gaps)
     planned: bool = True  # the plan has cases (not an analysis): an AC no case covers is a caveat
-    impact_entries: Sequence[JsonObj] = ()  # raw plan impact_map entries when `impact` is None (judged=False)
+    judged: bool = False  # a judged read (testing_of's run_dir): its AC statuses and discovery gaps are worked out
 
 
 def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]:
@@ -1185,8 +1177,8 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
     out += [Reason("excluded ac", [label], why) for label, why in s.excluded]
     if gaps := [str(c["id"]) for c in s.cases if str(c["id"]) in testing.no_evidence]:
         out.append(Reason("no evidence", gaps))
-    if testing.impact is not None and testing.impact.discovery_gaps:
-        out.append(Reason("discovery gap", list(testing.impact.discovery_gaps)))
+    if gaps := _gaps(testing):
+        out.append(Reason("discovery gap", gaps))
     out += [Reason("unexplained question", s.unexplained)] if s.unexplained else []
     return out
 
@@ -1294,29 +1286,14 @@ def kept(c: JsonObj) -> JsonObj:
     return {**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True}
 
 
-def _impact_entries_of(key: str, testing: Testing, cases: list[JsonObj]) -> Sequence[JsonObj]:
-    """Raw `impact_map` entries owned by ticket `key` when `testing.impact` was not built (`judged=False`),
-    applying the same ownership scoping as `_locations_of`."""
-    raw_entries = testing.impact_entries
-    keys = list(testing.known)
-    if len(keys) < 2:
-        return raw_entries
-    owner = {str(c["id"]): c.get("ticket") for c in cases}
-
-    def _pick(entry: JsonObj) -> str:
-        raw_cases = entry.get("covering_cases")
-        named = [str(c).strip() for c in raw_cases if str(c).strip()] if isinstance(raw_cases, list) else []
-        return next((str(owner[i]) for i in named if owner.get(i) in keys), keys[0])
-
-    return [entry for entry in raw_entries if _pick(entry) == key]
+def _gaps(testing: Testing) -> list[str]:
+    """The open discovery gaps of a judged read (the saved walk's among them); [] for the verdicts alone."""
+    return list(testing.impact.discovery_gaps) if testing.judged and testing.impact is not None else []
 
 
 def _ticket_excluded(ticket: JsonObj, cases: list[JsonObj], testing: Testing) -> list[tuple[str, str, str, bool]]:
-    """excluded_acs() for one ticket using its scoped impact_map locations (or scoped impact_entries when unjudged)."""
-    key = ticket["key"]
-    locs = _locations_of(key, testing, cases) if testing.impact is not None else ()
-    raw = () if testing.impact is not None else _impact_entries_of(key, testing, cases)
-    return excluded_acs(ticket, locs, raw)
+    """excluded_acs() for one ticket, over the affected locations its results show (_locations_of)."""
+    return excluded_acs(ticket, _locations_of(ticket["key"], testing, cases))
 
 
 def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> Scope:
@@ -1386,7 +1363,7 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
     passed = v == "PASS" or (v == "PASS WITH NOTES" and not unverified)
     qa_status = "FAILED" if v == "FAIL" else "PASSED" if passed else "BLOCKED"
     ac_results: list[AcResult] = []
-    if testing.impact is not None:
+    if testing.judged:
         ac_results = [_ac_result(ac, scope, bugs, testing, excl_by_key) for ac in acs]
         for disp, _, reason, omitted in excl_list:
             if omitted:
@@ -1423,7 +1400,7 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
         acs=ac_results,
         caveats=[r for r in reasons if r.kind in CAVEATS],
         locations=_locations_of(key, testing, cases),
-        gaps=list(testing.impact.discovery_gaps) if testing.impact is not None else [],
+        gaps=_gaps(testing),
         drift=drift_of(ticket),
         runs=[name for name, _ in scope.runs],
         builds=scope.builds,
@@ -1446,7 +1423,7 @@ class FolderResults:
     tickets: dict[str, TicketVerdict]  # every plan ticket's; NOT STARTED in an analysis or a plan, which ran nothing
     lost: str  # the key of a ticket folder whose plan.json can't be read: that ticket is BLOCKED (unread_plan_key)
     questions: list[Question]  # every question entry (question_entries)
-    impact: ImpactMap  # the impact map, with results once something ran; empty when not judged
+    impact: ImpactMap  # the impact map, with results once something ran; without the saved walk when not judged
     reasons: list[Reason]  # what leaves the whole folder's result unsure, its caveats among them (_reasons)
 
 
@@ -1454,9 +1431,11 @@ def folder_results(
     run_dir: str | Path, d: FolderRead, checks: Checks | None = None, judged: bool = True
 ) -> FolderResults:
     """The FolderResults of the run folder `run_dir`, `d` its load_run (not changed); `checks`: what the report's own
-    reads found (its signals, its audit), else none. `judged` False, for a caller that reads only the verdicts,
-    outcomes, cases and bugs (the inbox, the run index, history): the impact map and the evidence images are not read,
-    and no AC status, location, gap or folder reason is worked out (the impact map is empty)."""
+    reads found (its signals, its audit), else none. Every verdict and QA Status is the same whatever `judged` says
+    (ADR 0010): the affected locations, which cap a verdict, come from the plan and the merged cases alone. `judged`
+    False, for a caller that reads only the verdicts, outcomes, cases and bugs (the inbox, the run index, dup-check,
+    bug-context, bug-stage): it reads nothing beyond `d` (no saved walk, evidence listing or rules), and works out no
+    question entry, AC status, discovery gap or folder reason."""
     plan, runs = d.plan, d.runs
     kind = (
         plan_file.kind(plan, bool(runs or d.unread))
@@ -1467,8 +1446,9 @@ def folder_results(
     cases, bugs = merged_cases(plan, runs, warnings), run_bugs(runs, warnings)
     ran = kind not in ("analysis", "plan")
     unread = d.unread if ran else ()
-    impact = impact_map.read(plan, cases if ran and (runs or unread) else None, run_dir) if judged else None
-    testing = testing_of(plan, runs if ran else (), cases, unread, run_dir if judged else None, checks, impact)
+    at = run_dir if judged else None  # the folder a judged read reads beyond `d`: its saved walk, evidence, rules
+    impact = impact_map.read(plan, cases if ran and (runs or unread) else None, at)
+    testing = testing_of(plan, runs if ran else (), cases, unread, at, checks, impact)
     plan_ts = plan_file.tickets(plan)
     tickets = {t["key"]: ticket_verdict(t, cases, bugs, testing) for t in plan_ts}
     return FolderResults(
@@ -1481,9 +1461,19 @@ def folder_results(
         tickets=tickets,
         lost=unread_plan_key(run_dir, d),
         questions=list(testing.asked),
-        impact=impact or impact_map.read({}),
+        impact=impact,
         reasons=_reasons(_folder_scope(plan_ts, cases, bugs, testing), testing) if judged else [],
     )
+
+
+def ticket_state(fr: FolderResults, key: str) -> str:
+    """Ticket `key`'s state in the run folder `fr` was worked out from, as a word: `analysis` or `plan` while the folder
+    ran nothing, else its Verdict (BLOCKED for the ticket whose plan.json can't be read, `fr.lost`). The run index and
+    the inbox's Last QA print it, each adding the icon (VERDICT_ICON) where it prints one; the inbox's Next line
+    compares the words."""
+    if key == fr.lost:
+        return "BLOCKED"
+    return fr.kind if fr.kind in ("analysis", "plan") else fr.tickets[key].v
 
 
 def _folder_scope(plan_ts: list[JsonObj], cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> Scope:
@@ -1529,11 +1519,13 @@ def testing_of(
     impact: ImpactMap | None = None,
 ) -> Testing:
     """What folder_results tells each ticket's verdict of the plan and the run files beyond its own cases and bugs
-    (Testing): with `run_dir` (its evidence images, read once), `checks` and `impact` as folder_results gives them."""
+    (Testing): `checks` and `impact` as folder_results gives them; `run_dir` for a judged read (its evidence images,
+    read once; the question entries worked out), None for the verdicts alone."""
     keys = [t["key"] for t in plan_file.tickets(plan)]
     items = question_items(plan, "test plan")
     said = [q for name, r in runs for q in question_items(r, str(r.get("target") or name))]
     own = [c for c in cases if not c.get("prior")]
+    judged = run_dir is not None
     return Testing(
         started=bool(runs or unread),
         known=keys,
@@ -1541,12 +1533,12 @@ def testing_of(
         prior_passed=prior_passed(cases),  # verdict() takes each ticket's own from them
         questions=items,
         unread=unread,
-        asked=question_entries(items + said, own, keys) if impact is not None else (),  # not judged: none
+        asked=question_entries(items + said, own, keys) if judged else (),  # the verdicts alone: none
         impact=impact,
         checks=checks,
         no_evidence=frozenset(evidence_gaps(own, run_dir, checks.evidence if checks else None)),
         planned=plan_file.kind(plan) != "analysis",
-        impact_entries=plan_file.entries(plan, "impact_map"),
+        judged=judged,
     )
 
 

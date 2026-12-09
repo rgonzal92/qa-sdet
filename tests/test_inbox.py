@@ -393,7 +393,7 @@ class Inbox(Base):
         one = {**PLAN, "tickets": PLAN["tickets"][:1], "cases": PLAN["cases"][:2]}
         self.rundir("PROJ-1", plan=one, runs=ran({"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}))
         found = runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1", "PROJ-2"})
-        self.assertEqual(found, {"PROJ-1": "✅ PASS", "PROJ-2": "⛔ BLOCKED"})  # PROJ-2 still from the combined run
+        self.assertEqual(found, {"PROJ-1": "PASS", "PROJ-2": "BLOCKED"})  # PROJ-2 still from the combined run
         out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-2"}]))[1]
         self.assertIn("| PROJ-1 |  |  |  | ✅ PASS |", out)
 
@@ -419,12 +419,12 @@ class Inbox(Base):
             os.utime(f, (t, t))
         own = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=ran("FAIL"))
         last_qa = lambda: runstate.qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})
-        self.assertEqual(last_qa(), {"PROJ-1": "❌ FAIL"})  # control
+        self.assertEqual(last_qa(), {"PROJ-1": "FAIL"})  # control
         for broken in ('{"kind": "ticket", "tickets": [', "[]"):
             run_folder.plan(own).write_text(broken)
-            self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
+            self.assertEqual(last_qa(), {"PROJ-1": "BLOCKED"})
         own.rename(own.with_name("PROJ-1-speed-limit-form"))  # named by its title: still the ticket's own folder
-        self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
+        self.assertEqual(last_qa(), {"PROJ-1": "BLOCKED"})
         d = results.FolderRead(plan=[], runs=[("form", {})], warnings=[], unread=[])
         for name, key in (("PROJ-1-speed-limit-form", "PROJ-1"), ("2026-11-24-PROJ-1", ""), ("plan-1", "")):
             self.assertEqual(inbox.unread_plan_key(self.proj / "qa-out" / name, d), key, name)
