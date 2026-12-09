@@ -85,10 +85,11 @@ class Owed(Closing):
         """Found by the architecture review: one finish triaged the request log 4 times; then (review of audit.owed) a
         rescued teardown read it 7 times and triaged it 3 times. A triage is taken over while the files it reads stay
         the same: owed's by the report and memory, memory's by the stop hook's owed, owed's by the rescue's body sweep.
-        finish's sweep reads bodies owed then triages again, and so does the rescue's second owed."""
+        finish's sweep reads its list of bodies (no triage: #212) and owed triages once; the rescue's second owed
+        triages again, as the bodies changed."""
         self.owing()
         finish, stop, teardown = self.callers()
-        self.assertEqual(self.counted(finish), (2, 2))  # the sweep, then owed: the bodies changed between
+        self.assertEqual(self.counted(finish), (2, 1))  # the sweep reads its list, owed triages once (#212)
         self.assertEqual(self.counted(stop), (1, 1))  # memory's, taken over by owed
         self.assertEqual(self.counted(teardown), (1, 1))  # owed's, taken over by the report and memory
         self.run_file(status="INCOMPLETE")  # an explorer that never closed its run: rescued, its browser gone

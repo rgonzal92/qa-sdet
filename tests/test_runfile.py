@@ -817,6 +817,25 @@ class Finish(Closing):
         code, out = self.qa("finish", browser=b)
         self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", False), out)
 
+    def test_finish_triages_the_request_log_once_and_never_redacts_all_of_it(self):
+        """#212: finish triaged a 20 MB log twice (the body sweep, then the stop check), each pass redacting the whole
+        log: 37 s. It triages once; the sweep's list of bodies to read is the same read's, and only what triage shows of
+        the log is redacted."""
+        from qa_sdet import scrub, signals
+
+        self.ready()
+        log = "".join(f"{n}. [GET] https://qa.example.com/api/zones/{n} => [200] OK\n" for n in range(1, 400))
+        log += "400. [GET] https://qa.example.com/api/zones => [500] Internal Server Error\n"
+        with (
+            mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triaged,
+            mock.patch.object(scrub, "redact_evidence", wraps=scrub.redact_evidence) as redacted,
+        ):
+            code, out = self.qa("finish", browser=Browser(requests=log, console=""))
+        self.assertEqual(code, 0, out)
+        self.assertIn("#400 GET /api/zones → 500", out)
+        self.assertEqual(triaged.call_count, 1)
+        self.assertEqual([c for c in redacted.call_args_list if len(c.args[0]) >= 1000], [])
+
     def test_a_signal_the_user_ignored_needs_no_judgement(self):
         """Found by the perf review: finish and signals-triage asked the explorer to judge a signal the user had ignored
         (`qa-mem signals ignore`), which the report leaves out: a bounce of finish over nothing."""

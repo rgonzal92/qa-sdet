@@ -680,9 +680,6 @@ class Signals(Rendering):
         run = {**RUN1, "notes": "POST /graphql#SaveNote refuses a long text: expected."}
         self.assertEqual(len(signals.triage_signals(d, "form", run).app), 3)
         self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"}).app), 4)
-        run = {**RUN1, "notes": "POST /graphql#SaveNote refuses a long text: expected."}
-        self.assertEqual(len(signals.triage_signals(d, "form", run).app), 3)
-        self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"}).app), 4)
 
     def test_triage_lists_the_calls_that_change_data(self):
         """Found live: a run told to save nothing could not show that it had: the log gives a GraphQL call no name and
@@ -1049,7 +1046,7 @@ class Signals(Rendering):
             "9. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n",
             "10. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n",
             "11. [GET] http://localhost:8765/api/missing/1 => [404] Not Found\n",  # past SWEEP_CALLS cap
-            "12. [GET] http://localhost:8765/api/missing/2 => [404] Not Found\n",  # past SWEEP_CALLS cap
+            "12. [GET] http://localhost:8765/api/lost/2 => [404] Not Found\n",  # past the cap (another shape: #209)
         ]
         log = "".join(log_lines)
         # Browser still holds every request except #8 (already dropped before sweep)
@@ -1133,7 +1130,7 @@ class Signals(Rendering):
         self.assertEqual(par_res, seq_res)
         self.assertEqual(par_res["why"], "Request #4 timed out first")  # deterministic batch order, not #6
         self.assertEqual(par_res["left"], 2)
-        self.assertEqual(par_res["left_calls"], ["#11 GET /api/missing/1", "#12 GET /api/missing/2"])
+        self.assertEqual(par_res["left_calls"], ["#11 GET /api/missing/1", "#12 GET /api/lost/2"])
         self.assertEqual(
             json.loads(run_folder.browser_file(d_par, "form", "bodies").read_text()),
             json.loads(run_folder.browser_file(d_seq, "form", "bodies").read_text()),
@@ -1257,7 +1254,7 @@ class Signals(Rendering):
         other = bin_dir / "response-2026-12-02T10-00-00-001Z.png"
         shared.write_bytes(b"\x00\x01\x02")
         other.write_bytes(b"\x89PNG")
-        log = "".join(f"{i}. [POST] http://localhost:8765/api/upload/{i} => [200] OK\n" for i in range(1, 5))
+        log = "".join(f"{i}. [POST] http://localhost:8765/api/upload{i} => [200] OK\n" for i in range(1, 5))  # 4 shapes
         d = self.triage_dir(log)
         got = {"1": f"{shared}\n", "2": f"{shared}\n", "3": f"{other}\n", "4": '{"ok": true}'}
         barrier = threading.Barrier(4, timeout=3)
@@ -1574,15 +1571,75 @@ class Signals(Rendering):
         self.assertIn("- /form: console: &lt;img src=x onerror=alert(1)> [go]\\(https://evil.example) \\| x\n", r)
 
     def test_a_long_list_is_cut_and_says_where_the_rest_is(self):
-        r = self.signals_run(requests=None, console="".join(f"[ERROR] row {i} failed @ :1\n" for i in range(30)))
+        rows = [f"row {chr(97 + i % 26) * (1 + i // 26)}" for i in range(30)]  # no number: one signal each (#209)
+        r = self.signals_run(requests=None, console="".join(f"[ERROR] {x} failed @ :1\n" for x in rows))
         self.assertIn("- Browser errors no bug explains:\n", r)
         self.assertIn(
-            "  - /form: console: row 14 failed\n  - \\+15 more in the runs' request and console logs\n",
+            f"  - /form: console: {rows[14]} failed\n  - \\+15 more in the runs' request and console logs\n",
             r,
         )
-        self.assertNotIn("row 15 failed", r)
+        self.assertNotIn(f"{rows[15]} failed", r)
 
-    # ---------- #210: a body finding stays in the baseline key ----------
+    # ---------- #209: one signal per call shape; #210: a body finding stays in the baseline key ----------
+    def test_requests_that_differ_only_by_a_record_id_are_one_signal_with_one_body_read(self):
+        """#209: 2,000 failing calls of one endpoint, one record each, were 2,000 signals, each with its body to read
+        (about 66 more `finish` calls). They are one signal keyed by the masked path, with how many ids it covers and
+        one of them, the one its request number reads, so the explorer can repeat it."""
+        log = "".join(f"{n}. [GET] http://localhost:8765/api/zones/{1000 + n} => [404] X\n" for n in range(1, 2001))
+        t = signals.triage_signals(self.triage_dir(log), "form", RUN1)
+        key = "GET /api/zones/:id → 404 (2000 ids, e.g. /api/zones/1001)"
+        self.assertEqual([x for x in t.app if "→" in x[0]], [(key, 2000, "1")])  # (and a request loop, as before)
+        self.assertEqual(t.unchecked, [("1", "GET", "/api/zones/1001")])  # one body per shape
+        said = signals.triage_lines(t, "/r", "form", quiet=True)[0].splitlines()
+        self.assertEqual([x for x in said if x.startswith("- ") and "→" in x], [f"- #1 {key} (×2000)"])
+        # the memory baseline already masked ids: a row made from one record's failure is the shape's
+        self.assertEqual(signals.signal_key(key), signals.signal_key("GET /api/zones/1001 → 404"))
+        self.assertEqual(signals.signal_key(key), ("request", "GET /api/zones/:id 404"))
+        ignored = {("/form", "request", "GET /api/zones/:id 404"): ("IGNORED", 4, "r0")}
+        self.assertEqual([x for x in signals.drop_ignored(t, RUN1, ignored).app if "→" in x[0]], [])
+        # a call on one record keeps its own path, as before
+        one = signals.triage_signals(self.triage_dir(log.splitlines(True)[0] * 2), "form", RUN1)
+        self.assertEqual(one.app, [("GET /api/zones/1001 → 404", 2, "1")])
+
+    def test_one_body_read_settles_its_shape_and_its_finding_is_the_shapes(self):
+        log = "".join(f"{n}. [GET] http://localhost:8765/api/zones/{n} => [500] Error\n" for n in range(1, 4))
+        log += "4. [GET] http://localhost:8765/api/zones/9 => [404] Not Found\n"
+        d = self.triage_dir(log)
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual([i for i, _, _ in t.unchecked], ["1", "4"])  # a 5xx first, then a 4xx: one per shape
+        signals.check_body(d, "form", "2", "PG::SyntaxError: ERROR: syntax error at or near")
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(
+            t.app[0], ("GET /api/zones/:id → 500 [leak: SQL error] (3 ids, e.g. /api/zones/2)", 3, "2")
+        )  # its request number and example are the body that shows the leak
+        self.assertEqual([i for i, _, _ in t.unchecked], ["4"])
+        signals.check_body(d, "form", "4", None)  # gone: nothing more to read on that shape either
+        self.assertEqual(signals.triage_signals(d, "form", RUN1).unchecked, [])
+
+    def test_a_note_naming_the_shape_or_its_example_explains_every_record(self):
+        log = "".join(f"{n}. [DELETE] http://localhost:8765/api/zones/{n} => [500] Error\n" for n in range(1, 4))
+        for note in ("DELETE /api/zones/:id → 500 is known", "DELETE /api/zones/1 → 500 is known"):
+            t = signals.triage_signals(self.triage_dir(log), "form", {**RUN1, "notes": note})
+            self.assertEqual(t.app, [], note)
+
+    def test_console_errors_that_differ_only_by_an_id_are_one_signal(self):
+        console = "".join(f"[ERROR] Zone {n} failed to load @ :1\n" for n in (12, 13, 12))
+        t = signals.triage_signals(self.triage_dir("", console=console), "form", RUN1)
+        self.assertEqual(t.app, [("console: Zone 12 failed to load", 3, None)])
+
+    def test_a_secret_in_a_request_path_reaches_no_signal_call_or_shape(self):
+        """The log is no longer redacted whole (#212): what triage shows of it is."""
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlc2lnbmF0dXJl"
+        calls = (
+            f"[POST] http://localhost:8765/api/reset/{jwt} => [500] Error",
+            f"[POST] http://localhost:8765/api/reset/{jwt}x => [201] Created",
+            f"[GET] http://localhost:8765/api/reset/{jwt} => [200] OK",
+        )
+        log = "".join(f"{i}. {x}\n" for i, x in enumerate(calls * 3, 1))
+        t = signals.triage_signals(self.triage_dir(log), "form", RUN1)
+        self.assertNotIn("eyJ", repr(t))
+        self.assertIn("POST /api/reset/[REDACTED-JWT] → 500", t.app[0][0])
+
     def test_an_ignored_failure_hides_no_leak_or_other_error_body_of_that_call(self):
         """#210: ignoring `GET /api/zones → 500` hid a later SQL error in its body, and ignoring one GraphQL error body
         hid every other error body of that operation; finish then closed a run over them."""
@@ -1614,6 +1671,14 @@ class Signals(Rendering):
         self.assertEqual(
             k("PUT /api/zones/7 → 200 [error body: errors: Zone 42 is locked by job 7; leak: stack trace]"),
             ("request", "PUT /api/zones/:id 200 [error body: errors: Zone N is; leak: stack trace]"),
+        )
+        self.assertEqual(
+            k("GET /api/zones/:id → 500 [leak: SQL error] (3 ids, e.g. /api/zones/2)"),
+            ("request", "GET /api/zones/:id 500 [leak: SQL error]"),
+        )
+        self.assertEqual(
+            k("GET /api/x/:id → FAILED net::ERR_ABORTED (2 ids, e.g. /api/x/1)"),
+            ("request", "GET /api/x/:id FAILED net::ERR_ABORTED"),
         )
 
 

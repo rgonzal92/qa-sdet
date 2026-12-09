@@ -38,7 +38,7 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false or exit 1: say so on Console).
 
 ## Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)
-`qa-mem body-check '<out>' --slug <slug> --all` reads the bodies of GraphQL, RPC, write and failed calls (`left` above 0: run it again); a navigation drops them, so run it right after a write (`no body left` is never clean). Triage lists a bad body until a draft or `notes` names the call (GraphQL by its operation, `POST /graphql#SaveNote`, also in `endpoint`). Bugs, even under a 200:
+`qa-mem body-check '<out>' --slug <slug> --all` reads the bodies of GraphQL and RPC calls, and of one write and one failed call per endpoint and status (`left` above 0: run it again); a navigation drops them, so run it right after a write (`no body left` is never clean). Triage lists a bad body until a draft or `notes` names the call (GraphQL by its operation, `POST /graphql#SaveNote`, also in `endpoint`). Bugs, even under a 200:
 - a 2xx failure: `error`, `errors`, `success` or `ok` false, `status` `error`, a non-empty `userErrors`, an HTML page on an API call;
 - a batch item that failed and the page doesn't say so;
 - a leak, any status: a stack trace, a SQL error, a debug page (HIGH when it names tables or paths);

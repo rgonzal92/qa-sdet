@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import time
@@ -26,6 +27,7 @@ CONSOLE_ID = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|html?)$", re.I)  # .json stays
 
 
+IDS_NOTE = re.compile(r" \(\d+ ids, e\.g\. \S+\)$")  # a request signal on several records: how many, and one of them
 FINDING_WORDS = 6  # of a body finding, what the baseline keys: its kind, and an error body's first words
 
 
@@ -42,13 +44,14 @@ def _finding_kinds(notes):
 
 def signal_key(key):
     """(kind, key) of a triage signal as the baseline keeps it: request ids and console numbers made generic, so one error
-    seen on record 7 and record 12 is one row; None for a request loop (a per-visit count). FAILED requests keep their
-    error code (`net::ERR_*`) so ignoring ERR_ABORTED never hides ERR_CONNECTION_REFUSED; any other keeps the kinds of its body findings (_finding_kinds) so
+    seen on record 7 and record 12 is one row (a signal on several records is keyed so already: the ids it covers left
+    out); None for a request loop (a per-visit count). FAILED requests keep their error code (`net::ERR_*`) so ignoring
+    ERR_ABORTED never hides ERR_CONNECTION_REFUSED; any other keeps the kinds of its body findings (_finding_kinds) so
     ignoring a plain 500 never hides a leak in its body, nor one GraphQL error body another (#210). A row from before
     that has none: it matches the plain failure it was made from."""
     if key.startswith("console: "):  # a UUID or hex id as a whole: its digits alone left a new key on every record
         return "console", "console: " + re.sub(CONSOLE_ID, "N", key[len("console: ") :])[:200]
-    m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+)(.*)", key)
+    m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+)(.*)", IDS_NOTE.sub("", key))
     if not m:  # a request loop's key has no →: a times sign in a server's message stays a request's signal
         return None
     method, path, status, rest = m.groups()
@@ -457,7 +460,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS, triaged=None):
         )
     # a triage of the log as it was holds while the list added nothing to it: its `unchecked` reads no run file
     same = triaged is not None and text == was
-    todo = (triaged if same else triage_signals(run_dir, slug, {}, log=text)).unchecked
+    todo = (triaged if same else _scan(run_dir, slug, log=text)).unchecked
     h = held(Path(run_dir), slug, text)  # the verdicts are saved once, at the end (a cut sweep keeps what it read)
     h.defer = True
     try:
@@ -634,7 +637,7 @@ def _probes(run_dir, slug):
     for line in results.read_text(run_folder.browser_file(run_dir, slug, "probes")).splitlines():
         try:
             p = json.loads(line)
-            method, url, status = str(p["method"]), _sent_url(_redacted(str(p["url"]))), str(p["status"])
+            method, url, status = str(p["method"]), _sent_url(_safe(str(p["url"]))), str(p["status"])
         except (ValueError, KeyError, TypeError):
             continue
         probes[(method, url, status)] += 1
@@ -684,9 +687,14 @@ def _redacted(text):
     return scrub.redact_evidence(text)
 
 
+_safe = functools.lru_cache(maxsize=4096)(_redacted)  # what triage shows of a log: its few shapes, redacted once each
+
+
 def _console_errors(run_dir, slug, probe_failed, found):
     """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own.
+    Messages that differ only by an id (as signal_key masks them) are one signal, its first message (#209).
     Parse before redacting so line-ending redactions (Set-Cookie, Authorization) never swallow ` @ <source>` (#124)."""
+    first: dict[str, str] = {}  # {a message with its ids made generic: the first message so}
     for raw_msg, _ in console_errors(results.read_text(run_folder.browser_file(run_dir, slug, "console"))):
         msg = _redacted(raw_msg)
         if any(url in unquote(msg) for url in probe_failed):  # a probe the browser refused (CORS): its own error
@@ -694,88 +702,150 @@ def _console_errors(run_dir, slug, probe_failed, found):
         leaks = "".join(
             f" [leak: {label}]" for label, rx in LEAKS if rx.search(msg)
         )  # the server's own words in the page
-        found.setdefault(f"console: {msg}{leaks}", [msg[:60], 0, None])[1] += 1
+        key = first.setdefault(re.sub(CONSOLE_ID, "N", f"{msg}{leaks}"), f"console: {msg}{leaks}")
+        found.setdefault(key, [msg[:60], 0, None])[1] += 1
 
 
-def _observed(method, path, url, code, op, hosts):
-    """The observed_endpoints rows of one logged call: (method, path shape, status class), and a GraphQL or RPC call
-    whose operation `qa-mem body-check` read as `/graphql#savenote` too; none for a static file, an odd method, a 1xx
-    or a host outside allowedHosts. Never a query string or a body."""
-    shape = core.mask_ids(path)
+def _observed(method, shape, code, op):
+    """The observed_endpoints rows of one logged call of the app's hosts (`shape`: its path with ids masked, '' for
+    none): (method, path shape, status class), and a GraphQL or RPC call whose operation `qa-mem body-check` read as
+    `/graphql#savenote` too; none for a static file, an odd method or a 1xx. Never a query string or a body."""
     klass = "failed" if code == "FAILED" else f"{code[0]}xx"
-    if (
-        not shape
-        or STATIC_FILE.search(shape)
-        or method not in codemap.HTTP_METHODS.split("|")
-        or klass[0] == "1"
-        or (hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts))
-    ):
+    if not shape or STATIC_FILE.search(shape) or method not in codemap.HTTP_METHODS.split("|") or klass[0] == "1":
         return []
+    shape = _safe(shape)
     rows = [(method, shape, klass)]
     if op and codemap.is_multiplex_endpoint(shape.strip("/").lower()):
         rows.append((method, f"{shape}#{op.lower()}", klass))
     return rows
 
 
-def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
-    """The Triage of a page's files. Its `writes` are the app calls that change data (a POST, PUT, PATCH or DELETE, and
-    a GraphQL or RPC call only once body-check read it as a mutation; never a sign-in call or the page's own
-    OpenTelemetry export, which is `telemetry`), `changing` the writes that can have changed data (not one the server
-    refused with a 4xx, and with the writes the explorer's own `qa-mem api-probe` sent), `observed` every app call
-    (api-probe's too) as observed_endpoints keeps it, and `app` the signals from the page's request and console logs and bodies file (what `qa-mem body-check` found in the bodies the
-    explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
-    call made STORM_CALLS+ times (a request loop), and console errors, each once, minus those the run JSON or a bug draft
-    names (a request by its method and path, a message by its first 60 characters), and minus the requests the
-    explorer's own `qa-mem api-probe` sent (its probes file). A leak signature (stack trace, SQL
-    error) in a body or a console message is added to the signal in brackets. A failed request to a host outside
-    allowedHosts (a CDN, map tiles) is only counted. "Failed to load resource" lines repeat the requests log and are
-    skipped. `suspect_200` is up to SUSPECT_200_SHOWN 2xx calls nobody has checked or named whose body the log can't show
-    (GraphQL and RPC calls, then writes, never login, session or token paths): the explorer reads their bodies while the
-    browser is open. hosts: allowedHosts (None: the config's; empty: every host is the app's). log: the request log's
-    text, read already."""
-    found, calls, third = {}, {}, 0
-    hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
-    raw = _bodies_file(run_dir, slug)
-    checked, seen_2xx, checked_shapes = _bodies(raw), [], set()
-    names, gone, unchecked = _body_ops(raw), _body_gone(raw), []
-    kinds, writes, unread_rpc, telemetry = _body_kinds(raw), {}, 0, {}
-    changing: dict[str, int] = {}
-    observed: set[tuple[str, str, str]] = set()
-    probes, probe_failed = _probes(run_dir, slug)
-    text = results.read_text(run_folder.browser_file(run_dir, slug, "requests")) if log is None else log
-    for line in _redacted(text).splitlines():
-        m = REQUEST_LINE.fullmatch(line)
+_PARSED: list[Any] = [None, []]  # the request log parsed last and its calls: the sweep's and finish's one log (#212)
+
+
+def _calls(text):
+    """[(index, method, url, code, status text, path, whether urlsplit read the URL, path with ids masked ('' for
+    none))] of the calls in a request log, as written: what triage shows of them it redacts (_safe), never the whole
+    log (#212: 12 s of a 20 MB log, twice a finish). The log parsed last is kept."""
+    if _PARSED[0] == text:
+        return _PARSED[1]
+    out, masked = [], {}
+    for m in map(REQUEST_LINE.fullmatch, text.splitlines()):
         if not m:
             continue
-        index, method, url, code, text = m.groups()
+        index, method, url, code, said = m.groups()
         try:
             path, parsed = urlsplit(url).path or url, True
         except ValueError:  # an odd host such as an unclosed [IPv6
             path, parsed = url, False
-        if parsed:  # (before the probes are left out: observed_endpoints keeps api-probe's calls too)
-            observed.update(_observed(method, path, url, code, names.get(index), hosts))
-        shape = core.mask_ids(path) or path
+        if (shape := masked.get(path)) is None:
+            shape = masked[path] = core.mask_ids(path)
+        out.append((index, method, url, code, said, path, parsed, shape))
+    _PARSED[:] = [text, out]
+    return out
+
+
+HTTP_HEAD = re.compile(r"https?://[^/?#]*", re.I)  # an http(s) URL's scheme and host, all url_allowed reads of it
+
+
+def _outside(url, hosts, seen):
+    """Whether a logged call went to a host outside allowedHosts (`hosts`; empty: every host is the app's). Its answer
+    is kept in `seen` by the URL's scheme and host, all url_allowed reads of one with no backslash."""
+    m = HTTP_HEAD.match(url) if hosts else None
+    if m is None:
+        return False
+    if "\\" in url:
+        return not core.url_allowed(url, hosts)
+    head = m.group()
+    if head not in seen:
+        seen[head] = not core.url_allowed(head, hosts)
+    return seen[head]
+
+
+@core.record
+class _Scan:
+    """What triage_signals reads of a page's logs and bodies file before the run says what it explains: all the body
+    sweep needs (its `unchecked`): the sweep makes no triage of its own (#212)."""
+
+    found: dict[str, list[Any]]  # {signal: [(method, call) or console text a run names it by, count, index or None]}
+    third_party: int  # Triage's
+    seen_2xx: list[tuple[str, str, str, str, str]]  # (method, path, shape, index, op) of each 2xx nobody checked
+    checked_shapes: set[tuple[str, str]]  # (method, shape) of the calls body-check read (no GraphQL or RPC call)
+    unchecked: list[tuple[str, str, str]]  # Triage's
+    writes: list[tuple[str, int]]  # Triage's
+    changing: list[tuple[str, int]]  # Triage's
+    telemetry: list[tuple[str, int]]  # Triage's
+    unread_rpc: int  # Triage's
+    observed: frozenset[tuple[str, str, str]]  # Triage's
+
+
+def _counted(calls: dict[str, int]) -> list[tuple[str, int]]:
+    """[(call, count)] of {call as logged: count}, each call redacted: two the redaction makes one are added up."""
+    out: dict[str, int] = {}
+    for call, n in calls.items():
+        out[_safe(call)] = out.get(_safe(call), 0) + n
+    return list(out.items())
+
+
+def _grouped(groups):
+    """The `found` of the failing calls and the 2xx with a body finding (_scan's `groups`): one signal per call shape,
+    status and (a 2xx's) findings (#209). A shape on several records is keyed by its masked path, with how many ids it
+    covers and one of them: the request its index reads, the first whose body showed a finding, so the explorer can
+    repeat it. On one record it is keyed by its own path, as always."""
+    found: dict[str, list[Any]] = {}
+    for (method, shape, status, own), (n, index, example, paths, union) in groups.items():
+        notes = own if own is not None else (f" [{'; '.join(union)}]" if union else "")
+        many = f" ({len(paths)} ids, e.g. {_safe(example)})" if len(paths) > 1 else ""
+        key = _safe(f"{method} {shape if many else example} → {status}") + notes + many
+        if key in found:  # two calls the redaction made one
+            found[key][1] += n
+        else:
+            found[key] = [(method, _safe(example)), n, index]
+    return found
+
+
+def _scan(run_dir, slug, hosts=None, log=None) -> _Scan:
+    """_Scan of the page's files: triage_signals', and the body sweep's (`unchecked`). hosts, log: triage_signals'."""
+    hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
+    raw = _bodies_file(run_dir, slug)
+    checked, names, gone, kinds = _bodies(raw), _body_ops(raw), _body_gone(raw), _body_kinds(raw)
+    probes, probe_failed = _probes(run_dir, slug)
+    probed = {(method, status) for method, _, status in probes}
+    text = results.read_text(run_folder.browser_file(run_dir, slug, "requests")) if log is None else log
+    groups: dict[tuple[str, str, str, str | None], list[Any]] = {}  # failing calls by shape and status: _grouped
+    loops: dict[tuple[str, str, str], list[Any]] = {}  # GETs by shape and query: [count, first index]
+    writes: dict[str, int] = {}
+    changing: dict[str, int] = {}
+    telemetry: dict[str, int] = {}
+    todo: dict[Any, tuple[int, str, str, str]] = {}  # the bodies to read: one per shape and status (#209)
+    settled: set[tuple[str, str, str]] = set()  # the shapes and statuses one of whose bodies was read or gone
+    seen_2xx, checked_shapes, observed, third, unread_rpc, hosts_seen = [], set(), set(), 0, 0, {}
+    for index, method, url, code, said, path, parsed, masked in _calls(text):
+        shape = masked or path
+        outside = _outside(url, hosts, hosts_seen)
+        if parsed and not outside:  # (before the probes are left out: observed_endpoints keeps api-probe's calls too)
+            observed.update(_observed(method, masked, code, names.get(index)))
         refused = code.startswith("4")  # the server said no: the call changed nothing
-        if probes:
-            probe_key = (method, _sent_url(url), code)
+        if (method, code) in probed:
+            probe_key = (method, _sent_url(_safe(url)), code)
             if probes[probe_key]:  # one log line for each probe: the page's own calls stay
                 probes[probe_key] -= 1
                 if not probes[probe_key]:
                     del probes[probe_key]
                 continue
-        if hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts):
+        if outside:
             third += code == "FAILED" or int(code) >= 400
             continue
         if method == "GET":  # a POST many times is a user (or a test) saving records, not a fetch loop
-            q = core.route_key(url)[1] if parsed else ""
-            calls.setdefault((method, shape, q), [0, index])[0] += 1
-        notes = f" [{'; '.join(checked[index])}]" if checked.get(index) else ""  # what body-check saw in its body
+            q = core.route_key(url)[1] if parsed and ("?" in url or "#" in url) else ""
+            loops.setdefault((method, shape, q), [0, index])[0] += 1
+        findings = checked.get(index)  # what body-check saw in its body
         rpc = bool(RPC_PATH.search(path))
         # every GraphQL operation shares one method and path: a check settles its own call, and the operation's name
         # (when body-check read it) is part of what the call is called
         url_op, url_mut = _url_operation(url) if (rpc and method == "GET") else ("", None)
         op_name = names.get(index) or url_op
-        shown = path + (f"#{op_name}" if op_name else "")
+        op = f"#{op_name}" if op_name else ""
         otel = method == "POST" and bool(TELEMETRY_PATH.search(path))
         is_get_mutation = rpc and method == "GET" and (kinds.get(index) == "mutation" or url_mut is True)
         if otel:  # no app data: listed apart, never a body to read (found live: 15 of them listed as writes)
@@ -786,35 +856,78 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
             if rpc and index not in kinds and not is_get_mutation:
                 unread_rpc += 1
             elif not rpc or is_get_mutation or kinds[index] in ("mutation", "unknown"):
-                call = f"{method} {shown if rpc else shape}"
+                call = f"{method} {path + op if rpc else shape}"
                 writes[call] = writes.get(call, 0) + 1
                 if not refused:
                     changing[call] = changing.get(call, 0) + 1
         if index in checked and not rpc:
             checked_shapes.add((method, shape))
-        if index in gone:  # its body was gone when body-check asked: nothing more to read, and no verdict
-            pass
-        elif (  # body-check's list
-            index not in checked
-            and code != "FAILED"
-            and not probe.credential_call(path, names.get(index, ""))
-            and not otel
-        ):
+        same = (method, shape, code)
+        if index in checked or index in gone:  # gone: nothing more to read, and no verdict
+            settled.add(same)
+        elif code != "FAILED" and not otel:  # body-check's list: one body per shape and status, every GraphQL call
             turn = (2 if int(code) >= 500 else 3) if int(code) >= 400 else 0 if rpc else 1
-            if turn != 1 or method in probe.API_WRITES:
-                unchecked.append((turn, index, method, path))
+            if (turn != 1 or method in probe.API_WRITES) and not probe.credential_call(path, names.get(index, "")):
+                todo.setdefault(same if turn else index, (turn, index, method, path))
         if code == "FAILED" or int(code) >= 400:
-            status = code if code != "FAILED" else f"FAILED {text}".strip()
-            found.setdefault(f"{method} {shown} → {status}{notes}", [(method, shown), 0, index])[1] += 1
-        elif notes:
-            found.setdefault(f"{method} {shown} → {code}{notes}", [(method, shown), 0, index])[1] += 1
+            status = code if code != "FAILED" else f"FAILED {said}".strip()
+            g = groups.setdefault((method, shape + op, status, None), [0, index, path + op, set(), []])
+            g[0], _ = g[0] + 1, g[3].add(path)
+            if findings and not g[4]:  # the request to read is the first whose body showed it
+                g[1], g[2] = index, path + op
+            g[4] += [x for x in findings or () if x not in g[4]]
+        elif findings:
+            g = groups.setdefault(
+                (method, shape + op, code, f" [{'; '.join(findings)}]"), [0, index, path + op, set(), []]
+            )
+            g[0], _ = g[0] + 1, g[3].add(path)
         elif index not in checked and index not in gone and not otel:
             seen_2xx.append((method, path, shape, index, op_name))
-    for (method, shape, q), (n, index) in calls.items():
+    found = _grouped(groups)
+    for (method, shape, q), (n, index) in loops.items():
         if n >= STORM_CALLS:
-            loop_path = f"{shape}?{q}" if q else shape
-            found[f"{method} {loop_path} ×{n} (the same call {n} times: a request loop?)"] = [(method, shape), 1, index]
+            loop_path = _safe(f"{shape}?{q}" if q else shape)
+            found[f"{method} {loop_path} ×{n} (the same call {n} times: a request loop?)"] = [
+                (method, _safe(shape)),
+                1,
+                index,
+            ]
     _console_errors(run_dir, slug, probe_failed, found)
+    return _Scan(
+        found=found,
+        third_party=third,
+        seen_2xx=seen_2xx,
+        checked_shapes=checked_shapes,
+        unchecked=[
+            (i, m, _safe(p))
+            for _, i, m, p in sorted((v for k, v in todo.items() if k not in settled), key=lambda x: x[0])
+        ],
+        writes=_counted(writes),
+        changing=_counted(changing),
+        telemetry=_counted(telemetry),
+        unread_rpc=unread_rpc,
+        observed=frozenset(observed),
+    )
+
+
+def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
+    """The Triage of a page's files. Its `writes` are the app calls that change data (a POST, PUT, PATCH or DELETE, and
+    a GraphQL or RPC call only once body-check read it as a mutation; never a sign-in call or the page's own
+    OpenTelemetry export, which is `telemetry`), `changing` the writes that can have changed data (not one the server
+    refused with a 4xx, and with the writes the explorer's own `qa-mem api-probe` sent), `observed` every app call
+    (api-probe's too) as observed_endpoints keeps it, and `app` the signals from the page's request and console logs and bodies file (what `qa-mem body-check` found in the bodies the
+    explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
+    call made STORM_CALLS+ times (a request loop), and console errors, each once (a call on several records once, by its
+    shape: _grouped; console errors that differ only by an id once), minus those the run JSON or a bug draft
+    names (a request by its method and path, a message by its first 60 characters), and minus the requests the
+    explorer's own `qa-mem api-probe` sent (its probes file). A leak signature (stack trace, SQL
+    error) in a body or a console message is added to the signal in brackets. A failed request to a host outside
+    allowedHosts (a CDN, map tiles) is only counted. "Failed to load resource" lines repeat the requests log and are
+    skipped. `suspect_200` is up to SUSPECT_200_SHOWN 2xx calls nobody has checked or named whose body the log can't show
+    (GraphQL and RPC calls, then writes, never login, session or token paths): the explorer reads their bodies while the
+    browser is open. hosts: allowedHosts (None: the config's; empty: every host is the app's). log: the request log's
+    text, read already."""
+    s = _scan(run_dir, slug, hosts, log)
     drafts = "".join(map(results.read_text, sorted((Path(run_dir) / "bugs").glob("*.md"))))
     named = (json.dumps(run, ensure_ascii=False) + drafts).lower()  # a console message: any mention in the run
     # a failed request: bugs, notes, non-PASS cases and drafts only; a passing fact or locator that mentions the path
@@ -834,28 +947,28 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
     for method, path, shape, index, _op in sorted(
         (
             c
-            for c in seen_2xx
+            for c in s.seen_2xx
             if (RPC_PATH.search(c[1]) or c[0] in probe.API_WRITES) and not probe.credential_call(c[1], c[4])
         ),
         key=rank,
     ):
         key = (method, shape)
-        if key in checked_shapes or key in suspects:
+        if key in s.checked_shapes or key in suspects:
             continue
-        if not explained((method, path)):
+        if not explained((method, _safe(path))):
             suspects[key] = index
             if len(suspects) >= SUSPECT_200_SHOWN:
                 break
     return Triage(
-        app=[(key, n, index) for key, (what, n, index) in found.items() if not explained(what)],
-        third_party=third,
-        suspect_200=[(f"{method} {shape}", index) for (method, shape), index in suspects.items()][:SUSPECT_200_SHOWN],
-        unchecked=[x[1:] for x in sorted(unchecked, key=lambda x: x[0])],
-        writes=list(writes.items()),
-        changing=list(changing.items()),
-        telemetry=list(telemetry.items()),
-        unread_rpc=unread_rpc,
-        observed=frozenset(observed),
+        app=[(key, n, index) for key, (what, n, index) in s.found.items() if not explained(what)],
+        third_party=s.third_party,
+        suspect_200=[(_safe(f"{method} {shape}"), index) for (method, shape), index in suspects.items()],
+        unchecked=s.unchecked,
+        writes=s.writes,
+        changing=s.changing,
+        telemetry=s.telemetry,
+        unread_rpc=s.unread_rpc,
+        observed=s.observed,
     )
 
 
