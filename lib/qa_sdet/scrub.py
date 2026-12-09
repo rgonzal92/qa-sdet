@@ -75,27 +75,27 @@ _DATA_FLAG = r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|-F|--form(?:-st
 # Literal tokens: safe to replace anywhere, including inside code and JSON strings.
 LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
     (re.compile(rf"{_JWT_START}eyJ[A-Za-z0-9_-]{{8,}}\.[A-Za-z0-9_-]{{8,}}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED-AWS-KEY]"),
+    (re.compile(rf"{_JWT_START}AKIA[0-9A-Z]{{16}}\b"), "[REDACTED-AWS-KEY]"),
     (
         re.compile(
             r"(?i)(\baws[ _-]?secret[ _-]?(?:access[ _-]?)?key\s*[:=]\s*['\"]?)(?!\[REDACTED)[A-Za-z0-9/+=]{20,}"
         ),
         r"\1[REDACTED]",
     ),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"), "[REDACTED-GITHUB-TOKEN]"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}"), "[REDACTED-GITHUB-TOKEN]"),
-    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "[REDACTED-SLACK-TOKEN]"),
-    (re.compile(r"\bATATT[A-Za-z0-9_=-]{20,}"), "[REDACTED-ATLASSIAN-TOKEN]"),
+    (re.compile(rf"{_JWT_START}gh[pousr]_[A-Za-z0-9]{{30,}}\b"), "[REDACTED-GITHUB-TOKEN]"),
+    (re.compile(rf"{_JWT_START}github_pat_[A-Za-z0-9_]{{30,}}"), "[REDACTED-GITHUB-TOKEN]"),
+    (re.compile(rf"{_JWT_START}xox[abprs]-[A-Za-z0-9-]{{10,}}"), "[REDACTED-SLACK-TOKEN]"),
+    (re.compile(rf"{_JWT_START}ATATT[A-Za-z0-9_=-]{{20,}}"), "[REDACTED-ATLASSIAN-TOKEN]"),
     # sk-ant-…, sk-proj-…: a digit somewhere, so CSS classes like sk-folding-cube-container stay
     (
-        re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+        re.compile(rf"{_JWT_START}sk-[A-Za-z0-9_-]{{20,}}"),
         lambda m: "[REDACTED-API-KEY]" if re.search(r"\d", m.group(0)) else m.group(0),
     ),
-    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b"), "[REDACTED-API-KEY]"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED-API-KEY]"),
-    (re.compile(r"\bnpm_[0-9A-Za-z]{30,}\b"), "[REDACTED-NPM-TOKEN]"),
-    (re.compile(r"\bSG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b"), "[REDACTED-API-KEY]"),
-    (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"), "[REDACTED-GITLAB-TOKEN]"),
+    (re.compile(rf"{_JWT_START}(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{{20,}}\b"), "[REDACTED-API-KEY]"),
+    (re.compile(rf"{_JWT_START}AIza[0-9A-Za-z_-]{{35}}\b"), "[REDACTED-API-KEY]"),
+    (re.compile(rf"{_JWT_START}npm_[0-9A-Za-z]{{30,}}\b"), "[REDACTED-NPM-TOKEN]"),
+    (re.compile(rf"{_JWT_START}SG\.[0-9A-Za-z_-]{{16,}}\.[0-9A-Za-z_-]{{16,}}\b"), "[REDACTED-API-KEY]"),
+    (re.compile(rf"{_JWT_START}glpat-[A-Za-z0-9_-]{{20,}}"), "[REDACTED-GITLAB-TOKEN]"),
     # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`); a placeholder is
     # none, as in a query (`;jsessionid=${sid}` of a repro spec stays runnable)
     (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),

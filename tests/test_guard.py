@@ -475,6 +475,18 @@ class LibMirrorsGuard(unittest.TestCase):
             f"curl -b 'a=1; sid={sec}' https://qa.example/api",
             f'curl --cookie "theme=dark; session={sec}" https://qa.example/api',
             f'curl --cookie="theme=dark; session={sec}" https://qa.example/api',
+            # the critical-bug audit: a token after an escape, curl's other credential forms, an empty URL user
+            "user=%7B%22jwt%22%3A%22eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.Sfl"
+            + sec
+            + "%22%7D",
+            '{"stdout": "your session:\\neyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.Sfl'
+            + sec
+            + '"}',
+            "q=%22ghp_" + "A" * 26 + sec[:10] + "%22",
+            f"curl -uadmin:{sec} https://qa.example/api",
+            f"connect ECONNREFUSED redis://:{sec}@cache.example.com:6379",
+            f"curl -H 'x-access-token: {sec}' https://qa.example/api",
+            f"curl --data 'password={sec}' https://qa.example/api",
         )
         for text in corpus:
             with self.subTest(text=text):

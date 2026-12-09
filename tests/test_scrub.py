@@ -179,6 +179,13 @@ class Redact(unittest.TestCase):
                     self.assertNotIn("SflKxwRJ", out)
                     self.assertIn("[REDACTED", out)
         self.assertEqual(scrub.redact(f"user=%7B%22{jwt}%22%7D"), "user=%7B%22[REDACTED-JWT]%22%7D")
+        # every other known token shape starts after an escape the same way
+        body = "Ab3dEf6hIj9lMn2pQr5tUv8xYz1BcDeFgHiJkLm"
+        for token in (f"ghp_{body}", f"glpat-{body}", f"npm_{body}", f"xoxb-{body}", "AKIAAB3DEF6HIJ9LMN2P"):
+            for text in (f"q=%22{token}%22", json.dumps({"stdout": f"key:\n{token}"})):
+                with self.subTest(text=text[:20]):
+                    self.assertNotIn(token, scrub.redact(text))
+                    self.assertNotIn(token, plugin_log.scrub_text(text, 0))
         for keep in ("keyJabcdefgh.ijklmnop", "keyJabcdefgh.ijklmnop.qrstuvwx", "%22keyJabcdefgh.ijklmnop.qrstuvwx"):
             self.assertEqual(scrub.redact(keep), keep)
 

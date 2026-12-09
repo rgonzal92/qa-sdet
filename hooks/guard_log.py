@@ -79,9 +79,12 @@ def _masks():
             re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"),
             r"\1[masked]",
         ),  # --password x
-        (re.compile(r"(\s(?:-u|--user)(?:\s+|=)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[masked]"),  # curl -u user:password
+        (
+            re.compile(r"(\s(?:-u|--user)(?:\s+|=)['\"]?[^\s:'\"]+:|\s-u[^\s:'\"-][^\s:'\"]*:)[^\s'\"]+"),
+            r"\1[masked]",
+        ),  # curl -u user:pass, -uuser:pass
         # URL credentials (including `@` inside the password)
-        (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]+:[^/\s?#\"'`]+@"), r"\1[masked]@"),
+        (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]*:[^/\s?#\"'`]+@"), r"\1[masked]@"),
         # Java URL-rewritten `;jsessionid=...`
         (re.compile(r"(?i)(;jsessionid=)(?!\[masked|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[masked]"),
         # AWS secret access key
@@ -94,7 +97,9 @@ def _masks():
         # Known token shapes anywhere (lib/qa_sdet/scrub.py LITERAL_REDACTIONS)
         (
             re.compile(
-                r"\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_\w{30,}"
+                # after `%22` or a JSON string's `\n` too, as lib's `_JWT_START`
+                r"(?:(?<!\w)|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"
+                r"(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_\w{30,}"
                 r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,}"
                 r"|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b|AIza[0-9A-Za-z_-]{35}\b|npm_[0-9A-Za-z]{30,}\b"
                 r"|SG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b)"
