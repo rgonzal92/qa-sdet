@@ -78,6 +78,9 @@ class PrecheckDoc:
     # the resolution plans precheck-plans last showed, each blocker as its --json prints it (resolution_plans reads
     # them); None when none were proposed (a file written before #162 too), [] when it found no blocker
     proposal: list[JsonObj] | None = None
+    # the run id of the precheck attempt whose page-start recorded the block ('' for none, or a file written before
+    # #250): a block is that attempt's alone (attempt_doc)
+    block_run_id: str = ""
 
 
 @core.record
@@ -270,6 +273,7 @@ def load(run_dir: str | Path) -> PrecheckDoc:
         checks=checks,
         timezone=workspace.flat(doc.get("timezone")),
         proposal=[x for x in said if isinstance(x, dict)] if isinstance(said := doc.get("proposal"), list) else None,
+        block_run_id=workspace.flat(doc.get("block_run_id")),
     )
 
 
@@ -278,6 +282,7 @@ def _save_doc(run: Path, doc: PrecheckDoc) -> Path:
     payload: JsonObj = {
         "status": doc.status or "ok",
         **({"block_scope": doc.block_scope} if doc.block_scope else {}),
+        **({"block_run_id": doc.block_run_id} if doc.status == "blocked" and doc.block_run_id else {}),
         **({"summary": doc.summary} if doc.summary else {}),
         **({"build": doc.build} if doc.build else {}),
         **({"timezone": doc.timezone} if doc.timezone else {}),
@@ -302,6 +307,7 @@ def record_start(run_dir: str | Path, slug: str, run_id: str, started: JsonObj) 
                 checks=doc.checks,
                 timezone=doc.timezone,
                 proposal=doc.proposal,
+                block_run_id=workspace.flat(run_id),
             )
         else:
             build = workspace.flat(started.get("build")) or doc.build or core.UNKNOWN
@@ -314,7 +320,7 @@ def record_start(run_dir: str | Path, slug: str, run_id: str, started: JsonObj) 
                 timezone=doc.timezone,
                 proposal=doc.proposal,
             )
-        _ = (slug, run_id)
+        _ = slug
         return _save_doc(run, doc).name
 
 
@@ -780,10 +786,21 @@ def audit_data(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | Non
     return out
 
 
+def attempt_doc(run_dir: str | Path, slug: str, run_id: str | None = None) -> PrecheckDoc:
+    """`.data/precheck.json` as the precheck attempt of `slug` reads it (`run_id`, its brief's when not given): a block
+    an earlier attempt recorded is not this one's (found by the audit, #250: a re-dispatched precheck owed nothing after
+    an expired session), so it reads `ok` with no block. The stop check's read, and teardown's."""
+    doc = load(run_dir)
+    rid = run_folder.brief_fields(run_dir, slug).run_id if run_id is None else run_id
+    if doc.status != "blocked" or doc.block_run_id == workspace.flat(rid):
+        return doc
+    return core.replace(doc, status="ok", block_scope="", summary="", block_run_id="")
+
+
 def owed_checks(run_dir: str | Path, slug: str) -> tuple[bool, list[str]]:
     """For `audit.owed` on a `--mode precheck` brief: `(blocked, todo_lines)`."""
     head = run_folder.brief_fields(run_dir, slug)
-    doc = load(run_dir)
+    doc = attempt_doc(run_dir, slug, head.run_id)
     if doc.status == "blocked":
         return True, []
     plan = plan_file.load(run_dir)

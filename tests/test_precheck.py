@@ -732,6 +732,27 @@ class GateClock(PrecheckEvidenceFixtures):
         del anyone["cases"][0]["live_checks"][0]["tenant"]
         self.assertEqual(precheck.refusals(anyone, run, ["TC-1"], now=now()), [])
 
+    def test_a_block_is_the_attempt_s_that_recorded_it(self):
+        """#250: a precheck blocked (session expired) left `status: blocked` in .data/precheck.json, so the next
+        attempt's explorer could stop having recorded nothing. A block counts for the attempt that recorded it."""
+        check = {"route": "/devices", "check": "Controller 5 is online", "expect": "online"}
+        run = self._make_run("PROJ-929-attempts", _ticket_plan([{"live_checks": [check]}]))
+        first = ops.dispatch(self.con, run, "/devices", brief.Order(mode="precheck"))
+        slug = first["slug"]
+        run_a = run_folder.brief_fields(run, slug).run_id
+        precheck.record_start(run, slug, run_a, {"status": "blocked", "block_scope": "session", "reason": "expired"})
+        self.assertEqual(audit.owed(run, slug).todo, [])  # its own block: it owes nothing
+        self.assertEqual(precheck.attempt_doc(run, slug).status, "blocked")
+        ops.marker_stop(self.proj)
+        second = ops.dispatch(self.con, run, "/devices", brief.Order(mode="precheck"))
+        self.assertNotEqual(run_folder.brief_fields(run, slug).run_id, run_a)
+        (todo,) = audit.owed(run, second["slug"]).todo
+        self.assertIn("record live check TC-1 #1", todo)
+        doc = precheck.attempt_doc(run, slug)
+        self.assertEqual((doc.status, doc.block_scope, doc.summary), ("ok", "", ""))
+        self.assertEqual(precheck.load(run).status, "blocked")  # the file keeps it as it was recorded
+        ops.marker_stop(self.proj)
+
     def test_an_operational_action_is_on_the_clock_under_time_rules(self):
         """The live-effect words missed `Reboot device ...` and `Push firmware to receiver ...`: with no window
         parameter they ran by day under a night-only rule. Under time rules every approved operational item but a
