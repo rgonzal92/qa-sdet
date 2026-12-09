@@ -9,7 +9,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import core, impact_map, md, plan_file, run_folder, scrub, workspace
+from . import core, impact_map, plan_file, run_folder, scrub, workspace
 from .plan_file import entries
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -339,7 +339,8 @@ def merged_cases(
         elif n < len(plan_cases) and len(keys) == 1 and not named:
             tk, mine = keys[0], keys[:1]  # a one-ticket plan: a case naming none is its (an explorer's own case isn't)
         if not cid or cid in seen:
-            what = md.one_line(core.short(c.get("title") or c.get("expected") or "untitled", 60))
+            # plain: each output escapes a warning once where it writes it (found by the audit, #200)
+            what = " ".join(core.short(c.get("title") or c.get("expected") or "untitled", 60).split())
             warnings.append(
                 f"plan.json: case '{what}' "
                 + (f"repeats id {cid}" if cid else "has no id")

@@ -972,11 +972,13 @@ class MergedCases(Base):
                 {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save 130"},
                 {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-2", "title": "Reject 131"},  # added by hand in --review
                 {"ticket": "PROJ-1", "ac": "AC-2", "title": "Reject 0"},
+                {"ticket": "PROJ-1", "ac": "AC-2", "title": "Units & <b>"},
             ],
         }
         d = self.rundir(plan=plan)
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
+        self.assertIn("case 'Units &amp; &lt;b>' has no id;", r)  # escaped once: the warning is kept plain (#200)
         self.assertIn("- Problem reading this folder: plan.json: case 'Reject 131' repeats id TC-1", r)
         self.assertIn("## Problems reading this folder", report.render_handoff(d))
         self.assertIn(
