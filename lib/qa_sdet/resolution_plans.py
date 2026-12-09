@@ -40,8 +40,9 @@ _ENTITY_HINT_RE = re.compile(
 @core.record
 class ResolutionPlan:
     """One option of a blocker's question (GLOSSARY: Resolution plan). Its identity, what `apply` compares with the
-    plan `precheck-plans` showed, is all of it but the clock's part: its action, target, parameters (`parameters`) and
-    its blocker's cases; its window is solved again, and its words follow."""
+    plan `precheck-plans` showed, is all of it but the clock's part (`_identity`): its action, target, parameters
+    (`parameters`) and its blocker's cases, its approval but its id, and the words it was shown in; only its window is
+    solved again."""
 
     id: str  # P1..P4: its place in its blocker's list
     label: str  # the question's option, `(Recommended)` on the recommended one
@@ -176,8 +177,9 @@ def propose(
 ) -> list[Blocker]:
     """`qa-mem precheck-plans`: 2-4 complete resolution plans for every failed, errored or stale live check's blocker,
     each filling target, window, baseline, cleanup, changes, residual risk and unblocks with no blank parameter. They
-    are saved in .data/precheck.json as the plans shown, in place of those shown before, and returned as shown
-    (scrubbed). `rules`: qa-rules.md's text (read from the project when None); `tz`: the agency timezone (--tz)."""
+    are saved in .data/precheck.json as the plans shown, in place of those shown before (nothing is saved in an
+    unreadable one), and returned as shown (scrubbed). `rules`: qa-rules.md's text (read from the project when
+    None); `tz`: the agency timezone (--tz)."""
     run = run_folder.require_dir(run_dir, "precheck-plans")
     shown = _as_shown(_draft(plan, run, now=now, rules=rules, tz=tz))
     precheck.save_proposal(run, [b.to_json() for b in shown])
@@ -887,10 +889,29 @@ class _Pick:
     reviewed: bool = False  # approve: the approvals block is reviewed after the edit
 
 
-def _find(blockers: Sequence[Blocker], cid: str, pid: str) -> tuple[Blocker | None, ResolutionPlan | None]:
-    """The blocker of case `cid` and its plan `pid`, each None when there is none."""
-    b = next((b for b in blockers if b.blocker_id == cid or cid in b.cases), None)
-    return b, next((p for p in b.plans if p.id.upper() == pid), None) if b else None
+@core.record
+class _Found:
+    """A pick looked up among blockers (`_find`)."""
+
+    blocker: Blocker | None  # the blocker `precheck-apply` was given, None when it names none or several
+    plan: ResolutionPlan | None  # its plan of the id given, None when it has none
+    several: tuple[str, ...] = ()  # the ids of the blockers holding a case that is no blocker's id, when 2 or more
+
+
+def _find(blockers: Sequence[Blocker], cid: str, pid: str) -> _Found:
+    """The blocker `cid` names and its plan `pid`: the blocker whose id it is, else the one blocker holding case
+    `cid`; none when no blocker holds it, or when several do (`several`, their ids to choose from)."""
+    b = next((b for b in blockers if b.blocker_id == cid), None)
+    if b is None:
+        holding = [b for b in blockers if cid in b.cases]
+        if len(holding) > 1:
+            return _Found(None, None, tuple(b.blocker_id for b in holding))
+        b = holding[0] if holding else None
+    return _Found(b, next((p for p in b.plans if p.id.upper() == pid), None) if b else None)
+
+
+def _several_said(cid: str, ids: Sequence[str]) -> str:
+    return f"{cid} is a case of several blockers: give one of their ids ({', '.join(ids)})"
 
 
 def apply(
@@ -902,23 +923,30 @@ def apply(
     rules: str | None = None,
     tz: str = "",
 ) -> str:
-    """`qa-mem precheck-apply`: apply the plan `precheck-plans` showed as `plan_id` for the blocker of `case_id`
-    directly to plan.json (and the precheck results) so dispatch needs no further question (C4). The plans are
-    drafted again from the raw plan under plan.json's lock: the pick's window is solved for the clock now (the output
-    says when it moved); a pick whose action, target, parameters or cases differ from the plan shown, or whose blocker
-    is gone, is refused, plan.json left as it is, and the plans as they are now are printed and saved as the ones
-    shown. Refused too: no plans shown yet, or a pick they did not show."""
+    """`qa-mem precheck-apply`: apply the plan `precheck-plans` showed as `plan_id` for the blocker `case_id` names
+    (`_find`: its id, else the one blocker holding that case) directly to plan.json (and the precheck results) so
+    dispatch needs no further question (C4). The plans are drafted again from the raw plan under plan.json's lock: the
+    pick's window is solved for the clock now (the output says when it moved); a pick that differs from the plan shown
+    in anything else (`_identity`), or whose blocker is gone, is refused, plan.json left as it is, and the plans as
+    they are now are printed and saved as the ones shown. Refused too: an unreadable .data/precheck.json (never
+    replaced), no plans shown yet, a case of several blockers, or a pick they did not show."""
     run = run_folder.require_dir(run_dir, "precheck-apply")
     cid = workspace.flat(case_id)
     pid = workspace.flat(plan_id).upper()
     if not cid or not pid:
         raise core.BadInput("precheck-apply: give <case-id> and <plan-id> (e.g. TC-1 P1)")
-    stored = precheck.load(run).proposal
+    doc = precheck.load(run)
+    if doc.unreadable:
+        raise core.BadInput(f"precheck-apply: {precheck.unreadable_said(run, doc.unreadable)}")
+    stored = doc.proposal
     if stored is None:
         raise core.BadInput(
             f"precheck-apply: no plans were proposed for this run folder: run `qa-mem precheck-plans '{run}'` first"
         )
-    shown_b, shown_p = _find([Blocker.from_json(b) for b in stored], cid, pid)
+    found = _find([Blocker.from_json(b) for b in stored], cid, pid)
+    shown_b, shown_p = found.blocker, found.plan
+    if found.several:
+        raise core.BadInput(f"precheck-apply: {_several_said(cid, found.several)}, as precheck-plans showed them")
     if shown_b is None:
         raise core.BadInput(
             f"precheck-apply: precheck-plans showed no blocker for {cid}: run `qa-mem precheck-plans '{run}'` to see "
@@ -948,29 +976,52 @@ def apply(
 def _repick(fresh: list[Blocker], shown: tuple[Blocker, ResolutionPlan], cid: str, pid: str) -> _Pick:
     """The pick among the plans drafted again: the same plan as shown but for its window, or a refusal."""
     now_shown = _as_shown(fresh)
-    now_b, now_p = _find(now_shown, cid, pid)
-    raw_b, raw_p = _find(fresh, cid, pid)
+    now, raw = _find(now_shown, cid, pid), _find(fresh, cid, pid)
+    now_b, now_p, raw_b, raw_p = now.blocker, now.plan, raw.blocker, raw.plan
     head = f"precheck-apply: {cid} {pid} is not the plan precheck-plans showed"
-    if now_b is None or raw_b is None:
+    if now.several or raw.several:
+        why = _several_said(cid, now.several or raw.several)
+    elif now_b is None or raw_b is None:
         why = f"its blocker is gone: {cid} has no failed or stale live check now"
     elif now_p is None or raw_p is None:
         why = f"its blocker has no {pid} now"
     else:
-        shown_b, shown_p = shown
-        changed = [
-            name
-            for name, then, now in (
-                ("action", shown_p.action, now_p.action),
-                ("target", shown_p.target, now_p.target),
-                ("parameters", shown_p.parameters(), now_p.parameters()),
-                ("cases", shown_b.cases, now_b.cases),
-            )
-            if then != now
-        ]
-        if not changed:
+        then_said, now_said = _identity(*shown), _identity(now_b, now_p)
+        differ = [k for k in dict.fromkeys([*then_said, *now_said]) if then_said.get(k) != now_said.get(k)]
+        if not differ:
             return _Pick(shown=now_shown, refusal="", blocker=raw_b, plan=raw_p, said=now_p)
-        why = f"{', '.join(changed)} changed"
+        why = f"{', '.join([k for k in differ if k in _IDENTITY] or differ)} changed"
     return _Pick(shown=now_shown, refusal=f"{head} ({why}). The plans now, saved as the ones shown; ask again:")
+
+
+_IDENTITY = ("action", "target", "parameters", "cases")  # what a refusal names first when it changed
+_WINDOW_SAID = "<window>"  # a window's text in the words compared
+
+
+def _identity(b: Blocker, p: ResolutionPlan) -> dict[str, object]:
+    """What `apply` compares of a plan with the one `precheck-plans` showed, both scrubbed, by the name a refusal
+    gives it: all it writes (its action, target, parameters and blocker's cases; its approval's other fields; an
+    out_of_scope's reason, a read-only search's page) but its window and its approval's id, and every word it was
+    shown in, any window of its blocker's plans in them read as one (`_WINDOW_SAID`)."""
+    wins = sorted({q.window for q in b.plans if q.window}, key=len, reverse=True)
+
+    def unwindowed(v: object) -> object:
+        if isinstance(v, str):
+            for w in wins:
+                v = v.replace(w, _WINDOW_SAID)
+            return v
+        return [unwindowed(x) for x in v] if isinstance(v, list) else v
+
+    patch = p.approval_patch or {}
+    shown = p.to_json()
+    return {
+        "action": p.action,
+        "target": p.target,
+        "parameters": p.parameters(),
+        "cases": b.cases,
+        **{f"approval {k}": v for k, v in patch.items() if k not in ("id", "parameters")},
+        **{k: unwindowed(v) for k, v in shown.items() if k not in ("id", "window", "approval_patch", *_IDENTITY)},
+    }
 
 
 def _edit(raw: JsonObj, run: Path, pick: _Pick) -> bool:

@@ -292,8 +292,12 @@ def cmd_precheck_plans(args: list[str]) -> int | None:
     if not isinstance(plan, dict):
         raise core.BadInput(f"precheck-plans: {run_folder.plan(run)} is {why or 'no JSON object'}")
     blockers = resolution_plans.propose(plan, run, tz=o.get("--tz") or "")
+    unreadable = precheck.load(run).unreadable  # then propose stored nothing: said after the plans
+    unstored = f"precheck-plans: nothing stored: {precheck.unreadable_said(run, unreadable)}" if unreadable else ""
     if o.get("--json"):
         print(json.dumps([b.to_json() for b in blockers], indent=1, ensure_ascii=False))
+        if unstored:
+            print(unstored, file=sys.stderr)
     else:
         if not blockers:
             missing = [ev for ev in precheck.evaluate(plan, run) if ev.state == "missing"]
@@ -305,6 +309,8 @@ def cmd_precheck_plans(args: list[str]) -> int | None:
                 )
                 return 0
         print(resolution_plans.format_plans(blockers, run))
+        if unstored:
+            print(f"\n{unstored}")
     return 0
 
 

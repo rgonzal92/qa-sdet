@@ -1,12 +1,12 @@
 """Live checks (GLOSSARY: Live check, Precheck; ADR 0005, ADR 0013): read-only verification of live app state before
 approvals are asked. Reads a plan's `cases[].live_checks[]` (`plan_checks`); owns `.data/precheck.json` (`load`; written
 only through `qa-mem precheck-record`, `page-start` in precheck mode and the resolution plans' propose and apply): each
-check's recorded result and the resolution plans `precheck-plans` last showed (`save_proposal`; their shape is
-resolution_plans'); coordinator-recorded `BLOCKED (blocked_by: precheck)` cases in `.data/run-precheck.json`
-(`qa-mem precheck-block`); window/TTL/build freshness (`evaluate`, an approved window read by windows), the checks a
-resolution plan is drafted for (`unresolved`), and the plan lint's live-check warnings and the dispatch gate's refusals,
-each a plan_file.LintItem (`case_lint_warnings`, `refusals`). Imports core, plan_file, run_folder, approvals, scrub,
-windows and workspace."""
+check's recorded result and the resolution plans `precheck-plans` last showed (`save_proposal`, never in an
+unreadable file: `unreadable_said`; their shape is resolution_plans'); coordinator-recorded `BLOCKED (blocked_by:
+precheck)` cases in `.data/run-precheck.json` (`qa-mem precheck-block`); window/TTL/build freshness (`evaluate`, an
+approved window read by windows), the checks a resolution plan is drafted for (`unresolved`), and the plan lint's
+live-check warnings and the dispatch gate's refusals, each a plan_file.LintItem (`case_lint_warnings`, `refusals`).
+Imports core, plan_file, run_folder, approvals, scrub, windows and workspace."""
 
 from __future__ import annotations
 
@@ -706,9 +706,21 @@ def unresolved(plan: JsonObj, run_dir: str | Path, *, now: datetime | None = Non
 # ---------- what a resolution plan leaves in .data/precheck.json ----------
 def save_proposal(run: Path, blockers: list[JsonObj]) -> None:
     """Keep the resolution plans just shown (each blocker as `precheck-plans --json` prints it) as the ones
-    `precheck-apply` applies, in place of any shown before; the recorded results stay as they are."""
+    `precheck-apply` applies, in place of any shown before; the recorded results stay as they are. An unreadable
+    file is left as it is: nothing is stored (`unreadable_said`)."""
     with workspace.qa_out_lock(run):
-        _save_doc(run, core.replace(load(run), proposal=list(blockers)))
+        doc = load(run)
+        if not doc.unreadable:
+            _save_doc(run, core.replace(doc, proposal=list(blockers)))
+
+
+def unreadable_said(run: Path, why: str) -> str:
+    """What precheck-plans and precheck-apply say of an unreadable .data/precheck.json (`why`, its error), which
+    neither replaces: the precheck runs again."""
+    return (
+        f"{run_folder.precheck(run)} is unreadable ({why}): run the precheck again "
+        f"(`qa-mem dispatch '{run}' --route '<route>' --mode precheck`) to record its live checks afresh"
+    )
 
 
 def resolve_checks(run: Path, checks: Iterable[tuple[str, int]], note: str) -> None:

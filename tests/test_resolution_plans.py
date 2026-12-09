@@ -726,6 +726,129 @@ class AppliedAsPicked(Base):
                 self.assertEqual(saved, _json(resolution_plans.propose(plan_file.load(run), run)))  # what it showed
                 resolution_plans.apply(run, "TC-1", pick)  # asked again: applied as now shown
 
+    def test_apply_refuses_an_approval_whose_other_words_changed(self):
+        """Everything the pick writes but its window and a fresh id is compared: the approval's summary, kind or rule
+        edited after precheck-plans showed it is refused, plan.json left as it is."""
+
+        def edit_item(**changes):
+            raw = json.loads(run_folder.plan(run).read_text())
+            raw["approvals"]["items"][0].update(changes)
+            run_folder.plan(run).write_text(json.dumps(raw, indent=1))
+
+        for n, (what, changes) in enumerate(
+            (
+                ("approval summary", {"summary": "Delete Device-101"}),
+                ("approval kind", {"kind": "operational"}),
+                ("approval rule", {"rule": "Device edits need the lead's approval."}),
+            )
+        ):
+            with self.subTest(what):
+                run, _ = self._devices_run(f"PROJ-94{n}-words")
+                self._fail(run, "0 protocol B devices", candidates=("Device-202",))
+                [b] = resolution_plans.propose(plan_file.load(run), run)
+                self.assertEqual((b.plans[0].action, b.plans[0].target), ("approve", "Device-202"))
+                edit_item(**changes)
+                before = run_folder.plan(run).read_bytes()
+                with self.assertRaises(core.BadInput) as said:
+                    resolution_plans.apply(run, "TC-1", "P1")
+                msg = str(said.exception)
+                self.assertIn("precheck-apply: TC-1 P1 is not the plan precheck-plans showed (", msg)
+                self.assertIn(what, msg)
+                self.assertEqual(run_folder.plan(run).read_bytes(), before)
+                patch = precheck.load(run).proposal[0]["plans"][0]["approval_patch"]  # the plans now, as shown
+                for k, v in changes.items():
+                    self.assertIn(v, patch[k])
+                resolution_plans.apply(run, "TC-1", "P1")  # asked again: applied as now shown
+                item = approvals.read(plan_file.load(run)).items[0]
+                self.assertEqual(item.status, "approved")
+                self.assertEqual({k: getattr(item, k) for k in changes}, {k: patch[k] for k in changes})
+
+    def _two_blockers_run(self, folder, cases):
+        """APR-1 names no case and covers /a; each case's live checks on the routes given."""
+        apr = {"id": "APR-1", "kind": "data_change", "summary": "Edit records on /a", "target": "Record-101",
+               "routes": ["/a"], "parameters": {"cleanup": "Restore the record"}, "status": "pending"}  # fmt: skip
+        plan = _ticket_plan(
+            [
+                {
+                    "id": cid,
+                    "route": routes[0],
+                    "steps": ["Open the record", "Edit its name", "Save"],
+                    "live_checks": [{"route": r, "check": f"An eligible record on {r}", "expect": "1"} for r in routes],
+                }
+                for cid, routes in cases
+            ],
+            items=[apr],
+            reviewed=False,
+        )
+        run = self._make_run(folder, plan)
+        for cid, routes in cases:
+            for i, _ in enumerate(routes, 1):
+                precheck.record_check(
+                    run, precheck.RecordInput(case_id=cid, index=i, status="fail", observed="0 eligible records")
+                )
+        return run, plan
+
+    def test_a_blocker_id_picks_its_own_blocker(self):
+        """TC-2 and TC-1 share APR-1's blocker (its id TC-2); TC-1's check on /b is a blocker of its own (its id TC-1):
+        `precheck-apply … TC-1`, printed under the second, applies the second's plan, not the first's."""
+        run, plan = self._two_blockers_run("PROJ-950-ids", (("TC-2", ["/a"]), ("TC-1", ["/a", "/b"])))
+        shown = resolution_plans.propose(plan, run)
+        self.assertEqual([(b.blocker_id, b.cases) for b in shown], [("TC-2", ("TC-2", "TC-1")), ("TC-1", ("TC-1",))])
+        self.assertIn("precheck-apply '" + str(run) + "' TC-1 <P1..P4>", resolution_plans.format_plans(shown, run))
+        resolution_plans.apply(run, "TC-1", "P4")  # the skip of TC-1's own blocker
+        self.assertEqual(precheck.blocked_ids(run), {"TC-1"})
+        self.assertEqual(approvals.read(plan_file.load(run)).items[0].status, "pending")
+
+    def test_a_case_of_several_blockers_is_refused(self):
+        """TC-3 is in two blockers and is neither's id: refused, naming the ids to choose from, nothing written."""
+        run, plan = self._two_blockers_run(
+            "PROJ-951-ambiguous", (("TC-1", ["/a"]), ("TC-2", ["/b"]), ("TC-3", ["/a", "/b"]))
+        )
+        plan["approvals"]["items"].append(
+            {**plan["approvals"]["items"][0], "id": "APR-2", "routes": ["/b"], "summary": "Edit records on /b"}
+        )
+        run_folder.plan(run).write_text(json.dumps(plan, indent=1))
+        shown = resolution_plans.propose(plan, run)
+        self.assertEqual(
+            [(b.blocker_id, b.cases) for b in shown], [("TC-1", ("TC-1", "TC-3")), ("TC-2", ("TC-2", "TC-3"))]
+        )
+        before = run_folder.plan(run).read_bytes()
+        with self.assertRaisesRegex(core.BadInput, r"TC-3 .*several blockers.*TC-1, TC-2"):
+            resolution_plans.apply(run, "TC-3", "P4")
+        self.assertEqual(run_folder.plan(run).read_bytes(), before)
+        self.assertEqual(precheck.blocked_ids(run), set())
+        resolution_plans.apply(run, "TC-2", "P4")  # a blocker's id is applied
+        self.assertEqual(precheck.blocked_ids(run), {"TC-2", "TC-3"})
+
+    def test_an_unreadable_precheck_json_is_never_replaced(self):
+        """precheck-plans prints its plans and says the file is unreadable and nothing is stored; precheck-apply
+        refuses with the same instruction. The file is left byte for byte."""
+        run, _ = self._devices_run()
+        path = run_folder.precheck(run)
+        path.write_bytes(path.read_bytes()[: len(path.read_bytes()) // 2])
+        truncated = path.read_bytes()
+        code, out, err = cli("precheck-plans", str(run))
+        self.assertEqual(code, 0, (out, err))
+        self.assertIn("### Blocker: TC-1", out)
+        self.assertRegex(
+            out, r"nothing stored: .*precheck\.json is unreadable \(JSONDecodeError\): run the precheck again"
+        )
+        self.assertEqual(path.read_bytes(), truncated)
+        code, out, err = cli("precheck-plans", str(run), "--json")
+        self.assertEqual(code, 0, (out, err))
+        self.assertEqual(json.loads(out)[0]["blocker_id"], "TC-1")
+        self.assertIn("is unreadable (JSONDecodeError): run the precheck again", err)
+        self.assertEqual(path.read_bytes(), truncated)
+        before = run_folder.plan(run).read_bytes()
+        code, out, err = cli("precheck-apply", str(run), "TC-1", "P4")
+        self.assertEqual(code, 2, (out, err))
+        self.assertRegex(
+            err, r"precheck-apply: .*precheck\.json is unreadable \(JSONDecodeError\): run the precheck again"
+        )
+        self.assertNotIn("no plans were proposed", err)
+        self.assertEqual(path.read_bytes(), truncated)
+        self.assertEqual(run_folder.plan(run).read_bytes(), before)
+
     def test_apply_refuses_when_the_blocker_is_gone(self):
         run, plan = self._devices_run()
         resolution_plans.propose(plan, run)
