@@ -81,6 +81,28 @@ class Adf(unittest.TestCase):
         self.assertEqual([n["type"] for n in nested], ["paragraph", "bulletList"])  # the indented item nests
         self.assertNotIn("", texts(doc))  # ADF refuses an empty text node
 
+    def test_a_links_balanced_parentheses_and_a_bare_urls_underscores_stay_in_the_url(self):
+        """#221: a link was cut at its first `)`, and a bare URL's `_x_` read as italics, so Jira got a wrong URL."""
+        para = bug_ticket.markdown_to_adf("See [docs](https://qa.example.com/wiki/Foo_(bar)) now")["content"][0]
+        self.assertEqual(
+            para["content"],
+            [
+                {"type": "text", "text": "See "},
+                {
+                    "type": "text",
+                    "text": "docs",
+                    "marks": [{"type": "link", "attrs": {"href": "https://qa.example.com/wiki/Foo_(bar)"}}],
+                },
+                {"type": "text", "text": " now"},
+            ],
+        )
+        url = "https://qa.example.com/api/_search_/zones?sort=_name_"
+        para = bug_ticket.markdown_to_adf(f"Open {url} and _this_")["content"][0]
+        self.assertEqual(
+            para["content"],
+            [{"type": "text", "text": f"Open {url} and "}, {"type": "text", "text": "this", "marks": [{"type": "em"}]}],
+        )
+
     def test_a_link_to_anything_but_the_web_is_never_a_link(self):
         doc = bug_ticket.markdown_to_adf("[x](javascript:alert(1)) [y](ftp://a/b)")
         self.assertFalse([m for c in doc["content"][0]["content"] for m in c.get("marks", []) if m["type"] == "link"])

@@ -380,8 +380,11 @@ def strip_local_refs(md: str, bases) -> tuple[str, list[str], list[str]]:
     return out, list(dict.fromkeys(found)), warnings
 
 
+# a link's destination keeps one level of balanced parentheses (`Foo_(bar)`), and a bare web URL is text as written,
+# read before the emphasis rules so its underscores stay in it (#221)
 INLINE_RE = re.compile(
-    r"\\(?P<esc>[\\`*_\[\]()~|])|`(?P<code>[^`]+)`|\[(?P<text>[^\][\n]+)\]\((?P<href>[^)\s]+)\)|\*\*(?P<strong>.+?)\*\*|"
+    r"\\(?P<esc>[\\`*_\[\]()~|])|`(?P<code>[^`]+)`|"
+    r"\[(?P<text>[^\][\n]+)\]\((?P<href>(?:[^()\s]|\([^()\s]*\))+)\)|(?P<url>\bhttps?://\S+)|\*\*(?P<strong>.+?)\*\*|"
     r"(?<![*\w])\*(?P<em>[^*\s](?:[^*]*[^*\s])?)\*(?![*\w])|(?<!\w)_(?P<em2>[^_\s](?:[^_]*[^_\s])?)_(?!\w)"
 )
 _CODE_OR_ESC_RE = re.compile(r"\\.|`[^`]+`")
@@ -403,8 +406,8 @@ def _inline(text: str, marks=()) -> list[JsonObj]:
     pos = 0
     for m in INLINE_RE.finditer(text):
         add(text[pos : m.start()], marks)
-        if m.group("esc") is not None:
-            add(m.group("esc"), marks)
+        if m.group("esc") is not None or m.group("url") is not None:
+            add(m.group("esc") or m.group("url"), marks)
         elif m.group("code") is not None:
             add(
                 m.group("code"), (*[k for k in marks if k["type"] == "link"], {"type": "code"})
