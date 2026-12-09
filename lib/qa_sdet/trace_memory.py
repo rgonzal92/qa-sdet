@@ -162,10 +162,29 @@ NOTHING_ANCHORED = "no valid source files anchored"
 HOW_TO_NAME_A_FILE = 'name each file as {"repo": "<the repository\'s folder, absolute>", "src": "<its path inside it>"}'
 
 
+def _out_of_a_link(path: str) -> bool:
+    """Whether a `..` in an absolute path steps back out of a link: the system goes to the parent of the link's
+    target there, which the path's text (normpath) does not show."""
+    drive, rest = os.path.splitdrive(path)
+    if os.altsep:
+        rest = rest.replace(os.altsep, os.sep)
+    walked: list[str] = []
+    for part in rest.split(os.sep):
+        if part == "..":
+            if walked and os.path.islink(os.path.join(drive + os.sep, *walked)):
+                return True
+            walked = walked[:-1]
+        elif part not in ("", "."):
+            walked.append(part)
+    return False
+
+
 def _split_absolute(path: str, raw_repo: str, fallbacks: Sequence[str]) -> tuple[str, str]:
     """(repo, path inside it) of an absolute path: the nearest folder above it that is the repo it names, else a known
     folder, else (no repo named) its git repository. The path is cut as written, never resolved, so a link inside the
-    repo is still refused where the file is read."""
+    repo is still refused where the file is read; a `..` out of a link is refused here, before normpath undoes it."""
+    if _out_of_a_link(path):
+        return "", ""
     norm = os.path.normpath(path)
     homes = {os.path.realpath(os.path.expanduser(raw_repo))} if raw_repo else set(fallbacks)
     above = [norm]

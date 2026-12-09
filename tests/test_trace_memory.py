@@ -1383,3 +1383,24 @@ class MemoryCorrections(MemBase):
         with mock.patch.object(core, "git", side_effect=fake_git):
             meta = trace_memory.live_repo_meta([str(fake_reftable)])
         self.assertEqual(meta[str(fake_reftable)], {"exists": True, "branch": "main", "head": fake_sha})
+
+
+class PlaceThroughLinks(MemBase):
+    """#195: an absolute path is cut as the operating system reads it: a `..` that steps back out of a link is never
+    undone by its text alone."""
+
+    def test_a_dotdot_after_a_link_is_never_placed_in_the_folder_it_is_written_under(self):
+        w = self.t / "W"
+        for name in ("app", "ui"):
+            (w / name / "src").mkdir(parents=True)
+            (w / name / "src/x.ts").write_text(f"export const where = '{name}';\n")
+        (w / "app/link").symlink_to(w / "ui/src")
+        fallbacks = [os.path.realpath(w / "app"), os.path.realpath(w / "ui")]
+        roots = source_files.forbidden_roots()
+        placed = trace_memory._place(str(w / "app/link/../src/x.ts"), fallbacks, roots)
+        self.assertIn(placed, {("", ""), (os.path.realpath(w / "ui"), "src/x.ts")})
+        # a `..` out of a real folder is the folder above it, as written
+        self.assertEqual(
+            trace_memory._place(str(w / "app/src/../src/x.ts"), fallbacks, roots),
+            (os.path.realpath(w / "app"), "src/x.ts"),
+        )
