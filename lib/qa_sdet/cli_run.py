@@ -787,11 +787,19 @@ def cmd_browsers(args: list[str]) -> int | None:  # what C1 offers when it asks 
 
 
 def cmd_hash(args: list[str]) -> int | None:  # same normalisation as ingest, so draft and DB hashes match
-    from . import scrub
+    from . import bug_memory, scrub
 
     if len(args) < 2:
         return usage.error("hash")
-    print(core.bug_hash(core.norm_route(args[0]), core.cap(scrub.redact(" ".join(args[1:])))))
+    route, symptom = core.norm_route(args[0]), core.cap(scrub.redact(" ".join(args[1:])))
+    con = core.connect_ro()  # read-only: another page's bug may hold this hash (#182); no DB, no bug yet
+    if con is None:
+        print(core.bug_hash(route, symptom))
+        return 0
+    try:
+        print(bug_memory.new_hash(con, route, symptom))
+    finally:
+        con.close()
     return 0
 
 

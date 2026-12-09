@@ -776,7 +776,17 @@ def norm(s: object) -> str:
 
 
 def bug_hash(route: object, symptom: object) -> str:
+    """A bug's hash: its route and symptom as `norm` reads them. Never changed: drafts, run files and Jira comments
+    hold these. `norm` folds pages memory keeps apart (`/Admin/Users`, `/admin/users`) into one text, so a bug on the
+    second gets page_bug_hash when the first has this one (bug_memory.new_hash)."""
     return hashlib.sha1(f"{norm(route)}|{norm(symptom)}".encode(), usedforsecurity=False).hexdigest()[:12]
+
+
+def page_bug_hash(route: object, symptom: object) -> str:
+    """The hash of a bug whose bug_hash another page's bug holds already: bug_hash's text with `|` and the route as
+    memory keeps its pages (norm_route: letter case and punctuation kept) after it, so each page has its own."""
+    text = f"{norm(route)}|{norm(symptom)}|{norm_route(route)}"
+    return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 # a Jira key, the one rule (workspace.KEY_RE is this): upper case letters, digits or underscore, two characters or

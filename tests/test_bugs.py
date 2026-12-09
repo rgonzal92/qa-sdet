@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -929,6 +930,75 @@ class BugMemory(MemBase):
         h = core.bug_hash("/a", "Boom")
         self.assertEqual(bug_memory.set_status(self.con, h[:8], "FIXED"), (True, f"updated {h} -> FIXED"))
         self.assertFalse(bug_memory.set_status(self.con, "", "FIXED")[0])  # every bug matches '': none changes
+
+
+class BugOnAnotherPage(MemBase):
+    """Issue #182: core.bug_hash reads the route as core.norm does (lower case, punctuation as spaces), so two pages
+    memory keeps apart (`/Admin/Users` and `/admin/users`) gave one hash for one symptom. The newcomer is another bug
+    with a hash that also covers its route; a FIXED bug turns REGRESSED only when seen again on its own page."""
+
+    SYMPTOM = "Save button does nothing"
+
+    def sight(self, route, title="Users: save does nothing", **extra):
+        bug = {"route": route, "title": title, "symptom": self.SYMPTOM, **extra}
+        run = {"run_id": f"r-{time.time_ns()}", "build": "1.0", "pages": [{"route": route}], "bugs": [bug]}
+        ingest.ingest(self.con, run)
+
+    def rows(self):
+        return [tuple(r) for r in self.con.execute("SELECT hash, page, status, seen_count FROM bugs ORDER BY rowid")]
+
+    def test_a_bug_on_another_page_with_the_same_hash_is_a_new_bug(self):
+        first = core.bug_hash("/Admin/Users", self.SYMPTOM)
+        self.assertEqual(first, core.bug_hash("/admin/users", self.SYMPTOM))  # the collision this fixes
+        second = core.page_bug_hash("/admin/users", self.SYMPTOM)
+        self.assertNotEqual(first, second)
+        self.sight("/Admin/Users")
+        self.assertEqual(bug_memory.set_status(self.con, first, "FIXED", "PROJ-7")[0], True)
+        self.sight("/admin/users", title="Lower-case page: save does nothing")
+        self.assertEqual(self.rows(), [(first, "/Admin/Users", "FIXED", 1), (second, "/admin/users", "OPEN", 1)])
+        self.sight("/admin/users")  # seen again on its page: the second bug's sighting
+        self.sight("/Admin/Users")  # and the first page's: its own bug regresses
+        self.assertEqual(self.rows(), [(first, "/Admin/Users", "REGRESSED", 2), (second, "/admin/users", "OPEN", 2)])
+        self.assertEqual(
+            core.page_bug_hash("/reports/daily-summary", "x"), core.page_bug_hash("/reports/daily-summary", "x")
+        )
+        self.assertNotEqual(core.page_bug_hash("/a/b", "x"), core.page_bug_hash("/a-b", "x"))
+
+    def test_the_hash_the_explorer_is_given_is_the_one_memory_stores(self):
+        """`qa-mem hash` and bug-match hand the explorer its new bug's hash: the run file gives it back as `hash`."""
+        self.sight("/reports/daily-summary")
+        self.con.commit()
+        second = core.page_bug_hash("/reports/daily/summary", self.SYMPTOM)
+        self.assertEqual(qa_mem("hash", "/reports/daily/summary", self.SYMPTOM), (0, f"{second}\n", ""))
+        own = core.bug_hash("/reports/daily-summary", self.SYMPTOM)
+        self.assertEqual(qa_mem("hash", "/reports/daily-summary", self.SYMPTOM), (0, f"{own}\n", ""))
+        self.assertIn(f"hash {second}", memory.bug_match(self.con, "/reports/daily/summary", self.SYMPTOM))
+        self.sight("/reports/daily/summary", hash=second)
+        self.assertEqual(
+            self.rows(), [(own, "/reports/daily-summary", "OPEN", 1), (second, "/reports/daily/summary", "OPEN", 1)]
+        )
+        self.assertNotIn(own, cards.card(self.con, "/reports/daily/summary"))
+
+    def test_the_first_hash_given_on_another_page_is_still_the_newcomer(self):
+        """A run file written before memory had the first page's bug holds the first hash for its own bug."""
+        first = core.bug_hash("/#/zones", self.SYMPTOM)
+        self.sight("/#/zones")
+        self.sight("/zones", hash=first)
+        self.assertEqual(
+            self.rows(),
+            [(first, "/#/zones", "OPEN", 1), (core.page_bug_hash("/zones", self.SYMPTOM), "/zones", "OPEN", 1)],
+        )
+
+    def test_a_fixed_bug_named_from_another_page_is_sighted_there_without_regressing(self):
+        """An explorer that names a known bug's hash on another page (a shared endpoint) reports a sighting: it counts,
+        and the FIXED bug stays FIXED until it shows on its own page."""
+        first = core.bug_hash("/zones", self.SYMPTOM)
+        self.sight("/zones")
+        bug_memory.set_status(self.con, first, "FIXED")
+        self.sight("/maps", hash=first)
+        self.assertEqual(self.rows(), [(first, "/zones", "FIXED", 2)])
+        self.sight("/zones")
+        self.assertEqual(self.rows(), [(first, "/zones", "REGRESSED", 3)])
 
 
 class BugReference(unittest.TestCase):

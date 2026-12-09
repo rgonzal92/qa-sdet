@@ -328,8 +328,8 @@ def bug_match(con, route, symptom, endpoint=None, limit=3, run_dir=None):
 
     scored = bug_matches(con, route, symptom, endpoint)
     # the hash `qa-mem hash` and ingest give: the route normalised, the symptom scrubbed and capped (found by the code
-    # audit: a record page's draft carried a hash memory never stored)
-    new_hash = core.bug_hash(core.norm_route(route), core.cap(scrub.redact(symptom)))
+    # audit: a record page's draft carried a hash memory never stored), another page's own hash its own (#182)
+    new_hash = bug_memory.new_hash(con, core.norm_route(route), core.cap(scrub.redact(symptom)))
     new = f"NEW BUG (no match above is the same): hash {new_hash}"
     if run_dir:
         n = workspace.next_bug(run_dir)

@@ -56,7 +56,7 @@ Shared
 - `digest`: `plugin-log export`, the anonymizer
 
 Memory DB
-- `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED and its FILED again for a reopened ticket, `refile`), the reads several modules share (`bugs`, the sync JQL, each bug's state as memory keeps it, `states`: a `BugState` each, its Jira key as stored), DB path relocation (`move_paths`)
+- `bug_memory`: the bugs memory keeps and their sightings: the hash a new bug gets (`new_hash`: `core.bug_hash`, else `core.page_bug_hash` when another page's bug holds it; `hash` and bug-match's), every write and status move (a run's sighting, REGRESSED on its own page only and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED and its FILED again for a reopened ticket, `refile`), the reads several modules share (`bugs`, the sync JQL, each bug's state as memory keeps it, `states`: a `BugState` each, its Jira key as stored), DB path relocation (`move_paths`)
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `locators`: everything about a locator: its text rules (canonical spelling, frame, whether it lasts, and the JSON data Playwright's own calls build it again from: `parse_locator`, `parse_locator_chain`), the run's auto-locator side file, saving a page's locators in memory, one code-map row per locator (`codemap.one_per_locator` by `bare_locator`: the app's row over its tests'), the freshness rule and every read of them, `locators`, and what a page card shows of them (`card_locators`: LOCATORS, FRAME, the SAME SCREEN locators; never another page's, `misplaced`, the rule ingest's `owned` shares)
 - `scan`: the source classifier, `codemap-scan`
