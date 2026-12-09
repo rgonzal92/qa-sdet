@@ -124,12 +124,15 @@ DOUBTS = ("draft oracle", "draft case", "found on a page whose run")
 def _unapproved_pages(run_dir, runs, triaged=None):
     """{page: problem} of the runs that were approved to change nothing in the app and changed something, or sent calls
     that can (signals.run_changes). Found live: a HIGH bug seen only on a record its explorer had created without
-    approval was offered for filing."""
+    approval was offered for filing. A page is keyed as results.run_bugs keys a bug's `target` (core.keyed_route, its
+    query kept: #244)."""
     out = {}
     for name, r in runs:
         c = signals.run_changes(run_dir, name, r, triaged=(triaged or {}).get(name))
         if c and c["unapproved"]:
-            page = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
+            page = (
+                core.keyed_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
+            )
             out[page] = "found on a page whose run " + (
                 "changed app data it was not approved to change"
                 if c["unapproved_said"]

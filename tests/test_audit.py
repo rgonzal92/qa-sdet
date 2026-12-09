@@ -605,6 +605,23 @@ class AuditBugs(Rendering):
         self.assertEqual(self.issues(d), [])  # what it changed was approved
         self.assertIn("1. File the bug:", todo(d))
 
+    def test_a_bug_on_a_query_routed_page_whose_run_changed_data_unapproved_is_checked_first(self):
+        """#244: the unapproved page was keyed without its query and the bug with it, so `/form?tab=speed` lost the
+        doubt and the handoff said to file the bug."""
+        b = {"route": "/form?tab=speed", "title": "Speed accepts 131", "symptom": "131 saved", "severity": "HIGH",
+             "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}  # fmt: skip
+        run = {**RUN1, "target": "/form?tab=speed", "bugs": [b], "changes": ["created zone qa-sdet-zone-1"]}
+        d = self.rundir("2026-11-25-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", run)])
+        (d / "bugs/BUG-1.md").write_text(good_draft(results.stored_hash(b)))
+        (d / "repro/BUG-1.spec.ts").write_text(GOOD_SPEC)
+        (d / "evidence/BUG-1.png").write_bytes(b"png")
+        run_folder.brief(d, "form").write_text(self.NOTHING)
+        want = "found on a page whose run changed app data it was not approved to change"
+        self.assertEqual(self.issues(d), [(False, want)])
+        h = report.render_handoff(d)
+        self.assertIn(f". Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}\n", h)
+        self.assertNotIn("File the bug", h)
+
     def test_a_bug_on_a_page_whose_write_call_its_notes_name_read_only_is_filed(self):
         """A search sent as POST is the only call of a run approved to change nothing, and its notes name it read-only
         (run-json.md): no change to doubt the bug by."""
