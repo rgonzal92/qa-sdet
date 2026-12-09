@@ -91,9 +91,17 @@ class HookCase(Base):
         return marker
 
     def pw(
-        self, cmd="playwright-cli -s=qa snapshot", agent="qa-sdet:qa-explorer", failed=False, tool="Bash", banner=False
+        self,
+        cmd="playwright-cli -s=qa snapshot",
+        agent="qa-sdet:qa-explorer",
+        failed=False,
+        tool="Bash",
+        banner=False,
+        out=None,
+        page_url=None,
     ):
-        """One call as Claude Code runs it: the guard first (its request line in the trace), then PostToolUse."""
+        """One call as Claude Code runs it: the guard first (its request line in the trace), then PostToolUse. `out`:
+        what it printed (Claude Code's tool_response); `page_url`: the page Pi's bridge read from it."""
         data = {"tool_name": tool, "agent_type": agent, "cwd": str(self.proj), "tool_input": {"command": cmd}}
         subprocess.run(
             [sys.executable, str(ROOT / "hooks/pretooluse.py")],
@@ -105,7 +113,11 @@ class HookCase(Base):
         )
         data["hook_event_name"] = "PostToolUseFailure" if failed else "PostToolUse"
         return self.post(
-            data | ({"error": "Exit code 1"} if failed else {}) | ({"has_error_banner": True} if banner else {})
+            data
+            | ({"error": "Exit code 1"} if failed else {})
+            | ({"has_error_banner": True} if banner else {})
+            | ({"tool_response": {"stdout": out, "stderr": "", "interrupted": False}} if out is not None else {})
+            | ({"page_url": page_url} if page_url else {})
         )
 
     def written(self, rel, body, agent="qa-sdet:qa-explorer", tool="Write", run="r"):
@@ -351,6 +363,69 @@ class Hooks(HookCase):
             ],
         )  # fmt: skip
         self.assertNotIn("hook_error", [r.get("type") for r in self._read_plugin_log()])
+
+    def test_the_page_playwright_cli_printed_places_each_locator(self):
+        """Found live: a click on a shell's menu went to another page and the hook kept the brief's: 97 locators of a
+        dialog there were saved on the brief's page, with no route hint."""
+        self.config(qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"])
+        os.environ["QA_SDET_CONFIG"] = str(core.CONFIG)  # the hook's process reads the sandbox's config
+        run = self.proj / "qa-out/tickets/PROJ-1"
+        run_folder.data(run).mkdir(parents=True)
+        run_folder.brief(run, "zones").write_text("# Explorer brief: /zones\n\nroute: /zones\nslug: zones\n")
+        self.default_run(run_dir=str(run), slug="zones")
+        on = lambda path: (
+            f"### Ran Playwright code\n```js\nawait x;\n```\n### Page\n- Page URL: https://qa.example.com/app{path}\n- Page Title: T\n"
+        )
+        click = lambda loc: f'playwright-cli -s=qa click "{loc}"'
+        self.pw(click("getByTestId('stay')"), out=on("/zones"))
+        self.pw(click("getByRole('menuitem', { name: 'Rules' })"), out=on("/rules"))  # the menu goes to /rules
+        self.pw(click("getByTestId('RuleDialog-x')"), out=on("/rules"))
+        self.pw("playwright-cli -s=qa click e12", out=on("/zones"))  # a ref: no locator, only where it went
+        self.pw(click("getByTestId('a')") + " && " + click("getByTestId('b')"), out=on("/zones") + on("/alarms"))
+        self.pw(click("getByTestId('pi')"), page_url="https://qa.example.com/app/alarms")  # Pi sends the URL alone
+        self.pw(click("getByTestId('err')"), out="### Error\nTimeout\n" + on("/x"))
+        # an act before a goto keeps its page and its place before the goto's hint
+        self.pw(click("getByTestId('before')") + " && playwright-cli -s=qa goto https://qa.example.com/app/rules",
+                out=on("/alarms") + on("/rules"))  # fmt: skip
+        lines = [json.loads(x) for x in run_folder.browser_file(run, "zones", "auto-locators").read_text().splitlines()]
+        self.assertEqual(
+            [(x.get("route"), x.get("route_hint"), x.get("locator"), x.get("exact")) for x in lines],
+            [
+                ("/zones", None, "getByTestId('stay')", False),
+                ("/zones", None, "getByRole('menuitem', { name: 'Rules' })", False),  # used before the move
+                (None, "/rules", None, None),
+                ("/rules", None, "getByTestId('RuleDialog-x')", False),
+                (None, "/zones", None, None),
+                ("", None, "getByTestId('a')", False),  # two acts, then elsewhere: which came first is unknown
+                ("", None, "getByTestId('b')", False),
+                (None, "/alarms", None, None),
+                ("/alarms", None, "getByTestId('pi')", False),
+                ("/alarms", None, "getByTestId('before')", False),
+                (None, "/rules", None, None),
+            ],
+        )
+
+    def test_an_open_record_run_starts_on_the_list_page_page_start_opened(self):
+        """An --open-record run's brief names the detail page, but page-start opened the list page: a click there
+        that opens a record prints the detail page and is no locator of it."""
+        self.config(qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"])
+        os.environ["QA_SDET_CONFIG"] = str(core.CONFIG)
+        run = self.proj / "qa-out/tickets/PROJ-1"
+        run_folder.data(run).mkdir(parents=True)
+        run_folder.brief(run, "rec").write_text(
+            "# Explorer brief: /zones/:id\n\nroute: /zones/:id\ntarget: https://qa.example.com/app/zones\nslug: rec\n"
+        )
+        self.default_run(run_dir=str(run), slug="rec")
+        out = "### Page\n- Page URL: https://qa.example.com/app/zones/42\n"
+        self.pw("playwright-cli -s=qa click \"getByRole('row', { name: 'North' })\"", out=out)
+        lines = [json.loads(x) for x in run_folder.browser_file(run, "rec", "auto-locators").read_text().splitlines()]
+        self.assertEqual(
+            lines,
+            [
+                {"route": "/zones", "locator": "getByRole('row', { name: 'North' })", "source": "pw", "exact": False},
+                {"route_hint": "/zones/:id"},
+            ],
+        )
 
     def test_a_goto_to_a_sections_host_page_keeps_the_section_route(self):
         """#28, ADR 0015: a section keeps its host page's URL, so the explorer's own goto to the bare host page during

@@ -17,6 +17,7 @@ import {
   prependBinToPath,
   readPiConfig,
   resultHasErrorBanner,
+  resultPageUrl,
   resultTextBytes,
   runDenied,
   runIngestPending,
@@ -168,6 +169,11 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
       hasErrorBanner:
         isSubagent && event.toolName === "bash" && !event.isError
           ? resultHasErrorBanner(event.content as Array<{ type: string; text?: string }>)
+          : undefined,
+      // the page the call ended on, for the locators it used: that URL alone
+      pageUrl:
+        isSubagent && event.toolName === "bash" && !event.isError
+          ? resultPageUrl(event.content as Array<{ type: string; text?: string }>)
           : undefined,
     });
     const note = await runPostToolUse(PLUGIN_ROOT, normalized);

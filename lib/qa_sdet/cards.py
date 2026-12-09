@@ -308,6 +308,7 @@ def _card_code(con, pg, src: coverage.Sources, listed, focus_words, opts: CardOp
         first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed,
         focus_words=focus_words,
         caps=opts.caps or codemap.Caps(),
+        key=locators.bare_locator,
     )
     if changed:
         out.append(

@@ -979,6 +979,39 @@ def _read_db(con, db):
     )
 
 
+# a static server's ETag: two hex numbers, one the file's modified time (nginx "<mtime s>-<size>", Express
+# W/"<size>-<mtime ms>", Apache "<size>-<mtime µs>")
+_TIME_ETAG_RE = re.compile(r'(?:W/)?"?([0-9a-f]{1,16})-([0-9a-f]{1,16})"?', re.I)
+
+
+def time_validator(text: str) -> bool:
+    """Whether a build read from a header is a static server's ETag: the file's time and size, new on every restart or
+    redeploy of the same release."""
+    m = _TIME_ETAG_RE.fullmatch(text.strip())
+    later = time.time() + 86400
+    return m is not None and any(946684800 <= int(g, 16) / unit <= later for g in m.groups() for unit in (1, 1e3, 1e6))
+
+
+def _note_time_validator(out, cfg, look):
+    """A note when the build is read from an `etag` header that memory saw is a file's time (found live: four "builds"
+    of one release in six days, each resetting every page's memory). A note, not a FIX: it reads stored builds."""
+    listed = cfg.get("buildSource")
+    sources = listed if isinstance(listed, list) else [listed]
+    if not any(
+        isinstance(b, dict) and b.get("type") == "header" and str(b.get("value")).lower() == "etag" for b in sources
+    ):
+        return
+    builds = [b for b in (look.stored_build, *look.recent) if isinstance(b, str)]
+    if any(time_validator(p) for b in builds for p in b.split("+")):
+        path = urlsplit(str(cfg.get("qaBaseUrl") or "")).path.rstrip("/") + "/"
+        out.note(
+            "buildSource reads an etag header that is a file's time: every restart or redeploy is a new build",
+            "read the app's own page instead: "
+            + json.dumps({"buildSource": {"type": "url", "value": path}})[1:-1]
+            + " (qa-mem session-check --build twice: one build)",
+        )
+
+
 def _check_memory_db(out, ctx, look):
     """The memory DB opens and its size; the build is being read; the source folders exist; the code map's size."""
     db, cfg = ctx.db, ctx.cfg
@@ -996,6 +1029,7 @@ def _check_memory_db(out, ctx, look):
             f"buildSource reads the build (the newest 3 runs all recorded {core.UNKNOWN})",
             "correct buildSource or remove it (without it, record the build by hand: qa-mem stale <build>)",
         )
+    _note_time_validator(out, cfg, look)
     paths = _check_source_paths(out, cfg)
     _check_source_paths(out, cfg, "sourceRoots")
     if look.state != "broken":

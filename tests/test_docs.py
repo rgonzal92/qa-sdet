@@ -387,7 +387,9 @@ class Docs(unittest.TestCase):
         self.assertRegex(harvester, r"delete\|remove\|save\|send\|export\|upload\|download\|import\|sync\|deploy")
         self.assertIn("u.hash.startsWith('#/')", said)  # an app routed by the hash is many pages at one path
         states_loop = said.split("out.states.push")[0].rsplit("for (", 1)[1]
-        self.assertIn(core.SKIP_LINK_RE.pattern, states_loop)  # a "Delete" menu item is no state to open
+        self.assertIn(core.SKIP_LINK_RE.pattern, states_loop)  # a "Delete" button is no state to open
+        self.assertNotIn("[role=menuitem]", harvester)  # a menu's item is no state, its opener is (core.MENU_ITEM)
+        self.assertIn(f"startsWith('{core.MENU_ITEM}')", states_loop)
         self.assertIn(core.SKIP_LINK_RE.pattern, said.split("for (const el")[0])  # the links keep the same filter
         self.assertNotRegex(said, r'[$`"\\]')  # it sits in a double-quoted shell string
 

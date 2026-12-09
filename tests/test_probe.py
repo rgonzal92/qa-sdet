@@ -617,7 +617,7 @@ console.log(JSON.stringify(BROKEN));
     def test_map_lists_links_and_states_of_the_page_and_of_frames_on_allowed_hosts(self):
         top = {
             "links": [["/app/list", "List"]],
-            "states": [["tab", "Details"], ["menuitem", "Delete all"]],
+            "states": [["tab", "Details"], ["button", "Delete all"], ["menuitem", "Tenant B"]],  # neither is opened
             "frames": 2,
         }
         answer = everywhere(

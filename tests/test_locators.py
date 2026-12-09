@@ -7,7 +7,7 @@ import unittest
 
 from support import Base, MemBase, cli
 
-from qa_sdet import cards, core, ingest, locators, run_folder
+from qa_sdet import cards, codemap, core, ingest, locators, run_folder
 
 CFG = dict(
     app="x",
@@ -216,6 +216,32 @@ class Totals(MemBase):
             placed = sum(locators.by_place(v) for v in locators.confirmed_locators(self.con, route)[0].values())
             self.assertEqual(f"{placed} saved by" in line, placed > 0, line)
         self.assertTrue(any("saved by its frame's place" in x for x in lines), out)
+
+    def test_a_locator_the_apps_tests_map_again_counts_once_under_the_apps_name(self):
+        """Found live: a test page object (`page.getByTestId(…)`) named the app's own locator a second time, so it
+        counted and listed twice, under two names."""
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "/p3",
+                    "locator",
+                    "AaPageObject",
+                    'page.getByTestId("p3-0")',
+                    "e2e/P3.ts:1",
+                    "/e2e",
+                    "tests",
+                    "t",
+                    "x",
+                ),
+            )
+        own = locators.listing(self.con, "/p3")
+        self.assertIn("0 of 3 mapped locators confirmed", own)
+        self.assertNotIn("AaPageObject", own)  # the app's name, L0, stays
+        self.assertIn("/p3: 0 of 3 confirmed", locators.listing(self.con, ""))
+        block = "\n".join(codemap.codemap_block(self.con, "/p3", lambda v: False, key=locators.bare_locator))
+        self.assertEqual(block.count("p3-0"), 1, block)
+        self.assertIn("L0=getByTestId('p3-0')", block)
 
 
 class TotalsOfSharedModules(MemBase):
@@ -515,6 +541,21 @@ class AutoLocators(MemBase):
             {"route": "/other", "locator": "getByLabel('Speed limit')", "source": "pw", "exact": False},
         )
         self.assertEqual(self.ingest(), {("/zones", "Speed", "getByLabel('Speed limit')")})
+
+    def test_after_a_click_went_elsewhere_the_pages_own_locators_land_there(self):
+        """Found live: a click on a shell's menu went to another page, and a dialog's locators there were saved on the
+        brief's page. The hook now writes the hint from the page playwright-cli printed: the code map places what it
+        names, the rest is dropped, and nothing of the other page lands on the brief's."""
+        self.side(
+            {"route": "/zones", "locator": "getByTestId('menu-rules')", "source": "pw", "exact": False},
+            {"route_hint": "/rules"},
+            {"route": "/rules", "locator": "getByTestId('RuleDialog-name')", "source": "pw", "exact": False},
+            {"route": "/rules", "locator": "getByTestId('RuleDialog-unmapped')", "source": "pw", "exact": False},
+        )  # fmt: skip
+        self.assertEqual(
+            self.ingest(),
+            {("/zones", "menu-rules", "getByTestId('menu-rules')"), ("/rules", "Rule name", "getByTestId('RuleDialog-name')")},
+        )  # fmt: skip
 
     def test_a_guess_from_before_the_run_went_elsewhere_stays(self):
         guess = {"route": "/zones", "locator": "getByTestId('home-a')", "source": "pw", "exact": False}

@@ -33,7 +33,7 @@ playwright-cli -s=qa requests --filter '<path regexp>' > '<out>/evidence/BUG-<n>
 - a 5xx on bad input (it needs a 4xx with a message).
 
 ## Map the page's states and links (one call, read-only)
-`qa-mem probe map` (explore mode: page-start's `map`) lists same-host links and state triggers, for `states` and `transitions`; a `button-by-word` is only named like an opener: check what it did. Run it again when a state shows new content.
+`qa-mem probe map` (explore mode: page-start's `map`) lists same-host links and state triggers (a menu's opener, not its items), for `states` and `transitions`; a `button-by-word` is only named like an opener: check what it did. Run it again when a state shows new content.
 
 ## Look for broken output (one call, read-only)
 `qa-mem probe broken` (page-start's `broken`) lists visible breakage (`NaN`, raw values, overflow, unnamed controls, …). A `0 … shown` count: check its request. Each hit is a lead: give it an oracle and repro it twice.

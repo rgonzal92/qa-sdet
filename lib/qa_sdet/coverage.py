@@ -386,7 +386,8 @@ def states_by_page(con, routes: Sequence[str] | None = None) -> dict[str, list]:
 
 def due_states(con, route, build, states=None):
     """The page's in-page states not opened on `build` (newest first): what the card's UNVISITED STATES and `gaps` count.
-    A state that deletes, removes or signs out is never listed: opening it is no check. `states`: states_by_page."""
+    A state that deletes, removes or signs out is never listed: opening it is no check; nor a menu's item, which an
+    older map saved (core.MENU_ITEM). `states`: states_by_page."""
     week = core.week_ago()
     rows = (states if states is not None else states_by_page(con, [route])).get(route, ())
     return [
@@ -396,6 +397,7 @@ def due_states(con, route, build, states=None):
         # with a recorded build, every visited state is due again on every run
         if not (x["status"] == "visited" and on_build(x["build"], x["ts"], build, week))
         and not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
+        and not x["state_key"].startswith(core.MENU_ITEM)
     ]
 
 

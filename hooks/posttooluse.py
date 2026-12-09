@@ -329,15 +329,32 @@ def _response_text(data):
     return r if isinstance(r, str) else ""
 
 
+# playwright-cli's page section after an action (the URL of the page the call ended on); --raw prints none
+PAGE_URL_RE = re.compile(r"^### Page[ \t]*\r?\n- Page URL: (\S+)", re.M)
+
+
+def _printed_page(data):
+    """The URL of the page the call ended on, as playwright-cli printed it (Pi sends only that URL: page_url), or None
+    when it printed none."""
+    found = PAGE_URL_RE.findall(_response_text(data))
+    url = found[-1] if found else data.get("page_url")
+    return url if isinstance(url, str) and url else None
+
+
 def capture_locators(data):
     """The locators the explorer's own playwright-cli calls used, when the call worked, into the run's auto-locators
-    sidecar (ingest saves them: the code map corroborates the page each was on), with the page it went to by goto."""
+    sidecar (ingest saves them: the code map corroborates the page each was on), with the page it went to by goto or,
+    when playwright-cli printed it, the page the call ended on (found live: a click on a shell's menu left the run on
+    another page, and 97 locators were saved on the brief's). Each stays a guess the code map checks (a move inside a
+    frame leaves the top URL as it was); after a move, one it can't place is dropped, not filed on the wrong page.
+    shortcut: fill, check, uncheck and eval print no page; read the frame's URL if moves inside frames lose too many."""
     failed = data.get("has_error_banner") is True or "### Error" in _response_text(data)  # Pi: a flag, no text
     if data.get("hook_event_name") == "PostToolUseFailure" or failed:
         return
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     calls = _pw_targets(str(tin.get("command") or "")) if "playwright-cli" in str(tin.get("command") or "") else []
-    if not any(locs or verb == "goto" or verb in LEAVES for verb, locs, _ in calls):
+    printed = _printed_page(data) if calls else None
+    if printed is None and not any(locs or verb == "goto" or verb in LEAVES for verb, locs, _ in calls):
         return
     sys.path.insert(0, HERE)
     import guard_paths
@@ -349,18 +366,30 @@ def capture_locators(data):
     from qa_sdet import locators, run_folder, workspace
 
     run, slug = str(m["run_dir"]), str(m["slug"])
-    home_raw = run_folder.brief_fields(run, slug).route
-    home = workspace.run_page_route(home_raw, home_raw)
+    fields = run_folder.brief_fields(run, slug)
+    home = workspace.run_page_route(fields.route, fields.route)
     hints = [r["route_hint"] for r in locators.read_auto_locators(run, slug) if "route_hint" in r]
-    route = hints[-1] if hints else home
+    # with a printed page: page-start opened the brief's target (an --open-record run's list page, not its route)
+    start = workspace.run_page_route(fields.target, home) if printed is not None and fields.target else home
+    route = hints[-1] if hints else start
+    recs, last, acts = [], [], 0  # in call order; `last`, `acts`: the lines and acts after the command's last goto
     for verb, locs, url in calls:
         if verb == "goto" or verb in LEAVES:
             went = workspace.run_page_route(url, home) if verb == "goto" else ""  # a section's host is it
             if went != route:  # the next call starts there
-                locators.append_auto_locator(run, slug, {"route_hint": went})
-            route = went
-        for loc in locs:
-            locators.append_auto_locator(run, slug, {"route": route, "locator": loc, "source": "pw", "exact": False})
+                recs.append({"route_hint": went})
+            route, last, acts = went, [], 0
+        lines = [{"route": route, "locator": loc, "source": "pw", "exact": False} for loc in locs]
+        recs += lines
+        last += lines
+        acts += bool(locs)
+    seen = None if printed is None else workspace.run_page_route(printed, home)
+    if seen is not None and seen != route:
+        for line in last if acts > 1 else []:  # the call ended elsewhere: which act came before the move is unknown
+            line["route"] = ""
+        recs.append({"route_hint": seen})
+    for rec in recs:
+        locators.append_auto_locator(run, slug, rec)
 
 
 def snapshot_modes(raw):

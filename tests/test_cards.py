@@ -877,20 +877,26 @@ class States(MemBase):
             "1.0",
             "2026-01-01T00:00:00Z",
             [
-                {"key": "menuitem: Delete zone", "kind": "menuitem"},
+                {"key": "button: Delete zone", "kind": "button"},
                 {
-                    "key": "menuitem: Actions 3",
-                    "kind": "menuitem",
-                    "trigger": "getByRole('menuitem', { name: 'Remove' })",
+                    "key": "button: Actions 3",
+                    "kind": "button",
+                    "trigger": "getByRole('button', { name: 'Remove' })",
                 },
-                {"key": "menuitem: Sign out", "kind": "menuitem"},
+                {"key": "button: Sign out", "kind": "button"},
+                # found live: a shell's menu items (each tenant of its switcher) were every page's states; an older
+                # map saved them
+                {"key": "menuitem: Tenant B", "kind": "menuitem"},
                 {"key": "tab: Scheduled", "kind": "tab"},
             ],
         )
         line = next(x for x in cards.card(self.con, "/incidents").splitlines() if x.startswith("UNVISITED STATES"))
         self.assertIn("tab: Scheduled", line)
-        for gone in ("Delete", "Actions 3", "Sign out"):
+        for gone in ("Delete", "Actions 3", "Sign out", "Tenant B"):
             self.assertNotIn(gone, line)
+        self.assertEqual(
+            [x["state_key"] for x in coverage.due_states(self.con, "/incidents", "1.0")], ["tab: Scheduled"]
+        )
         self.assertEqual(json.loads(gaps.gaps(self.con, as_json=True))["pages"][0]["unvisited_states"], 1)
 
 

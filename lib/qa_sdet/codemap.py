@@ -908,12 +908,24 @@ def _rank(by, stems, later):
     by["api"].sort(key=lambda x: (hits(x["label"], x["value"]), x["label"].lower()))
 
 
-def codemap_block(con, route, confirmed, first=(), focus_words=(), caps: Caps | None = None):
+def one_per_locator(rows, key):
+    """Code-map locator rows, one per locator (`key`: locators.bare_locator, which ranks below this module) in
+    first-seen order: the app's source and its test page objects name one control twice (found live: under two names,
+    counted and listed twice); the app's own row wins."""
+    out: dict = {}
+    for x in rows:
+        k = key(core.as_text(x["value"]))
+        if k not in out or (out[k]["area"] == "tests" and x["area"] != "tests"):
+            out[k] = x
+    return list(out.values())
+
+
+def codemap_block(con, route, confirmed, first=(), focus_words=(), caps: Caps | None = None, key=None):
     """Card lines for the code map: compact (about 12 lines); `qa-mem code <route>` has everything. `confirmed`:
     whether a locator value is one runs confirmed (in any spelling), which are left out. Rules whose label is in `first` (untested, or in a file changed since
     the last visit) come before the others within the cap. With `focus_words` (a charter, a ticket's cases) the
     locators, rules and endpoints they name come first; without, the order is alphabetical. `caps`: how many of each
-    are printed (Caps). The locators left out and the rules and endpoints left out each say so on a line of their
+    are printed (Caps). `key`: one spelling of a locator (locators.bare_locator). The locators left out and the rules and endpoints left out each say so on a line of their
     own."""
     caps = caps or Caps()
     all_rows = codemap_rows(con, route)
@@ -924,11 +936,8 @@ def codemap_block(con, route, confirmed, first=(), focus_words=(), caps: Caps | 
     # stable: alphabetical within each group; 'speed (2)' is the field 'speed' untested_rules names
     later = lambda x: x["label"] not in first and re.sub(r"\s\(\d+\)$", "", x["label"]) not in first
     by["rule"].sort(key=later)
-    uniq = {}
-    for x in by["locator"]:  # confirmed by a run: shown above already; the same locator from two files: once
-        if not confirmed(x["value"]):
-            uniq.setdefault(x["value"], x)
-    by["locator"] = list(uniq.values())
+    # confirmed by a run: shown above already; the same locator from two files, or two spellings of it (`key`): once
+    by["locator"] = [x for x in one_per_locator(by["locator"], key or str) if not confirmed(x["value"])]
     if stems := _focus_stems(focus_words):
         _rank(by, stems, later)
     limits = {

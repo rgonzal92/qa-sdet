@@ -400,6 +400,23 @@ class Builds(MemBase):
         save("d", "2.0", page("/help", ("Send", f"{widget}getByTestId('send')")))  # confirmed on 2.0: counts again
         self.assertIn(hint.format("1 other page loads", widget), cards.card(self.con, "/map").splitlines())
 
+    def test_a_page_whose_earlier_locators_name_a_frame_says_so_after_a_deploy(self):
+        """Found live: after a deploy the card listed 40 of the page's framed locators as seen on the last build, and
+        the FRAME line under them said no locator of this page names a frame yet."""
+        frame = "locator('#module').contentFrame()."
+        page = lambda route, *pairs: {"route": route, "locators": [{"name": n, "locator": v} for n, v in pairs]}
+        save = lambda rid, build, *pages: ingest.ingest(self.con, {"run_id": rid, "build": build, "pages": list(pages)})
+        save("a", "1.0", page("/map", ("Layer", f"{frame}getByTestId('layer')")))
+        save("b", "2.0", page("/zones", ("Save", f"{frame}getByTestId('save')")),
+             page("/alarms", ("Ack", f"{frame}getByTestId('ack')")))  # fmt: skip
+        lines = cards.card(self.con, "/map").splitlines()
+        self.assertTrue(any(x.startswith("LOCATORS (seen on build 1.0") and frame in x for x in lines))
+        self.assertIn(
+            f"FRAME: this page loaded in a frame when last seen (build 1.0): try `{frame}` in front of a locator "
+            "that lacks it (a FROM CODE one too)",
+            lines,
+        )
+
     def test_a_page_whose_framed_locators_sit_in_a_second_frame_gets_the_apps_frame_first(self):
         """Found live: a page of an app shell opened a panel in a second iframe, a run saved the panel's locators with
         that frame, and the card said to put the panel's frame in front of the page's other locators, which sit in

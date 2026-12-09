@@ -25,6 +25,7 @@ import {
   postToolHookInput,
   readPiConfig,
   resultHasErrorBanner,
+  resultPageUrl,
   resultTextBytes,
   readQaConfig,
   discoverSubagents,
@@ -512,6 +513,21 @@ describe("Pi's own failures in the plugin log", () => {
     }
     const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", hasErrorBanner: true });
     assert.equal("has_error_banner" in write, false);
+  });
+
+  it("sends the last page URL a bash result printed, never its text", () => {
+    const page = (url: string) => `### Ran Playwright code\nawait x;\n### Page\n- Page URL: ${url}\n- Page Title: Zebra\n`;
+    const out = [{ type: "text", text: page("https://qa.example.com/a") }, { type: "text", text: page("https://qa.example.com/b") }];
+    assert.equal(resultPageUrl(out), "https://qa.example.com/b");
+    assert.equal(resultPageUrl([{ type: "text", text: "- Page URL: https://qa.example.com/x" }]), undefined); // no section
+    assert.equal(resultPageUrl(undefined), undefined);
+    const call = { input: { command: "playwright-cli -s=qa click e5" }, cwd: "/p", agentType: "qa-explorer" };
+    const bash = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", pageUrl: resultPageUrl(out) });
+    assert.equal(bash.page_url, "https://qa.example.com/b");
+    assert.doesNotMatch(JSON.stringify(bash), /Zebra/);
+    assert.equal("page_url" in postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "" }), false);
+    const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", pageUrl: "https://q/x" });
+    assert.equal("page_url" in write, false);
   });
 
   it("sends a failed write or edit to posttooluse.py as PostToolUseFailure: an explorer's is logged", async () => {

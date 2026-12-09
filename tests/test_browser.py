@@ -466,6 +466,19 @@ class Harvester(BrowserBase):
             ["Add note", "More", "zone-settings-button", "Views", "status-filter-chip (x3)"],
         )
 
+    def test_a_menus_opener_is_a_state_and_its_items_are_not(self):
+        """Found live: a shell's nav, profile menu and each tenant of its switcher are menu items, and every page listed
+        them as states to open (opening one switched the tenant)."""
+        self.open("/notes.html")
+        self.js(
+            "document.body.insertAdjacentHTML('beforeend', '<button aria-haspopup=menu aria-expanded=true>Tenant A'"
+            "+ '</button><div role=menu><div role=menuitem>Tenant B</div><div role=menuitemradio aria-haspopup=true>'"
+            "+ 'Tenant C</div><a role=menuitem href=#>Profile</a></div>')"
+        )
+        states = json.loads(self.js(session.HARVESTER_JS))["states"]
+        self.assertIn(["button", "Tenant A"], states)
+        self.assertEqual([s for s in states if s[0].startswith("menuitem")], [])
+
 
 class ScriptBase(BrowserBase):
     """A ticket run's page dispatched, and its step script run (`qa-mem run-cases`)."""

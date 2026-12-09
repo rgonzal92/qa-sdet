@@ -553,13 +553,10 @@ def _have(locs):
 
 
 def page_locators(con, route):
-    """The route's code-map locators as [(label, value, file)], one per label and value (a shell route's include its
-    module page's)."""
-    files = {}
-    for x in codemap.codemap_rows(con, route, include_backend=False):
-        if x["kind"] == "locator" and x["value"]:
-            files.setdefault((x["label"], x["value"]), x["file"])
-    return [(label, value, file) for (label, value), file in files.items()]
+    """The route's code-map locators as [(label, value, file)], one per locator (codemap.one_per_locator; a shell route's
+    include its module page's)."""
+    rows = [x for x in codemap.codemap_rows(con, route, include_backend=False) if x["kind"] == "locator" and x["value"]]
+    return [(x["label"], x["value"], x["file"]) for x in codemap.one_per_locator(rows, bare_locator)]
 
 
 def to_confirm(con, route, deployed=None):
@@ -601,7 +598,7 @@ def _locator_totals(con):
         shells.setdefault(m, []).append(s)
     mapped = {}  # what page_locators reads, for every page at once
     for x in con.execute(
-        "SELECT page, label, value, file FROM codemap WHERE kind='locator' AND page!='*' AND value!=''"
+        "SELECT page, label, value, file, area FROM codemap WHERE kind='locator' AND page!='*' AND value!=''"
     ):
         mapped.setdefault(x["page"], []).append(x)
     builds = dict(con.execute("SELECT route, build FROM pages").fetchall())  # what confirmed_locators reads
@@ -611,9 +608,12 @@ def _locator_totals(con):
     lines, total, done, page_builds = [], 0, 0, set()
     for route in sorted({r for p in mapped for r in shells.get(p) or [p]}):
         module = codemap.module_target(con, route, bound)
-        locs = list(
-            dict.fromkeys((x["label"], x["value"]) for p in {route, module or route} for x in mapped.get(p, ()))
-        )
+        locs = [
+            (x["label"], x["value"])
+            for x in codemap.one_per_locator(
+                (x for p in sorted({route, module or route}) for x in mapped.get(p, ())), bare_locator
+            )
+        ]
         build = deployed or builds.get(route)
         page_builds |= {build} - {None, core.UNKNOWN}
         group = codemap.page_group(con, route, bound)
@@ -745,11 +745,15 @@ def _frame(locator):
     return canonical_frame(locator[: locator.rindex(FRAME_MARK) + len(FRAME_MARK)])
 
 
-def frame_line(con, route, own=(), build=None):
+def frame_line(con, route, own=(), build=None, prior=(), prior_on=""):
     """The card's FRAME line ([] when no fresh locator of any page names a frame): the frame to put in front of a locator
     that lacks one. `own` are the frames this page's fresh locators name, newest first. An app shell draws its pages in
     one iframe, so the frame the most pages name wins, this page's own on a tie: a page's only framed locators may sit
-    in a second frame it opens beside that one (a panel, a chat)."""
+    in a second frame it opens beside that one (a panel, a chat). With no fresh one, `prior` (the frames of the
+    earlier build's locators the card lists, seen on `prior_on`) are the page's own (found live: the card said no
+    locator of this page named a frame right under 40 of them that did)."""
+    last_seen = not own and bool(prior)
+    own = list(own) or list(prior)
     pages = {f: {route} for f in own}
     for x in framed_elsewhere(con, route, build):
         pages.setdefault(_frame(x["locator"]), set()).add(x["page"])
@@ -762,6 +766,11 @@ def frame_line(con, route, own=(), build=None):
             f"in one: try `{_frame(x['locator'])}` in front of a locator that lacks it (a FROM CODE one too)"
         ]
     frame = max(pages, key=lambda f: len(pages[f]))  # a tie: this page's own, then the one seen last
+    if frame in own and last_seen:
+        return [
+            f"{brief_format.FRAME} this page loaded in a frame when last seen ({prior_on}): try `{frame}` in front of a "
+            "locator that lacks it (a FROM CODE one too)"
+        ]
     if frame in own:
         return [
             f"{brief_format.FRAME} this page loads in a frame: put `{frame}` in front of a locator that lacks it (a FROM CODE one too)"
@@ -864,7 +873,7 @@ def _fresh_lines(con, current, r, b, shown):
 
 
 def _prior_lines(con, r, current, shown, build=None):
-    """LOCATORS (seen on build X): the page's locators of the newest build before the one deployed now, when a deploy
+    """(LOCATORS (seen on build X), the frames they name, 'build X'): the page's locators of the newest build before the one deployed now, when a deploy
     left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones (and excluding
     `build` itself when known so spot-checked current-build rows aren't mislabelled as an earlier build, #141). They
     join `shown`."""
@@ -876,14 +885,19 @@ def _prior_lines(con, r, current, shown, build=None):
         if not _forms(x["locator"]) & shown and not (build and build != core.UNKNOWN and x["build"] == build)
     ]
     if not rows:
-        return []
+        return [], [], ""
     prior_build = rows[0]["build"]
     rows = _newest_first([x for x in rows if x["build"] == prior_build])
     for x in rows:
         shown |= _forms(x["locator"])
     locs, more = _locator_entries(rows)
     on = f"build {prior_build}" if prior_build and prior_build != core.UNKNOWN else "an earlier build"
-    return [f"LOCATORS (seen on {on}; try first — a miss means re-find, not a bug): " + "; ".join(locs) + more]
+    frames = list(dict.fromkeys(_frame(x["locator"]) for x in rows if FRAME_MARK in x["locator"]))
+    return (
+        [f"LOCATORS (seen on {on}; try first — a miss means re-find, not a bug): " + "; ".join(locs) + more],
+        frames,
+        on,
+    )
 
 
 def _screen_line(con, pattern, current, shown):
@@ -927,8 +941,8 @@ def card_locators(con, route, build, current) -> CardLocators:
     (a pattern page last seen on another build than `build` gives none: what another tab showed is not fresh here)."""
     shown: set[str] = set()
     lines, own = _fresh_lines(con, current, route, build, shown)
-    lines += _prior_lines(con, route, current, shown, build)
-    lines += frame_line(con, route, own, build)
+    prior, prior_frames, prior_on = _prior_lines(con, route, current, shown, build)
+    lines += prior + frame_line(con, route, own, build, prior_frames, prior_on)
     pattern = codemap.screen_of(con, route) or ""
     seen_on = con.execute("SELECT build FROM pages WHERE route=?", (pattern,)).fetchone() if pattern else None
     screen_current = seen_on is not None and seen_on["build"] in (build, core.UNKNOWN)

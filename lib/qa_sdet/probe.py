@@ -677,9 +677,14 @@ def map_result(got, hosts):
         fh = f.get("v")
         if isinstance(fh, dict) and core.url_allowed(f"https://{f.get('host') or ''}/", hosts):
             states += pairs(fh.get("states"))
-    kept = {}  # one per kind and trigger; one that deletes or signs out is never opened
+    kept = {}  # one per kind and trigger; one that deletes or signs out is never opened, nor a menu's item
     for st in states:
-        if all(isinstance(x, str) for x in st) and st[1].strip() and not core.SKIP_LINK_RE.search(st[1]):
+        if (
+            all(isinstance(x, str) for x in st)
+            and st[1].strip()
+            and not core.SKIP_LINK_RE.search(st[1])
+            and not st[0].startswith(core.MENU_ITEM)
+        ):
             kept.setdefault((st[0], st[1]), st)
     res = {"probe": "map", "links": pairs(top.get("links")), "states": list(kept.values())}
     return res | ({"notes": notes} if notes else {}), None

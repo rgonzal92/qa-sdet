@@ -817,19 +817,23 @@ def _build_sources(cfg, hosts):
 
 def _joined_build(sources, reads):
     """The build from each source's read, in order ((text, None), or (None, why) for one that failed): joined with '+';
-    a part that failed or read empty leaves it unknown, with a notice naming its source."""
+    a part that failed or read empty leaves it unknown, with a notice naming its source. A text too long to keep (one
+    source: over core.MAX_TEXT; a list's part: over BUILD_PART) goes in as the digest of all of it, so a `url` source on
+    the app's own page is a fingerprint of the page: its hashed bundle names sit past the first 300 characters."""
     parts = []
+    whole = core.MAX_TEXT if len(sources) == 1 else BUILD_PART
     for bs, (text, error) in zip(sources, reads, strict=False):  # reads stop at the first that failed
         if error is not None:
             _build_notice(bs, error)
             return core.UNKNOWN  # as a timeout: session-check --build prints it, page-start too
-        parts.append(core.norm_build(text))
-        if parts[-1] == core.UNKNOWN:
+        flat = " ".join(core.as_text(text).split())
+        part = core.norm_build(flat)
+        if part != core.UNKNOWN and len(flat) > whole:
+            part = hashlib.sha1(flat.encode(), usedforsecurity=False).hexdigest()[:10]
+        parts.append(part)
+        if part == core.UNKNOWN:
             _build_notice(bs, "the source read as empty (no such element, or no text)")
-    if len(parts) == 1 or core.UNKNOWN in parts:
-        return parts[0] if len(parts) == 1 else core.UNKNOWN
-    digest = lambda p: hashlib.sha1(p.encode(), usedforsecurity=False).hexdigest()[:10]
-    return "+".join(p if len(p) <= BUILD_PART else digest(p) for p in parts)
+    return core.UNKNOWN if core.UNKNOWN in parts else "+".join(parts)
 
 
 def _read_build(cfg, hosts, env):
@@ -1633,13 +1637,13 @@ def page_script(script, data=None, target=None, timeout=EVAL_SECONDS, env=None) 
 # state, or a shown button named like an opener and not like one that acts at once: a write, an import, a command to
 # a device (found live: an app whose dialogs open from plain buttons gave 0 to 2 states a page). Such a button's kind
 # is `button-by-word`, a guess, and the buttons that share one test id are one state (found live: status chips with
-# one test id were 7 of a page's 9 hits).
+# one test id were 7 of a page's 9 hits). A menu's item is none (core.MENU_ITEM): it acts or navigates; its opener is one.
 HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) { try { const u = new URL(a.href, location.href), t = (a.textContent || a.getAttribute('aria-label') || '').trim(),
       to = u.pathname + (u.hash.startsWith('#/') || u.hash.startsWith('#!/') ? u.hash.split('?')[0] : '');
     if (u.host === location.host && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(to + ' ' + t) && !seen.has(to)) { seen.add(to); out.links.push([to, t.slice(0, 40)]); } } catch (e) {} }
-  for (const el of document.querySelectorAll('[role=tab], [aria-haspopup], [aria-expanded], [role=menuitem], details > summary')) { const t = (el.textContent || el.getAttribute('aria-label') || '').trim();
-    if (!/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(t + ' ' + (el.getAttribute('aria-label') || ''))) out.states.push([el.getAttribute('role') || el.tagName.toLowerCase(), t.slice(0, 40)]); }
+  for (const el of document.querySelectorAll('[role=tab], [aria-haspopup], [aria-expanded], details > summary')) { const t = (el.textContent || el.getAttribute('aria-label') || '').trim();
+    if (!(el.getAttribute('role') || '').startsWith('menuitem') && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(t + ' ' + (el.getAttribute('aria-label') || ''))) out.states.push([el.getAttribute('role') || el.tagName.toLowerCase(), t.slice(0, 40)]); }
   const words = new Map();
   for (const el of document.querySelectorAll('button:not([role]):not([aria-haspopup]):not([aria-expanded]), [role=button]:not([aria-haspopup]):not([aria-expanded])')) {
     const t = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(), id = el.getAttribute('data-testid') || '', name = (' ' + t + ' ' + id + ' ').replace(/[^a-zA-Z]+|(?<=[a-z])(?=[A-Z])/g, ' ');

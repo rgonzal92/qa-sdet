@@ -1192,6 +1192,27 @@ class PageStart(Base):
         code, out, mrun = self.start(list(signed_in))
         self.assertEqual(out["build"], "unknown")  # a source that can't be read as configured: none is read
 
+    def test_the_apps_own_page_as_a_build_source_is_a_fingerprint_of_all_of_it(self):
+        """Found live: an `etag` build changed on every restart (a static server's ETag is the file's time), and the app's
+        page in its place was its first 300 characters: the bundle names below them never changed the build."""
+        self.config(**{**self.CFG, "buildSource": {"type": "url", "value": "/"}})
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        page = lambda bundle: (
+            "<!doctype html><html><head><style>" + "a{b:c}" * 70 + f"</style><script src=/main.{bundle}.js></script>"
+        )
+        build = lambda text: self.start([*signed_in, done(0, out=json.dumps(text))])[1]["build"]
+        first = build(page("a1b2"))
+        self.assertRegex(first, r"^[0-9a-f]{10}$")
+        self.assertEqual(build(page("a1b2")), first)  # the same page after a restart: the same build
+        self.assertNotEqual(build(page("c3d4")), first)  # a bundle past character 300 changed: a new build
+        self.assertEqual(build("1.43.0"), "1.43.0")  # a short text is kept as it reads
+        self.assertEqual(build("v" * 200), "v" * 200)  # up to 300 characters, as before
+        self.config(**{**self.CFG, "buildSource": [{"type": "selector", "value": "f"}, {"type": "url", "value": "/"}]})
+        parts = lambda b: self.start([*signed_in, done(0, out="1.43.0\n"), done(0, out=json.dumps(page(b)))])[1][
+            "build"
+        ]
+        self.assertNotEqual(parts("a1b2"), parts("c3d4"))  # in a list too
+
     def test_the_sign_in_check_every_build_source_and_the_first_probe_are_one_call(self):
         """Found by the perf review: the sign-in check, each build source and the broken-output probe (its top
         document and each frame) were a call each, and playwright-cli waits its settle after every call. One run-code
@@ -1391,7 +1412,7 @@ class PageStart(Base):
         state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
         harvest = {
             "links": [["/app/list", "List"], ["/app/logout", "Log out"], ["/other/x", "X"], ["/app/form", "Form"]],
-            "states": [["tab", "Details"], ["tab", "History"], ["menuitem", "Delete all"]],
+            "states": [["tab", "Details"], ["tab", "History"], ["button", "Delete all"]],
             "frames": 0,
         }
         for mode in ("explore", "ticket"):

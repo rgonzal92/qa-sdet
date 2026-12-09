@@ -64,6 +64,7 @@ export interface NormalizedHookInput {
   tool_response?: string;
   response_bytes?: number; // a bash result's size in UTF-8 bytes (posttooluse.py's rb), never its text
   has_error_banner?: boolean; // a bash result that worked printed `### Error` (a browser error), never its text
+  page_url?: string; // the last page URL playwright-cli printed in a bash result (`- Page URL:`): that URL alone
 }
 
 export interface PreToolDecision {
@@ -575,6 +576,17 @@ export function resultHasErrorBanner(content: ReadonlyArray<{ type: string; text
   return Boolean(content?.some((c) => c?.type === "text" && typeof c.text === "string" && c.text.includes("### Error")));
 }
 
+/** The last page URL playwright-cli printed in a bash result (its `### Page` section after an action), or undefined:
+ * posttooluse.py files each locator under the page the call ended on, and gets only that URL, never the text. */
+export function resultPageUrl(content: ReadonlyArray<{ type: string; text?: string }> | undefined): string | undefined {
+  let url: string | undefined;
+  for (const c of content ?? []) {
+    if (c?.type !== "text" || typeof c.text !== "string") continue;
+    for (const m of c.text.matchAll(/^### Page[ \t]*\r?\n- Page URL: (\S+)/gm)) url = m[1];
+  }
+  return url;
+}
+
 export function resultTextBytes(content: ReadonlyArray<{ type: string; text?: string }> | undefined): number {
   let n = 0;
   for (const c of content ?? []) if (c?.type === "text" && typeof c.text === "string") n += Buffer.byteLength(c.text);
@@ -594,8 +606,9 @@ export function postToolHookInput(params: {
   errorText: string;
   responseBytes?: number;
   hasErrorBanner?: boolean;
+  pageUrl?: string;
 }): NormalizedHookInput {
-  const { isError, errorText, responseBytes, hasErrorBanner, ...call } = params;
+  const { isError, errorText, responseBytes, hasErrorBanner, pageUrl, ...call } = params;
   const out = normalizeToolCall({
     ...call,
     hookEventName: isError ? "PostToolUseFailure" : "PostToolUse",
@@ -605,6 +618,7 @@ export function postToolHookInput(params: {
     out.response_bytes = responseBytes;
   }
   if (call.toolName === "bash" && hasErrorBanner === true) out.has_error_banner = true;
+  if (call.toolName === "bash" && typeof pageUrl === "string" && pageUrl) out.page_url = pageUrl;
   return out;
 }
 

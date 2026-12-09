@@ -411,6 +411,39 @@ class Doctor(Base):
         self.assertNotIn(want, self.doctor_out())
         con.close()
 
+    def test_an_etag_build_that_is_a_files_time_gets_a_note(self):
+        """Found live: a static server's ETag (`"<mtime>-<size>"`) as the build made four builds of one release in six
+        days, each resetting every page's memory."""
+        etag = {"type": "header", "value": "ETag"}
+        good = dict(app="x", qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"], ssoHost="l.x.com")
+        self.config(**good, buildSource=etag)
+        want = "note buildSource reads an etag header that is a file's time"
+        self.assertNotIn(want, self.doctor_out())  # no build in memory yet
+        con = core.connect()
+        con.execute("INSERT INTO runs(id, build, ts) VALUES('r1', ?, '2026-12-01T00:00:00Z')", ('"65f1a2b3-4c2"',))
+        con.commit()
+        out = self.doctor_out()
+        self.assertIn(want, out)
+        self.assertIn('"buildSource": {"type": "url", "value": "/app/"}', out.split(want)[1].splitlines()[0])
+        self.assertNotIn("FIX  buildSource", out)  # advice: doctor still exits 0 for it
+        self.config(**good, buildSource={"type": "header", "value": "x-build"})
+        self.assertNotIn(want, self.doctor_out())  # another header names a build on purpose
+        self.config(**good, buildSource={"type": "url", "value": "/"})
+        self.assertNotIn(want, self.doctor_out())
+        con.close()
+        for text, is_time in [
+            ('"65f1a2b3-4c2"', True),  # nginx: mtime in seconds, size
+            ('W/"3c7-18c5f2a3b40"', True),  # Express: size, mtime in ms
+            ('"3c7-60c1e3f4a5b6c"', True),  # Apache: size, mtime in µs
+            ("1.43.0", False),
+            ("3.5.0-rc.1", False),
+            ('"5d41402abc4b2a76b9719d911017c592"', False),  # a content hash
+            ('"5d41402abc4b2a76b9719d911017c592-12"', False),  # an object store's multipart hash
+            ("123e4567-e89b-12d3-a456-426614174000", False),
+            ("abc-123", False),
+        ]:
+            self.assertEqual(doctor.time_validator(text), is_time, text)
+
     def test_an_unset_build_source_is_fine_while_a_build_is_stored(self):
         """Found live: an app with no build the browser can read leaves buildSource out and records the build with
         `qa-mem stale`. Every doctor run printed FIX for the missing key, which the build read never needs."""

@@ -4,7 +4,7 @@
 **Quoting:** paths (they can hold spaces) and text from the user, a ticket or a page go into a shell command only inside single quotes, each `'` in it written `'\''` (`can't` becomes `'can'\''t'`), never double-quoted or bare. The one exception: a card locator holds `'` itself, so it goes in double quotes when it has no `$`, backtick or `"`.
 
 ## Config
-Read `~/.config/qa-sdet/config.json`. Missing: ask once for app, qaBaseUrl, allowedHosts (a list: the qaBaseUrl host and every API host), ssoHost (a host, not a URL), jiraProject, jiraKeyPrefix (e.g. `PROJ`), mapRoute, buildSource (`{"type":"selector|url|header","value":"…"}`); save it.
+Read `~/.config/qa-sdet/config.json`. Missing: ask once for app, qaBaseUrl, allowedHosts (a list: the qaBaseUrl host and every API host), ssoHost (a host, not a URL), jiraProject, jiraKeyPrefix (e.g. `PROJ`), mapRoute, buildSource (`{"type":"selector|url|header","value":"…"}`; no version on the page: `url` and the app's own path); save it.
 `browser` missing or not `chrome`, `msedge`, `firefox` or `webkit`: run `qa-mem browsers`, ask which installed one to use (show the install command for the others), save it. Never pick it for the user.
 After any config write run `qa-mem doctor` (no other time here, except when a tool fails) and fix its `FIX` lines about the config: the text after `->` is the fix; save it only on the user's yes, then run doctor again. A declined fix stops the run: say which line is open.
 

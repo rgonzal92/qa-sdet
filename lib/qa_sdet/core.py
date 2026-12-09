@@ -77,6 +77,9 @@ UNKNOWN = "unknown"
 # a link or in-page state that ends the session or destroys data: never followed, opened or listed (the in-page
 # harvester of session.HARVESTER_JS has the same pattern)
 SKIP_LINK_RE = re.compile(r"log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove", re.I)
+# a menu's item acts or navigates when clicked: no page state (its opener is one). Found live: a shell's nav, profile
+# menu and tenant switcher were 16 of a page's 17 states, on every page
+MENU_ITEM = "menuitem"
 STATUSES = {"OPEN", "FILED", "FIXED", "INVALID", "REGRESSED"}
 BROWSERS = ("chrome", "msedge", "firefox", "webkit")  # playwright-cli --browser values
 VISIBLE = ("OPEN", "FILED", "REGRESSED")  # bugs the explorer must know about

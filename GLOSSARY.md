@@ -415,7 +415,7 @@ One screen inside an app that does not change the URL, named by its click path u
 _Avoid_: subpage
 
 **Page state**:
-A part of a page that must be opened to be seen: a tab, dialog, drawer, wizard step or filtered view.
+A part of a page that must be opened to be seen: a tab, dialog, drawer, wizard step or filtered view. A menu's opener is one; its items, which act or navigate, are not.
 
 **Page-state status**:
 Whether a page state was visited, blocked or never opened (unvisited) on the current build.
