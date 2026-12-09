@@ -200,7 +200,7 @@ def _apply_shell_menu(con, repos):
 
 
 # What the scanner reads of a file's name: source_files.classes. Its choices where the consumer finder reads otherwise:
-# generated code is never mapped (what a mapper reads is hand-written); a test is one by its name, or by a test word in
+# generated code is never mapped (what a mapper reads is hand-written); a test is one by its name, or by a test folder in
 # its path unless it is a UI file (a component in a test folder is the app's); the scanned folder's own name counts as
 # a segment of the path (a folder given as `e2e/` is tests); .html is frontend and .mts/.cts are not read.
 _NEVER_MAPPED = frozenset({"secret", "generated"})

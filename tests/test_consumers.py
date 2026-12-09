@@ -1568,6 +1568,38 @@ class CommitSeeds(Base):
         [gap] = found["unresolved"]
         self.assertEqual((gap["kind"], gap["files"]), ("change-not-read", ["src/ui/Old.tsx"]))
 
+    def test_a_component_named_with_a_test_word_is_walked_to_its_page(self):  # #215
+        for comp, folder in (("SelfTest", "components"), ("ProductSpecs", "components"), ("Panel", "speed-test")):
+            with self.subTest(comp):
+                app = self.t / f"diag-{comp}"
+                app.mkdir()
+                git_repo(app, {
+                    "src/routes.tsx": "import { Diag } from './pages/Diag';\n"
+                    "export const routes = [{ path: '/diag', element: <Diag /> }];\n",
+                    "src/pages/Diag.tsx": f"import {{ {comp} }} from '../{folder}/{comp}';\n"
+                    f"export const Diag = () => <{comp} />;\n",
+                    f"src/{folder}/{comp}.tsx": f"export const {comp} = () => <button>Run</button>;\n",
+                })  # fmt: skip
+                self.commit(
+                    "PROJ-21 label", {f"src/{folder}/{comp}.tsx": f"export const {comp} = () => <b>Go</b>;\n"}, app
+                )
+                found = self.walk("--ticket", "PROJ-21", "--repo", str(app))
+                self.assertEqual(self.routes(found), {"/diag": [f"src/{folder}/{comp}.tsx", "src/pages/Diag.tsx"]})
+                self.assertEqual(found["unresolved"], [])
+
+    def test_a_changed_template_the_walk_has_no_module_for_is_a_gap_a_test_is_not(self):  # #215
+        self.commit(
+            "PROJ-7: the zone template and its test",
+            {
+                "src/app/zone.component.html": "<p>zone</p>\n",
+                "src/ui/Table.test.tsx": "it('renders', () => {});\n",
+                "src/__tests__/table.ts": "it('renders', () => {});\n",
+            },
+        )
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        [gap] = found["unresolved"]
+        self.assertEqual((gap["kind"], gap["files"]), ("change-not-read", ["src/app/zone.component.html"]))
+
     def test_a_ticket_key_is_checked_and_a_walk_needs_seeds_or_a_ticket(self):
         for args in (("--ticket", "not a key", "--repo", str(self.web)), ("--ticket", "--repo", str(self.web))):
             with self.subTest(args):

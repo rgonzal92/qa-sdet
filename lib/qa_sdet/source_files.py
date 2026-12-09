@@ -72,7 +72,13 @@ GENERATED_FILE_RE = re.compile(
     r"composer\.lock|Gemfile\.lock|poetry\.lock|Cargo\.lock)$|\.(bundle|chunk)\.js$|\.d\.ts$|"
     r"\.generated\.|\.g\.(ts|cs)$"
 )
-TEST_WORDS = {"test", "tests", "spec", "specs", "cypress", "playwright", "selenium", "pageobject", "pageobjects", "pom"}
+# a test folder by its whole name, its separators dropped (`__tests__`, `page-objects`, `qa-automation`), and the kinds
+# of test a `<kind>-test` folder holds
+TEST_FOLDERS = {
+    "test", "tests", "spec", "specs", "cypress", "playwright", "selenium", "pageobject", "pageobjects", "pom",
+    "automation", "qaautomation", "uiautomation", "testautomation",
+}  # fmt: skip
+TEST_KINDS = {"unit", "integration", "ui", "api", "acceptance", "functional", "smoke", "regression", "component"}
 TEST_NAME_RE = re.compile(r"(?i)\.(spec|test|cy|e2e|po)\.\w+$")
 NOISE_FILE_RE = re.compile(
     r"(?i)\.(stories|story|fixtures?|mocks?)\.\w+$|(^|/)(__mocks__|mocks|__fixtures__|test-utils|"
@@ -232,7 +238,7 @@ CLASSES = (  # what classes() can say a file is, each by its name or path alone
     "declaration",  # a TypeScript declaration (.d.ts, exact case as WALKED_SUFFIXES): types, no code
     "config",  # app, build or deploy configuration (CONFIG_FILE_RE)
     "test-name",  # a test or page object by its name (TEST_NAME_RE: .spec., .test., .cy., .e2e., .po.)
-    "test-path",  # a test word in a segment of its path, its own name too (tests_path)
+    "test-path",  # in a folder named as a test folder, or named as a test itself (tests_path)
     "noise",  # a story, fixture, mock or test helper (NOISE_FILE_RE)
     "ui",  # a UI component file by its type: .jsx, .tsx, .vue, .svelte, an Angular .component.ts or .html
     "frontend",  # a frontend-language file (FRONTEND_SUFFIXES, any case)
@@ -270,20 +276,48 @@ def classes(rel: str, folder: str = "", among: Collection[str] = CLASSES) -> fro
     return frozenset(c for c in among if rules[c]())
 
 
+def _words(name: str) -> list[str]:
+    """A name's words, lower case: `UiTests` and `ui-tests` are ui, tests."""
+    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", name)]
+
+
+def test_folder(seg: str) -> bool:
+    """A folder named as a test folder as a whole: one of TEST_FOLDERS whatever its separators (`__tests__`,
+    `page-objects`, `qa-automation`), one ending in `tests` (`ui-tests`, `UiTests`, `Orders.IntegrationTests`), a kind
+    of test (`integration-test`), or one naming e2e; never a feature folder with a test word in it (`speed-test`,
+    `TestResults`)."""
+    words = _words(seg)
+    return bool(words) and (
+        "".join(words) in TEST_FOLDERS
+        or words[-1] == "tests"
+        or (len(words) == 2 and words[1] == "test" and words[0] in TEST_KINDS)
+        or "e2e" in seg.lower()
+    )
+
+
+def test_file_name(name: str) -> bool:
+    """A file named as a test: a test word between its dots (`Form.test.tsx`, `a.e2e.ts`), a `test_`/`_test`/`_spec`
+    name (`test_zones.py`, `zones_test.go`), a name ending in `Tests` (`OrdersTests.cs`, `setupTests.js`), or backend
+    source ending in `Test` (`OrdersTest.java`); never a component with a test word in its name (`SelfTest.tsx`,
+    `ProductSpecs.tsx`)."""
+    stem, *inner = name.split(".")[:-1] or [name]
+    low = stem.lower()
+    words = _words(stem)
+    return bool(
+        {p.lower() for p in inner} & {"test", "tests", "spec", "specs", "e2e"}
+        or low.startswith("test_")
+        or low.endswith(("_test", "_tests", "_spec"))
+        or words[-1:] == ["tests"]
+        or (words[-1:] == ["test"] and os.path.splitext(name)[1].lower() in BACKEND_SUFFIXES)
+    )
+
+
 def tests_path(path: str) -> bool:
-    """A test folder or file name: a whole word of a path segment (e2e, ui-tests, UiTests, __tests__, page-objects,
-    qa-automation), never letters inside a word (inspections, LatestIncidents, speedtest, signal-automation-ui)."""
-    for seg in path.split("/"):
-        words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", seg)}
-        if (
-            "e2e" in seg.lower()
-            or words & TEST_WORDS
-            or {"page", "objects"} <= words
-            or {"page", "object"} <= words
-            or ("automation" in words and (words & {"qa", "ui"} or seg.lower() == "automation"))
-        ):
-            return True
-    return False
+    """A test's path: a folder named as a test folder (test_folder) or a file named as a test (test_file_name); a test
+    word inside an app component's or feature folder's name is none (inspections, LatestIncidents, speedtest,
+    SelfTest.tsx, TestResults/, #215)."""
+    *folders, name = path.split("/")
+    return any(test_folder(seg) for seg in folders) or test_file_name(name)
 
 
 def shell_menu(rel: str, text: str) -> bool:

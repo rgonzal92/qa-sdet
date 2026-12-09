@@ -132,7 +132,7 @@ class Classes(unittest.TestCase):
         ("src/environments/environment.prod.ts", "", WALKED | {"config"}),
         ("src/Form.test.tsx", "", WALKED | {"ui", "test-name", "test-path"}),
         ("src/zone.po.ts", "", WALKED | {"test-name"}),
-        ("svc/OrdersTests.cs", "", {"backend", "test-path"}),  # a test word in any segment, its own name too
+        ("svc/OrdersTests.cs", "", {"backend", "test-path"}),  # a test by its own name
         ("e2e/a.ts", "", WALKED | {"test-path"}),
         ("ui-tests/a.ts", "", WALKED | {"test-path"}),
         ("UiTests/a.cs", "", {"backend", "test-path"}),
@@ -144,6 +144,22 @@ class Classes(unittest.TestCase):
         ("LatestIncidents/a.tsx", "", WALKED | {"ui"}),
         ("speedtest/a.js", "", WALKED),
         ("src/zones.ts", "e2e", WALKED | {"test-path"}),  # the scanned folder's name counts
+        # #215: a test word inside an app component's or feature folder's name is no test
+        ("src/components/SelfTest.tsx", "", WALKED | {"ui"}),
+        ("src/components/ProductSpecs.tsx", "", WALKED | {"ui"}),
+        ("src/speed-test/Panel.tsx", "", WALKED | {"ui"}),
+        ("src/TestResults/index.tsx", "", WALKED | {"ui"}),
+        ("src/api/selfTest.ts", "", WALKED),
+        ("svc/TestResultsController.cs", "", {"backend"}),
+        # a test folder by its whole name, a test file by its name
+        ("test/a.ts", "", WALKED | {"test-path"}),
+        ("src/tests/a.ts", "", WALKED | {"test-path"}),
+        ("spec/zones_spec.rb", "", {"backend", "test-path"}),
+        ("cypress/support/commands.js", "", WALKED | {"test-path"}),
+        ("Orders.IntegrationTests/Limits.cs", "", {"backend", "test-path"}),
+        ("svc/OrdersTest.java", "", {"backend", "test-path"}),
+        ("pkg/zones_test.go", "", {"backend", "test-path"}),
+        ("app/test_zones.py", "", {"backend", "test-path"}),
         ("src/Button.stories.tsx", "", WALKED | {"ui", "noise"}),
         ("src/__mocks__/api.ts", "", WALKED | {"noise"}),
         ("src/setupTests.js", "", WALKED | {"noise", "test-path"}),

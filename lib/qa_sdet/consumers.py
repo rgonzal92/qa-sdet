@@ -1691,13 +1691,14 @@ def _backend_change(rel: str) -> bool:
 
 
 def _outside_source(rel: str) -> bool:
-    """A changed file outside every --repo folder that a page may show the effect of: backend source (_backend_change),
-    or frontend source the walk would read if given its folder, not in a folder scan skips (dist, vendor) nor
-    generated."""
+    """A changed file the walk has no module for (outside every --repo folder, deleted, too large, or a kind it doesn't
+    parse) that a page may show the effect of: backend source (_backend_change), or frontend source: a module the walk
+    reads, or a template or a name of another case it doesn't (`zone.component.html`, `Zones.TS`, #215); never a test,
+    story, mock, declaration, secret or generated file, nor one in a folder scan skips (dist, vendor)."""
     return _backend_change(rel) or (
-        _read_as(rel) == "walked"
+        bool(source_files.classes(rel, among={"walked", "frontend"}))
         and not source_files.skipped(rel)
-        and not source_files.classes(rel, among={"generated"})
+        and not source_files.classes(rel, among=_EXCLUDED["walked"] | {"generated"})
     )
 
 

@@ -229,6 +229,9 @@ class Classify(unittest.TestCase):
         self.assertIsNone(
             scan_mod.classify_source("src/zones.ts", "export const load = () => fetch('/api/zones')", "e2e")
         )  # a test, no locator
+        load = "export const run = () => fetch('/api/self-test')"
+        for rel in ("src/api/selfTest.ts", "src/speed-test/api.ts", "src/TestResults/api.ts"):  # #215: app code
+            self.assertEqual(scan_mod.classify_source(rel, load), "frontend", rel)
         self.assertEqual(scan_mod.classify_source("src/index.html", "<form></form>"), "frontend")
         self.assertIsNone(scan_mod.classify_source("src/n.mts", "export const n = 1"))
 
