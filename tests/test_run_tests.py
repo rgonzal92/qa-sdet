@@ -3,10 +3,12 @@ the run."""
 
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import ROOT
 
@@ -55,6 +57,23 @@ class Runner(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Ran 2 tests in 2 processes", out)  # test_other.py is not matched
         self.assertEqual(out.rsplit("FAILED: ", 1)[1].split(), ["test_two.T.test_bad"])
+
+    def test_coverage_runs_each_file_under_coverage_in_parallel_mode(self):
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "Ran 1 test in 0.0s\n\nOK\n")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run_tests.subprocess, "run", run):
+            Path(tmp, "test_a.py").write_text(PASSING)
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = run_tests.main(Path(tmp), coverage=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [a[1:9] for a in seen], [["-m", "coverage", "run", "--parallel-mode", "-m", "unittest", "discover", "-s"]]
+        )
+        self.assertEqual(seen[0][-2:], ["-p", "test_a.py"])
 
 
 if __name__ == "__main__":

@@ -86,9 +86,9 @@ test-pi: ## Pi extension bridge and hook integration tests (Node 22+ strip-types
 test-browser: ## the agent-free commands against tests/fixture in a real browser (playwright-cli + Chrome or Edge; no QA run open), a process per test on half the cores
 	QA_SDET_BROWSER=1 $(RUN) python tools/run_tests.py --per-test test_browser.py
 
-coverage: ## line and branch coverage, hooks and bin/qa-mem subprocesses included; writes coverage.xml
+coverage: ## line and branch coverage, hooks and bin/qa-mem subprocesses included, a process per test file; writes coverage.xml
 	$(RUN) coverage erase
-	$(RUN) coverage run -m unittest discover -s tests
+	$(RUN) python tools/run_tests.py --coverage
 	$(RUN) coverage combine -q
 	$(RUN) coverage report
 	$(RUN) coverage xml -q

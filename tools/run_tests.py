@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""make test and make test-runtime: each tests/test*.py in its own process, one per core. A file's tests keep their
+"""make test, make test-runtime and make coverage: each tests/test*.py in its own process, one per core. A file's tests keep their
 order; files share nothing (each test has its own temp HOME, DB and port), so they run at once. Only a failing file's
 output is printed. Standard library only: the runtime contract runs this on Python 3.12 with no packages. The serial
 run is still `python3 -m unittest discover -s tests`. `--per-test PATTERN` (make test-browser): each test of the
-matching files in its own process, on half the cores (a browser test drives Node and Chrome)."""
+matching files in its own process, on half the cores (a browser test drives Node and Chrome). `--coverage` (make
+coverage): each file under `coverage run --parallel-mode`, for `coverage combine` to merge."""
 
 from __future__ import annotations
 
@@ -25,11 +26,14 @@ def test_ids(suite):
         yield from test_ids(test) if isinstance(test, unittest.TestSuite) else [test.id()]
 
 
-def main(tests: Path = ROOT / "tests", pattern: str = "test*.py", per_test: bool = False) -> int:
+def main(
+    tests: Path = ROOT / "tests", pattern: str = "test*.py", per_test: bool = False, coverage: bool = False
+) -> int:
     start = time.monotonic()
     # big files first: the longest file sets the wall time
     files = sorted(tests.glob(pattern), key=lambda f: -f.stat().st_size)
-    discover = [sys.executable, "-m", "unittest", "discover", "-s", str(tests), "-p"]
+    measure = ["-m", "coverage", "run", "--parallel-mode"] if coverage else []  # coverage: the child's, in .venv
+    discover = [sys.executable, *measure, "-m", "unittest", "discover", "-s", str(tests), "-p"]
     units = [(f.name, [*discover, f.name]) for f in files]
     if per_test:
         ids = [i for f in files for i in test_ids(unittest.TestLoader().discover(str(tests), f.name))]
@@ -58,6 +62,9 @@ def main(tests: Path = ROOT / "tests", pattern: str = "test*.py", per_test: bool
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
     args.add_argument("--per-test", action="store_true", help="each test in its own process, on half the cores")
+    args.add_argument("--coverage", action="store_true", help="each file under coverage run --parallel-mode")
     args.add_argument("pattern", nargs="?", default="test*.py", help="the test files to run (a glob in tests/)")
     opts = args.parse_args()
-    sys.exit(main(pattern=opts.pattern, per_test=opts.per_test))
+    if opts.coverage and opts.per_test:
+        args.error("--coverage runs a process per file: not with --per-test")
+    sys.exit(main(pattern=opts.pattern, per_test=opts.per_test, coverage=opts.coverage))
