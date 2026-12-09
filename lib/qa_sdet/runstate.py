@@ -53,7 +53,7 @@ def _shell_routes(routes):
         con.close()
 
 
-def _route_progress(cases, runs, shell, pre_blocked):
+def _route_progress(cases, runs, shell, pre_blocked=frozenset()):
     """(routes still to finish, routes done), spelled as dispatch keys them. A route is unfinished when its run ended
     blocked or incomplete, ran on an older build than the newest run, or left a case BLOCKED or NOT_RUN. A case the
     user accepted as BLOCKED by precheck (`pre_blocked`, precheck.blocked_ids) is no open case, and a page whose only
