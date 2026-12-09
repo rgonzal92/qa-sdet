@@ -62,6 +62,17 @@ class PlanFindAndRetest(Rendering):
         self.assertEqual(cli("plan-find", str(self.proj), "--keys", "PROJ-1", "--run", str(d))[0], 2)
         self.assertEqual(cli("plan-find", str(self.proj), "--run", str(self.proj / "qa-out/missing"))[0], 2)
 
+    def test_a_page_whose_open_cases_are_all_blocked_by_precheck_is_not_to_finish(self):
+        """#239: TC-3 and TC-4 on /list accepted as BLOCKED by precheck: a default dispatch of /list is refused, so
+        plan-find no longer lists /list to dispatch, and qa-run reaches its 'nothing was run' reply."""
+        d = self.rundir("2026-11-24-PROJ-1+PROJ-2", plan=PLAN, runs=[("form", RUN_FORM)])
+        self.assertEqual(cli("precheck-block", str(d), "TC-3", "--note", "device offline")[0], 0)
+        self.assertEqual(run_state(d)["incomplete_routes"], ["/list"])  # TC-4 is still open
+        self.assertEqual(cli("precheck-block", str(d), "TC-4", "--note", "device offline")[0], 0)
+        st = run_state(d)
+        self.assertEqual((st["incomplete_routes"], st["can_resume"]), ([], False))
+        self.assertEqual(st["completed_routes"], ["/form", "/list"])
+
     def test_retest_reruns_passes_the_prior_verdict_did_not_trust(self):
         # a partial retest turned a run that ended BLOCKED, or a route's CONFIRMED HIGH bug, into "passed on prior build"
         case = lambda cid, t, route: {"id": cid, "ticket": t, "ac": "AC-1", "title": cid, "route": route}

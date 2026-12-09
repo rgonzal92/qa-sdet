@@ -41,7 +41,7 @@ Runs the cases of a plan that has them; never writes a plan or cases from scratc
    | `--cases TC-1,TC-2` (one ticket only: ids are per ticket folder; with several tickets ask for one) | the routes of those cases; an id the plan lacks stops the run before the browser opens | `--cases <that route's ids among them>` |
    | `--retest` | the routes of `latest_run.retest_cases` (when `latest_run.retest_cases` is empty: the last row's reply, nothing runs) | `--cases <that route's ids in retest_cases>` |
    | `--all`, or the live build is known (not `unknown`) and not in `latest_run.builds`, or a new plan (no run yet) | every route with a case | `--all` |
-   | `latest_run.incomplete_routes` is not empty (`--resume`, or no flag) | `incomplete_routes` | nothing more: it gives the open cases |
+   | `latest_run.incomplete_routes` is not empty (`--resume`, or no flag; a page whose open cases are all recorded through `qa-mem precheck-block` is not among them) | `incomplete_routes` | nothing more: it gives the open cases |
    | none of these | none | nothing runs, and the reply says so in these words: `<KEY>: already tested on build <build>, nothing was run`, then the verdict `<run-folder>/REPORT.md` shows, then `--retest` with the case ids it would run again (`latest_run.retest_cases`, when it has any) and `--all` for every case; go on with the next ticket |
 
    The tool keeps the result of every case a run does not get, with the build it ran on.

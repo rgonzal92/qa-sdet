@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from . import core, plan_file, results, run_folder, scrub, workspace
+from . import core, plan_file, precheck, results, run_folder, scrub, workspace
 
 
 def _clip(s, n):
@@ -53,10 +53,12 @@ def _shell_routes(routes):
         con.close()
 
 
-def _route_progress(cases, runs, shell):
+def _route_progress(cases, runs, shell, pre_blocked):
     """(routes still to finish, routes done), spelled as dispatch keys them. A route is unfinished when its run ended
-    blocked or incomplete, ran on an older build than the newest run, or left a case BLOCKED or NOT_RUN. `shell`
-    ({route: shell route}, _shell_routes): a module page's run file names the shell route it was opened at."""
+    blocked or incomplete, ran on an older build than the newest run, or left a case BLOCKED or NOT_RUN. A case the
+    user accepted as BLOCKED by precheck (`pre_blocked`, precheck.blocked_ids) is no open case, and a page whose only
+    open cases they are is done: a default dispatch holds them back and refuses the page (#239). `shell` ({route:
+    shell route}, _shell_routes): a module page's run file names the shell route it was opened at."""
     # routes as dispatch keys them (path and query: /list?a=1 and /list?a=2 are two briefs and run files), spelled so a
     # --resume dispatch of one finds its brief, cases and run file again
     routes_order = []
@@ -81,10 +83,12 @@ def _route_progress(cases, runs, shell):
     incomplete = []
     for k in routes_order:
         rcases = [c for c in cases if core.route_key(c.get("route")) == k]
+        open_ = [c for c in rcases if c["status"] in ("BLOCKED", "NOT_RUN")]
+        waiting = [c for c in open_ if workspace.flat(c.get("id")) not in pre_blocked]
         if (
-            of(run_status_by_route, k) in ("blocked", "incomplete")
+            (of(run_status_by_route, k) in ("blocked", "incomplete") and not (open_ and not waiting))
             or results.older_build(of(run_build_by_route, k), now)  # a new build's re-run stopped before this page
-            or any(c["status"] in ("BLOCKED", "NOT_RUN") for c in rcases)
+            or waiting
         ):
             incomplete.append(k)
     spell = lambda k: k[0] + (f"?{k[1]}" if k[1] else "")
@@ -146,7 +150,8 @@ def _run_state(run_dir):
             if x.get("id") not in (None, "") and not isinstance(x.get("id"), bool):  # a kept result: its own build
                 case_build[str(x["id"])] = core.norm_build(x["build"]) if isinstance(x.get("build"), str) else b
     routes = {core.norm_route(c.get("route")) for c in cases if "://" not in str(c.get("route") or "")}
-    incomplete, completed = _route_progress(cases, runs, _shell_routes(sorted(routes - {""})))
+    pre_blocked = precheck.blocked_ids(run_dir)
+    incomplete, completed = _route_progress(cases, runs, _shell_routes(sorted(routes - {""})), pre_blocked)
     trusted = results.pass_trust(cases, runs, tickets, d.unread)
     retest, passed = _retest_lists(cases, trusted, case_build, builds)
     zero_exec = (
