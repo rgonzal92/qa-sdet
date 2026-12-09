@@ -337,6 +337,62 @@ class AcIdsAsTheReportReadsThem(unittest.TestCase):
                 self.assertEqual(plan_file._ac_id({"id": aid}), results.ac_id({"id": aid}))
                 self.assertEqual(plan_file._ac_key(aid), results.ac_key(aid))
 
+    def test_the_copy_reads_a_cases_tickets_as_results_does(self):
+        """#196: a case's tickets as the report reads them: each key a shared case names, none when one is not a plan
+        ticket's, the plan's one ticket for a case that names none."""
+        from qa_sdet import results
+
+        fields = ("PROJ-1", " proj-2 ", "PROJ-1, PROJ-2", "PROJ-2;PROJ-1", ["PROJ-1", "PROJ-2"], "PROJ-1, PROJ-9")
+        for tickets in (["PROJ-1", "PROJ-2"], ["PROJ-1"]):
+            plan = {"tickets": [{"key": k} for k in tickets]}
+            keys = [plan_file.key(t) for t in plan_file.tickets(plan)]
+            for field in (*fields, "", None, "none"):
+                with self.subTest(tickets=tickets, field=field):
+                    case = {"id": "TC-1", "ticket": field}
+                    merged = results.merged_cases({**plan, "cases": [case]}, [])[0]
+                    self.assertEqual(plan_file._case_tickets(case, keys), [k.upper() for k in merged["tickets"]])
+
+
+class MoveOutOfScope(unittest.TestCase):
+    """#196: a case shared by two tickets counts for each, as the report reads it."""
+
+    @staticmethod
+    def plan():
+        tickets = [{"key": k, "acs": [{"id": "AC-1", "text": "Saves"}]} for k in ("PROJ-1", "PROJ-2")]
+        cases = [
+            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1"},
+            {"id": "TC-2", "ticket": "PROJ-1, PROJ-2", "ac": "AC-1"},
+        ]
+        return {"kind": "plan", "tickets": tickets, "cases": cases}
+
+    def test_an_ac_a_shared_case_still_covers_is_not_excluded(self):
+        plan = self.plan()
+        plan_file.move_out_of_scope(plan, ["TC-1"], "needs production data", "precheck RP-1")
+        self.assertNotIn("excluded", plan["tickets"][0]["acs"][0])
+        self.assertEqual(plan["tickets"][0]["plan"]["out_of_scope"], ["TC-1: needs production data"])
+        self.assertNotIn("plan", plan["tickets"][1])
+
+    def test_moving_a_shared_case_excludes_the_ac_it_alone_covered_for_each_ticket(self):
+        from qa_sdet import results
+
+        plan = self.plan()
+        label = plan_file.move_out_of_scope(plan, ["TC-2"], "needs production data", "precheck RP-1")
+        self.assertEqual(label, "AC-1")
+        p1, p2 = plan["tickets"]
+        self.assertNotIn("excluded", p1["acs"][0])  # TC-1 still covers PROJ-1's
+        self.assertEqual(p1["plan"]["out_of_scope"], ["TC-2: needs production data"])
+        self.assertEqual(
+            p2["acs"][0]["excluded"], {"reason": "needs production data", "decided_by": "user", "ref": "precheck RP-1"}
+        )
+        self.assertEqual(p2["plan"]["out_of_scope"], ["AC-1: needs production data"])
+        self.assertEqual(results.uncovered_acs(p2, []), [])
+
+    def test_a_case_naming_a_key_the_plan_lacks_covers_no_ticket(self):
+        plan = self.plan()
+        plan["cases"][1]["ticket"] = "PROJ-1, PROJ-9"  # the report's: no plan ticket's case
+        plan_file.move_out_of_scope(plan, ["TC-1"], "needs production data", "precheck RP-1")
+        self.assertEqual(plan["tickets"][0]["acs"][0]["excluded"]["decided_by"], "user")
+
 
 class Write(Base):
     """plan.json's one writer (#162): under the run folder's lock, the raw file read (never its scrubbed copy),

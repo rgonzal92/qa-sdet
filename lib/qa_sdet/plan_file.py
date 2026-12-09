@@ -455,25 +455,38 @@ def _case_acs(c: JsonObj) -> set[str]:
     return {_ac_key(a) for a in ids if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()}
 
 
+def _case_tickets(c: JsonObj, keys: Sequence[str]) -> list[str]:
+    """The plan tickets case `c` counts for, of the plan's upper-cased `keys` in their order (results.merged_cases'
+    `tickets`): each a shared case names, none when it names a key the plan lacks, the plan's one ticket for a case
+    that names none."""
+    t = c.get("ticket")
+    words = t if isinstance(t, (list, tuple)) else re.split(r"[\s,;/|&+]+", str(t or ""))
+    named = {str(w).strip().upper() for w in words if str(w).strip()}  # results.ticket_keys
+    if not named:
+        return list(keys[:1]) if len(keys) == 1 else []
+    return [k for k in keys if k in named] if named <= set(keys) else []
+
+
 def move_out_of_scope(plan: JsonObj, cases: Sequence[str], reason: str, ref: str) -> str:
     """Move `cases` out of `plan` (the raw object `edit` gives) for `reason`, the user's decision cited by `ref`: an AC
     whose covering cases, its ticket's, are all among them is `excluded` (decided by the user); each ticket with such
     an AC or a moved case gets an `out_of_scope` line (the plan, when it has no ticket); the cases go; an impact entry
-    they alone covered keeps the reason as its exclusion. A case's AC ids are read as the report reads them
-    (`_case_acs`). The label the lines start with: the excluded ACs, else the cases."""
+    they alone covered keeps the reason as its exclusion. A case's AC ids and tickets are read as the report reads them
+    (`_case_acs`, `_case_tickets`: a shared case counts for each of its tickets). The label the lines start with: the
+    excluded ACs, else the cases."""
     case_set = set(cases)
     raw_cases = entries(plan, "cases")
     raw_tickets = [t for t in entries(plan, "tickets") if workspace.flat(t.get("key"))]
-    single_tkey = key(raw_tickets[0]) if len(raw_tickets) == 1 else ""
+    keys = [key(t) for t in tickets(plan)]  # the report's plan tickets
     case_ac_map: dict[tuple[str, str], set[str]] = {}  # (ticket, AC) -> the cases that cover it
     moved_by_ticket: dict[str, list[str]] = {}
     for c in raw_cases:
         cid = workspace.flat(c.get("id"))
-        tkey = workspace.flat(c.get("ticket")).upper() or single_tkey
-        if cid in case_set and tkey:
-            moved_by_ticket.setdefault(tkey, []).append(cid)
-        for said in _case_acs(c):
-            case_ac_map.setdefault((tkey, said), set()).add(cid)
+        for tkey in _case_tickets(c, keys):
+            if cid in case_set:
+                moved_by_ticket.setdefault(tkey, []).append(cid)
+            for said in _case_acs(c):
+                case_ac_map.setdefault((tkey, said), set()).add(cid)
     excluded: list[str] = []
     for t in raw_tickets:
         tkey = key(t)
