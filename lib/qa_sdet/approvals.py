@@ -4,17 +4,18 @@ dispatch (`for_cases`, a `Scoped`): the gate's refusals (ADR 0013, each a plan_f
 APPROVED SCOPE and DECLINED APPROVALS lines. One rule scopes all four: an item covers a dispatch when it names one of its
 given cases, or names no case and one of its routes (an exploration's write on its page), or names neither. The plan
 lint's refusals are the whole plan's but the decisions the run asks the user for (`standing_refusals`). Its edits of an
-item take the raw plan plan_file's one writer (`edit`) gives. Imports core, plan_file and workspace only."""
+item take the raw plan plan_file's one writer (`edit`) gives. Imports core, plan_file, windows (a step's live device
+effect) and workspace only."""
 
 from __future__ import annotations
 
 import re
 
-from . import core, plan_file, workspace
+from . import core, plan_file, windows, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from .contracts import JsonObj
@@ -54,16 +55,42 @@ WRITE_STEP_RE = re.compile(  # a step that changes the app's data, or takes an a
     r"|\bclear\s+(?:the\s+|an?\s+|all\s+)?(?:alarm|alert|event|override|schedule|queue|notification|assignment|device"
     r"|record|rule|lock|data|history)s?\b"
     r"|\badd\b[^.;]{0,40}?\band\s+(?:save|submit|confirm|apply)\b"
-    r"|\badd\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?!filters?\b|columns?\b|tab\s+view\b|sorts?\b|search\b|to\s+view\b)[a-z]\w*"
-    r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b"
+    # what is added, never its article (#178: `Add a filter` read the article `a` as what is added)
+    r"|\badd\s+(?:(?:a|an|the)\s+)?(?:new\s+)?(?!(?:a|an|the|new)\b|filters?\b|columns?\b|tab\s+view\b|sorts?\b"
+    r"|search\b|to\s+view\b)[a-z]\w*"
+    r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:(?:live|quick|device|field|control|direct)\s+)?"
+    r"commands?\b"
     r"|\b(?:create|save|edit|update|modify|delete|remove|upload|import|submit|publish|archive|restore|reset|revoke"
-    r"|invite|override|deactivate|disable|enable|toggle|assign|unassign|trigger|resync|synchronize|sync)\b",
+    r"|invite|override|deactivate|disable|enable|toggle|assign|unassign|trigger|resync|synchronize|sync|reboot"
+    r"|power[- ]?cycle)\b",
     re.I,
 )
+# a clause of a step (_device_cue), and one that only reads: a device effect it names is what it looks at
+STEP_CLAUSE_RE = re.compile(r"[,;]\s*|[.:]\s+|\s+(?:and|then)\s+", re.I)
+READ_CLAUSE_RE = re.compile(
+    r"\s*(?:open|view|navigate|go\s+to|inspect|see|find|search|filter|sort|hover|scroll|look|count|read|list|browse"
+    r"|expand|collapse|note|observe|check|verify|ensure|expect)\b",
+    re.I,
+)
+# what a live device effect acts on (windows.is_live_device_effect also reads a task due during the run, which a step
+# like `Run the search in the test tenant` only sounds like)
+DEVICE_WORD_RE = re.compile(
+    r"\b(?:device|controller|receiver|unit|firmware|field|command|mode|task|schedule|job)s?\b", re.I
+)
 SOFT_WRITES = ("edit", "create", "update", "modify")  # opening a form and typing in it: Cancel undoes them
+_ROUTE_PART_RE = re.compile(r"[^A-Za-z]+")
+
+
+def _route_said(m: re.Match[str]) -> str:
+    """A route a step names, as a step reads it: only the words of it that act at once (`/zones/import`: choosing a
+    file there saves rows), never a form's (`/devices/edit/7`, #178) nor a page's name."""
+    acts = [w for w in _ROUTE_PART_RE.split(m.group(0)) if w and WRITE_STEP_RE.fullmatch(w)]
+    return " " + " ".join(w for w in acts if w.lower() not in SOFT_WRITES) + " "
+
+
 # what a step only opens, reads or undoes, dropped before WRITE_STEP_RE reads it (found live: a modal's title, a
 # filter toggle and a cancelled edit each read as a write, while deactivate, export and send were missed)
-SCRUBS = tuple(
+SCRUBS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = tuple(
     (re.compile(p, re.I), to)
     for p, to in (
         (rf"\b((?:open|inspect|view|hover(?:\s+over)?|see|find|navigate\s+to|go\s+to)\s+(?:the\s+)?){QUOTED}", r"\1"),
@@ -108,6 +135,26 @@ SCRUBS = tuple(
             " ",
         ),
         (r"\bwait\s+for\b[^.;]{0,80}", " "),  # a passive wait is CONDITIONAL_RE's and WAIT_RE's
+        # #178: what only names a page, a record or a tab is no verb: a route (`/devices/edit/7`), a search, filter or
+        # sort term (`Search for 'delete'`), a record's quoted name (`the device name 'Reset Test Unit'`) and the name
+        # of a tab, column or menu (`the Export tab`, `the Manual mode tab`)
+        (r"(?<![\w/])/[\w./:?=&%#-]+", _route_said),
+        (
+            rf"\b((?:search|filter|sort|group)\w*(?:\s+\w+){{0,2}}?\s+(?:by|for|on)\s+)"
+            rf"(?:{QUOTED}|[\w-]+(?:\s+(?!(?:and|then|or)\b)[\w-]+)?)",
+            r"\1",
+        ),
+        (
+            r"\b((?:device|record|zone|row|item|user|report|group|tenant|controller|receiver|unit|site|schedule|file"
+            rf"|account|agency)s?\s+(?:name\s+|named\s+|called\s+|titled\s+)?){QUOTED}",
+            r"\1",
+        ),
+        (
+            # never a page's or a panel's: an import page is where an import happens (a recorded plan's)
+            r"(?<=\bthe\s)(?:[\w-]+\s+){1,2}?(?=(?:tab|column|header|heading|title|label|tooltip|badge|menu|dropdown"
+            r"|filter|history|log|card)s?\b)",
+            " ",
+        ),
     )
 )
 CLICK_RE = re.compile(r"\b(?:click|press|tap|hit|select|choose|use)\b", re.I)
@@ -117,9 +164,13 @@ NAMED_CONTROL_RE = re.compile(  # `Save button` in a step that clicks nothing: a
     re.I,
 )
 ASSERT_RE = re.compile(r"\s*(?:verify|confirm|check|assert|ensure|observe|inspect|read|note|expect|see)\b", re.I)
+_PRESS = rf"(?:click|press|tap|hit|select|choose)\s+(?:the\s+|on\s+)?['\"]?(?:{COMMIT}|edit|create|new|add|reboot)"
 CHAINED_RE = re.compile(  # an assertion step that goes on to change something: `Verify X, then click Save`
-    rf"(?:;|,?\s+(?:then|and))\s+(?=(?:click\s+(?:the\s+)?['\"]?(?:{COMMIT}|edit|create|new|add)|open\s+(?:the\s+)?(?:edit|create|new|add)"
-    r"|create|save|delete|remove|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import|submit)\b)",
+    # after a `;`, a sentence's end or `then`/`and`: a press of a committing control, or a change's verb (#173: only
+    # `click` was known, and a sentence break none); after a `:`, a press alone (`Verify the label reads: Save changes`)
+    rf"(?:;|[.!](?=\s)|,?\s+(?:then|and))\s+(?=(?:then\s+)?(?:{_PRESS}|open\s+(?:the\s+)?(?:edit|create|new|add)"
+    r"|create|save|delete|remove|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import|submit"
+    rf"|reboot)\b)|:\s+(?={_PRESS}\b)",
     re.I,
 )
 CANCEL_RE = re.compile(  # a step that leaves a form with nothing saved, as a plan words it
@@ -255,13 +306,23 @@ def write_cue(steps: list[str], waived: Iterable[str] = ()) -> str:
     acts = [step_acts(s) for s in steps]
     cancel_only = any(CANCEL_RE.search(s) for s in steps) and not any(COMMIT_RE.search(a) for a in acts)
     for act in acts:
-        for m in WRITE_STEP_RE.finditer(act):
-            cue = " ".join(m.group(0).lower().split())
+        for cue in [" ".join(m.group(0).lower().split()) for m in WRITE_STEP_RE.finditer(act)] + _device_cues(act):
             if any(re.search(w, cue, re.I) for w in waived):
                 continue
             if not (cancel_only and (cue in SOFT_WRITES or cue.startswith("add "))):
                 return cue
     return ""
+
+
+def _device_cues(act: str) -> list[str]:
+    """Each clause of a step (as step_acts leaves it) that has a device do something live (#173: GLOSSARY, Live device
+    effect: a live or quick command, a device upload or download, a control-mode change), as written (lower case):
+    a clause that acts, never one that only reads (READ_CLAUSE_RE), on what a device effect acts on (DEVICE_WORD_RE)."""
+    return [
+        core.short(" ".join(c.lower().split()), 60)
+        for c in STEP_CLAUSE_RE.split(act)
+        if c.strip() and not READ_CLAUSE_RE.match(c) and DEVICE_WORD_RE.search(c) and windows.is_live_device_effect(c)
+    ]
 
 
 def case_is_read_only(case: JsonObj) -> bool:

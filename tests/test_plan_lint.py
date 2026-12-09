@@ -520,6 +520,32 @@ class ApprovalScope(Base):
         self.assertTrue(any(w.startswith("TC-1's prerequisites change data (setup: create)") for w in said), said)
         self.assertEqual(self.warned(self.plan(prereq, items=[self.item()])), [])
 
+    def test_a_device_command_is_named_and_a_banned_one_as_banned(self):
+        """#173: a step that commands a device was read as read-only: no approval asked, and a hard ban on live
+        commands missed `quick` and `device` commands (each step's cue: test_approvals' CUES)."""
+        said = " ".join(self.said("Open device qa-sdet-1", "Send a quick command to controller qa-sdet-1"))
+        self.assertIn("TC-1's steps change data (send a quick command): if they do, add a needed approval", said)
+        ban = "- Never send live commands to controllers"
+        for step in (
+            "Send a quick command to controller qa-sdet-1",
+            "Issue a device command to the controller",
+            "Send a live command to controller qa-sdet-1",
+        ):
+            with self.subTest(step):
+                (banned,) = self.steps(step, rules=ban)
+                self.assertEqual(banned.source, "rule")
+                self.assertIn("bans (live command): no approval allows it", banned.text)
+        self.assertEqual(self.steps("Run a shell command in the terminal tab", rules=ban), [])  # no device command
+
+    def test_opening_a_record_by_its_name_needs_no_live_check(self):
+        """#178: `Open device qa-sdet-1` read `Open` as the adjective (`open alarms`) and asked for a live check."""
+        for step in ("Open device qa-sdet-1", "Open record qa-sdet-1", "Open report qa-sdet-weekly", "Open zone 7"):
+            with self.subTest(step):
+                self.assertEqual(self.steps(step), [])
+        for step in ("Count the open alarms", "Verify open incidents are listed first"):
+            with self.subTest(still=step):
+                self.assertIn("implicitly depend on live data", " ".join(self.said(step)))
+
     def test_a_conditional_step_is_named_even_under_an_approval_and_a_passive_wait_until_covered(self):
         for step in ("If the Reload button becomes enabled, click Reload", "Click Reload, otherwise skip the step"):
             for items in ((), [self.item()]):

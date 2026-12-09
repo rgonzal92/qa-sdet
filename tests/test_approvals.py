@@ -263,6 +263,70 @@ class StepClassifier(unittest.TestCase):
             approvals.case_is_read_only({"steps": ["Open the list"], "prerequisites": "Setup: zone qa-sdet-1 exists"})
         )
 
+    # one step -> its change cue (write_cue), '' for none. #173's missed changes and #178's false ones in one table, so
+    # the patterns are tuned against both lists at once (ADR 0007: reads are free, a change needs an approved line)
+    CUES = (
+        # #173: a device command or a control-mode change (GLOSSARY, Live device effect: windows.is_live_device_effect)
+        ("Set the controller to flash mode", "set the controller to flash mode"),
+        ("Put the controller into manual mode", "put the controller into manual mode"),
+        ("Send a quick command to controller qa-sdet-1", "send a quick command"),
+        ("Download the database to the controller", "download the database to the controller"),
+        ("Push the timing plan to the controller", "push the timing plan to the controller"),
+        ("Issue a device command to the controller", "issue a device command"),
+        ("Click 'Reboot' on device qa-sdet-1", "reboot"),
+        ("Open device qa-sdet-1 and set it to flash mode", "set it to flash mode"),
+        # #173: a change chained after an assertion, by any press verb or sentence break
+        ("Verify the status, then press Save", "save"),
+        ("Verify the status, then tap Save", "save"),
+        ("Verify the status, then select Delete", "delete"),
+        ("Verify the status, then hit Save", "save"),
+        ("Verify the status and choose Delete", "delete"),
+        ("Verify the row exists. Delete it", "delete"),
+        ("Verify the form: click Save", "save"),
+        ("Verify the list, then click Save", "save"),
+        ("Verify the list; delete row 2", "delete"),
+        # ... and what a read-only clause must not hide
+        ("Filter by status and delete the first row", "delete"),
+        ("Delete record 'Old zone'", "delete"),
+        ("Click the button named 'Delete'", "delete"),
+        ("Export the active alarms CSV", "export"),
+        ("Add a zone named qa-sdet-zone-1", "add a zone"),
+        ("Add schedule and save", "add schedule and save"),
+        ("Export column data to CSV", "export"),
+        ("Open /zones/import", "import"),  # recorded plans': choosing a file there saves the rows
+        ("Open the zone import page", "import"),
+        # #178: a read: a filter, a column, a tab, a search term, a route and a record's name are no verbs
+        ("Add a filter for status and verify the list", ""),
+        ("Add the 'Status' column via column chooser", ""),
+        ("Click the Export tab", ""),
+        ("Search for 'delete'", ""),
+        ("Navigate to /devices/edit/7 and verify the fields are read-only", ""),
+        ("Click the device name 'Reset Test Unit'", ""),
+        ("Open device qa-sdet-1", ""),
+        ("Open record qa-sdet-1", ""),
+        ("Open report qa-sdet-weekly", ""),
+        ("Open zone 7", ""),
+        # ... and a read that names a mode, a device or a command
+        ("Verify the controller shows flash mode", ""),
+        ("Click the Manual mode tab", ""),
+        ("Filter by control mode", ""),
+        ("Sort by name", ""),
+        ("Verify the label reads: Save changes", ""),
+        ("Verify the toast says 'Saved'. Save button is disabled", ""),
+        ("Open the device's command history", ""),
+        ("Open the tasks due during the test window", ""),
+        ("Run the search in the test tenant", ""),
+        ("View 'Update History' page", ""),
+        ("Select 'Time Sync' in Mode dropdown", ""),
+        ("Verify Save button is disabled", ""),
+    )
+
+    def test_a_change_is_named_and_a_read_is_none(self):
+        for step, cue in self.CUES:
+            with self.subTest(step):
+                self.assertEqual(approvals.write_cue([step]), cue)
+                self.assertIs(approvals.case_is_read_only({"steps": [step]}), not cue)
+
     def test_is_read_only_target_scope_never_drops_chained_write_or_export_and_drops_quoted_view(self):
         cases = [
             {"id": "TC-1", "route": "/a", "steps": ["Verify the list, then click Save"]},

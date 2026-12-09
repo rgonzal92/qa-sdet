@@ -120,9 +120,10 @@ LIVE_PREREQ_RE = re.compile(  # prerequisite referencing live app state that pre
 IMPLICIT_LIVE_STEP_RE = re.compile(  # step implicitly depending on live state (not generic target selection)
     r"\bcompare\b[^.;]{0,60}\b(?:active|existing|live|current|historical|scheduled|alarm|alert|event|incident"
     r"|report|record|schedule|device|variant|baseline)s?\b"
-    r"|\b(?:active|open|triggered|firing|scheduled|due|opted[- ]out|eligible|assigned|unassigned|licensed"
-    r"|unlicensed)\s+(?:alarm|alert|event|incident|task|job|schedule|device|receiver|controller|unit|record"
-    r"|group|tenant|sensor|zone|node|peer|report|rule|item)s?\b"
+    # `open` as the adjective only: after a word, never an order's (#178: `Open device qa-sdet-1` opens a page)
+    r"|(?:\b(?:active|triggered|firing|scheduled|due|opted[- ]out|eligible|assigned|unassigned|licensed|unlicensed)"
+    r"|(?<=\w\s)(?<!\bthen\s)(?<!\band\s)(?<!\bto\s)open)\s+(?:alarm|alert|event|incident|task|job|schedule|device"
+    r"|receiver|controller|unit|record|group|tenant|sensor|zone|node|peer|report|rule|item)s?\b"
     r"|\b(?:requires?|needs?|must\s+have)\s+(?:an?\s+|at\s+least\s+one\s+)?(?:active|existing|live|scheduled"
     r"|eligible|assigned|opted[- ]out|open)\b"
     r"|\b(?:protocol|capability|license|firmware)\b[^.;]{0,40}\b(?:off|on|enabled|disabled|supported|unsupported"
@@ -167,7 +168,8 @@ STEP_KINDS = {  # how a cleaned step does each of safety_rules.ACTION_KINDS (a r
         r"\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|message)s?\b"
     ),
     "sync": r"\b(?:resync|synchronize|sync)\b",
-    "live command": r"\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b",
+    # a rule line's own reading of it: a quick, device or control command too (#173: only `live command` was known)
+    "live command": safety_rules.ACTION_KINDS["live command"],
     "delete or remove": r"\b(?:delete|remove)\b",
     safety_rules.FORM_KIND: approvals.OPEN_EDIT_FORM_RE.pattern,  # read from the steps as written (_has_kind)
 }
