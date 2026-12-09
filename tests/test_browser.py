@@ -1271,6 +1271,19 @@ class PageProbe(BrowserBase):
         self.js("document.body.insertAdjacentHTML('beforeend', '<p>qa-sdet-canary <b>b</b></p>')")
         self.assertEqual(self.probe("canary", "qa-sdet-canary")["found"][0]["injected"], 1)
 
+    def test_dark_reads_text_on_the_browsers_own_canvas(self):  # issue #243
+        """A page that supports dark mode with `color-scheme: light dark` and no background of its own: the browser
+        paints a dark canvas and light text, which is readable, and the page does not ignore dark mode."""
+        self.open("/form.html")
+        self.js("document.head.insertAdjacentHTML('beforeend', '<meta name=color-scheme content=\"light dark\">')")
+        count = "document.getElementsByTagName('*').length"
+        before = self.js(count)
+        res = self.probe("dark")
+        self.assertEqual((res["dark"]["faint"], res["light"]["faint"]), ([], []), res)
+        self.assertFalse(res["ignores_dark_mode"], res)
+        self.assertNotEqual(res["dark"]["background"], "rgb(255, 255, 255)", res)
+        self.assertEqual(self.js(count), before)  # the canvas is read from an element that is gone again
+
     def test_keyboard_finds_the_missing_focus_ring_and_the_control_tab_never_reaches(self):
         """interact.html: Archive lane hides its focus ring (outline: none); Refresh is a clickable span Tab skips. The
         walk wraps, Shift+Tab retraces it, and the page is left as it was (no value typed, nothing pressed)."""

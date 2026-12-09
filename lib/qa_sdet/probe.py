@@ -482,10 +482,14 @@ BROKEN_JS = r"""(() => { const kinds = {}, order = [], CAP = 3, vis = el => { if
     for (const v of g.items) out.push(v ? kind + ': ' + v : kind);
     if (more > 0) out.push(kind + ': +' + more + ' more'); }
   return out.slice(0, 30); })()"""
-# text that can barely be read on its background (contrast ratio under 1.5), and the page's background
+# text that can barely be read on its background (contrast ratio under 1.5), and the page's background: where no
+# ancestor paints one, the browser's canvas (dark for a `color-scheme: light dark` page in dark mode), read from an
+# element added and taken away again in the same task
 DARK_JS = r"""(() => { const num = c => /^rgba?\(/.test(c) ? c.match(/[\d.]+/g).slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }) : null,
     lum = c => { const x = num(c); return x ? 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2] : NaN; };
-  const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor, a = c.match(/[\d.]+/g); if (a && (a.length < 4 || +a[3] > 0.5)) return c; } return 'rgb(255, 255, 255)'; };
+  const canvas = (() => { const d = document.createElement('div'); d.style.cssText = 'display:none;background-color:Canvas';
+    document.documentElement.appendChild(d); try { return getComputedStyle(d).backgroundColor; } finally { d.remove(); } })();
+  const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor, a = c.match(/[\d.]+/g); if (a && (a.length < 4 || +a[3] > 0.5)) return c; } return canvas; };
   const out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n; (n = w.nextNode()) && out.length < 8;) { const p = n.parentElement, t = n.textContent.trim(); if (!t || !p || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(p.tagName)) continue;
     const r = p.getBoundingClientRect(), cs = getComputedStyle(p); if (!(r.width > 0 && r.height > 0) || cs.visibility === 'hidden' || cs.opacity === '0') continue;
