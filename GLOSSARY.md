@@ -157,7 +157,7 @@ Creating, editing or deleting a saved record that will not trigger a live device
 _Avoid_: config change (alone), windowed change
 
 **Live device effect**:
-An action that can affect live field equipment or external systems during the run: a scheduled task that comes due during the run, a live or quick command, a device upload or download, or a control-mode change. Requires an approved time window in addition to target, baseline and cleanup.
+An action that can affect live field equipment or external systems during the run: a scheduled task that comes due during the run, a live or quick command, a device upload or download, or a control-mode change (the device put into flash, manual or a program; never a group, a preference or a mode's label set on it). Requires an approved time window in addition to target, baseline and cleanup.
 _Avoid_: device write, operational change (alone)
 
 **Safety rule**:

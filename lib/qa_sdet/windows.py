@@ -33,10 +33,15 @@ _DIRECT_LIVE_EFFECT_RE = re.compile(
     # the same with what is sent named between (`Download the database to the controller`), and a command by its verb
     r"|\b(?:upload|download|push|flash|sync|resync|send)\w*\s[^.;]{0,60}?\b(?:to|from|onto)\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)\b"
     r"|\bcommand(?:s|ed|ing)?\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)s?\b"
-    # a mode or a program the device is put into, no command named (`Set the controller to flash`)
-    r"|\b(?:set|put|switch|place)\w*\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)s?\s+(?:to|into)\b"
+    # a control mode or a program the device is put into, no command named (`Set the controller to flash`); a group, a
+    # unit of measure or a record's field it is set to is no such thing (found by the audit, #177)
+    r"|\b(?:set|put|switch|place)\w*\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)s?\s+(?:back\s+)?(?:to|into)\s+"
+    r"(?:an?\s+|the\s+)?(?:flash\w*|manual|program\b|(?:timing\s+)?plan\s+\d|pattern\s+\d|free[- ]?run|preempt\w*"
+    r"|override|standby|[\w'-]+\s+(?:mode|operation|control)\b)"
     r"|\b(?:device|controller|receiver|firmware)\s+(?:upload|download|sync|command)\b"
-    r"|\b(?:control|operating|flash|override|manual)\s*[- ]?mode\b"
+    # a mode by its name, never its label or text being edited (`Edit the manual mode description text`)
+    r"|\b(?:control|operating|flash|override|manual)\s*[- ]?mode\b(?!\s+(?:description|label|text|name|title|caption"
+    r"|tooltip|help|translation|string|field|column)s?\b)"
     r"|\b(?:live\s+device\s+effect|field\s+effect|hardware\s+effect)\b"
     # a task the run creates and runs, and a command sent to a device (found in real use: read as a saved record)
     r"|\b(?:create|add)\w*\s+and\s+(?:run|execute|trigger|fire)\w*\s+(?:an?\s+|the\s+)?(?:scheduled?\s+)?(?:task|schedule|job)s?\b"

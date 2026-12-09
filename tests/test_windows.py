@@ -55,6 +55,28 @@ class LiveEffectReading(unittest.TestCase):
         ):
             self.assertFalse(windows.is_live_device_effect(text), text)
 
+    def test_a_control_mode_the_device_is_set_to_is_a_live_effect_a_group_or_preference_is_not(self):
+        """#177: the set/put/switch wording read any field set on a device, and any unit or `manual mode` label, as a
+        live device effect, so the clock gate refused saved-record and preference changes. The device must be the
+        verb's object and a control mode what it is set to; a mode's label edited is no mode change."""
+        for text in (
+            "Set the controller to flash mode",
+            "Put the controller into manual mode",
+            "Set the controller to flash",
+            "Switch the controller to program 3",
+            "Put the device into manual operation",
+            "Enable manual mode on controller 5",
+        ):
+            self.assertTrue(windows.is_live_device_effect(text), text)
+        for text in (
+            "Switch the units to metric in user preferences",
+            "Set units to imperial",
+            "Put the device into the 'Maintenance' group",
+            "Set the receiver to 'Group B' in its record",
+            "Edit the manual mode description text",
+        ):
+            self.assertFalse(windows.is_live_device_effect(text), text)
+
     def test_window_parameters_and_inactive_tasks(self):
         """Bare `schedule`/`interval` are no window parameters, `schedule_window`/`time_interval` are; an inactive
         device with a task due during the window stays a live device effect, an inactive task's edit does not."""
