@@ -192,6 +192,9 @@ class Refusals(RunCasesBase):
         self.refused({"TC-1": [["click", "e1"]]}, "gives no case")
         brief(self.d, mode="spot-check", extra=MAY)
         self.refused({"TC-1": [["click", "e1"]]}, "ref")  # past the mode: a step names a snapshot ref
+        # found by the audit: a precheck brief (its cases line, MAY CHANGE: nothing) had its clicks sent
+        brief(self.d, mode="precheck", extra=NOTHING)
+        self.refused({"TC-1": [["click", "getByRole('button', { name: 'Open' })"]]}, "mode is precheck")
 
     def test_not_for_a_brief_with_no_may_change_block(self):
         brief(self.d)  # no block at all: it promised nothing either way

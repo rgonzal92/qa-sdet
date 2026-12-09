@@ -1083,7 +1083,8 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     fields = run_folder.brief_fields(run, slug)
     if not fields.run_id:
         raise core.BadInput(f"run-cases: no brief at {run_folder.brief(run, slug)} (dispatch writes it)")
-    if run_folder.mode(fields.mode) is None:
+    # a precheck reads only: its brief's cases line names the cases it checks, never ones to drive (found by the audit)
+    if run_folder.mode(fields.mode) is None or run_folder.is_precheck(fields.mode):
         raise core.BadInput(f"run-cases: a run's given cases' tool; this brief's mode is {fields.mode or '?'}")
     if not results.given_cases(run, slug):
         raise core.BadInput("run-cases: this brief gives no case to run (its `cases:` line)")
