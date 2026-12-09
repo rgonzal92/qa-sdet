@@ -18,7 +18,7 @@ from . import core, source_files
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from .contracts import JsonObj
 
@@ -195,13 +195,24 @@ _RULE_CHECK_RE = re.compile(r"\.([A-Z]\w*)\s*(>=|<=|==|!=|>|<)\s*(-?\d[\d.]*|nul
 _RULE_MESSAGE_RE = re.compile(r"\bWithMessage\s*\(\s*\$?\"([^\"]{3,120})\"")
 MAX_RULES = 8
 # who else uses what a chain reads (`shared`): the endpoints a file serves, and what a file that serves none stands behind
-_CLASS_ROUTE_RE = re.compile(r'\[Route\s*\(\s*"([^"]*)"|@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)"')
-_VERB_ROUTE_RE = re.compile(
-    r'\[Http(Get|Post|Put|Patch|Delete)(?:\s*\(\s*"([^"]*)")?'
-    r'|@(Get|Post|Put|Patch|Delete)Mapping\b(?:\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)")?'
-    r'|\.Map(Get|Post|Put|Patch|Delete)\s*\(\s*"([^"]+)"'
+# what `served` reads: a C# attribute or Java annotation, a run of them, the class they head and the method they mark
+_ATTR = r'\[(?:[^\[\]";{}]|"[^"]*")*\]|@\w+(?:\.\w+)*(?:\s*\((?:[^()"]|"[^"]*")*\))?'
+_ATTR_RUN_RE = re.compile(rf"(?:(?:{_ATTR})\s*)+")
+_CLASS_HEAD_RE = re.compile(
+    rf"((?:(?:{_ATTR})\s*)*)(?:(?:public|internal|private|protected|sealed|abstract|partial|static|final)\s+)*"
+    r"class\s+(\w+)"
 )
-_CONTROLLER_RE = re.compile(r"\bclass\s+(\w+?)Controller\b")
+_CONTROLLER_HEAD_RE = re.compile(r"\bRoute\s*\(|@RequestMapping\b|\bApiController\b|@(?:Rest)?Controller\b")
+_ACTION_NAME_RE = re.compile(r"[^;{}()=]*?\b(\w+)\s*\(")
+_CS_VERB_RE = re.compile(r'\bHttp(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?')
+_CS_ROUTE_RE = re.compile(r'\bRoute\s*\(\s*"([^"]*)"')
+_SPRING_MAPPING_RE = re.compile(r'@(Get|Post|Put|Patch|Delete|Request)Mapping\b(?:\s*\(((?:[^()"]|"[^"]*")*)\))?')
+_SPRING_PATH_RE = re.compile(r'\b(?:value|path)\s*=\s*\{?\s*"([^"]*)"|^\s*\{?\s*"([^"]*)"')
+_SPRING_METHOD_RE = re.compile(r"\bRequestMethod\.(GET|POST|PUT|PATCH|DELETE)\b")
+_MAP_VERB_RE = re.compile(r'\.Map(Get|Post|Put|Patch|Delete)\s*\(\s*"([^"]+)"')
+_API_VERSION_RE = re.compile(r'\bApiVersion\s*\(\s*"?(\d+(?:\.\d+)?)')
+_VERSION_TOKEN_RE = re.compile(r"\{\w+:apiVersion\}")
+_VERSION_SEG_RE = re.compile(r"v\d+(?:\.\d+)?", re.I)
 _STANDS_FOR_RE = re.compile(r"\b(?:IRequestHandler|INotificationHandler|AbstractValidator|IValidator)\s*<\s*([A-Z]\w*)")
 _CLASS_NAME_RE = re.compile(r"\bclass\s+([A-Z]\w*)")
 _PATH_PARAM_RE = re.compile(r":\w+|\{[^}]*\}|\*")
@@ -610,56 +621,114 @@ def _extract_next_hops(
 
 
 def served(text: str) -> list[str]:
-    """The endpoints a backend file serves, as `VERB /path`: an ASP.NET controller's class route joined with each
-    action's (`[controller]` read from the class name; an action route that starts with `/` stands alone), a Spring
-    controller's the same way, a minimal API's `MapVerb`. A typed client's `[Get("...")]` calls one and serves none."""
-    m = _CLASS_ROUTE_RE.search(text)
-    base = (m.group(1) or m.group(2) or "") if m else ""
-    if "[controller]" in base and (name := _CONTROLLER_RE.search(text)):
-        base = base.replace("[controller]", name.group(1))
-    out: list[str] = []
-    for m in _VERB_ROUTE_RE.finditer(text):
-        verb = (m.group(1) or m.group(3) or m.group(5)).upper()
-        sub = m.group(2) or m.group(4) or m.group(6) or ""
-        alone = bool(m.group(5)) or (bool(m.group(1)) and sub.startswith(("/", "~/")))
-        path = sub.lstrip("~") if alone else "/".join(p.strip("/") for p in (base, sub) if p.strip("/"))
-        shown = f"{verb} /{path.strip('/')}"
-        if shown not in out:
-            out.append(shown)
-    return out[:MAX_SERVED]
+    """The endpoints a backend file serves, as `VERB /path`, in the order written: each controller's (a class with a
+    route, `[ApiController]`, `@RestController` or a `Controller` name; one file may hold several) class route joined
+    with each action's (`_action_routes`; `[controller]` and `[action]` read from the class and method names,
+    `{version:apiVersion}` each `[ApiVersion]` the class declares, else the default 1), and a minimal API's `MapVerb`.
+    A typed client's `[Get("...")]` calls one and serves none."""
+    found = [(m.start(), m.group(1).upper(), m.group(2).strip("/")) for m in _MAP_VERB_RE.finditer(text)]
+    heads = [
+        m
+        for m in _CLASS_HEAD_RE.finditer(text)
+        if _CONTROLLER_HEAD_RE.search(m.group(1)) or m.group(2).endswith("Controller")
+    ]
+    starts = [h.start() for h in heads] + [len(text)]  # a controller's actions end where the next one starts
+    for head, end in [(None, starts[0]), *zip(heads, starts[1:], strict=True)]:
+        attrs, name = (head.group(1), head.group(2)) if head else ("", "")
+        bases = [m.group(1) for m in _CS_ROUTE_RE.finditer(attrs)]
+        bases += [_spring_path(m.group(2) or "") for m in _SPRING_MAPPING_RE.finditer(attrs) if m.group(1) == "Request"]
+        versions = [v.removesuffix(".0") for v in _API_VERSION_RE.findall(attrs)] or ["1"]
+        for run in _ATTR_RUN_RE.finditer(text, head.end() if head else 0, end):
+            action = m.group(1) if (m := _ACTION_NAME_RE.match(text, run.end(), end)) else ""
+            for verb, template, alone in _action_routes(run.group(0)):
+                for base in [""] if alone else (bases or [""]):
+                    path = "/".join(p.strip("/") for p in (base, template.lstrip("~")) if p.strip("/"))
+                    if name:
+                        path = re.sub(r"\[controller\]", name.removesuffix("Controller"), path, flags=re.I)
+                    if action:
+                        path = re.sub(r"\[action\]", action, path, flags=re.I)
+                    for v in versions if _VERSION_TOKEN_RE.search(path) else [""]:
+                        found.append((run.start(), verb, _VERSION_TOKEN_RE.sub(v, path)))
+    out = dict.fromkeys(f"{verb} /{path.strip('/')}" for _, verb, path in sorted(found, key=lambda x: x[0]))
+    return list(out)[:MAX_SERVED]
+
+
+def _spring_path(args: str) -> str:
+    """The path a Spring mapping's arguments give: `"/x"`, `value = "/x"`, `path = {"/x"}` (the first); '' for none."""
+    m = _SPRING_PATH_RE.search(args)
+    return (m.group(1) or m.group(2) or "") if m else ""
+
+
+def _action_routes(run: str) -> list[tuple[str, str, bool]]:
+    """(verb, template, stands alone) for each route one action's attributes give: ASP.NET's `[HttpVerb("t")]`, its
+    `[Route("t")]` for a verb with no template of its own (GET with none: a route alone answers every verb), a
+    template that starts with `/` or `~/` standing alone; Spring's `@VerbMapping` and `@RequestMapping` with its
+    `RequestMethod`s (GET with none), joined to the class's."""
+    out: list[tuple[str, str, bool]] = []
+    routes = _CS_ROUTE_RE.findall(run)
+    for verb, template in _CS_VERB_RE.findall(run) or ([("Get", "")] if routes else []):
+        for t in [template] if template else routes or [""]:
+            out.append((verb.upper(), t, t.startswith(("/", "~/"))))
+    for m in _SPRING_MAPPING_RE.finditer(run):
+        args = m.group(2) or ""
+        verbs = (_SPRING_METHOD_RE.findall(args) or ["GET"]) if m.group(1) == "Request" else [m.group(1).upper()]
+        out += [(verb, _spring_path(args), False) for verb in verbs]
+    return out
 
 
 def _path_words(endpoint: str) -> tuple[str, ...]:
-    """An endpoint's fixed segments, lowercase: its method, parameters and wildcards left out."""
+    """An endpoint's fixed segments, lowercase: its method, parameters, wildcards and version (`v1`) left out."""
     path = re.sub(r"^[A-Za-z]+\s+", "", endpoint.strip()).split("?", 1)[0]
-    return tuple(s.lower() for s in path.strip("/").split("/") if s and not _PATH_PARAM_RE.fullmatch(s))
+    return tuple(
+        s.lower()
+        for s in path.strip("/").split("/")
+        if s and not _PATH_PARAM_RE.fullmatch(s) and not _VERSION_SEG_RE.fullmatch(s)
+    )
 
 
-def _own_chain(found: Sequence[JsonObj], query: ChaseQuery) -> list[JsonObj]:
-    """The files the query's own requests reach, in the order read: a hop-1 file an endpoint's words matched only when
-    it serves that endpoint (a route stem alone names many files), one an operation or its field matched, and each
-    later file reached from one of these."""
+def _own_chain(
+    found: Sequence[JsonObj], query: ChaseQuery, leads: Mapping[tuple[str, str], Sequence[str]]
+) -> list[JsonObj]:
+    """The files the query's own requests reach, in the order read, judged by every lead that reached a file (`leads`,
+    its first one `via`), not the first alone: a file an endpoint's words matched only when it serves that endpoint (a
+    route stem alone names many files), one an operation or its field matched, and each file a lead from one of these
+    reached, whichever lead found it first."""
     asked = [w for e in query.endpoints if (w := _path_words(e))]
-    own: list[JsonObj] = []
-    names: set[str] = set()
-    for e in found:
-        if e["hop"] == 1 and str(e["via"]).startswith("REST endpoint "):
+    serves: dict[int, bool] = {}
+
+    def serves_asked(i: int, e: JsonObj) -> bool:
+        if i not in serves:
             routes = [w for r in served(_read_text(str(e["repo"]), str(e["file"]))) if (w := _path_words(r))]
-            ok = any(a[-len(w) :] == w or w[-len(a) :] == a for w in routes for a in asked)
-        elif e["hop"] == 1:
-            ok = str(e["via"]).startswith("GraphQL ")  # a resolver by its operation or field; never a capability word
-        else:
-            ok = str(e["via"]).rsplit(" from ", 1)[-1] in names
-        if ok:
-            own.append(e)
-            names.add(str(e["file"]))
-    return own
+            serves[i] = any(a[-len(w) :] == w or w[-len(a) :] == a for w in routes for a in asked)
+        return serves[i]
+
+    own = [False] * len(found)
+    names: set[str] = set()
+    grew = True
+    while grew:  # a lead from a file read later makes an earlier one own: until nothing changes
+        grew = False
+        for i, e in enumerate(found):
+            if own[i]:
+                continue
+            for via in dict.fromkeys([str(e["via"]), *leads.get((str(e["repo"]), str(e["file"])), ())]):
+                if via.startswith("REST endpoint "):
+                    ok = serves_asked(i, e)
+                elif via.startswith("GraphQL "):
+                    ok = True  # a resolver by its operation or field; never a capability word
+                else:
+                    ok = " from " in via and via.rsplit(" from ", 1)[-1] in names
+                if ok:
+                    own[i] = grew = True
+                    names.add(str(e["file"]))
+                    break
+    return [e for i, e in enumerate(found) if own[i]]
 
 
 def _shared(
     repos: Sequence[str],
     found: Sequence[JsonObj],
     query: ChaseQuery,
+    leads: Mapping[tuple[str, str], Sequence[str]],
     forbidden: source_files.Roots,
     utf16_cache: dict[str, tuple[str, ...]],
 ) -> tuple[list[JsonObj], list[JsonObj]]:
@@ -679,7 +748,7 @@ def _shared(
         return bool(re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", text))
 
     readers: dict[str, str] = {}  # an injected type -> the chain file that reads it
-    for e in sorted(_own_chain(found, query), key=lambda e: "validator" not in (e.get("signals") or ())):
+    for e in sorted(_own_chain(found, query, leads), key=lambda e: "validator" not in (e.get("signals") or ())):
         rel = str(e["file"])
         base = os.path.splitext(os.path.basename(rel))[0]
         for rx in (_INJECTED_FIELD_RE, _INJECTED_PARAM_RE):
@@ -762,10 +831,11 @@ def _seed_terms(query: ChaseQuery) -> list[tuple[str, str, int]]:
 def _rank_hop1(
     hits: Sequence[tuple[str, str]],
     seed_map: dict[str, tuple[str, int]],
-) -> list[tuple[str, str, str, str]]:
+) -> list[tuple[str, str, str, str, tuple[str, ...]]]:
     """Classify, filter out unanchored DTO/noise files, and rank Hop-1 candidates so real resolvers, controllers,
-    validators, capability entities and version schemas are always dequeued ahead of generic matches."""
-    scored: list[tuple[int, int, int, str, str, str, str]] = []
+    validators, capability entities and version schemas are always dequeued ahead of generic matches. Each is
+    (repo, rel, its best term, that term's lead, every seed lead that names it)."""
+    scored: list[tuple[int, int, int, str, str, str, str, tuple[str, ...]]] = []
     for repo, rel in hits:
         text = _read_text(repo, rel)
         if not text:
@@ -786,17 +856,18 @@ def _rank_hop1(
         has_cap_sig = any(s.startswith("capability:") or s in ("version-check", "version-schema") for s in signals)
         if best_tier >= 2 and not has_cap_sig and kind not in ("capability", "schema"):
             continue
-        scored.append((best_tier, _KIND_RANK.get(kind, 6), -len(matched), rel, repo, best_term, best_why))
+        whys = tuple(dict.fromkeys(seed_map[t][0] for t in matched))
+        scored.append((best_tier, _KIND_RANK.get(kind, 6), -len(matched), rel, repo, best_term, best_why, whys))
     scored.sort()
-    return [(repo, rel, term, why) for _, _, _, rel, repo, term, why in scored]
+    return [(repo, rel, term, why, whys) for _, _, _, rel, repo, term, why, whys in scored]
 
 
 def _unanswered(
-    query: ChaseQuery, seed_map: dict[str, tuple[str, int]], first: Sequence[tuple[str, str, str, str]]
+    query: ChaseQuery, seed_map: dict[str, tuple[str, int]], first: Sequence[tuple[str, str, str, str, tuple[str, ...]]]
 ) -> list[JsonObj]:
     """A spot for each GraphQL operation and REST endpoint of `query` that no kept hop-1 file names: without it the
     chase reads as complete while the chain to that call's server side was never started."""
-    got = {t for repo, rel, _, _ in first for t in seed_map if t in _read_text(repo, rel)}
+    got = {t for repo, rel, *_ in first for t in seed_map if t in _read_text(repo, rel)}
     asked = [
         (f"GraphQL operation {op}", "resolver", {op, *roots, *map(_pascal, roots)})
         for op, roots in query.operations.items()
@@ -842,15 +913,18 @@ def chase(
     searched_terms: set[tuple[str, str]] = set()
     utf16_cache: dict[str, tuple[str, ...]] = {}
     queue: deque[tuple[str, str, int, str, str]] = deque()  # (repo, rel, hop, via, matched_term)
+    leads: dict[tuple[str, str], list[str]] = {}  # a file -> every lead that reached it, not its first alone (#190)
+    reached: dict[str, set[tuple[str, str]]] = {}  # a file's lead term -> the files its search kept
 
     # Hop 1 across all discovered repos, structurally filtered and ranked before enqueueing
     seed_map = {t: (why, tier) for t, why, tier in seeds}
     searched_terms.update(("*", t) for t in seed_map)
     first = _rank_hop1(_search_repos(repos, seed_map.keys(), forbidden, utf16_cache), seed_map)
-    for repo, rel, hit_term, hit_why in first:
+    for repo, rel, hit_term, hit_why, whys in first:
         if (repo, rel) in visited:
             continue
         visited.add((repo, rel))
+        leads[(repo, rel)] = list(whys)
         queue.append((repo, rel, 1, hit_why, hit_term))
     unresolved += _unanswered(query, seed_map, first)[: MAX_UNRESOLVED - len(unresolved)]
 
@@ -885,6 +959,14 @@ def chase(
             }
         )
         next_terms, _ = _extract_next_hops(repo, rel, text, unresolved)
+        for term, why, same_only in next_terms:  # a lead searched before reaches what that search kept, from here too
+            if ("*", term) in searched_terms or (same_only and (repo, term) in searched_terms):
+                hits = reached.get(term, set())
+                if same_only:  # the same repo's first; its siblings' only where the search falls back to them
+                    probe = why.startswith(("validator for ", "validated DTO "))
+                    hits = {h for h in hits if h[0] == repo} or (set() if probe else hits)
+                for hit in hits - {(repo, rel)}:
+                    leads.setdefault(hit, []).append(why)
         unseen_next = [
             (term, why, same_only)
             for term, why, same_only in next_terms
@@ -948,6 +1030,9 @@ def chase(
                 matched_terms.update(found_here)
                 if (r2, f2) != here:
                     elsewhere.update(found_here)
+                    for t in found_here:
+                        reached.setdefault(t, set()).add((r2, f2))
+                        leads.setdefault((r2, f2), []).append(mapping[t])
                 ranked.append(
                     (
                         _KIND_RANK.get(k2, 6),
@@ -1013,7 +1098,7 @@ def chase(
                 }
             )
 
-    shared, hubs = _shared(repos, found_order, query, forbidden, utf16_cache)
+    shared, hubs = _shared(repos, found_order, query, leads, forbidden, utf16_cache)
     unresolved += hubs[: MAX_UNRESOLVED - len(unresolved)]
     return {
         "repos_searched": repos,

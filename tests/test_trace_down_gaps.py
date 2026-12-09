@@ -3,11 +3,14 @@ that gates it (a code-first resolver, a minimal-API endpoint, a typed API client
 each is followed, or said as a gap, never dropped with the chase reading complete."""
 
 import json
+import os
+import shutil
 import unittest
+from pathlib import Path
 
 from test_backend_trace import _write
 
-from support import Base
+from support import ROOT, Base
 
 from qa_sdet import backend_trace, consumers
 
@@ -415,6 +418,225 @@ class DownProbeFindings(Base):
         )
         rules = {f["file"]: f.get("rules") for f in res["files"]}
         self.assertEqual(rules.get("Programs/ProgramRowValidator.cs"), ["CycleLength"], res)
+
+
+def _setup_copy(t: Path) -> tuple[Path, Path]:
+    """A copy of fixture-impact-setup's app to change: (frontend, backend)."""
+    app = t / "setup-app"
+    shutil.copytree(ROOT / "tests/fixture-impact-setup/app", app)
+    return app / "frontend", app / "backend"
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert old in text, (path, old)
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+class OwnChain(Base):
+    """#190: a file the page's own chain reaches is in it whichever lead found it first."""
+
+    def test_the_setup_page_stays_related_when_the_dialog_also_calls_an_endpoint_the_validator_names(self):
+        fe, be = _setup_copy(self.t)
+        # the dialog also lists the device's programs: `programs` is a word the validator names too
+        _write(
+            fe,
+            "src/api/picker.ts",
+            "export const listPrograms = (deviceId: string): Promise<{ number: number }[]> =>\n"
+            "  fetch(`/api/devices/${deviceId}/programs`).then((r) => r.json());\n",
+        )
+        dialog = fe / "src/pages/CommandDialog.tsx"
+        _edit(
+            dialog,
+            "import { sendCommand } from '../api/commands';",
+            "import { sendCommand } from '../api/commands';\nimport { listPrograms } from '../api/picker';",
+        )
+        _edit(dialog, "  const run = () =>", "  listPrograms(deviceId);\n  const run = () =>")
+        # and the Programs page adds a program
+        _edit(
+            be / "Programs/ProgramsController.cs",
+            '    [HttpPut("{number}")]',
+            "    [HttpPost]\n    public async Task<IActionResult> Add(Guid deviceId, [FromBody] ProgramRowBody body)\n"
+            '        => Ok(await _programs.SaveAsync(deviceId, 0, body.CycleLength));\n\n    [HttpPut("{number}")]',
+        )
+        _write(
+            fe,
+            "src/api/programs-add.ts",
+            "export const addProgram = (deviceId: string, cycleLength: number): Promise<void> =>\n"
+            "  fetch(`/api/devices/${deviceId}/programs`, { method: 'POST', body: JSON.stringify({ cycleLength }) })"
+            ".then(() => undefined);\n",
+        )
+        table = fe / "src/pages/ProgramTable.tsx"
+        _edit(
+            table,
+            "import { loadPrograms, saveProgram } from '../api/programs';",
+            "import { loadPrograms, saveProgram } from '../api/programs';\nimport { addProgram } from '../api/programs-add';",
+        )
+        _edit(table, "  const save = (", "  const add = () => addProgram(deviceId, 0);\n  const save = (")
+        _edit(table, "      <tbody>", "      <tbody onDoubleClick={add}>")
+
+        out = consumers.find_down([], [str(fe)], route="/devices/:id/commands", roots=[str(be)])
+        rows = out.get("related_pages", [])
+        programs = [r for r in rows if r["route"] == "/devices/:id/programs"]
+        self.assertTrue(programs, rows)
+        self.assertIn("POST /api/devices/{deviceId}/programs", [r["endpoint"] for r in programs], rows)
+        self.assertEqual({os.path.basename(r["read_by"]) for r in rows}, {"RunProgramCommandValidator.cs"}, rows)
+        self.assertIn("/devices/:id/schedule", {r["route"] for r in rows}, rows)
+
+    def test_a_file_first_found_by_a_route_word_is_own_when_an_own_file_leads_to_it(self):
+        ws = self.t / "ws_own"
+        svc = ws / "device-service"
+        _write(
+            svc,
+            "Controllers/CommandsController.cs",
+            """
+            [Route("api/devices/{deviceId}/commands")]
+            public class CommandsController : ControllerBase {
+                [HttpPost]
+                public IActionResult Send(Guid deviceId, [FromBody] RunProgramCommand body) => Ok();
+            }
+            """,
+        )
+        _write(
+            svc,
+            "Validators/RunProgramCommandValidator.cs",
+            """
+            public class RunProgramCommandValidator : AbstractValidator<RunProgramCommand> {
+                public RunProgramCommandValidator(IProgramTableRepository programs) { }
+            }
+            """,
+        )
+        _write(
+            svc,
+            "Reports/ProgramReportController.cs",
+            """
+            [Route("api/reports/program-table")]
+            public class ProgramReportController : ControllerBase {
+                public ProgramReportController(IProgramTableRepository table) { }
+                [HttpGet] public IActionResult List() => Ok();
+            }
+            """,
+        )
+        query = backend_trace.ChaseQuery(
+            operations={}, endpoints=("POST /api/devices/:id/commands", "GET /api/devices/:id/programs")
+        )
+        res = backend_trace.chase([str(ws)], query)
+        validator = next(f for f in res["files"] if f["file"] == "Validators/RunProgramCommandValidator.cs")
+        self.assertTrue(str(validator["via"]).startswith("REST endpoint "), validator)  # found first by `programs`
+        self.assertEqual(
+            {(s["type"], s["read_by"], s["file"]) for s in res.get("shared", [])},
+            {
+                (
+                    "IProgramTableRepository",
+                    "Validators/RunProgramCommandValidator.cs",
+                    "Reports/ProgramReportController.cs",
+                )
+            },
+            res,
+        )
+
+
+class Served(Base):
+    """#193: the endpoints a controller serves, read from the route shapes real controllers use."""
+
+    def test_action_level_routes_with_no_class_route_stand_alone(self):
+        text = """
+            [ApiController]
+            public class ZonesController : ControllerBase {
+                [HttpGet][Route("api/zones")]
+                public IActionResult List() => Ok();
+                [HttpPost][Route("api/zones/import")]
+                public IActionResult Import() => Ok();
+            }
+        """
+        self.assertEqual(backend_trace.served(text), ["GET /api/zones", "POST /api/zones/import"])
+
+    def test_the_action_token_is_the_actions_name(self):
+        text = """
+            [Route("api/[controller]/[action]")]
+            public class ZonesController : ControllerBase {
+                [HttpGet]
+                public IActionResult List() => Ok();
+                [HttpPost("{id}")]
+                public async Task<ActionResult<List<Zone>>> Import(int id) => Ok();
+            }
+        """
+        self.assertEqual(backend_trace.served(text), ["GET /api/Zones/List", "POST /api/Zones/Import/{id}"])
+
+    def test_a_spring_request_mapping_on_a_method_serves_its_method(self):
+        text = """
+            @RestController
+            @RequestMapping("/api/zones")
+            public class ZoneController {
+                @RequestMapping(value="/{id}", method=RequestMethod.DELETE)
+                public void delete(@PathVariable long id) { }
+                @RequestMapping(method = {RequestMethod.PUT, RequestMethod.PATCH}, path = "/{id}/name")
+                public void rename(@PathVariable long id, @RequestBody ZoneName body) { }
+            }
+        """
+        self.assertEqual(
+            backend_trace.served(text),
+            ["DELETE /api/zones/{id}", "PUT /api/zones/{id}/name", "PATCH /api/zones/{id}/name"],
+        )
+
+    def test_a_spring_class_with_no_class_mapping_has_no_base(self):
+        text = """
+            @RestController
+            public class ZoneController {
+                @RequestMapping("/api/zones/export")
+                public byte[] export() { return null; }
+                @PostMapping("/api/zones")
+                public Zone create(@RequestBody Zone zone) { return zone; }
+            }
+        """
+        self.assertEqual(backend_trace.served(text), ["GET /api/zones/export", "POST /api/zones"])
+
+    def test_each_controller_in_one_file_serves_its_own_routes(self):
+        text = """
+            [Route("api/zones")]
+            public class ZonesController : ControllerBase {
+                [HttpGet] public IActionResult List() => Ok();
+                public class Filter { public string Name { get; set; } }
+                [HttpPut("{id}")] public IActionResult Save(int id) => Ok();
+            }
+
+            [Route("api/detectors")]
+            public class DetectorsController : ControllerBase {
+                [HttpGet("{id}")] public IActionResult Get(int id) => Ok();
+            }
+        """
+        self.assertEqual(
+            backend_trace.served(text),
+            ["GET /api/zones", "PUT /api/zones/{id}", "GET /api/detectors/{id}"],
+        )
+
+    def test_a_versioned_route_serves_its_declared_versions_else_the_default_one(self):
+        declared = """
+            [ApiVersion("1.0")]
+            [ApiVersion("2.1")]
+            [Route("api/v{version:apiVersion}/devices/{deviceId}/schedule")]
+            public class ScheduleController : ControllerBase {
+                [HttpGet] public IActionResult Get(Guid deviceId) => Ok();
+            }
+        """
+        self.assertEqual(
+            backend_trace.served(declared),
+            ["GET /api/v1/devices/{deviceId}/schedule", "GET /api/v2.1/devices/{deviceId}/schedule"],
+        )
+        plain = declared.replace('[ApiVersion("1.0")]', "").replace('[ApiVersion("2.1")]', "")
+        self.assertEqual(backend_trace.served(plain), ["GET /api/v1/devices/{deviceId}/schedule"])
+
+    def test_a_versioned_schedule_route_keeps_the_schedule_page_related(self):
+        fe, be = _setup_copy(self.t)
+        _edit(
+            be / "Schedule/ScheduleController.cs",
+            '[Route("api/devices/{deviceId}/schedule")]',
+            '[Route("api/v{version:apiVersion}/devices/{deviceId}/schedule")]',
+        )
+        _edit(fe / "src/api/schedule.ts", "fetch(`/api/devices/", "fetch(`/api/v1/devices/")
+        out = consumers.find_down([], [str(fe)], route="/devices/:id/programs", roots=[str(be)])
+        rows = out.get("related_pages", [])
+        self.assertIn("/devices/:id/schedule", {r["route"] for r in rows}, rows)
 
 
 if __name__ == "__main__":
