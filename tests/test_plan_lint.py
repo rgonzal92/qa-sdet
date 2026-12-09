@@ -915,6 +915,18 @@ class PlanLintCommand(Base):
             ["Target controller must have an assigned timing profile", "Set up the controller with a timing profile"],
         )
 
+    def test_its_gate_refusals_are_the_gates_own_for_a_plan_dispatch_does_not_gate(self):
+        """An exploration with no `approvals` block (an older plan) and a live check never run: dispatch refuses
+        nothing for it, so plan-lint lists no gate refusal; the check still shows among its live checks."""
+        check = {"route": "/form", "check": "Controller C-1 has a timing profile", "expect": "a profile is named"}
+        plan = {"kind": "explore", "targets": ["/form"], "cases": [{**self.clean["cases"][0], "live_checks": [check]}]}
+        d = self.rundir("2026-12-09-form", plan=plan)
+        self.assertEqual(plan_lint.refusals(plan, d), [])
+        plan_lint.gate(plan, d, "explore")
+        summary = plan_lint.audit_summary(plan, d)
+        self.assertEqual(summary["gate_refusals"], [])
+        self.assertTrue(summary["live_checks"])
+
     def test_plan_lint_surfaces_pending_and_stored_trace_memory_status(self):
         plan = json.loads(json.dumps(self.clean))
         plan["source_analysis"] = {"summary": "Speed form validates max 130.", "files": ["src/Form.tsx"]}

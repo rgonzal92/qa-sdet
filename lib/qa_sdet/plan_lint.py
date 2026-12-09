@@ -826,10 +826,7 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     mine = [t for t in tickets if want is None or plan_file.key(t) in keys or ("" in keys and len(tickets) == 1)]
     rules_text = workspace.read_rules(core.project_of(run_dir))
     rules = safety_rules.parse(rules_text)
-    # the gate's refusals of a dispatch of `ids`; an ungated plan with no run approvals: its live checks' still (the
-    # gate reads none for it: kept as plan-lint always said it)
-    gated = is_gated(plan) or approvals.present(plan)
-    refused = refusals(plan, run_dir, ids) if gated else precheck.refusals(plan, run_dir, ids)
+    refused = refusals(plan, run_dir, ids)  # what the gate refuses of a dispatch of `ids`, and nothing it does not
     live_checks = precheck.audit_data(plan, run_dir, ids)
     items = read(plan, run_dir)
     test_data = {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))}
