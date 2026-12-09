@@ -481,16 +481,71 @@ class JiraDraft(Rendering):
         self.assertEqual(re.findall(r"(?m)^- ❌ TC-2 .*", draft), ["- ❌ TC-2 Reject 131"])
         self.assertIn("\n- ❌ AC-1 Saves 0-130\n- ❌ AC-2 Rejects 131\n", draft)
 
-    def test_a_case_of_no_plan_ticket_is_flagged_in_report_and_handoff_only(self):
+    def test_a_failed_case_of_no_plan_ticket_blocks_the_ticket(self):
+        """Found by audit: its failure was a note under Not checked, and the Jira comment said PASS. PROJ-2 is no
+        ticket of this plan: the case is no ticket's, so the ticket can't be PASSED while it fails."""
         stray = {**PLAN1["cases"][0], "id": "TC-3", "ticket": "PROJ-1, PROJ-2", "ac": "AC-1", "title": "Both"}
         plan = {**PLAN1, "questions": [], "cases": PLAN1["cases"] + [stray]}
         ran = RUN1["cases"] + [{"id": "TC-3", "status": "FAIL", "actual": "boom"}]
         d, r = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
-        self.assertIn("TC-3 failed and names no plan ticket", self.handoff(d))
-        self.assertIn("- TC-3 failed but belongs to no ticket of the plan, so no verdict counts it.\n", r)
+        self.assertIn("TC-3 failed and names no plan ticket (PROJ-1, PROJ-2)", self.handoff(d))
+        self.assertTrue(r.split("\n\n")[1].startswith("**BLOCKED** · "), r)
+        self.assertIn(
+            'Fix TC-3\'s ticket in the test plan: "PROJ-1, PROJ-2" names no ticket of this plan.\n',
+            section(r, "What to do next"),
+        )
+        self.assertIn("- TC-3 failed but names no ticket of the plan, so no ticket can pass until it does.\n", r)
         draft = (d / "JIRA.md").read_text()
-        self.assertTrue(draft.startswith("**QA Status: PASS** ✅\n"), draft)
-        self.assertNotIn("TC-3", draft)
+        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
+        self.assertNotIn("PASS", draft.splitlines()[0])
+        self.assertNotIn("TC-3", draft)  # no case of this ticket's
+
+    def test_a_case_shared_by_two_tickets_fails_each_or_blocks_each_when_misspelt(self):
+        """Found by audit: TC-3 naming `PROJ-1, PROJ-2` (or a misspelt `PROJ1`) failed with a CONFIRMED CRITICAL bug,
+        and both tickets read PASSED, their Jira comments PASS with no failed case and no defect."""
+        acs = [{"id": "AC-1", "text": "Works"}]
+        bug = {"route": "/a", "title": "Crash", "severity": "CRITICAL", "classification": "CONFIRMED"}
+        run = {
+            **RUN1,
+            "target": "/a",
+            "build": "1.0",
+            "cases": [
+                {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+                {"id": "TC-2", "status": "PASS", "actual": "Saved"},
+                {"id": "TC-3", "status": "FAIL", "bug": "BUG-1", "actual": "Crashed"},
+            ],
+            "bugs": [{**bug, "draft_path": "bugs/BUG-1.md"}],
+        }
+        for tk in ("PROJ-1, PROJ-2", "PROJ1"):
+            with self.subTest(ticket=tk):
+                plan = {
+                    **PLAN1,
+                    "questions": [],
+                    "tickets": [{"key": "PROJ-1", "acs": acs}, {"key": "PROJ-2", "acs": acs}],
+                    "cases": [
+                        {**PLAN1["cases"][0], "id": f"TC-{n}", "ticket": t, "ac": "AC-1", "route": "/a"}
+                        for n, t in ((1, "PROJ-1"), (2, "PROJ-2"), (3, tk))
+                    ],
+                }
+                d, r = self.render_run([("a", run)], plan=plan)
+                todo = section(r, "What to do next")
+                drafts = [(d / f"JIRA-{k}.md").read_text() for k in ("PROJ-1", "PROJ-2")]
+                if tk == "PROJ1":
+                    self.assertTrue(r.split("\n\n")[1].startswith("**BLOCKED** · "), r)
+                    self.assertIn('Fix TC-3\'s ticket in the test plan: "PROJ1" names no ticket of this plan.', todo)
+                    for draft in drafts:
+                        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n"), draft)
+                        self.assertIn("- New finding: BUG-1 (CRITICAL) Crash", draft)  # found on its page
+                    continue
+                self.assertTrue(r.split("\n\n")[1].startswith("**FAILED** · "), r)
+                self.assertIn("Fix BUG-1 (Crash), then retest TC-3.", todo)
+                self.assertIn("**FAILED** · 1 of 2 tests passed", section(r, "Tests: PROJ-2"))  # TC-3 counted
+                self.assertIn("Shared with PROJ-1, and listed there: TC-3.", section(r, "Tests: PROJ-2"))
+                for draft in drafts:
+                    self.assertTrue(draft.startswith("**QA Status: FAIL** ❌\n"), draft)
+                    self.assertIn("\n- ❌ TC-3 ", draft)
+                    self.assertIn("\n- ❌ AC-1 Works", draft)
+                    self.assertIn("- New finding: BUG-1 (CRITICAL) Crash", draft)
 
     def test_a_case_of_no_ac_is_in_test_cases_results(self):
         more = [

@@ -209,7 +209,7 @@ def drifted_retest(latest_run, drifted):
     snapshot) moved from passed_cases to retest_cases, each with its whole plan case: they were checked against the old
     requirements. A new dict: plan_find's is left as it is."""
     keys = {k.upper() for k in drifted}
-    moved = [c for c in latest_run["passed_cases"] if str(c.get("ticket")).strip().upper() in keys]
+    moved = [c for c in latest_run["passed_cases"] if keys & set(results.ticket_keys(c.get("ticket")))]  # shared too
     whole = lambda c: {"case": x} if (x := case_in_plan(latest_run["run_dir"], c["id"])) else {}
     return {
         **latest_run,

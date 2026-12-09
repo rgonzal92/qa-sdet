@@ -290,7 +290,7 @@ The decision on one ticket after its tests: PASS, PASS WITH NOTES, FAIL, BLOCKED
 _Avoid_: result, status
 
 **QA Status**:
-The label stakeholders read for a ticket's verdict, in the report and the Jira comment alike: PASSED, FAILED or BLOCKED. PASSED only when every acceptance criterion was verified and nothing is left open; a failure of the ticket's own makes it FAILED, even beside blocked cases; an unclear or changed requirement, an acceptance criterion no case covers, an excluded or omitted acceptance criterion, an out-of-scope or impact exclusion naming an acceptance criterion, or a case that could not run makes it BLOCKED. A defect found beside the ticket's change is listed, never counted against it. A folder where nothing has run yet has no QA Status: it reads Not tested yet (a plan) or Not planned yet (an analysis).
+The label stakeholders read for a ticket's verdict, in the report and the Jira comment alike: PASSED, FAILED or BLOCKED. PASSED only when every acceptance criterion was verified and nothing is left open; a failure of the ticket's own makes it FAILED, even beside blocked cases; an unclear or changed requirement, an acceptance criterion no case covers, an excluded or omitted acceptance criterion, an out-of-scope or impact exclusion naming an acceptance criterion, a case that could not run, or a case naming no ticket of the plan that did not pass (every ticket's) makes it BLOCKED. A defect found beside the ticket's change is listed, never counted against it. A folder where nothing has run yet has no QA Status: it reads Not tested yet (a plan) or Not planned yet (an analysis).
 _Avoid_: outcome (for a ticket)
 
 **Outcome**:

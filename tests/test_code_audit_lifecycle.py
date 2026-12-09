@@ -69,6 +69,14 @@ class AuditLifecycle(Base):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(route, "/index.php?page=zones")
 
+    def test_a_drifted_tickets_shared_pass_is_retested(self):
+        """Found by audit: a pass of a case shared with the drifted ticket (`PROJ-1, PROJ-2`) was kept: it was checked
+        against the old requirements too."""
+        d = self.rundir("tickets/PROJ-1-zones", plan=ticket_plan(case("TC-1", "/zones")))
+        passed = [{"id": "TC-1", "ticket": "PROJ-1, PROJ-2"}, {"id": "TC-2", "ticket": "PROJ-2"}]
+        moved = runstate.drifted_retest({"run_dir": str(d), "passed_cases": passed, "retest_cases": []}, ["proj-1"])
+        self.assertEqual(([c["id"] for c in moved["retest_cases"]], moved["passed_cases"]), (["TC-1"], passed[1:]))
+
     def test_a_target_route_with_a_query_gives_that_detail_pages_cases(self):
         """Found by the code audit: --target-route goes through norm_route, which drops the query, so the brief of a
         query-routed app's detail page (/index.php?page=incident) names /index.php and gives none of that page's cases

@@ -437,7 +437,7 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict], external_r
         key = t["key"]
         tested = [k for k, (name, _) in enumerate(runs) if name in got[key].runs]  # the runs that tested it
         rep.info[key] = report_blocks.TicketResult(
-            mine=[c for c in cases if c.get("ticket") == key],
+            mine=[c for c in cases if results.owns(key, c)],
             prior=got[key].prior,
             bugs=got[key].bugs,
             verdict=got[key],
@@ -773,7 +773,7 @@ def _write_history(run_dir, d, fr, notices):
             return v if isinstance(v, dict) else {}
 
         for t in plan_file.tickets(plan):
-            mine = [c for c in fr.cases if c.get("ticket") == t["key"] and not c.get("prior")]  # as verdict() counts
+            mine = [c for c in fr.cases if results.owns(t["key"], c) and not c.get("prior")]  # as verdict() counts
             n = {s: sum(c["status"] == s for c in mine) for s in ("PASS", "FAIL")}
             entry = {
                 "date": date,

@@ -371,6 +371,13 @@ def _needed(rep: Report):
             out.append(f"Clear what stopped the run on {r.ids[0] if r.ids else r.file}, then run it again.")
     out += [f"Fix or remove {x}: it could not be read, so its results are not counted." for x in rep.unread]
     out += [f"Add a test for {a}, then run it." for a in reason_ids(rep, "uncovered ac")]
+    for c in results.unowned(rep.folder.cases, rep.folder.keys):  # no ticket passes while one does not
+        cid, said = disp_id(c["id"]), results.ticket_said(c)
+        out.append(
+            f'Fix {cid}\'s ticket in the test plan: "{said}" names no ticket of this plan.'
+            if said
+            else f"Give {cid} a ticket in the test plan: it names none."
+        )
     for t in rep.tickets:  # what else keeps a ticket from passing, beside a test that did not
         v, key = rep.info[t["key"]].verdict, t["key"]
         for r in v.blocked:
@@ -443,8 +450,8 @@ def _ac_or_place(rep: Report, c):
     acs = sorted(results.case_acs(c), key=lambda a: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", a)])
     if acs:
         return ", ".join(map(disp_id, acs))
-    if c.get("ticket") and c["ticket"] not in rep.folder.keys:
-        return disp_id(c["ticket"])
+    if c.get("ticket") and not any(results.owns(k, c) for k in rep.folder.keys):
+        return disp_id(results.ticket_said(c))
     return ", ".join(place(x.entry) for x in rep.impact.locations if str(c["id"]) in {str(k["id"]) for k in x.cases})
 
 
@@ -511,33 +518,50 @@ def _case_block(rep: Report, c):
 
 def _cases_of(rep: Report, t):
     """The cases listed under ticket `t` (every case of an exploration or of the one ticket); several tickets: its
-    own, and under the first those of no plan ticket."""
+    own, a shared case under the first of its tickets only (_shared_elsewhere), and under the first ticket those of
+    no plan ticket."""
     if not rep.multi:
         return all_cases(rep)
-    mine = _ticket_cases(rep, t)
+    mine = [c for c in _ticket_cases(rep, t) if c not in _shared_elsewhere(rep, t)]
     if t is rep.tickets[0]:
-        mine += [c for c in all_cases(rep) if c.get("ticket") not in rep.folder.keys]
+        mine += [c for c in all_cases(rep) if not any(results.owns(k, c) for k in rep.folder.keys)]
     return sorted(mine, key=case_sort_key)
+
+
+def _shared_elsewhere(rep: Report, t):
+    """Ticket `t`'s own cases listed under an earlier ticket they are shared with (results.case_tickets, the plan's
+    order): each test is listed once."""
+    return [c for c in _ticket_cases(rep, t) if results.case_tickets(c)[:1] not in ([], [t["key"]])]
+
+
+def _shared_said(rep: Report, t):
+    """`Shared with PROJ-1, and listed there: TC-3.` for each earlier ticket `t`'s shared cases are listed under."""
+    by: dict[str, list[str]] = {}
+    for c in _shared_elsewhere(rep, t):
+        by.setdefault(results.case_tickets(c)[0], []).append(disp_id(c["id"]))
+    return [md.paragraph(f"Shared with {k}, and listed there: {_and(ids)}.") for k, ids in by.items()]
 
 
 def tests_section(rep: Report, t):
     """A ticket's tests: before a run each one's steps and expected result; after one, beside other tickets its QA
     Status first, the legend over a failed or blocked test, one row per test, then the steps of each test that has
-    any."""
+    any; beside other tickets, the cases it shares listed under an earlier one named last."""
     cases = _cases_of(rep, t)
+    shared = _shared_said(rep, t) if rep.multi else []
     if unrun(rep):
-        return [x for c in cases for x in _case_block(rep, c)]
-    said = _passed(cases) if cases else "no tests"
+        return [x for c in cases for x in _case_block(rep, c)] + shared
+    said = _passed(cases + (_shared_elsewhere(rep, t) if rep.multi else [])) if cases or shared else "no tests"
     blocks: list[str] = []
     if rep.multi and t is not None:
         v = rep.info[t["key"]].verdict
         ac_part = f" · Tested {v.acs_tested} of {v.acs_total} ticket ACs" if v.acs_total else ""
         blocks = [f"**{v.qa_status}** · {said}{ac_part}"]
     if not cases:
-        return blocks
+        return blocks + shared
     blocks += [md.paragraph(LEGEND)] if any(c["status"] in ("FAIL", "BLOCKED") for c in cases) else []
     rows = [(_test_name(rep, c), result_cell(c), _why(rep, c), _screenshot(rep, c)) for c in cases]
-    return blocks + [table(TESTS_HEAD, rows)] + [x for c in cases if _has_steps(c) for x in _case_block(rep, c)]
+    steps = [x for c in cases if _has_steps(c) for x in _case_block(rep, c)]
+    return blocks + [table(TESTS_HEAD, rows)] + steps + shared
 
 
 # ---------- Bugs: each bug, what it does and where it was seen, its files
@@ -680,8 +704,8 @@ def not_covered(rep: Report):
         if not any(w.startswith(f"{x} ") for x in rep.unread)  # said above
     ]
     out += [
-        f"{disp_id(c['id'])} {results.LOST_WORD.get(c['status'], 'not run')} but belongs to no ticket of the plan, so no "
-        "verdict counts it."
+        f"{disp_id(c['id'])} {results.LOST_WORD.get(c['status'], 'not run')} but names no ticket of the plan, so no "
+        "ticket can pass until it does."
         for c in results.unowned(rep.folder.cases, rep.folder.keys)
     ]
     if not unrun(rep):

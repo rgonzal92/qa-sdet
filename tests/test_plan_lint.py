@@ -974,6 +974,35 @@ class Shape(unittest.TestCase):
         self.assertEqual(plan_lint.plan_shape_warnings(PLAN1), [])
         self.assertEqual(plan_file.tickets(PLAN1)[0]["key"], "PROJ-1")
 
+    def test_a_case_naming_a_ticket_the_plan_lacks_is_named(self):
+        """Found by audit: a misspelt key (`PROJ1`, `PROJ-11`) was said nowhere, in a one-ticket plan too: the case
+        counts for no ticket and, until it passes, keeps every ticket from passing (results.ticket_verdict)."""
+        two = [{"key": "PROJ-1"}, {"key": "PROJ-2"}]
+        for tickets, tk, unknown in (
+            ([{"key": "PROJ-1"}], "PROJ1", "PROJ1"),
+            (two, "PROJ-11", "PROJ-11"),
+            (two, ["PROJ1"], "PROJ1"),
+            (two, "proj-1, PROJ-3", "PROJ-3"),
+            ([{"key": "PROJ-1"}], "PROJ-1, PROJ-2", "PROJ-2"),
+        ):
+            with self.subTest(ticket=tk):
+                plan = {"kind": "plan", "tickets": tickets, "cases": [{"id": "TC-3", "ticket": tk}]}
+                items = [i for i in plan_lint.plan_shape_warnings(plan) if i.cases == ("TC-3",)]
+                self.assertEqual(
+                    [(i.text, i.refuses) for i in items],
+                    [
+                        (
+                            f"TC-3's `ticket` names {unknown}, which is no ticket of this plan: name only the plan's "
+                            "ticket keys (several separated by commas); until then its result counts for no ticket, "
+                            "and while it does not pass no ticket can pass",
+                            False,
+                        )
+                    ],
+                )
+        for tk in ("PROJ-1", " proj-2 ", "PROJ-1, PROJ-2", ["PROJ-2", "PROJ-1"]):  # every key the plan's: nothing said
+            plan = {"kind": "plan", "tickets": two, "cases": [{"id": "TC-3", "ticket": tk}]}
+            self.assertEqual(plan_lint.plan_shape_warnings(plan), [], tk)
+
 
 class UnknownAcs(unittest.TestCase):
     """plan_lint.unknown_acs, what the plan hook says at write: a case names only its ticket's ACs."""

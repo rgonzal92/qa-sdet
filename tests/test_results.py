@@ -279,18 +279,10 @@ class Verdict(unittest.TestCase):
         v = results.verdict({"key": "S-1", "acs": [ac]}, [ok], [], results.Testing(known=["S-1"], questions=qs))
         self.assertEqual(v[0], "PASS WITH NOTES", v)
         known = results.Testing(known=["S-1", "S-2"])
-        for tk in ("S1", "S-1, S-2", ["S-1"]):
-            lost = {
-                "id": "TC-2",
-                "ticket": tk,
-                "ac": "AC-2",
-                "route": "/f",
-                "status": "FAIL",
-                "notes": "",
-                "actual": "x",
-            }
-            v = results.verdict({"key": "S-1", "acs": [ac]}, [ok, lost], [], known)
-            self.assertEqual((v[0], "TC-2 failed and names no plan ticket" in v[1]), ("PASS WITH NOTES", True), (tk, v))
+        # a shared case ("S-1, S-2", ["S-1"]) is each named ticket's own: merged_cases decides it (the test below)
+        lost = {"id": "TC-2", "ticket": "S1", "ac": "AC-2", "route": "/f", "status": "FAIL", "notes": "", "actual": "x"}
+        v = results.verdict({"key": "S-1", "acs": [ac]}, [ok, lost], [], known)
+        self.assertEqual((v[0], "TC-2 failed and names no plan ticket (S1)" in v[1]), ("PASS WITH NOTES", True), v)
         passed = {**ok, "id": "TC-3", "ticket": "S1"}
         self.assertEqual(results.verdict({"key": "S-1", "acs": [ac]}, [ok, passed], [], known)[0], "PASS")
 
@@ -326,13 +318,87 @@ class Verdict(unittest.TestCase):
 
         def verdict(status):
             runs = [("f", {"cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": status}]})]
-            return vw(ticket_results(plan, runs)["S-1"])
+            x = ticket_results(plan, runs)["S-1"]
+            return x.v, x.why, x.qa_status
 
-        self.assertEqual(verdict("PASS"), ("PASS", "all 1 cases passed"))  # control: a stray pass hides nothing
+        self.assertEqual(
+            verdict("PASS"), ("PASS", "all 1 cases passed", "PASSED")
+        )  # control: a stray pass hides nothing
         said = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "has an open question"}
         for status, word in said.items():
-            v = verdict(status)
-            self.assertEqual((v[0], f"TC-2 {word} and names no plan ticket" in v[1]), ("PASS WITH NOTES", True), v)
+            v, why, qa = verdict(status)
+            # found by audit: its QA Status read PASSED, so the Jira comment said PASS over a failed case
+            self.assertEqual(
+                (v, f"TC-2 {word} and names no plan ticket (S1)" in why, qa), ("PASS WITH NOTES", True, "BLOCKED")
+            )
+
+    @staticmethod
+    def two_tickets(ticket):
+        """A plan of PROJ-1 and PROJ-2 (each AC-1) whose TC-3 names `ticket`, and a run on /a where TC-1 and TC-2
+        passed and TC-3 failed with BUG-1, a CONFIRMED CRITICAL bug tagged with no ticket."""
+        acs = [{"id": "AC-1", "text": "Works"}]
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "PROJ-1", "acs": acs}, {"key": "PROJ-2", "acs": acs}],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/a"},
+                {"id": "TC-2", "ticket": "PROJ-2", "ac": "AC-1", "route": "/a"},
+                {"id": "TC-3", "ticket": ticket, "ac": "AC-1", "route": "/a"},
+            ],
+        }
+        bug = {"route": "/a", "title": "Crash", "severity": "CRITICAL", "classification": "CONFIRMED"}
+        run = {
+            "target": "/a",
+            "build": "1.0",
+            "status": "COMPLETED",
+            "cases": [
+                {"id": "TC-1", "status": "PASS"},
+                {"id": "TC-2", "status": "PASS"},
+                {"id": "TC-3", "status": "FAIL", "bug": "BUG-1", "actual": "crashed"},
+            ],
+            "bugs": [{**bug, "draft_path": "bugs/BUG-1.md"}],
+        }
+        return plan, [("run-a.json", run)]
+
+    def test_a_case_naming_several_plan_tickets_is_each_ones_own(self):
+        """Found by audit: a case whose `ticket` named two plan keys, or one in a list, was no ticket's: its FAIL and
+        its CONFIRMED CRITICAL bug left every ticket PASSED, and the Jira comment said PASS."""
+        both = ("PROJ-1", "PROJ-2")
+        for shared, owners in (
+            ("PROJ-1, PROJ-2", both),
+            (" proj-2;PROJ-1 ", both),
+            (["PROJ-1"], ("PROJ-1",)),
+            (["proj-2", "PROJ-1"], both),
+        ):
+            with self.subTest(shared=shared):
+                plan, runs = self.two_tickets(shared)
+                tc3 = results.merged_cases(plan, runs)[2]
+                self.assertEqual((tc3["ticket"], tc3["tickets"]), (", ".join(owners), list(owners)))
+                for key, x in ticket_results(plan, runs).items():
+                    mine = key in owners
+                    self.assertEqual((x.v, x.qa_status), ("FAIL", "FAILED") if mine else ("PASS", "PASSED"), key)
+                    self.assertEqual(("TC-3 failed" in x.why, [b["id"] for b in x.bugs]), (mine, ["BUG-1"] * mine))
+                    self.assertEqual((x.passed, x.total), (1, 2) if mine else (1, 1))
+
+    def test_a_case_naming_a_key_the_plan_lacks_keeps_every_ticket_from_passing(self):
+        """Found by audit: a misspelt key ("PROJ1", "PROJ-11") left a failed case with a CONFIRMED CRITICAL bug out of
+        every verdict but as a note: each ticket read PASSED. Now each is BLOCKED, the case and its key named, and the
+        bug it found on their page is theirs as found there (no case of theirs names it)."""
+        for stray in ("PROJ1", "PROJ-11", ["PROJ1"], "PROJ-1, PROJ1"):
+            with self.subTest(stray=stray):
+                plan, runs = self.two_tickets(stray)
+                said = stray[0] if isinstance(stray, list) else stray
+                self.assertEqual(results.merged_cases(plan, runs)[2]["tickets"], [])
+                for key, x in ticket_results(plan, runs).items():
+                    self.assertEqual((x.v, x.qa_status), ("PASS WITH NOTES", "BLOCKED"), key)
+                    self.assertIn(f"TC-3 failed and names no plan ticket ({said})", x.why)
+                    self.assertIn("BUG-1 CRITICAL found on its page, not by its cases", x.why)
+                    self.assertEqual([b["id"] for b in x.bugs], ["BUG-1"])
+        plan, runs = self.two_tickets("PROJ1")
+        runs[0][1]["cases"][2] = {"id": "TC-3", "status": "PASS"}
+        runs[0][1]["bugs"] = []
+        got = ticket_results(plan, runs)  # control: a stray pass leaves nothing unverified
+        self.assertEqual({k: (x.v, x.qa_status) for k, x in got.items()}, dict.fromkeys(got, ("PASS", "PASSED")))
 
     def test_a_blocked_ticket_names_two_reasons_and_counts_the_rest(self):  # mutation testing: the cut was unchecked
         silent = {"target": "/form", "status": "BLOCKED", "cases": []}  # a run that gave no summary

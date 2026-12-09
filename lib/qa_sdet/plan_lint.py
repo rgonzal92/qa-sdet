@@ -1166,7 +1166,9 @@ def _kind_said(plan: JsonObj) -> list[str]:
 def plan_shape_warnings(plan: JsonObj) -> list[LintItem]:
     """The plan lint's warnings for what every check reads past: a `kind` none of plan_file.KINDS (how it is read),
     `tickets` or `cases` that is no list, a ticket with no text key (it gets no verdict), `acs` that is no list, an AC
-    with no id or one its ticket repeats (none is checked as an AC), a multi-ticket plan's case naming no ticket."""
+    with no id or one its ticket repeats (none is checked as an AC), a multi-ticket plan's case naming no ticket, and
+    a case whose `ticket` names a key the plan lacks (results.merged_cases: it is no ticket's; a warning, never a
+    refusal: ticket_verdict keeps every ticket from PASSED while it does not pass)."""
     out = _kind_said(plan)
     out += [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
             if k in plan and not isinstance(plan[k], list)]  # fmt: skip
@@ -1198,13 +1200,18 @@ def plan_shape_warnings(plan: JsonObj) -> list[LintItem]:
                 out.append(f"{name} repeats AC id {aid}")
             seen.add(results.ac_key(aid))
     items = _of("", "quality", out)
-    if len(seen_keys) > 1:
-        for c in plan_file.entries(plan, "cases"):
-            cid = workspace.flat(c.get("id"))
-            tk = c.get("ticket")
-            if not isinstance(tk, str) or not tk.strip():
-                said = f"{cid or 'a case'} has no `ticket`: in a multi-ticket plan, name the ticket key it belongs to"
-                items += _of(cid, "quality", [said])
+    for c in plan_file.entries(plan, "cases") if seen_keys else []:
+        cid, named = workspace.flat(c.get("id")), results.ticket_keys(c.get("ticket"))
+        if unknown := [k for k in named if k not in seen_keys]:  # merged_cases' rule: the case is no ticket's
+            said = (
+                f"{cid or 'a case'}'s `ticket` names {', '.join(unknown)}, which is no ticket of this plan: name only "
+                "the plan's ticket keys (several separated by commas); until then its result counts for no ticket, "
+                "and while it does not pass no ticket can pass"
+            )
+            items += _of(cid, "quality", [said])
+        elif not named and len(seen_keys) > 1:
+            said = f"{cid or 'a case'} has no `ticket`: in a multi-ticket plan, name the ticket key it belongs to"
+            items += _of(cid, "quality", [said])
     return items
 
 

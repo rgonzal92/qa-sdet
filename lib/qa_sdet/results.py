@@ -330,11 +330,14 @@ def merged_cases(
     repeated = {}  # id -> the tickets of every plan case under it: which one a result belongs to can't be told
     for n, c in enumerate(plan_cases + [c for c in results.values() if flat(c["id"]) not in plan_ids]):
         cid = flat(c["id"]) if valid_id(c.get("id")) else ""  # a numeric id 0 is still an id; bool/list is not
-        tk = c.get("ticket")  # its plan ticket, however the key is written; every verdict matches on the exact key
-        if isinstance(tk, str) and tk.strip():
-            tk = canon.get(tk.strip().upper(), tk)
-        elif n < len(plan_cases) and len(keys) == 1 and not str(tk or "").strip():
-            tk = keys[0]  # a one-ticket plan: a case naming no ticket is that ticket's (an explorer's own case isn't)
+        # its plan tickets, however the keys are written: one, or several ("S-1, S-2", a list: found by audit, a shared
+        # case was no ticket's, so its FAIL left each PASSED); a part no plan key makes it no plan ticket's (unowned)
+        tk, named = c.get("ticket"), ticket_keys(c.get("ticket"))
+        mine = [t for k, t in canon.items() if k in named] if named and all(k in canon for k in named) else []
+        if mine:
+            tk = ", ".join(mine)
+        elif n < len(plan_cases) and len(keys) == 1 and not named:
+            tk, mine = keys[0], keys[:1]  # a one-ticket plan: a case naming none is its (an explorer's own case isn't)
         if not cid or cid in seen:
             what = md.one_line(core.short(c.get("title") or c.get("expected") or "untitled", 60))
             warnings.append(
@@ -342,8 +345,8 @@ def merged_cases(
                 + (f"repeats id {cid}" if cid else "has no id")
                 + "; it is left out of this report: give it an id of its own (e.g. TC-99)"
             )
-            if cid:  # a ticket that isn't text (a list) is no plan ticket's: None, so the set can hold it
-                repeated.setdefault(cid, set()).add(tk if isinstance(tk, str) else None)
+            if cid:  # a case of no plan ticket: None, so the set can hold it
+                repeated.setdefault(cid, set()).update(mine or [None])
             continue
         seen.add(cid)
         res = results.get(cid, {})
@@ -358,6 +361,7 @@ def merged_cases(
             "id": cid,
             "ac": ac,
             "ticket": tk,
+            "tickets": mine,
             "status": core.case_status(res.get("status")) or "NOT_RUN",
             "actual": core.as_text(res.get("actual")),
             "notes": core.as_text(res.get("notes")),
@@ -388,7 +392,7 @@ def merged_cases(
             merged["assumption"] = res["assumption"].strip().upper()
         ran_on = core.norm_build(res["build"] if isinstance(res.get("build"), str) else run_build.get(cid))
         if (
-            tk in keys
+            mine
             and merged["status"] == "PASS"
             and (res.get("prior") is True or ran_on != core.norm_build(run_build.get(cid)) or older_build(ran_on, now))
         ):
@@ -400,7 +404,7 @@ def merged_cases(
         out.append(merged)
     for m in out:
         if m["id"] in repeated:
-            m["id_tickets"] = repeated[m["id"]] | {m["ticket"] if isinstance(m["ticket"], str) else None}
+            m["id_tickets"] = repeated[m["id"]] | set(m["tickets"] or [None])
     return out
 
 
@@ -505,11 +509,32 @@ def bug_cases(b, cases):
     return [c for c in cases if refs_meet(refs, case_bugs(c)) and on_page(c)]
 
 
+def ticket_keys(t: object) -> list[str]:
+    """The ticket keys a `ticket` field names, upper-cased, each once in its order: one key, or several ("S-1, S-2",
+    a list). A case's (merged_cases, plan_lint) and a bug's (bug_tags) are read alike."""
+    words = t if isinstance(t, (list, tuple)) else re.split(r"[\s,;/|&+]+", str(t or ""))
+    return list(dict.fromkeys(str(w).strip().upper() for w in words if str(w).strip()))
+
+
 def bug_tags(b):
     """The ticket keys a bug's `ticket` names, upper-cased: one key, or several ("S-1, S-2", a list)."""
-    t = b.get("ticket")
-    words = t if isinstance(t, (list, tuple)) else re.split(r"[\s,;/|&+]+", str(t or ""))
-    return {str(w).strip().upper() for w in words if str(w).strip()}
+    return set(ticket_keys(b.get("ticket")))
+
+
+def case_tickets(c: JsonObj) -> list[str]:
+    """The plan tickets a merged case counts for, as the plan spells their keys (merged_cases' `tickets`): one, each
+    of a shared case's, none for a case that names no plan ticket. A case built without it: the one text its `ticket`
+    is."""
+    if isinstance(c.get("tickets"), list):
+        return c["tickets"]
+    tk = c.get("ticket")
+    return [tk] if isinstance(tk, str) and tk else []
+
+
+def owns(key: object, c: JsonObj) -> bool:
+    """Whether case `c` is ticket `key`'s own (case_tickets; case and spaces ignored): every verdict's one rule."""
+    want = str(key).strip().upper()
+    return any(str(t).strip().upper() == want for t in case_tickets(c))
 
 
 def _seen_again(b):
@@ -519,16 +544,14 @@ def _seen_again(b):
 
 def _ticket_bugs(key, cases, bugs, known=()):
     """Bugs that belong to one ticket: tagged with it, referenced by one of its cases, or untagged on one of its routes
-    (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page)."""
-    tk = lambda c: str(c.get("ticket") or "").strip().upper()  # 'proj-1 ' is PROJ-1
+    (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page; a
+    case of no plan ticket takes none from its page)."""
     want = str(key).strip().upper()
-    mine = [c for c in cases if tk(c) == want]
+    mine = [c for c in cases if owns(want, c)]
     refs = set().union(*map(case_bugs, mine))
-    named = set().union(*(case_bugs(c) for c in cases if tk(c) and tk(c) != want))
+    named = set().union(*(case_bugs(c) for c in cases if case_tickets(c) and not owns(want, c)))
     routes = [c["route"] for c in mine if c.get("route")]
-    tickets = {str(c.get("ticket")).strip().upper() for c in cases if c.get("ticket")} | {
-        str(k).strip().upper() for k in known
-    }
+    tickets = {str(t).strip().upper() for c in cases for t in case_tickets(c)} | {str(k).strip().upper() for k in known}
     # 's-1 ' is S-1, 'S-1, S-2' is both; 'none' or an unknown key is no tag
     # untagged: on one of the ticket's routes, or found by the run of one (a record page opened from its list page)
     return [
@@ -548,7 +571,7 @@ def own_bugs(key, cases, its_bugs):
     """Those of a ticket's bugs (_ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
     The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
     want = str(key).strip().upper()
-    refs = set().union(*(case_bugs(c) for c in cases if str(c.get("ticket") or "").strip().upper() == want))
+    refs = set().union(*(case_bugs(c) for c in cases if owns(want, c)))
     return [b for b in its_bugs if want in bug_tags(b) or refs_meet(bug_refs(b), refs)]
 
 
@@ -702,10 +725,10 @@ def pass_trust(cases, runs, tickets, unread):
     ticket didn't pass. `tickets`, the plan's ticket keys."""
     bugs = run_bugs(runs)
     rechecked = set().union(*(case_bugs(c) for c in cases if c["status"] != "PASS"))
-    tkey = lambda c: c.get("ticket") if isinstance(c.get("ticket"), str) else None  # a list ticket is no plan ticket's
+    of = lambda c: case_tickets(c) or [""]  # a shared case's: each of its tickets'; '' for a case of none
     serious = {
         t: [b for b in _ticket_bugs(t, cases, bugs, tickets) if is_serious(b) and not refs_meet(bug_refs(b), rechecked)]
-        for t in {tkey(c) for c in cases}
+        for t in {t for c in cases for t in of(c)}
     }
 
     def trusted(c):
@@ -714,7 +737,7 @@ def pass_trust(cases, runs, tickets, unread):
             c["status"] == "PASS"
             and not unread
             and not _blocked_runs([c], runs)
-            and not any(found_here(b) or bug_cases(b, [c]) for b in serious[tkey(c)])
+            and not any(found_here(b) or bug_cases(b, [c]) for t in of(c) for b in serious[t])
         )
 
     return trusted
@@ -776,8 +799,9 @@ LOST_WORD = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUES
 
 
 def unowned(cases: list[JsonObj], known: Iterable[str]) -> list[JsonObj]:
-    """The cases that did not pass and whose ticket is no plan ticket's ('S1', 'S-1, S-2', or a plan case with no
-    ticket in a multi-ticket plan): no verdict counts them, so verdict() and the Jira comment name them."""
+    """The cases that did not pass and name no plan ticket ('S1', 'S-1, S9' with S9 no plan key, or a plan case with
+    no ticket in a multi-ticket plan): no ticket owns them, so no ticket of the plan reads PASSED while one is
+    (ticket_verdict), and verdict() and REPORT.md name each with what its `ticket` says (ticket_said)."""
     plan_keys = {str(k).strip().upper() for k in known}
     return [
         c
@@ -785,8 +809,23 @@ def unowned(cases: list[JsonObj], known: Iterable[str]) -> list[JsonObj]:
         if plan_keys
         and (c.get("status") or "NOT_RUN") != "PASS"
         and (bool(c.get("ticket")) or (bool(c.get("in_plan")) and len(plan_keys) > 1))
-        and not (isinstance(c.get("ticket"), str) and c["ticket"].strip().upper() in plan_keys)
+        and not any(owns(k, c) for k in plan_keys)
     ]
+
+
+def lost_said(c: JsonObj) -> str:
+    """A case of no plan ticket (unowned) as the verdict's reason names it: `TC-3 failed and names no plan ticket
+    (S1)`; with no `ticket`, without the brackets."""
+    said = ticket_said(c)
+    word = LOST_WORD.get(c.get("status") or "NOT_RUN", "not run")
+    return f"{c['id']} {word} and names no plan ticket" + (f" ({said})" if said else "")
+
+
+def ticket_said(c: JsonObj) -> str:
+    """What a case's `ticket` says, on one line ('' for none): `S1`, `S-1, S9` (a list's parts joined)."""
+    tk = c.get("ticket")
+    parts = tk if isinstance(tk, (list, tuple)) else [tk]
+    return ", ".join(x for p in parts if (x := " ".join(core.as_text(p).split())))
 
 
 @core.record
@@ -814,11 +853,11 @@ def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]
     (one reason per kind and route said: 12 blocked cases don't repeat one error 12 times), and each run that ended
     BLOCKED on its pages."""
     st = lambda c: c.get("status") or "NOT_RUN"
-    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
-    kept = [c for c in cases if c.get("ticket") == key and c.get("prior")]  # this folder's own, from an earlier build
+    mine = [c for c in cases if owns(key, c) and not c.get("prior")]  # a prior pass is in prior_passed
+    kept = [c for c in cases if owns(key, c) and c.get("prior")]  # this folder's own, from an earlier build
     if testing.unread:
         return [Reason("unread", list(testing.unread))]
-    if not mine and not any(c.get("ticket") == key for c in testing.prior_passed):
+    if not mine and not any(owns(key, c) for c in testing.prior_passed):
         return [Reason("no cases", [])]
     # a reason names cases, never quotes what they saw: REPORT.md shows that once, in full, under the case's AC; a case
     # not run that said nothing gets its page (no result reported for it)
@@ -904,7 +943,7 @@ def verdict(
         reasons = _reasons(_ticket_scope(ticket, cases, bugs, testing), testing)
     caveat = {r.kind: r for r in reasons}
     key = ticket.get("key") if isinstance(ticket, dict) else ticket
-    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
+    mine = [c for c in cases if owns(key, c) and not c.get("prior")]  # a prior pass is in prior_passed
     its_bugs = _ticket_bugs(key, cases, bugs, testing.known)
     st = lambda c: c.get("status") or "NOT_RUN"
     unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
@@ -925,7 +964,9 @@ def verdict(
     blocking = open_blocking(key, testing)
     unnumbered = sum(not qid(q) for q in blocking)  # its text is in REPORT.md's What to do: counted here, not quoted
     notes = (
-        ([f"requirements changed: {drift.detail or 'see `drift` in plan.json'}"] if drift else [])
+        # first: while one does not pass, no ticket is PASSED (ticket_verdict), and the note says what to fix
+        [f"{lost_said(c)}: fix its `ticket` in plan.json" for c in lost]
+        + ([f"requirements changed: {drift.detail or 'see `drift` in plan.json'}"] if drift else [])
         + [f"{m.group(1)} open blocking question" for q in blocking if (m := qid(q))]
         + ([f"{unnumbered} open blocking question{'s' * (unnumbered != 1)}"] if unnumbered else [])
         + [f"{c['id']} open question" for c in mine if st(c) == "QUESTION"]
@@ -945,10 +986,6 @@ def verdict(
             if no_id
             else []
         )
-        + [
-            f"{c['id']} {LOST_WORD.get(st(c), 'not run')} and names no plan ticket: fix its `ticket` in plan.json"
-            for c in lost
-        ]
     )
     if prior := caveat.get("prior"):
         n = len(prior.ids)
@@ -1087,7 +1124,7 @@ def question_entries(items: list[JsonObj], cases: list[JsonObj], keys: list[str]
         if q is not None:
             out.append(Question(f"Q{n}", question_rank(q), [k for k in keys if question_of(q, k, keys)], q, None))
         elif c is not None:
-            out.append(Question(f"Q{n}", 0, [c["ticket"]] if c.get("ticket") in keys else [], None, c))
+            out.append(Question(f"Q{n}", 0, [k for k in keys if owns(k, c)], None, c))
     return out
 
 
@@ -1239,7 +1276,7 @@ def _ac_result(
 
 def tested_runs(key: str, cases: list[JsonObj], runs: Sequence[tuple[str, JsonObj]]) -> list[tuple[str, JsonObj]]:
     """The run files that tested ticket `key`: they report one of its cases of this folder's runs."""
-    ids = {c["id"] for c in cases if c.get("ticket") == key and not c.get("prior")}
+    ids = {c["id"] for c in cases if owns(key, c) and not c.get("prior")}
     return [(name, r) for name, r in runs if any(str(x.get("id")) in ids for x in entries(r, "cases"))]
 
 
@@ -1251,9 +1288,9 @@ def _locations_of(key: str, testing: Testing, cases: list[JsonObj]) -> list[Loca
     keys = list(testing.known)
     if len(keys) < 2:
         return list(testing.impact.locations)
-    owner = {str(c["id"]): c.get("ticket") for c in cases}
-    pick = lambda x: next((owner[i] for i in x.named if owner.get(i) in keys), keys[0])
-    return [x for x in testing.impact.locations if pick(x) == key]
+    owner = {str(c["id"]): [k for k in keys if owns(k, c)] for c in cases}  # a shared case: each of its tickets
+    pick = lambda x: next((owner[i] for i in x.named if owner.get(i)), keys[:1])
+    return [x for x in testing.impact.locations if key in pick(x)]
 
 
 @core.record
@@ -1302,8 +1339,8 @@ def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonOb
     or omitted ACs."""
     t = ticket if isinstance(ticket, dict) else {"key": ticket}
     key = t["key"]
-    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
-    prior = [c for c in testing.prior_passed if c.get("ticket") == key]
+    mine = [c for c in cases if owns(key, c) and not c.get("prior")]  # a prior pass is in prior_passed
+    prior = [c for c in testing.prior_passed if owns(key, c)]
     ran = tested_runs(key, cases, testing.runs)
     excl = _ticket_excluded(t, cases, testing) if testing.planned else []
     return Scope(
@@ -1346,8 +1383,9 @@ def _acs_tested_count(acs: list[JsonObj], covering_cases: list[JsonObj], excl_ke
 def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
     """One ticket's TicketVerdict: verdict() and what follows from it. Its QA Status: FAIL is FAILED; PASS WITH NOTES
     is BLOCKED while a requirement is unverified (an open blocking question, an inconclusive case, an AC with no case
-    or no id, an excluded or omitted AC, an out-of-scope or impact exclusion naming an AC, changed requirements), else
-    PASSED with its notes; BLOCKED, and NOT STARTED, are BLOCKED."""
+    or no id, an excluded or omitted AC, an out-of-scope or impact exclusion naming an AC, changed requirements, a
+    case of no plan ticket that did not pass: unowned), else PASSED with its notes; BLOCKED, and NOT STARTED, are
+    BLOCKED."""
     key = ticket["key"]
     scope = _ticket_scope(ticket, cases, bugs, testing)
     reasons = _reasons(scope, testing)
@@ -1358,7 +1396,12 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
     excl_list = _ticket_excluded(ticket, cases, testing)
     excl_by_key = {k: reason for _, k, reason, _ in excl_list}
     unverified = (
-        unsure or bool(scope.uncovered) or bool(scope.excluded) or bool(scope.drift) or not all(map(ac_id, acs))
+        unsure
+        or bool(scope.uncovered)
+        or bool(scope.excluded)
+        or bool(scope.drift)
+        or not all(map(ac_id, acs))
+        or bool(unowned(cases, testing.known))  # a case no ticket owns did not pass: it may be any ticket's failure
     )
     passed = v == "PASS" or (v == "PASS WITH NOTES" and not unverified)
     qa_status = "FAILED" if v == "FAIL" else "PASSED" if passed else "BLOCKED"
@@ -1493,9 +1536,7 @@ def _folder_scope(plan_ts: list[JsonObj], cases: list[JsonObj], bugs: list[JsonO
         builds=[str(r.get("build") or "") for _, r in testing.runs],
         blocking=blocking,
         uncovered=[
-            ac_label(t, a, multi)
-            for t in plan_ts
-            for a in uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
+            ac_label(t, a, multi) for t in plan_ts for a in uncovered_acs(t, [c for c in cases if owns(t["key"], c)])
         ]
         if testing.planned
         else [],
