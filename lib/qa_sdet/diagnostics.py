@@ -721,9 +721,16 @@ def _recurring_denials(w: Window) -> Finding | None:
     own = [e for e in rows if e.get("layer") == "claude-code" and _QA_TOOL.search(str(e.get("call") or ""))]
     if not (hits or own):
         return None
+    own_ids = {id(e) for e in own}
+    repeated = {k for k, _ in hits}  # each event once: a repeated denial of the plugin's own tool is in both (#229)
+    counted = [
+        e
+        for e in rows
+        if (str(e.get("layer") or "guard"), norm_denial_rule(e.get("reason"))) in repeated or id(e) in own_ids
+    ]
     return _finding(
         "recurring_denials",
-        sum(n for _, n in hits) + len(own),
+        len(counted),
         [_ev(f"{layer} denied it {n} times", "text", rule) for (layer, rule), n in hits[:SAMPLES]]
         + [_ev("Claude Code denied the plugin's own tool", "cmd", c) for c in _samples(own, "call")],
     )

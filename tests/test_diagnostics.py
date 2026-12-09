@@ -258,6 +258,8 @@ class Findings(unittest.TestCase):
         self.assertEqual(codes([db]).get("recurring_cli_errors"), "confirmed")
         own = ev("denial", layer="claude-code", agent="main", reason="denied by Claude Code", call="qa-mem card /zones")
         self.assertEqual(codes([own]).get("recurring_denials"), "suspected")
+        (twice,) = (f for f in dg.analyze([own, own]).findings if f.code == "recurring_denials")
+        self.assertEqual(twice.count, 2)  # #229: a repeated one was counted as a rule's hit and as its own, 4
         flaky = summary(verbs={"fill": {"n": 5, "s": 3.0, "fail": 2}})
         self.assertEqual(codes([flaky]).get("slow_or_flaky_verbs"), "opportunity")
         missed = [usage(f"a{i}", cache_read=1000, cache_write=50000, input=200, requests=2) for i in range(3)]
