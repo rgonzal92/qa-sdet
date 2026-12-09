@@ -61,6 +61,33 @@ class Caps(MemBase):
         self.assertEqual([x[0] for x in rows[1:]], ["IGNORED"] * 3)
 
 
+class SignalBaseline(MemBase):
+    """#204: the baseline's last values are the newest run's, its first values the oldest's, whatever order runs are
+    ingested in, and each run counts once."""
+
+    def store(self, rid, build, ts):
+        f = run_folder.run_file(Path(self.tmp.name) / f"qa-out/{rid}", "x")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        (f.parent / "requests-x.log").write_text("1. [POST] https://qa.example.com/api/zones => [500] Error\n")
+        ingest._store_signals(self.con, {**run(build), "run_id": rid, "target": "/form"}, f, ts)
+
+    def row(self):
+        cols = "first_build, last_build, first_run, last_run, seen_runs, first_seen, last_seen"
+        return [tuple(r) for r in self.con.execute(f"SELECT {cols} FROM signals")]
+
+    def test_a_run_ingested_late_or_again_moves_the_baseline_only_the_right_way(self):
+        b, a = ("B", "2.0", "2026-06-02T00:00:00Z"), ("A", "1.0", "2026-06-01T00:00:00Z")
+        self.store(*b)
+        self.assertEqual(self.row(), [("2.0", "2.0", "B", "B", 1, b[2], b[2])])
+        self.store(*a)  # older, ingested late (a crashed attempt's file dispatch saves)
+        self.assertEqual(self.row(), [("1.0", "2.0", "A", "B", 2, a[2], b[2])])
+        for again in (b, a):  # teardown writes the logs again: the same run ingested again
+            self.store(*again)
+            self.assertEqual(self.row(), [("1.0", "2.0", "A", "B", 2, a[2], b[2])])
+        self.store("C", "3.0", "2026-06-03T00:00:00Z")
+        self.assertEqual(self.row(), [("1.0", "3.0", "A", "C", 3, a[2], "2026-06-03T00:00:00Z")])
+
+
 class OpenRecord(MemBase):
     """An --open-record run tests the detail page: memory files what it found there, and keeps the list page it
     started on only as the way in (found by audit: a COMPLETED run resolved the list page's open blind spots)."""

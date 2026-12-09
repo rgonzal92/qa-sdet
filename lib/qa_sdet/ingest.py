@@ -492,7 +492,11 @@ SIGNALS_PER_PAGE = 100
 
 def _store_signals(con, run, f, ts, known: Known | None = None):
     """Upsert the unexplained app signals of run file f for its page. `known` (Known): a triage of it made already is
-    taken for the same run, and this one is left there for the next reader (the stop hook's owed)."""
+    taken for the same run, and this one is left there for the next reader (the stop hook's owed). Runs come in any
+    order (a crashed attempt's file is saved late) and again (teardown writes the logs again): the last run, build,
+    time and sample move only for a run no older than the last, the first ones back only for an older run than the
+    first, and a run counts once in seen_runs while it is the first or the last one (a run between them ingested again
+    counts again: no run list is kept)."""
     from . import signals
 
     found = run_folder.page_of(f)
@@ -505,6 +509,9 @@ def _store_signals(con, run, f, ts, known: Known | None = None):
     at, known = str(Path(f).resolve()), {} if known is None else known
     t = known[at][1] if at in known and known[at][0] == run else signals.triage_signals(rdir, slug, run)
     known[at] = (run, t)
+    # the run is the newest, or the oldest, seen (every SET of the upsert reads the stored row as it was)
+    last = "(last_seen IS NULL OR excluded.last_seen >= last_seen)"
+    first = "(first_seen IS NULL OR excluded.first_seen < first_seen)"
     with con:
         for key, _, _ in t.app:
             ks = signals.signal_key(key)
@@ -512,8 +519,14 @@ def _store_signals(con, run, f, ts, known: Known | None = None):
                 con.execute(
                     "INSERT INTO signals(page,kind,sig_key,sample,first_build,last_build,first_seen,last_seen,"
                     "first_run,last_run) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(page,kind,sig_key) DO UPDATE SET "
-                    "seen_runs=seen_runs + (last_run IS NOT excluded.last_run), last_run=excluded.last_run, "
-                    "last_build=excluded.last_build, last_seen=max(last_seen, excluded.last_seen), sample=excluded.sample",
+                    "seen_runs=seen_runs + (excluded.last_run IS NOT last_run AND excluded.last_run IS NOT first_run), "
+                    f"last_run=CASE WHEN {last} THEN excluded.last_run ELSE last_run END, "
+                    f"last_build=CASE WHEN {last} THEN excluded.last_build ELSE last_build END, "
+                    f"sample=CASE WHEN {last} THEN excluded.sample ELSE sample END, "
+                    f"last_seen=CASE WHEN {last} THEN excluded.last_seen ELSE last_seen END, "
+                    f"first_run=CASE WHEN {first} THEN excluded.first_run ELSE first_run END, "
+                    f"first_build=CASE WHEN {first} THEN excluded.first_build ELSE first_build END, "
+                    f"first_seen=CASE WHEN {first} THEN excluded.first_seen ELSE first_seen END",
                     (page, ks[0], ks[1], core.cap(key)[:300], build, build, ts, ts, rid, rid),
                 )
         # the cap is on ACTIVE ones: IGNORED ones stay, and never push one out (found by audit)
