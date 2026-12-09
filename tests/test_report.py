@@ -3580,6 +3580,15 @@ class ReportReadsAsDecided(Rendering):
         self.assertTrue(j.startswith("**QA Status: FAIL** ❌"), j)
         self.assertIn("- ❌ AC-2 Rejects 131 — excluded: Backend only\n", j)
 
+    def test_a_pass_that_saw_what_was_expected_says_it_once_whatever_its_source(self):
+        """#188: an expected result with its source, and a pass that saw it: Actual is left blank."""
+        plan = {
+            **PLAN1_ANSWERED,
+            "cases": [{**PLAN1["cases"][0], "expected_source": "Design doc v3"}, PLAN1["cases"][1]],
+        }
+        _, r = self.render_run([("form", RUN1)], plan=plan)
+        self.assertEqual(row(section(r, "Tests"), "TC-1")[2:4], ["Saved. (source: Design doc v3)", ""])
+
     def test_an_entity_on_the_page_reads_as_typed(self):
         """#200: a double-encoding bug's `&amp;` stays visible in REPORT.md and its handoff, escaped once."""
         run = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "Shows &amp; <b>"}]}

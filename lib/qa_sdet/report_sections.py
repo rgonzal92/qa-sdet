@@ -519,7 +519,8 @@ def _actual(rep: Report, c):
     qid = next((e.id for e in rep.questions if e.case is not None and e.case["id"] == c["id"]), "")
     said = actual_said(c, qid)
     same = lambda s: re.sub(r"\W+", " ", s).strip().lower()
-    return "" if c["status"] == "PASS" and same(said) == same(_expected(c)) else said  # a pass that saw it: said once
+    expected = sentence(plan_file.text(c.get("expected")))  # without its source (#188)
+    return "" if c["status"] == "PASS" and same(said) == same(expected) else said  # a pass that saw it: said once
 
 
 def _expected(c):
