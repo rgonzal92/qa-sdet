@@ -26,21 +26,39 @@ CONSOLE_ID = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|html?)$", re.I)  # .json stays
 
 
+FINDING_WORDS = 6  # of a body finding, what the baseline keys: its kind, and an error body's first words
+
+
+def _finding_kinds(notes):
+    """The body findings of a signal's `[a; b]` notes as the baseline keys them: each one's first FINDING_WORDS words,
+    ids made generic, each once."""
+    kinds = []
+    for x in notes.split("; "):
+        kind = " ".join(re.sub(CONSOLE_ID, "N", x).split()[:FINDING_WORDS])
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    return "; ".join(kinds)
+
+
 def signal_key(key):
     """(kind, key) of a triage signal as the baseline keeps it: request ids and console numbers made generic, so one error
     seen on record 7 and record 12 is one row; None for a request loop (a per-visit count). FAILED requests keep their
-    error code (`net::ERR_*`) so ignoring ERR_ABORTED never hides ERR_CONNECTION_REFUSED."""
+    error code (`net::ERR_*`) so ignoring ERR_ABORTED never hides ERR_CONNECTION_REFUSED; any other keeps the kinds of its body findings (_finding_kinds) so
+    ignoring a plain 500 never hides a leak in its body, nor one GraphQL error body another (#210). A row from before
+    that has none: it matches the plain failure it was made from."""
     if key.startswith("console: "):  # a UUID or hex id as a whole: its digits alone left a new key on every record
         return "console", "console: " + re.sub(CONSOLE_ID, "N", key[len("console: ") :])[:200]
     m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+)(.*)", key)
     if not m:  # a request loop's key has no →: a times sign in a server's message stays a request's signal
         return None
     method, path, status, rest = m.groups()
-    tail = ""
     if status == "FAILED":
         reason = re.sub(r"\s*\[.*$", "", rest).strip()
-        if reason:
-            tail = f" {reason}"
+        tail = f" {reason}" if reason else ""
+    else:
+        notes = re.fullmatch(r"\s*\[(.*)\]\s*", rest)
+        kinds = _finding_kinds(notes.group(1)) if notes else ""
+        tail = f" [{kinds}]" if kinds else ""
     return "request", f"{method} {core.mask_ids(path) or path} {status}{tail}"
 
 

@@ -478,7 +478,7 @@ class Signals(Rendering):
                 ("request", "GET /api/x FAILED net::ERR_CONNECTION_REFUSED"),
             ],
         )  # #114(1): FAILED keeps net::ERR_* so ignoring ERR_ABORTED never hides ERR_CONNECTION_REFUSED
-        self.assertEqual(key, ("request", "PUT /api/zones/:id 200"))
+        self.assertEqual(key, ("request", "PUT /api/zones/:id 200 [error body: error: image must be]"))  # #210
         self.assertIsNone(signals.signal_key("GET /api/zones ×6 (the same call 6 times: a request loop?)"))
 
     def test_a_console_error_on_a_uuid_record_keeps_one_baseline_key(self):
@@ -673,7 +673,13 @@ class Signals(Rendering):
         self.assertEqual(t.suspect_200, [])  # the sign-in operation is settled unread
         self.assertNotIn("abcdefabcdef", run_folder.browser_file(d, "form", "bodies").read_text())
         # the baseline keeps one row per operation; a note explains the operation it names, not every GraphQL call
-        self.assertEqual(signals.signal_key(t.app[0][0]), ("request", "POST /graphql#SaveNote 200"))
+        self.assertEqual(
+            signals.signal_key(t.app[0][0]),
+            ("request", "POST /graphql#SaveNote 200 [error body: data.saveNote.errors: Too long]"),
+        )  # #210: the finding stays in the baseline key
+        run = {**RUN1, "notes": "POST /graphql#SaveNote refuses a long text: expected."}
+        self.assertEqual(len(signals.triage_signals(d, "form", run).app), 3)
+        self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"}).app), 4)
         run = {**RUN1, "notes": "POST /graphql#SaveNote refuses a long text: expected."}
         self.assertEqual(len(signals.triage_signals(d, "form", run).app), 3)
         self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"}).app), 4)
@@ -1575,6 +1581,40 @@ class Signals(Rendering):
             r,
         )
         self.assertNotIn("row 15 failed", r)
+
+    # ---------- #210: a body finding stays in the baseline key ----------
+    def test_an_ignored_failure_hides_no_leak_or_other_error_body_of_that_call(self):
+        """#210: ignoring `GET /api/zones → 500` hid a later SQL error in its body, and ignoring one GraphQL error body
+        hid every other error body of that operation; finish then closed a run over them."""
+        key = lambda k: ("/form", *signals.signal_key(k))
+        baseline = {
+            key("GET /api/zones → 500"): ("IGNORED", 2, "r0"),
+            key("POST /graphql#SaveZone → 200 [error body: errors: Forbidden]"): ("IGNORED", 2, "r0"),
+        }
+        triaged = lambda *keys: signals.Triage(
+            app=[(k, 1, str(i)) for i, k in enumerate(keys, 1)], third_party=0, suspect_200=[], unchecked=[],
+            writes=[], changing=[], telemetry=[], unread_rpc=0, observed=frozenset(),
+        )  # fmt: skip
+        new = (
+            "GET /api/zones → 500 [leak: SQL error]",
+            "POST /graphql#SaveZone → 200 [leak: stack trace]",
+            "POST /graphql#SaveZone → 200 [error body: errors: Internal server error]",
+        )
+        self.assertEqual([k for k, _, _ in signals.drop_ignored(triaged(*new), RUN1, baseline).app], list(new))
+        shown, _ = signals.run_signals("/r", "run-form.json", RUN1, baseline=baseline, triaged=triaged(*new))
+        self.assertEqual([k for k, _ in shown], list(new))
+        seen = ("GET /api/zones → 500", "POST /graphql#SaveZone → 200 [error body: errors: Forbidden]")
+        self.assertEqual(signals.drop_ignored(triaged(*seen), RUN1, baseline).app, [])  # what was ignored stays so
+        # a row from before the suffix keeps matching the plain failure it was made from
+        old = {("/form", "request", "GET /api/zones 500"): ("IGNORED", 2, "r0")}
+        self.assertEqual(signals.drop_ignored(triaged("GET /api/zones → 500"), RUN1, old).app, [])
+
+    def test_the_baseline_key_keeps_the_kind_of_body_finding_with_ids_masked(self):
+        k = signals.signal_key
+        self.assertEqual(
+            k("PUT /api/zones/7 → 200 [error body: errors: Zone 42 is locked by job 7; leak: stack trace]"),
+            ("request", "PUT /api/zones/:id 200 [error body: errors: Zone N is; leak: stack trace]"),
+        )
 
 
 class ConsoleErrors(unittest.TestCase):
