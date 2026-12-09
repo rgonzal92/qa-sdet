@@ -1238,6 +1238,18 @@ class CommitSeeds(Base):
         self.assertEqual(found["ticket"]["changed_exports"], {"src/store.ts": ["alpha"]})
         self.assertLessEqual(self.git_verbs(), {"ls-files", "log", "rev-parse", "show", "diff"})  # reads only
 
+    def test_an_export_renamed_later_seeds_every_export_not_its_old_name(self):  # #216
+        app = self.store()
+        self.edit(app, "shared + 1", "shared + 2")
+        self.commit("PROJ-15 alpha adds two", {}, repo=app)
+        self.edit(app, "function alpha()", "function alphaTotal()")
+        page = "import { alphaTotal } from './store';\nexport const A = () => alphaTotal();\n"
+        self.commit("PROJ-16 rename alpha", {"src/A.tsx": page}, repo=app)
+        found = self.walk("--ticket", "PROJ-15", "--repo", str(app))
+        self.assertEqual(sorted(self.routes(found)), ["/a", "/b"])
+        self.assertNotIn("changed_exports", found["ticket"])
+        self.assertEqual(found["unresolved"], [])
+
     def test_a_later_change_in_the_export_module_code_a_type_an_import_or_between_statements_taints_every_one(self):
         for n, (why, old, new) in enumerate(
             (

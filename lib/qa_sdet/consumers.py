@@ -1510,8 +1510,9 @@ def _readers(mod: Mod, names: set[str]) -> set[str] | None:
 def _narrowed(idx: Index, c: ticket_change.KeyCommit, files: dict[str, str]) -> dict[str, set[str]]:
     """{file: the exports it seeds} of the commit's files ({file: name in the folder}) narrowed per export (ADR 0014):
     the exports the commit changed, read from its own version of the file with its hunks, with every export that reads
-    one of them in the file as it is now; only when the file's later changes (the diff since the commit, against the
-    file now) sit in other whole exports. A version git can't give, or one over MAX_FILE_BYTES, narrows nothing."""
+    one of them in the file as it is now; only when each of them still exports under its name and the file's later
+    changes (the diff since the commit, against the file now) sit in other whole exports. A version git can't give, or
+    one over MAX_FILE_BYTES, narrows nothing."""
     rels = sorted(files.values())
     later = ticket_change.since(c, rels)
     if later is None:
@@ -1523,7 +1524,7 @@ def _narrowed(idx: Index, c: ticket_change.KeyCommit, files: dict[str, str]) -> 
         text = None if rel not in later else ticket_change.text_at(c, rel)  # unchanged since: the file now is it
         then = now if rel not in later else parse(f, text) if text is not None else None
         own = _owned(then, hunks[rel]) if then and rel in hunks else None
-        if not own:
+        if not own or not own <= now.exports:  # one renamed or gone since: its name now is unknown (#216)
             continue
         moved = _owned(now, later.get(rel, ()), imports=False)
         if moved is not None and not moved & own:
