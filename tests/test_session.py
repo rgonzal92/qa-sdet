@@ -1907,6 +1907,61 @@ class SignInCheck(Base):
         self.assertEqual(self.check(moved, done(1, err="boom"), read_build=True)[0].build, "unknown")
 
 
+NODE_PAGE = r"""
+const t0 = Date.now(), [samples, resp, pageFetch] = ARGS;
+const at = () => (samples.find(([until]) => Date.now() - t0 < until) || samples[samples.length - 1])[1];
+global.fetch = async () => ({ok: pageFetch.status < 400, status: pageFetch.status, text: async () => pageFetch.body,
+  headers: {get: h => (pageFetch.headers || {})[h.toLowerCase()] || null}});
+const page = {
+  evaluate: async (fn, arg) => typeof fn === 'string' ? at() : fn(arg),
+  waitForTimeout: ms => new Promise(r => setTimeout(r, ms)), goto: async () => {}, url: () => 'https://qa.example.com/app',
+  context: () => ({request: {get: async () => ({ok: () => resp.status < 400, status: () => resp.status,
+    text: async () => resp.body, headersArray: () => Object.entries(resp.headers || {}).map(([name, value]) => ({name, value}))})}}),
+  locator: () => ({elementHandles: async () => []}),
+};
+(CODE)(page).then(r => console.log(JSON.stringify({r, ms: Date.now() - t0})));
+"""
+SHELL = {"host": "qa.example.com", "path": "/app", "login": False, "readyState": "complete", "status": 200}
+IDP = {"host": "login.example.com", "path": "/authorize", "login": True, "readyState": "complete", "status": 200}
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class StartCodeInNode(Base):
+    """session.start_code's run-code run in Node against a fake page: what it answers as the page changes under it, and
+    what a build source that answers an error reads as."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(**SESSION_CFG)
+        session.ensure_profile_dir()
+        session.signed_in_stamp().write_text("2026-12-01 09:00\n")
+
+    def run_start(self, samples, sources=(), resp=None, page_fetch=None):
+        """start_code's answer on a page that shows each sample until its time (ms), and the ms it took."""
+        pairs = [(bs, None) for bs in sources]
+        with mock.patch.object(session, "STABLE_LOGIN_MS", 300):  # a sign-in page held this long is one
+            code = session.start_code("https://qa.example.com/app", pairs, (), "login.example.com")
+        args = [samples, resp or {"status": 200, "body": ""}, page_fetch or {"status": 200, "body": ""}]
+        js = NODE_PAGE.replace("ARGS", json.dumps(args)).replace("CODE", code)
+        r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30, check=True)
+        got = json.loads(r.stdout)
+        return got["r"], got["ms"]
+
+    def state(self, page):
+        cfg = core.config()
+        return session._state_of(cfg, core.allowed_hosts(cfg), page).state
+
+    def test_an_app_shell_that_goes_to_the_sign_in_page_a_moment_later_is_expired(self):  # issue #227
+        page, _ = self.run_start([[400, SHELL], [10**9, IDP]])
+        self.assertEqual((page["host"], self.state(page)), ("login.example.com", "expired"), page)
+
+    def test_a_settled_signed_in_page_is_accepted_after_one_second_sample(self):  # issue #227: what it costs
+        page, ms = self.run_start([[10**9, SHELL]])
+        self.assertEqual(self.state(page), "valid", page)
+        self.assertGreaterEqual(ms, session.CONFIRM_MS)
+        self.assertLess(ms, session.CONFIRM_MS + 400)  # one more sample, never a long wait
+
+
 PAGE_STATE_NODE = r"""
 const [forms, path] = ARGS;
 const shown = {disabled: false, checkVisibility: () => true, getBoundingClientRect: () => ({width: 100, height: 20})};

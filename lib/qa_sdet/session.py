@@ -958,17 +958,19 @@ KEYBOARD_RC = r"""
 # settle doesn't wait for; the page's fetch when that fails) and the looks.
 PAGE_RC = r"""async page => { const D = __DATA__;
   const said = e => String((e && e.message) || e).slice(0, 300);
-  const settle = async () => { const t0 = Date.now(); let s = null, last = '', since = Date.now(), via = false;
-    for (;;) { try { s = await page.evaluate(D.state); } catch (e) { s = null; }  // a navigation in flight
+  const settle = async () => { const t0 = Date.now(); let s = null, last = '', since = Date.now(), via = false, seen = '';
+    for (;;) { let wait = D.poll; try { s = await page.evaluate(D.state); } catch (e) { s = null; }  // a navigation in flight
       if (s) { const onTarget = s.host === D.host, passing = s.code || /(^|[\/._-])(sso|signin-oidc|[a-z0-9]*callback)([\/._-]|$)/i.test(s.path);
         if ((D.sso && s.host.split(':')[0] === D.sso) || passing) via = true;  // a sign-in round trip, on its way back
-        if (onTarget && !s.login && !passing && s.readyState !== 'loading') return {...s, refreshed: via};
         const key = s.host + s.path + (s.login ? '!' : '');
+        if (onTarget && !s.login && !passing && s.readyState !== 'loading') {  // the same page a moment later: it stays
+          if (seen === key) return {...s, refreshed: via};
+          seen = key; wait = D.confirm; } else seen = '';
         if (key !== last) { last = key; since = Date.now(); }
         else if (s.login && s.readyState === 'complete' && Date.now() - since >= D.stable) return {...s, refreshed: via, stable: true};
-        if (!onTarget) via = true; }
+        if (!onTarget) via = true; } else seen = '';
       if (Date.now() - t0 >= D.settle) return s ? {...s, refreshed: via, unsettled: true} : {error: 'the page never answered'};
-      await page.waitForTimeout(D.poll); } };
+      await page.waitForTimeout(wait); } };
   const frame = async (h, i, expr) => { try { const f = await h.contentFrame(); if (!f) return {i, gone: true};
       const [v, ident] = await Promise.all([f.evaluate(expr), h.evaluate(el => [el.id, el.getAttribute('name') || ''])]);
       let host = ''; try { host = new URL(f.url()).host; } catch (e) {}
@@ -1021,20 +1023,24 @@ def page_code(kind, looks, **data):
 
 
 AUTH_SETTLE_MS, POLL_MS, STABLE_LOGIN_MS = 10_000, 250, 2_500  # a silent sign-in redirect's time to land back
+# A page of the target with no sign-in field is accepted only when a second read this long after the first still shows
+# it: an app shell that finds no session goes to the sign-in page a moment after it loads (issue #227). Every sign-in
+# check of a signed-in page costs this, and one more read.
+CONFIRM_MS = 500
 
 
 def start_code(url, pairs, looks, sso=""):
     """The sign-in check's one run-code (PAGE_RC, kind start), page-start's and session-check's: the page state
-    (PAGE_STATE_JS) once it settles (a silent sign-in redirect lands back within AUTH_SETTLE_MS; a sign-in page that
-    stays STABLE_LOGIN_MS is one; a navigation in flight is waited out, `refreshed` when it went through the sign-in
-    host or a callback); an HTTP 5xx or an app it could not reach tried once more after 1.5 s; a silent sign-in that
-    landed elsewhere sent back to the url once. Then, on the target's own host, signed in with no HTTP error, every build
+    (PAGE_STATE_JS) once it settles (a page of the target with no sign-in field read twice, CONFIRM_MS apart; a silent
+    sign-in redirect lands back within AUTH_SETTLE_MS; a sign-in page that stays STABLE_LOGIN_MS is one; a navigation in
+    flight is waited out, `refreshed` when it went through the sign-in host or a callback); an HTTP 5xx or an app it
+    could not reach tried once more after 1.5 s; a silent sign-in that landed elsewhere sent back to the url once. Then, on the target's own host, signed in with no HTTP error, every build
     source in order (`builds`: [{text} or {error}]) and the probes' looks (`looks`, in the order given): one call, so
     playwright-cli's settle is waited once, not once a read. Every value enters as JSON data."""
     sources = [{"type": bs.get("type"), "value": str(bs.get("value") or "").strip()} for bs, _ in pairs]
     parts = urlsplit(url)
     data = {"host": _norm_host(parts.netloc)[0], "url": url, "path": parts.path or "/", "sso": _norm_host(sso)[1]}
-    data |= {"settle": AUTH_SETTLE_MS, "poll": POLL_MS, "stable": STABLE_LOGIN_MS}
+    data |= {"settle": AUTH_SETTLE_MS, "poll": POLL_MS, "stable": STABLE_LOGIN_MS, "confirm": CONFIRM_MS}
     return page_code("start", looks, state=PAGE_STATE_JS, builds=sources, **data)
 
 
