@@ -59,6 +59,60 @@ class PrecheckEvidenceFixtures(MemBase):
         run_folder.plan(run).write_text(json.dumps(plan))
         return run
 
+    def test_a_timed_action_runs_only_inside_its_window_and_the_time_rules(self):
+        """Found by the audit: qa-rules.md's time rules shaped the proposed windows only. With a night-only rule and
+        every night busy, the recommended plan ran at once, by day, and an approved window not open yet ran too."""
+        (self.proj / "qa-rules.md").write_text("- Live device commands only between 22:00 and 05:00.\n")
+        self.config(app="demo", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], timezone="UTC")
+        apr = {
+            "id": "APR-1",
+            "kind": "operational",
+            "summary": "Send a reboot command to the test device",
+            "target": "device qa-sdet-dev-1",
+            "cases": ["TC-1"],
+            "parameters": {"window": "2026-12-09 22:00-22:10 UTC"},
+            "status": "approved",
+        }
+        plan = _ticket_plan([{"steps": ["Send reboot"]}, {}], items=[apr])
+        run = self._make_run("PROJ-905-clock", plan)
+        at = lambda h, m: datetime(2026, 12, 9, h, m, tzinfo=UTC)
+        said = lambda p, h, m: [i.text for i in precheck.time_refusals(p, run, ["TC-1", "TC-2"], now=at(h, m))]
+        self.assertIn("has not opened yet", said(plan, 14, 0)[0])
+        self.assertEqual(said(plan, 22, 3), [])  # TC-2 has no timed approval: never refused
+        self.assertIn("has ended", said(plan, 22, 30)[0])
+        for window, h, m, want in (
+            ("2026-12-09 14:00-14:10 UTC", 14, 2, "is inside the blocked time 05:00-22:00, against qa-rules.md"),
+            (
+                "none possible; execute immediately for 5 min while blocking task is paused",
+                14,
+                0,
+                "a 5-min run from now",
+            ),
+        ):
+            timed = _ticket_plan([{}], items=[{**apr, "parameters": {"window": window}}])
+            got = said(timed, h, m)
+            self.assertEqual(len(got), 1, got)
+            self.assertIn(want, got[0])
+            self.assertIn("(line 1)", got[0])
+            self.assertEqual(said(timed, 23, 0) if "immediately" in window else [], [])
+        # a saved-record change keeps no window; a declined, read-only or BLOCKED case asks for none
+        record = {
+            **apr,
+            "summary": "Edit inactive scheduled task",
+            "target": "task qa-sdet-1",
+            "parameters": {"window": "2026-12-09 14:00-14:10"},
+        }
+        self.assertEqual(said(_ticket_plan([{}], items=[record]), 14, 2), [])
+        self.assertEqual(said(_ticket_plan([{}], items=[{**apr, "status": "declined"}]), 14, 0), [])
+        override = _ticket_plan([{"precheck_override": "accept_blocked"}], items=[apr])
+        self.assertEqual(said(override, 14, 0), [])
+        # the dispatch gate refuses on it: a window years ahead has not opened on any clock
+        ahead = _ticket_plan([{}], items=[{**apr, "parameters": {"window": "2099-01-01 22:00-22:10 UTC"}}])
+        run_folder.plan(run).write_text(json.dumps(ahead))
+        with self.assertRaisesRegex(core.BadInput, "not now:\n- TC-1 .*has not opened yet"):
+            plan_lint.gate(ahead, run, "ticket", ["TC-1"], ["/devices"])
+        plan_lint.gate(ahead, run, "precheck", ["TC-1"], ["/devices"])  # a precheck reads only
+
     def test_baseline_and_cleanup_parameters_are_run_steps_not_live_checks(self):
         """Found in real use: each approval's `cleanup` (`... and verify removal`) was flagged as a live check to move
         into `live_checks`, three warnings on one case. A cleanup runs after the action: precheck can't verify it."""

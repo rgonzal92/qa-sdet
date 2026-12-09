@@ -122,6 +122,36 @@ class Solver(unittest.TestCase):
                     "2026-12-09 23:55 to 2026-12-10 00:05 UTC",
                 )
 
+    def test_a_time_breaks_the_rules_as_the_solver_reads_them(self):
+        """rule_conflict (the dispatch gate's clock) and compute_window read qa-rules.md alike: every window the solver
+        proposes keeps to the rules, and a time it would skip breaks them."""
+        from datetime import timedelta
+
+        from qa_sdet import safety_rules
+
+        for rules in (
+            "- Live device commands only between 22:00 and 05:00.",
+            "- Allowed hours 08:00-17:00; avoid 12:00-13:00\n- Weekdays only.",
+            "- No device commands before 07:00.",
+        ):
+            wr = safety_rules.parse(rules).window
+            for hours in range(0, 24 * 7, 5):
+                now = datetime(2026, 12, 9, 0, 3, tzinfo=UTC) + timedelta(hours=hours)
+                win, why = windows.compute_window([], rules, now=now)
+                start, end = windows.parse_window(win, now)
+                with self.subTest(rules=rules, now=now):
+                    self.assertEqual(windows.rule_conflict(wr, start, end), "", win)
+        wr = safety_rules.parse("- Allowed hours 08:00-17:00; avoid 12:00-13:00\n- Weekdays only.").window
+        at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=UTC)
+        for start, end, said in (
+            (at(9, 7, 55), at(9, 8, 5), "before 08:00"),
+            (at(9, 16, 58), at(9, 17, 3), "after 17:00"),
+            (at(9, 11, 58), at(9, 12, 3), "inside the blocked time 12:00-13:00"),
+            (at(12, 9, 0), at(12, 9, 5), "on a weekend (weekdays only)"),
+            (at(9, 9, 0), at(9, 9, 5), ""),
+        ):
+            self.assertEqual(windows.rule_conflict(wr, start, end), said)
+
     def test_a_short_window_is_warned(self):
         """A rule-capped window under 5 min says it will likely run out; a 5-min one does not."""
         now = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)

@@ -18,7 +18,6 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Sequence
     from pathlib import Path
-    from zoneinfo import ZoneInfo
 
     from .approvals import ApprovalItem
     from .contracts import JsonObj
@@ -196,7 +195,7 @@ def _draft(plan: JsonObj, run: Path, *, now: datetime | None, rules: str | None,
     read from `plan` as given (scrubbed for precheck-plans, raw for apply's write) and its live checks from its
     scrubbed copy, as their results were recorded (precheck.unresolved)."""
     rule_text = workspace.read_rules(core.project_of(run)) if rules is None else rules
-    zi = _zone(tz, run, rule_text)
+    zi = precheck.agency_zone(run, rule_text, tz)
     ref_now = now or datetime.now().astimezone()
     if zi is not None:
         ref_now = ref_now.astimezone(zi)
@@ -258,29 +257,6 @@ def _draft(plan: JsonObj, run: Path, *, now: datetime | None, rules: str | None,
             )
         )
     return blockers
-
-
-def _zone(tz: str, run: Path, rules: str) -> ZoneInfo | None:
-    """The agency timezone, 3 tiers: (1) explicit `--tz`, or the one `precheck-record --tz` saved in
-    .data/precheck.json; (2) config.json's `timezone`, or an IANA zone qa-rules.md names; (3) None: the OS clock's."""
-    if explicit := workspace.flat(tz):
-        zi = windows.load_zone(explicit)
-        if zi is None:
-            raise core.BadInput(f"invalid timezone {explicit!r}: use an IANA name like America/Chicago")
-        return zi
-    doc = precheck.load(run)
-    if doc.timezone and (zi := windows.load_zone(doc.timezone)):
-        return zi
-    conf = core.config()
-    if (
-        isinstance(conf, dict)
-        and (cfg_tz := workspace.flat(conf.get("timezone")))
-        and (zi := windows.load_zone(cfg_tz))
-    ):
-        return zi
-    if rules and (r_tz := safety_rules.parse(rules).timezone) and (zi := windows.load_zone(r_tz)):
-        return zi
-    return None
 
 
 @core.record

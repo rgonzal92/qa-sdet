@@ -354,6 +354,26 @@ def _fmt_window(start: datetime, end: datetime) -> str:
     return f"{start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} {tz}"
 
 
+def rule_conflict(wr: safety_rules.WindowRules, start: datetime, end: datetime) -> str:
+    """Why the time from `start` to `end` (aware, in the agency's zone) breaks qa-rules.md's window constraints (`wr`),
+    as compute_window reads them, or '' when it keeps to them. Names a time, never a rule's words (ADR 0007)."""
+    hm = lambda t: f"{t[0]:02d}:{t[1]:02d}"
+    if wr.weekdays_only and start.weekday() >= 5:
+        return "on a weekend (weekdays only)"
+    if wr.allowed_start and (start.hour, start.minute) < wr.allowed_start:
+        return f"before {hm(wr.allowed_start)}"
+    if wr.allowed_end and (end.date() != start.date() or (end.hour, end.minute) > wr.allowed_end):
+        return f"after {hm(wr.allowed_end)}"
+    tz = start.tzinfo or UTC
+    for b1, b2 in wr.blackouts:
+        for d in {start.date() - timedelta(days=1), start.date(), end.date()}:
+            bs = datetime(d.year, d.month, d.day, b1[0], b1[1], tzinfo=tz)
+            be = datetime(d.year, d.month, d.day, b2[0], b2[1], tzinfo=tz) + timedelta(days=1 if b2 <= b1 else 0)
+            if start < be and end > bs:
+                return f"inside the blocked time {hm(b1)}-{hm(b2)}"
+    return ""
+
+
 def compute_window(
     seen: Sequence[Seen],
     rules: str = "",

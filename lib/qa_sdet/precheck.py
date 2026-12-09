@@ -5,20 +5,22 @@ check's recorded result and the resolution plans `precheck-plans` last showed (`
 unreadable file: `unreadable_said`; their shape is resolution_plans'); coordinator-recorded `BLOCKED (blocked_by:
 precheck)` cases in `.data/run-precheck.json` (`qa-mem precheck-block`); window/TTL/build freshness (`evaluate`, an
 approved window read by windows), the checks a resolution plan is drafted for (`unresolved`), and the plan lint's
-live-check warnings and the dispatch gate's refusals, each a plan_file.LintItem (`case_lint_warnings`, `refusals`).
-Imports core, plan_file, run_folder, approvals, scrub, windows and workspace."""
+live-check warnings and the dispatch gate's refusals, each a plan_file.LintItem (`case_lint_warnings`, `refusals`,
+and the clock's, `time_refusals`, in the agency timezone `agency_zone` reads). Imports core, plan_file, run_folder,
+approvals, safety_rules, scrub, windows and workspace."""
 
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
 
-from . import approvals, core, plan_file, run_folder, scrub, windows, workspace
+from . import approvals, core, plan_file, run_folder, safety_rules, scrub, windows, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable
     from pathlib import Path
+    from zoneinfo import ZoneInfo
 
     from .contracts import JsonObj
     from .plan_file import LintItem
@@ -626,6 +628,96 @@ def refusals(
                 f'or mark `"precheck_override": "{OVERRIDE_ACCEPT_BLOCKED}"` to run read-only'
             )
         out.append(plan_file.LintItem(said, "live check", refuses=True, cases=(cid,) if cid else ()))
+    return out
+
+
+def agency_zone(run: Path, rules: str, tz: str = "") -> ZoneInfo | None:
+    """The agency timezone, 3 tiers: (1) explicit `tz` (`--tz`), or the one `precheck-record --tz` saved in
+    .data/precheck.json; (2) config.json's `timezone`, or an IANA zone qa-rules.md (`rules`, its text) names; (3) None:
+    the OS clock's."""
+    if explicit := workspace.flat(tz):
+        zi = windows.load_zone(explicit)
+        if zi is None:
+            raise core.BadInput(f"invalid timezone {explicit!r}: use an IANA name like America/Chicago")
+        return zi
+    doc = load(run)
+    if doc.timezone and (zi := windows.load_zone(doc.timezone)):
+        return zi
+    conf = core.config()
+    if (
+        isinstance(conf, dict)
+        and (cfg_tz := workspace.flat(conf.get("timezone")))
+        and (zi := windows.load_zone(cfg_tz))
+    ):
+        return zi
+    if rules and (r_tz := safety_rules.parse(rules).timezone) and (zi := windows.load_zone(r_tz)):
+        return zi
+    return None
+
+
+def _timed(item: approvals.ApprovalItem) -> bool:
+    """Whether an approval's action runs in a time window: a live device effect, or a window parameter on anything but
+    a saved-record change not due during the run (resolution_plans' window blocker, read from the item alone)."""
+    said = f"{item.summary} {item.target}"
+    if windows.is_live_device_effect(said):
+        return True
+    return any(windows.is_window_param(k) for k in item.parameters) and not windows.is_non_due_saved_record_change(said)
+
+
+def time_refusals(
+    plan: JsonObj, run_dir: Path, given_ids: Iterable[str] | None = None, *, now: datetime | None = None
+) -> list[LintItem]:
+    """The dispatch gate's word on the clock (found by the audit: qa-rules.md's time rules shaped the proposed windows
+    only, so a window picked against them, or one not open yet, ran at once). Each given case (None: every case) an
+    approved timed action covers (_timed), unless it runs read-only (precheck_override) or is recorded BLOCKED: refused
+    before its approved window opens, after it ends, and when that window, or a run from now for the task's minutes
+    when none can be read, breaks the time rules (windows.rule_conflict), in the agency's zone (agency_zone)."""
+    rules = workspace.read_rules(core.project_of(run_dir))
+    wr = safety_rules.parse(rules).window
+    zone = agency_zone(run_dir, rules)
+    ref_now = (now or datetime.now(UTC)).astimezone(zone)  # zone None: the OS clock's
+    want = None if given_ids is None else {workspace.flat(x) for x in given_ids}
+    blocked = blocked_ids(run_dir)
+    items = [i for i in approvals.read(plan).items if i.status == "approved" and _timed(i)]
+    out: list[LintItem] = []
+    for case in plan_file.entries(plan, "cases"):
+        cid = workspace.flat(case.get("id"))
+        if not cid or (want is not None and cid not in want) or _overridden(case) or cid in blocked:
+            continue
+        for item in (i for i in items if not i.cases or cid in i.cases):
+            said = ""
+            spans = [
+                (w, v)
+                for k, v in item.parameters.items()
+                if windows.is_window_param(k) and v and (w := windows.parse_window(v, ref_now))
+            ]
+            for (start, end), raw in spans:
+                start, end = start.astimezone(ref_now.tzinfo), end.astimezone(ref_now.tzinfo)
+                if ref_now < start:
+                    said = f"its approved window ({raw}) has not opened yet"
+                elif ref_now > end:
+                    said = f"its approved window ({raw}) has ended"
+                elif why := windows.rule_conflict(wr, start, end):
+                    said = f"its approved window ({raw}) is {why}, against qa-rules.md"
+            if not spans:
+                steps = case.get("steps")
+                mins = windows.task_minutes(1, len(steps) if isinstance(steps, list) else 0, item.summary)
+                if why := windows.rule_conflict(wr, ref_now, ref_now + timedelta(minutes=mins)):
+                    said = f"a {mins}-min run from now ({ref_now:%H:%M}) is {why}, against qa-rules.md"
+            if said:
+                lines = ", ".join(map(str, wr.lines))
+                out.append(
+                    plan_file.LintItem(
+                        f"{cid} ({item.id}, a timed action): {said}"
+                        + (f" (line {lines})" if lines and "qa-rules" in said else "")
+                        + ": dispatch it inside the allowed time, or ask the user for a new window and write it in "
+                        "the approval's `window` parameter",
+                        "live check",
+                        refuses=True,
+                        cases=(cid,),
+                    )
+                )
+                break
     return out
 
 
