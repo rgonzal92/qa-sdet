@@ -242,20 +242,24 @@ def find_image(names: Iterable[str], owner: str, slug: str = "") -> str:
 
 
 def evidence_png(path: str | Path, must_exist: bool = True) -> Path:
-    """The real path of a .png inside <run-folder>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out), or BadInput. Its
-    owner is the folder holding the run's qa-out as the path names it (the project); the png's real path must stay
-    inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
-    must_exist=False: an image about to be taken."""
+    """A .png inside <run-folder>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out): its folder's real path
+    and its name as written, or BadInput. Its owner is the folder holding the run's qa-out as the path names it (the
+    project); the png's real path must stay inside it (a link to another project's evidence, or a run folder linked
+    elsewhere, is refused). A name that is a link is checked where it leads but acted on as itself: writing or
+    removing the image replaces or removes the link, never the file it names (#171: a case image linked to a bug's
+    image deleted it). must_exist=False: an image about to be taken."""
     shape = lambda q: q.suffix.lower() == ".png" and q.parent.name == EVIDENCE and core.is_run_dir(q.parent.parent)
     given = Path(os.path.abspath(os.path.expanduser(str(path))))  # lexical: links not followed yet
     p = Path(os.path.realpath(given))
     qa_out = next((a for a in given.parents if a.name == "qa-out"), None)  # lexical: the qa-out the path names
     project = Path(os.path.realpath(qa_out.parent)) if qa_out else None
-    if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
+    named = Path(os.path.realpath(given.parent)) / given.name  # the name itself, in its folder's real place
+    inside = project and p.is_relative_to(project) and named.is_relative_to(project)
+    if not (shape(given) and shape(p) and shape(named) and inside):
         raise core.BadInput(f"evidence: only .png files inside <run-folder>/evidence/ of this project ({path})")
     if must_exist and not p.is_file():
         raise core.BadInput(f"evidence: no such image {path}")
-    return p
+    return named
 
 
 def new_image(run: str | Path, owner: str, slug: str = "") -> Path:

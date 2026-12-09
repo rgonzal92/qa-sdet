@@ -430,8 +430,8 @@ class Annotate(Base):
             self.assertIn("of this project", str(e.exception))
         self.assertEqual((other / "a.png").read_bytes(), before)
         self.assertEqual(run_folder.evidence_png(other / "a.png"), (other / "a.png").resolve())  # its own project: fine
-        (p.parent / "same.png").symlink_to(p)  # a link within the same project stays allowed
-        self.assertEqual(run_folder.evidence_png(p.parent / "same.png"), p.resolve())
+        (p.parent / "same.png").symlink_to(p)  # a link within the same project stays allowed, acted on by its own name
+        self.assertEqual(run_folder.evidence_png(p.parent / "same.png"), p.parent.resolve() / "same.png")  # (#171)
 
     def test_a_ticket_run_in_tickets_is_this_projects(self):  # qa-out/tickets/<run-folder>/evidence: one folder deeper
         p = self.rundir("tickets/PROJ-1-speed") / "evidence" / "TC-1.png"
