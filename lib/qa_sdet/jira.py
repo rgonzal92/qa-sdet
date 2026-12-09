@@ -78,8 +78,9 @@ def adf_text(node, depth=0):
             # a container ADF_JOIN doesn't name (action items, decisions, an expand in a table cell) puts its blocks
             # (children with content of their own) on lines of their own; inline nodes (text, mentions) run on
             blocks = any(isinstance(c, dict) and isinstance(c.get("content"), list) for c in node["content"])
+            row = node.get("type") == "tableRow"  # every cell, an empty one too: a value stays under its header
             text = ADF_JOIN.get(str(node.get("type")), "\n" if blocks else "").join(
-                t for t in (adf_text(c, depth + 1) for c in node["content"]) if t
+                t for t in (adf_text(c, depth + 1) for c in node["content"]) if t or row
             )
             return f"- {text}" if node.get("type") == "listItem" and text else text
         return _adf_attr_text(node)
