@@ -261,6 +261,26 @@ class Solver(unittest.TestCase):
         seen = [windows.Seen(busy=("tomorrow 10:00-10:30",), observed="busy")]
         self.assertEqual(windows.compute_window(seen, now=ref)[0], "2026-12-09 10:30-10:35 UTC")
 
+    def test_a_window_s_length_is_the_time_that_passes(self):
+        """#179: a window's length was measured on the wall clock, so across a daylight-saving change the gate refused
+        the solver's own window, and a 120-minute window passed `at most 60 minutes`."""
+        from zoneinfo import ZoneInfo
+
+        from qa_sdet import safety_rules
+
+        rules = "- Live commands only between 08:00 and 04:15\n- Keep windows at least 5 minutes."
+        london = ZoneInfo("Europe/London")
+        now = datetime(2026, 10, 25, 0, 53, tzinfo=UTC)  # 01:53 BST, an hour before the clocks go back
+        win, why = windows.compute_window([], rules, now=now, tz="Europe/London")
+        start, end = windows.parse_window(win, now)
+        self.assertEqual(end - start, timedelta(minutes=5), win)
+        wr = safety_rules.parse(rules).window
+        self.assertEqual(windows.rule_conflict(wr, start.astimezone(london), end.astimezone(london)), "", win)
+        chi = ZoneInfo("America/Chicago")  # 2026-11-01 01:30 CDT to 02:30 CST: 120 minutes
+        start, end = datetime(2026, 11, 1, 1, 30, tzinfo=chi), datetime(2026, 11, 1, 2, 30, tzinfo=chi)
+        at_most = safety_rules.parse("- Keep windows at most 60 minutes.").window
+        self.assertEqual(windows.rule_conflict(at_most, start, end), "longer than 60 min")
+
     def test_a_short_window_is_warned(self):
         """A rule-capped window under 5 min says it will likely run out; a 5-min one does not."""
         now = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)

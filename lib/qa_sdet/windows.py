@@ -424,7 +424,9 @@ def rule_conflict(wr: safety_rules.WindowRules, start: datetime, end: datetime) 
     audit: a 5-hour window passed `at most 10 minutes`, Friday 23:55 to Saturday 00:05 passed `weekdays only`). Names a
     time, never a rule's words (ADR 0007)."""
     hm = lambda t: f"{t[0]:02d}:{t[1]:02d}"
-    minutes = (end - start).total_seconds() / 60
+    # the time that passes, never the wall clock's (found by the audit, #179: across a daylight-saving change the
+    # gate refused the solver's own window, and a 120-minute window passed `at most 60 minutes`)
+    minutes = (end.astimezone(UTC) - start.astimezone(UTC)).total_seconds() / 60
     if wr.max_minutes is not None and minutes > wr.max_minutes:
         return f"longer than {wr.max_minutes} min"
     if wr.min_minutes is not None and minutes < wr.min_minutes:

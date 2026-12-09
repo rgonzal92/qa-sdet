@@ -696,7 +696,8 @@ def _clock_said(
         return ""
     steps = max((len(s) for c in cases if isinstance(s := c.get("steps"), list)), default=0)
     mins = windows.rule_minutes(wr, windows.task_minutes(max(1, len(cases)), steps, item.summary))
-    if why := windows.rule_conflict(wr, ref_now, ref_now + timedelta(minutes=mins)):
+    end = (ref_now.astimezone(UTC) + timedelta(minutes=mins)).astimezone(ref_now.tzinfo)  # minutes that pass (#179)
+    if why := windows.rule_conflict(wr, ref_now, end):
         return f"a {mins}-min run from now ({ref_now:%H:%M}) is {why}, against qa-rules.md"
     return ""
 
