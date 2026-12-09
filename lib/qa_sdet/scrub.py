@@ -24,7 +24,7 @@ if TYPE_CHECKING:  # NOSONAR
 # ---------- redaction: secrets must not reach drafts the user files, or the DB ----------
 SECRET_HEADERS = (
     "authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|"  # noqa: S105 - a pattern of secret names, not a secret
-    "x-xsrf-token|x-amz-security-token"
+    "x-xsrf-token|x-amz-security-token|x-session-id"
 )
 # Any name ending in one of these (PRIVATE_TOKEN, secret_key, bearerToken); not 'sid': site/segment IDs.
 SECRET_KEYS = (
@@ -114,6 +114,15 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
             r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|jwt|bearer|"
             r"phpsessid)=|\b(?:access_token|id_token|api_key|apikey)=)"
             r"(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+"
+        ),
+        r"\1[REDACTED]",
+    ),
+    # Leading form-encoded secret pair (`password=hunter2&username=bob`, `client_secret=x&grant_type=...`)
+    (
+        re.compile(
+            rf"(?im)^((?:{SECRET_KEYS}|pass|auth|sig|signature|"
+            r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|jwt|bearer|"
+            r"phpsessid)=)(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+(?=&)"
         ),
         r"\1[REDACTED]",
     ),
@@ -285,24 +294,24 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 def _redact_json_str(s: str, *, keep_surrogates: bool = False) -> str:
     """Scrub a JSON string value; if it is itself a JSON-encoded object/array (HAR postData/response text, `"body"`),
-    recursively scrub its parsed JSON structure and re-serialize if anything changed."""
+    recursively scrub its parsed JSON structure and re-serialize if anything changed (falling back to JSON-text
+    redaction when a JSON string is truncated or malformed)."""
     if not keep_surrogates:
         s = _SURROGATE_RE.sub("\ufffd", s)
     stripped = s.strip()
-    if len(stripped) >= 2 and (
-        (stripped[0] == "{" and stripped[-1] == "}") or (stripped[0] == "[" and stripped[-1] == "]")
-    ):
+    if stripped and stripped[0] in "{[":
         try:
             inner = json.loads(stripped)
         except (ValueError, RecursionError):
-            inner = None
+            return redact_json_text(redact(s))
         if isinstance(inner, (dict, list)):
             clean_inner = redact_json(inner, keep_surrogates=keep_surrogates)
             if clean_inner != inner:
                 try:
                     return json.dumps(clean_inner, ensure_ascii=False, allow_nan=False)
                 except ValueError:
-                    pass
+                    return redact_json_text(redact(s))
+            return s
     return redact(s)
 
 

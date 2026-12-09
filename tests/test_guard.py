@@ -470,11 +470,23 @@ class LibMirrorsGuard(unittest.TestCase):
             f"new_password1={sec}&new_password2={sec}",
             f"PASSWORD='my secret {sec}'",
             f"Server=db;User Id=sa;Password={sec};",
+            f"curl -H 'Cookie: a=1; session={sec}; theme=dark' https://qa.example/api",
+            f"Set-Cookie: theme=dark; sid={sec}; Path=/; HttpOnly",
+            f"curl -b 'a=1; sid={sec}' https://qa.example/api",
+            f'curl --cookie "theme=dark; session={sec}" https://qa.example/api',
+            f'curl --cookie="theme=dark; session={sec}" https://qa.example/api',
         )
         for text in corpus:
             with self.subTest(text=text):
-                self.assertNotIn(sec, pl.scrub_text(text, 0), "lib mask")
-                self.assertNotIn(sec, gl.mask(text), "guard_log mask")
+                lib_out = pl.scrub_text(text, 0)
+                guard_out = gl.mask(text)
+                self.assertNotIn(sec, lib_out, "lib mask")
+                self.assertNotIn(sec, guard_out, "guard_log mask")
+                self.assertEqual(gl.mask(guard_out), guard_out, "guard_log idempotent")
+                self.assertEqual(pl.scrub_text(lib_out, 0), lib_out, "lib idempotent")
+        jar = "curl -b 'cookies.txt' 'https://qa.example/api?page=2'"
+        self.assertEqual(gl.mask(jar), jar)
+        self.assertEqual(pl.scrub_text(jar, 0), jar)
 
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl

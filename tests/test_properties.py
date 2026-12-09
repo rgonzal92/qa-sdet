@@ -306,6 +306,21 @@ else:
             got = self.ex(cmd)
             self.assertEqual(got, want, cmd) if want else self.assertNotEqual(got, "allow", cmd)
 
+        @given(
+            st.sampled_from(
+                ["grep --ignore-case Save {f}", "grep --count Save {f}", "wc --lines {f}", "head --quiet -n 5 {f}"]
+            ),
+        )
+        def test_boolean_long_flags_are_approved_without_crashing(self, template):
+            cmd = template.format(f=self.bases()[0])
+            self.assertEqual(self.ex(cmd), "allow", cmd)
+
+        @given(
+            st.sampled_from(["grep --regexp", "grep --max-count", "grep --context", "head --lines", "tail --bytes"]),
+        )
+        def test_trailing_valued_long_options_without_value_are_never_approved(self, cmd):
+            self.assertNotEqual(self.ex(f"playwright-cli -s=qa snapshot | {cmd}"), "allow", cmd)
+
         @given(st.data())
         def test_an_unknown_flag_is_never_approved(self, data):
             f, reads, pipes = self.bases()
@@ -427,6 +442,7 @@ else:
         def test_an_eval_reaching_another_host_is_denied_and_a_read_of_one_passes(self, reach, read, url, explorer):
             both = f"{read.format(u=url)} && {reach.format(u=url)}"
             self.assertEqual(self.pw(f'playwright-cli -s=qa --raw eval "{both}"', explorer), "deny", both)
+            self.assertEqual(self.pw(f'playwright-cli -s=qa --raw eval -- "-{reach.format(u=url)}"', explorer), "deny")
             self.assertEqual(self.pw(f'playwright-cli -s=qa --raw eval "{read.format(u=url)}"', explorer), "allow")
 
         @given(st.sampled_from(["upload {}", "drop e5 --path {}", "drop e5 --path={}"]), st.data())

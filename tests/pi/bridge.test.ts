@@ -15,6 +15,7 @@ import {
   findQaOut,
   guardAction,
   guardHint,
+  handleRpcUiRequest,
   isQaWorkLikely,
   logPluginEvent,
   normalizeToolCall,
@@ -1377,5 +1378,98 @@ describe("audit security & parity fixes (#115, #149, #157)", () => {
       config: { subagents: { defaults: "not-an-object" } },
     });
     assert.equal(override.ok, true);
+  });
+
+  it("isQaWorkLikely covers MCP path tools, array paths, file-tool aliases, and case-insensitive names/hints", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      const data = path.join(dir, "data");
+      const cookies = path.join(data, "profiles", "main", "Default", "Cookies");
+      const db = path.join(data, "app.db");
+      fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+      fs.writeFileSync(path.join(proj, "src", "a.ts"), "x");
+      fs.mkdirSync(path.dirname(cookies), { recursive: true });
+      fs.writeFileSync(cookies, "x");
+      fs.writeFileSync(db, "");
+      fs.symlinkSync(data, path.join(proj, "data-link"));
+
+      const inScope = (payloads: unknown[], e: NodeJS.ProcessEnv): boolean[] => {
+        const code =
+          "import json, sys; sys.path.insert(0, sys.argv[1]); import guard_paths as g; " +
+          "print(json.dumps([g.in_scope(d) for d in json.load(sys.stdin)]))";
+        const r = spawnSync("python3", ["-c", code, path.join(ROOT, "hooks")], {
+          input: JSON.stringify(payloads),
+          env: e,
+          encoding: "utf8",
+        });
+        assert.equal(r.status, 0, r.stderr);
+        return JSON.parse(r.stdout) as boolean[];
+      };
+
+      const call = (toolName: string, input: Record<string, unknown>, cwd = proj) =>
+        normalizeToolCall({ toolName, input, cwd });
+
+      const qa = [
+        call("mcp__filesystem__read_file", { path: cookies }),
+        call("mcp__filesystem__write_file", { path: db, content: "x" }),
+        call("mcp__filesystem__read_multiple_files", { paths: [cookies] }),
+        call("mcp__filesystem__read_multiple_files", { paths: ["data-link/app.db"] }),
+        call("mcp__filesystem__list_directory", { directory: data }),
+        call("mcp__custom__copy", { source: "src/a.ts", destination: db }),
+        call("READ", { file_path: cookies }),
+        call("Write ", { file_path: db, content: "x" }),
+        call("View", { path: cookies }),
+        call("bash", { command: `cat ${cookies.toUpperCase()}` }),
+        call("bash", { command: "ls /tmp/QA-SDET/PROFILES/main" }),
+        call("bash", { command: `rm -rf ${data.toUpperCase()}` }),
+      ];
+      const want = inScope(qa, env);
+      assert.deepEqual(qa.filter((_, i) => !want[i]), [], "every qa case is in_scope");
+      assert.deepEqual(qa.filter((p) => !isQaWorkLikely(p, env)), [], "isQaWorkLikely is a true superset of in_scope");
+
+      // Plain MCP filesystem call inside proj without symlinks/data stays off Python
+      const plainMcp = [
+        call("mcp__filesystem__read_file", { path: "src/a.ts" }),
+        call("mcp__filesystem__read_multiple_files", { paths: ["src/a.ts"] }),
+      ];
+      assert.deepEqual(inScope(plainMcp, env), [false, false]);
+      assert.deepEqual(plainMcp.map((p) => isQaWorkLikely(p, env)), [false, false]);
+
+      // Live guard denies MCP profile read and DB write even without an active run marker
+      assert.equal((await runPreToolUse(ROOT, call("mcp__filesystem__read_file", { path: cookies }), env)).decision, "deny");
+      assert.equal((await runPreToolUse(ROOT, call("mcp__filesystem__write_file", { path: db }), env)).decision, "deny");
+      assert.equal(
+        (await runPreToolUse(ROOT, call("mcp__filesystem__read_multiple_files", { paths: [cookies] }), env)).decision,
+        "deny",
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("handleRpcUiRequest swallows synchronous errors thrown by ctx.ui.notify", async () => {
+    const replies: Record<string, unknown>[] = [];
+    const ctx = {
+      hasUI: true,
+      ui: {
+        notify() {
+          throw new Error("UI detached");
+        },
+        async confirm() {
+          return true;
+        },
+        async select() {
+          return undefined;
+        },
+        async input() {
+          return undefined;
+        },
+      },
+    };
+    await handleRpcUiRequest({ type: "extension_ui_request", id: "n1", method: "notify", message: "hello" }, ctx, (p) =>
+      replies.push(p),
+    );
+    assert.deepEqual(replies, []);
   });
 });

@@ -40,8 +40,12 @@ def _masks():
             ),
         ),
         (
+            re.compile(r"(?i)\b(cookie|set-cookie)\b(\\?['\"]?\s*:\s*\\?['\"]?)(?![ \t]*\[masked)[^'\"\\\n]+"),
+            r"\1\2[masked]",
+        ),
+        (
             re.compile(
-                rf"(?i)\b({header_names})\b(\\?['\"]?\s*[:=]\s*\\?['\"]?)(?!\[masked)(?:(?:bearer|basic|token)\s+)?[^'\"\\\n&;]+"
+                rf"(?i)\b({header_names})\b(\\?['\"]?\s*[:=]\s*\\?['\"]?)(?![ \t]*\[masked)(?:(?:bearer|basic|token)\s+)?[^'\"\\\n&;]+"
             ),
             r"\1\2[masked]",
         ),
@@ -67,7 +71,9 @@ def _masks():
             ),
             r"\1[masked]",
         ),
-        (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?['\"]?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[masked]"),  # curl -b 'sid=…'
+        (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?')[^'\n]*=[^'\n]*"), r"\1[masked]"),
+        (re.compile(r'(\s(?:-b|--cookie)(?:\s+|=)?")(?:[^"\\\n]|\\.)*=(?:[^"\\\n]|\\.)*'), r"\1[masked]"),
+        (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[masked]"),  # curl -b sid=…
         (
             re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"),
             r"\1[masked]",

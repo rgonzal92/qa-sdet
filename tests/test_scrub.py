@@ -500,6 +500,40 @@ class ScrubFiles(MemBase):
         scrub.scrub_file(f_sur)
         self.assertIn("\\ud83d", f_sur.read_text(encoding="utf-8"))
         self.assertNotIn("\ufffd", f_sur.read_text(encoding="utf-8"))
+        # X-Session-Id header, truncated JSON-in-string fallback, and leading form-encoded secret pairs
+        for text in (
+            f"X-Session-Id: {sec}",
+            f'{{"X-Session-Id": "{sec}"}}',
+            f'{{"X-Session-Id": ["{sec}"]}}',
+        ):
+            out = scrub.redact(text)
+            self.assertNotIn(sec, out, text)
+            self.assertEqual(scrub.redact(out), out)
+        self.assertEqual(scrub.redact_json({"x-session-id": sec}), {"x-session-id": "[REDACTED]"})
+        self.assertEqual(
+            scrub.redact_json({"name": "X-Session-Id", "value": sec}),
+            {"name": "X-Session-Id", "value": "[REDACTED]"},
+        )
+        trunc_har = {
+            "postData": {"text": f'{{"user": "bob", "password": "{sec}", "extra": '},
+            "response": {"content": {"text": f'[{{"token": "{sec}'}},
+            "big": {"text": f'{{"n": 1e400, "token": "{sec}"}}'},
+            "note": "[Note] password: required",
+        }
+        cleaned_trunc = scrub.redact_json(trunc_har)
+        self.assertNotIn(sec, json.dumps(cleaned_trunc))
+        self.assertEqual(cleaned_trunc["note"], "[Note] password: required")
+        self.assertEqual(scrub.redact(f"password={sec}&username=bob"), "password=[REDACTED]&username=bob")
+        self.assertEqual(
+            scrub.redact(f"client_secret={sec}&grant_type=client_credentials"),
+            "client_secret=[REDACTED]&grant_type=client_credentials",
+        )
+        self.assertNotIn(sec, scrub.redact(f"POST /login\n\npassword={sec}&username=bob"))
+        self.assertEqual(
+            scrub.redact_json({"postData": {"text": f"password={sec}&username=bob"}}),
+            {"postData": {"text": "password=[REDACTED]&username=bob"}},
+        )
+        self.assertEqual(scrub.redact(f"password={sec}"), f"password={sec}")  # no &: prose rule stays untouched
 
     def test_a_bug_draft_loses_the_json_secret_values_of_a_body_it_quotes(self):
         # the draft is filed as the Jira description; the explorer quotes the request body it bypassed the page with

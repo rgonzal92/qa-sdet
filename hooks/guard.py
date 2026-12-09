@@ -154,10 +154,7 @@ SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=][ \t]*//([a-z0-9][a-z0-9.-]*)(:\d+)?")
 
 def pw_words(args):
     """(the verb, the positional words after it) of a playwright-cli call: an option's value is neither."""
-    pos, skip = [], False
-    for a in args:
-        pos += [] if skip or a.startswith("-") else [a]
-        skip = not skip and a in PW_VALUE_OPTS
+    pos = _pos_skipping(args, PW_VALUE_OPTS)
     return (pos or [""])[0], pos[1:]
 
 
@@ -350,24 +347,42 @@ def opt_value(args, opt):
 
 
 def _cp_mv_parts(args):
-    """(sources, destinations) of cp or mv, handling -t DIR, -tDIR, -ft DIR, -ftDIR, --target-directory and --."""
-    tdir, pos, skip, after_dd = [], [], False, False
+    """(sources, destinations) of cp or mv, handling -t/--target-directory, -S/--suffix, --no-preserve, --sparse and --."""
+    tdir, pos, skip, after_dd = [], [], "", False
     for a in args:
         if skip:
-            tdir.append(a)
-            skip = False
+            if skip == "t":
+                tdir.append(a)
+            skip = ""
         elif after_dd:
             pos.append(a)
         elif a == "--":
             after_dd = True
-        elif a == "--target-directory":
-            skip = True
-        elif a.startswith("--target-directory="):
-            tdir.append(a.split("=", 1)[1])
-        elif m := re.fullmatch(r"-[a-zA-Z]*?t(.*)", a):  # the first t: what follows it is the folder (-ttest)
-            tdir += [m[1]] if m[1] else []
-            skip = not m[1]
-        elif not a.startswith("-"):
+        elif a.startswith("--"):
+            name, eq, val = a[2:].partition("=")
+            if name and "target-directory".startswith(name):
+                if eq:
+                    tdir.append(val)
+                else:
+                    skip = "t"
+            elif not eq and any(
+                full.startswith(name) and len(name) >= n
+                for full, n in (("suffix", 2), ("sparse", 2), ("no-preserve", 4))
+            ):
+                skip = "v"
+        elif a.startswith("-") and a != "-":
+            for k, c in enumerate(a[1:], 2):
+                if c == "t":
+                    if a[k:]:
+                        tdir.append(a[k:])
+                    else:
+                        skip = "t"
+                    break
+                if c == "S":
+                    if not a[k:]:
+                        skip = "v"
+                    break
+        else:
             pos.append(a)
     return (pos, tdir) if tdir else (pos[:-1], pos[-1:])
 
@@ -376,7 +391,7 @@ def changes(name, args):
     """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, mkdir, tee,
     touch, truncate, sed -i (its script too when -e or -f may hold it), playwright-cli's --filename and video-start file, and the image of qa-mem evidence and
     console-card."""
-    pos = [a for a in args if not a.startswith("-")]
+    pos = _pos_skipping(args, ())
     if name in ("cp", "mv"):
         srcs, dsts = _cp_mv_parts(args)
         return (dsts, srcs) if name == "mv" else (dsts, [])
@@ -400,11 +415,19 @@ def changes(name, args):
 
 
 def _pos_skipping(args, value_opts):
-    """The positional words of args, an option in value_opts taking the next word as its value."""
-    pos, skip = [], False
+    """The positional words of args, an option in value_opts taking the next word as its value, handling --."""
+    pos, skip, after_dd = [], False, False
     for a in args:
-        pos += [] if skip or a.startswith("-") else [a]
-        skip = not skip and a in value_opts
+        if skip:
+            skip = False
+        elif after_dd:
+            pos.append(a)
+        elif a == "--":
+            after_dd = True
+        elif not a.startswith("-"):
+            pos.append(a)
+        else:
+            skip = a in value_opts
     return pos
 
 
@@ -564,8 +587,9 @@ class Segment:
     """One simple command of a Bash call: its words (an expansion marked DOLLAR, an unquoted glob or brace by its
     mark), the files it redirects to and from, the operator before it, and its program past VAR=x, env, timeout, npx."""
 
-    def __init__(self, text, after):
+    def __init__(self, text, after, ansi=""):
         words, self.outs, self.ins, self.after, self.redir_dollar, self.redir_glob = [], [], [], after, False, False
+        self.ansi = ansi
         tokens = iter(shlex.split(text))
         for w in tokens:
             if w in (OUT, IN):
@@ -580,6 +604,26 @@ class Segment:
         self.plain = [a.translate(PLAIN) for a in words[self.i + 1 :]] if self.i is not None else []
 
 
+def _env_opt_step(tok):
+    """How many words an `env` option consumes (1 or 2), raising ValueError for -S / --split-string."""
+    if tok.startswith("--"):
+        name, eq, _ = tok[2:].partition("=")
+        if name and "split-string".startswith(name) and len(name) >= 2:
+            raise ValueError("env -S: its string is a command line")
+        if not eq and (
+            name in ("unset", "argv0", "env0-from") or (name and "chdir".startswith(name) and len(name) >= 2)
+        ):
+            return 2
+        return 1
+    if tok.startswith("-") and len(tok) > 1:
+        for k, c in enumerate(tok[1:], 2):
+            if c == "S":
+                raise ValueError("env -S: its string is a command line")
+            if c in ("u", "C", "a"):
+                return 1 if tok[k:] else 2
+    return 1
+
+
 def program(words):
     """The index of the program in words, past VAR=x assignments, keywords and the WRAPPERS, or None."""
     i, assigns = 0, re.compile(r"[A-Za-z_]\w*\+?=")
@@ -592,31 +636,99 @@ def program(words):
             start = i
             i += 1
             while i < len(words) and (words[i].startswith("-") or assigns.match(words[i].translate(PLAIN))):
-                if w == "command" and re.fullmatch(r"-[a-zA-Z]*[vV][a-zA-Z]*", words[i]):
+                tok = words[i].translate(PLAIN)
+                if w == "command" and re.fullmatch(r"-[a-zA-Z]*[vV][a-zA-Z]*", tok):
                     return start  # `command -v`/`-V` only queries PATH
-                if w == "env" and words[i].startswith(("-S", "--split-string")):
-                    raise ValueError("env -S: its string is a command line")  # read_bash: a form it can't read
-                if words[i] == "--":
+                if tok == "--":
                     i += 1
                     break
-                i += 2 if words[i] in WRAPPERS[w] else 1
+                if w == "env":
+                    i += _env_opt_step(tok)
+                    continue
+                if w == "sudo" and tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                    step = 1
+                    for k, c in enumerate(tok[1:], 2):
+                        if c in "ugCDprtUTh":
+                            step = 1 if tok[k:] else 2
+                            break
+                    i += step
+                    continue
+                i += 2 if tok in WRAPPERS[w] else 1
             i += w == "timeout"  # its duration
         else:
             return i
     return None
 
 
+def _join_chdir(base, nxt):
+    return nxt if not base or nxt.startswith(("/", "~")) else os.path.join(base, nxt)
+
+
 def wrapper_chdir(seg):
-    """The folder `env -C DIR` or `sudo -D DIR` runs seg's program in, or None."""
-    lead, wrapper = [w.translate(PLAIN) for w in seg.words[: seg.i or 0]], ""
-    for k, w in enumerate(lead):
-        wrapper = prog_name(w) if prog_name(w) in WRAPPERS else wrapper
-        flag = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}.get(wrapper, ())
-        if w in flag and k + 1 < len(lead):
-            return lead[k + 1]
-        if flag and w.startswith((flag[0], "--chdir=")) and w not in flag:
-            return w.split("=", 1)[1] if w.startswith("--") else w[2:]
-    return None
+    """The folder `env -C DIR` or `sudo -D DIR` runs seg's program in, or None (last match wins per wrapper)."""
+    lead = [w.translate(PLAIN) for w in seg.words[: seg.i or 0]]
+    result, cur, wrapper, i = None, None, "", 0
+    while i < len(lead):
+        w = lead[i]
+        p = prog_name(w)
+        if p in WRAPPERS and (not wrapper or not w.startswith("-")):
+            if cur is not None:
+                result, cur = _join_chdir(result, cur), None
+            wrapper = p
+            i += 1
+            continue
+        if w == "--":
+            wrapper = ""
+            i += 1
+            continue
+        if wrapper == "env":
+            if w.startswith("--"):
+                name, eq, val = w[2:].partition("=")
+                if name and "chdir".startswith(name) and len(name) >= 2:
+                    if eq:
+                        cur = val
+                    elif i + 1 < len(lead):
+                        cur, i = lead[i + 1], i + 1
+                elif not eq and name in ("unset", "argv0", "env0-from"):
+                    i += 1
+            elif w.startswith("-") and len(w) > 1:
+                for k, c in enumerate(w[1:], 2):
+                    if c == "C":
+                        if w[k:]:
+                            cur = w[k:]
+                        elif i + 1 < len(lead):
+                            cur, i = lead[i + 1], i + 1
+                        break
+                    if c in ("u", "a"):
+                        if not w[k:]:
+                            i += 1
+                        break
+        elif wrapper == "sudo":
+            if w.startswith("--"):
+                name, eq, val = w[2:].partition("=")
+                if name == "chdir":
+                    if eq:
+                        cur = val
+                    elif i + 1 < len(lead):
+                        cur, i = lead[i + 1], i + 1
+                elif not eq and w in WRAPPERS["sudo"]:
+                    i += 1
+            elif w.startswith("-") and len(w) > 1:
+                for k, c in enumerate(w[1:], 2):
+                    if c == "D":
+                        if w[k:]:
+                            cur = w[k:]
+                        elif i + 1 < len(lead):
+                            cur, i = lead[i + 1], i + 1
+                        break
+                    if c in "ugCprtUTh":
+                        if not w[k:]:
+                            i += 1
+                        break
+        elif wrapper and w in WRAPPERS[wrapper]:
+            i += 1
+        i += 1
+    return _join_chdir(result, cur) if cur is not None else result
 
 
 def prog_name(word):
@@ -665,10 +777,10 @@ def strip_continuations(cmd):
 
 
 def _ansi_end(cmd, k):
-    """Where a $'…' string that opens before k ends (past its closing quote): a backslash takes the next character."""
+    """Where a $'…' string that opens before k ends (past its closing quote; > len(cmd) when unclosed)."""
     while k < len(cmd) and cmd[k] != "'":
         k += 2 if cmd[k] == "\\" else 1
-    return min(k + 1, len(cmd))
+    return k + 1
 
 
 def read_bash(cmd):
@@ -676,9 +788,10 @@ def read_bash(cmd):
     for a form read here only roughly ($(…), a backquote, a heredoc, a subshell or { group }, &, |&, process
     substitution, an unclosed quote); kind is 'subst' for $(…) / backquote, 'grouped' for &, |&, (…), {…}, <(…), >(…),
     ;;, else ''. cmd has no line continuation (strip_continuations)."""
-    parts, buf, q, i, odd, subst, grouped, after, start = [], [], None, 0, False, False, False, "", True
+    parts, buf, raw_buf, has_ansi = [], [], [], False
+    q, i, odd, subst, grouped, after, start = None, 0, False, False, False, "", True
     while i < len(cmd):
-        c, nxt, step = cmd[i], cmd[i + 1 : i + 2], 1
+        c, nxt, step, raw_piece = cmd[i], cmd[i + 1 : i + 2], 1, None
         word_start, start = start, False  # a # starts a comment only where a word starts
         if q == "'":
             q = None if c == "'" else q
@@ -689,8 +802,12 @@ def read_bash(cmd):
         elif c == "`" or (c == "$" and nxt == "("):
             odd = subst = True
         elif c == "$" and nxt == "'" and not q:  # $'…' is an expansion (an escape) to the guard, read whole
+            end = _ansi_end(cmd, i + 2)
+            odd = odd or end > len(cmd)
             buf.append(DOLLAR)
-            step = _ansi_end(cmd, i + 2) - i
+            raw_piece = cmd[i + 2 : end - 1] if end <= len(cmd) else cmd[i + 2 :]
+            has_ansi = True
+            step = end - i
         elif c == "$" and nxt == "$":  # the shell's pid: a second $ that would open $'…' to a reader
             odd = True
             buf.append(DOLLAR)
@@ -702,6 +819,7 @@ def read_bash(cmd):
             step = (end if end >= 0 else len(cmd)) - i + 1
         elif c == "$" and nxt == "[":  # deprecated bash arithmetic expansion $[…]
             end = cmd.find("]", i)
+            odd = True
             buf.append(DOLLAR)
             step = (end if end >= 0 else len(cmd)) - i + 1
         elif c == "$" and re.match(r"[\w@*#?$!-]" if q else r"[\w@*#?$!'\"-]", nxt):
@@ -712,6 +830,7 @@ def read_bash(cmd):
         elif c == "#" and word_start:  # a comment, to the line's end
             end = cmd.find("\n", i)
             step = (end if end >= 0 else len(cmd)) - i
+            raw_piece = ""
         elif c in " \t":
             buf.append(c)
             start = True
@@ -739,14 +858,17 @@ def read_bash(cmd):
                 odd = grouped = True
             if op == "\n" and not "".join(buf).strip() and after in ("&&", "||", "|"):
                 # in bash, a newline (or comment line) right after &&, || or | continues that operator
-                buf, step, start = [], 1, True
+                buf, raw_buf, has_ansi, step, start = [], [], False, 1, True
             else:
-                parts.append(("".join(buf), after))
-                buf, after, step, start = [], op, len(op), True
+                parts.append(("".join(buf), after, "".join(raw_buf) if has_ansi else ""))
+                buf, raw_buf, has_ansi, after, step, start = [], [], False, op, len(op), True
+            raw_piece = ""
         else:
             buf.append(c)
+        if raw_piece != "":
+            raw_buf.append(cmd[i : i + step] if raw_piece is None else raw_piece)
         i += step
-    parts.append(("".join(buf), after))
+    parts.append(("".join(buf), after, "".join(raw_buf) if has_ansi else ""))
     kind = "subst" if subst else "grouped" if grouped else ""
     dangling = not parts[-1][0].strip() and parts[-1][1] in ("&&", "||", "|")
     if (
@@ -757,13 +879,13 @@ def read_bash(cmd):
     ):
         return None, kind
     try:
-        return [Segment(t, a) for t, a in parts if t.strip()], kind
+        return [Segment(t, a, ansi) for t, a, ansi in parts if t.strip()], kind
     except (ValueError, StopIteration):
         return None, kind
 
 
-def _cd_target(call, args):
-    """(resolved directory or None when unknown/invalid, ok_to_approve) for a `cd` command."""
+def _cd_operand(args):
+    """The operand of `cd [-L|-P|-e|-@]* [--] [DIR]` ('' for bare cd, '-' for OLDPWD, None when invalid)."""
     i = 0
     while i < len(args) and args[i] in ("-L", "-P", "-e", "-@"):
         i += 1
@@ -771,12 +893,31 @@ def _cd_target(call, args):
         i += 1
     rest = args[i:]
     if len(rest) > 1 or (rest and rest[0].startswith("-") and rest[0] != "-"):
-        return None, False
-    if not rest:
-        return gp.home(), True
-    if rest[0] == "-":
-        return call.oldpwd, call.oldpwd is not None
-    return call.real(rest[0]), True
+        return None
+    return rest[0] if rest else ""
+
+
+def _cd_targets(call, args, cwds, oldpwds):
+    """(valid resolved target dirs across cwds, is_bare_arg) for a `cd` command."""
+    op = _cd_operand(args)
+    if op is None:
+        return set(), False
+    if op == "":
+        h = gp.home()
+        return ({h} if os.path.isdir(h) else set()), False
+    if op == "-":
+        return {d for d in oldpwds if os.path.isdir(d)}, False
+    bare = not op.startswith(("/", "~", "./", "../")) and op not in (".", "..")
+    targets, saved = set(), call.cwd
+    try:
+        for c in sorted(cwds):
+            call.cwd = c
+            t = call.real(op)
+            if os.path.isdir(t):
+                targets.add(t)
+    finally:
+        call.cwd = saved
+    return targets, bare
 
 
 # ---------- 7 approval: a closed grammar ----------
@@ -833,12 +974,15 @@ def parse_args(spec, args):
             ops += list(it)
         elif a.startswith("--"):
             name, eq, val = a[2:].partition("=")
-            if name not in longs or (longs[name] is None) == bool(eq):
+            if name not in longs or (longs[name] is None and bool(eq)):
                 return None
-            val = val if eq or longs[name] is None else next(it, None)
-            if val is not None and not re.fullmatch(longs[name], val):
-                return None
-            opts.append((name, val))
+            if longs[name] is None:
+                opts.append((name, None))
+            else:
+                v = val if eq else next(it, None)
+                if v is None or not re.fullmatch(longs[name], v):
+                    return None
+                opts.append((name, v))
         elif a.startswith("-") and a != "-":
             for k, c in enumerate(a[1:], 2):
                 if c in valued:
@@ -1152,7 +1296,7 @@ class Call:
     """One tool call being decided: who makes it, where, its run marker, and what it is held for or kept from."""
 
     def __init__(self, data):
-        self.cwd, self.oldpwd, self.role = gp.cwd_of(data), None, gp.agent_role(data)
+        self.cwd, self.role = gp.cwd_of(data), gp.agent_role(data)
         _, marker = gp.marker_of(data)
         self.explorer, self.marker = self.role in gp.EXPLORERS, marker or {}
         run, project = self.marker.get("run_dir"), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or self.cwd)
@@ -1238,6 +1382,26 @@ def read_only(seg):
     )
 
 
+def _unread_path_reason(texts, subject):
+    if any(map(gp.mentions_profile, texts)):
+        return PROFILE_REASON
+    if any(map(gp.mentions_data_dir, texts)):
+        return DB_REASON.format(subject)
+    return None
+
+
+def _is_plugin_qa_mem(call, word, cwds):
+    saved = call.cwd
+    try:
+        for c in sorted(cwds):
+            call.cwd = c
+            if call.real(word) == gp.PLUGIN_QA_MEM:
+                return True
+        return False
+    finally:
+        call.cwd = saved
+
+
 def check_bash(call, cmd):
     if re.search("[\ue000-\ue005]", cmd):  # the reader's own marks: a word holding one would be misread
         return "a private-use character (U+E000-U+E005) in a call: spell it in plain text"
@@ -1250,51 +1414,88 @@ def check_bash(call, cmd):
     if segs is None:  # a form read only roughly: Claude Code's check, denied only when it names what the rules keep
         call.block("$(…)" if kind == "subst" else "a form the guard doesn't read")
         texts = (cmd, gp.as_read(cmd), raw, gp.as_read(raw))  # raw: every continuation gone, wherever it stood
-        if any(map(gp.mentions_profile, texts)):
-            return PROFILE_REASON
-        if any(map(gp.mentions_data_dir, texts)):
-            return DB_REASON.format("a command the guard can't read")
-        return None
-    for k, seg in enumerate(segs):
-        word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
-        if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
-            seg.name = ""  # a script of that name, not the plugin's
-        name = seg.name
-        unread = {w.translate(PLAIN) for w in seg.words[(seg.i or 0) + 1 :] if DOLLAR in w}  # the shell fills these in
-        chdir, saved = wrapper_chdir(seg), call.cwd
-        call.cwd = call.real(chdir) if chdir else call.cwd  # its paths are read from where it runs
-        r = (
-            (call.explorer and check_explorer(seg))
-            or (name == "playwright-cli" and check_pw(call, seg.plain, unread))
-            or (name == "acli" and check_acli(seg.plain, unread))
-            or (name == "qa-mem" and check_qamem(call, seg.plain))
-            or check_paths(call, seg)
-        )
-        call.cwd = saved
-        if r:
-            return r
-        if not approvable(call, seg):
-            call.block(name or blocker_of(seg, word))
-        if name == "cd":
-            target, _ = _cd_target(call, seg.plain)
-            later = [s.after for s in segs[k + 1 :]]
-            into_pipe = later[:1] == ["|"]  # it runs in the pipe's subshell
-            no_redirs = not seg.ins and not seg.outs
-            # a cd that may be skipped (after || or |), has redirections, runs in a pipe, or fails leaves bash where it was
-            if (
-                target is not None
-                and os.path.isdir(target)
-                and not into_pipe
-                and seg.after not in ("|", "||")
-                and no_redirs
+        return _unread_path_reason(texts, "a command the guard can't read")
+    orig_cwd = call.cwd
+    cwds, oldpwds = {orig_cwd}, set()
+    try:
+        for k, seg in enumerate(segs):
+            word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
+            if seg.name == "qa-mem" and "/" in word and not _is_plugin_qa_mem(call, word, cwds):
+                seg.name = ""  # a script of that name, not the plugin's
+            name = seg.name
+            if seg.ansi and (
+                r := _unread_path_reason((seg.ansi, gp.as_read(seg.ansi)), name or "a command the guard can't read")
             ):
-                call.oldpwd, call.cwd = call.cwd, target
+                return r
+            unread = {w.translate(PLAIN) for w in seg.words[(seg.i or 0) + 1 :] if DOLLAR in w}
+            chdir = wrapper_chdir(seg)
+            for c in sorted(cwds):
+                call.cwd = c
+                if chdir:
+                    call.cwd = call.real(chdir)  # its paths are read from where it runs
+                r = (
+                    (call.explorer and check_explorer(seg))
+                    or (name == "playwright-cli" and check_pw(call, seg.plain, unread))
+                    or (name == "acli" and check_acli(seg.plain, unread))
+                    or (name == "qa-mem" and check_qamem(call, seg.plain))
+                    or check_paths(call, seg)
+                )
+                if r:
+                    return r
+            if len(cwds) == 1:
+                call.cwd = next(iter(cwds))
+                if not approvable(call, seg):
+                    call.block(name or blocker_of(seg, word))
             else:
-                call.block("cd")
-            # ADR 0002 (2026-12-08 circuit breaker): approve cd only as segment 0, with no redirections,
-            # followed strictly by && (and later segments chained only by && or |)
-            if k != 0 or not no_redirs or (later and (later[0] != "&&" or bool(set(later) - {"&&", "|"}))):
-                call.block("cd")
+                call.block(name or blocker_of(seg, word))
+            if name == "cd":
+                later = [s.after for s in segs[k + 1 :]]
+                into_pipe = later[:1] == ["|"]  # it runs in the pipe's subshell
+                no_redirs = not seg.ins and not seg.outs
+                plain_cd = (
+                    seg.i == 0
+                    and DOLLAR not in "".join(seg.words)
+                    and not any(g in "".join(seg.words) for g in GLOBS.values())
+                )
+                if not into_pipe:
+                    targets, bare = _cd_targets(call, seg.plain, cwds, oldpwds)
+                    sure_replace = (
+                        k == 0
+                        and plain_cd
+                        and no_redirs
+                        and later[:1] == ["&&"]
+                        and len(targets) == 1
+                        and not (bare and os.environ.get("CDPATH"))
+                        and os.access(next(iter(targets)), os.X_OK)
+                    )
+                    if sure_replace:
+                        oldpwds = set(cwds)
+                        cwds = targets
+                    elif targets:
+                        oldpwds |= cwds
+                        cwds |= targets
+                    else:
+                        call.block("cd")
+                    if len(cwds) > 8:
+                        call.block("cd")
+                        texts = (cmd, gp.as_read(cmd), raw, gp.as_read(raw))
+                        if r := _unread_path_reason(texts, "a command the guard can't read"):
+                            return r
+                        if any(gp.in_profile(c) for c in cwds):
+                            return PROFILE_REASON
+                        if any(gp.under_ci(c, gp.DATA_DIR) for c in cwds):
+                            return DB_REASON.format("a command the guard can't read")
+                        cwds = {orig_cwd, *sorted(cwds - {orig_cwd})[:7]}
+                    if len(oldpwds) > 8:
+                        oldpwds = {orig_cwd, *sorted(oldpwds - {orig_cwd})[:7]}
+                else:
+                    call.block("cd")
+                # ADR 0002 (2026-12-08 circuit breaker): approve cd only as segment 0, with no redirections,
+                # followed strictly by && (and later segments chained only by && or |)
+                if k != 0 or not no_redirs or (later and (later[0] != "&&" or bool(set(later) - {"&&", "|"}))):
+                    call.block("cd")
+    finally:
+        call.cwd = orig_cwd
     return None
 
 

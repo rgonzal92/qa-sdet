@@ -235,14 +235,28 @@ function realish(p: string): string {
   }
 }
 
-const FILE_TOOL_NAMES = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"]);
-const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|sqlite3|qa-sdet\/profiles/;
+const PATH_KEYS = ["file_path", "notebook_path", "path"] as const;
+const EXTRA_PATH_KEYS = ["directory", "dir", "file", "source", "destination", "target", "paths"] as const;
+const FILE_TOOL_ALIASES = new Set([
+  "read",
+  "view",
+  "notebookread",
+  "write",
+  "edit",
+  "multiedit",
+  "notebookedit",
+  "grep",
+  "glob",
+  "ls",
+]);
+const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|sqlite3|qa-sdet\/profiles/i;
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const clean = (s: string) => s.replace(/\0/g, "").replace(LONE_SURROGATE_RE, "?"); // guard_paths.clean
 const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + "/");
+const underCi = (p: string, r: string) => under(p.toLowerCase(), r.toLowerCase());
 
 /** Whether a call may be QA work: a cheap superset of hooks/guard_paths.py in_scope, which alone resolves paths. Any
- * doubt is QA work: a QA subagent, a run marker, malformed input, a cwd in (or, for a file tool, above) the data or a
+ * doubt is QA work: a QA subagent, a run marker, malformed input, a cwd in (or, for a file/path tool, above) the data or a
  * profile folder, a QA tool or such a folder in a string (its path below HOME if in it, as `~/`, `$HOME/` spell it;
  * the data folder's first folder there), and a path field with `..`, `~` or `$`, outside cwd, or through a link (lstat
  * of each part that exists). Outside it Pi starts no Python for the guard (pretooluse.py would decide nothing). */
@@ -257,8 +271,25 @@ export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.Pro
     }
     const tin = payload.tool_input as unknown as Record<string, unknown>;
     if (!tin || typeof tin !== "object" || Array.isArray(tin)) return true;
-    const fileTool = FILE_TOOL_NAMES.has(payload.tool_name);
-    if (payload.tool_name !== "Bash" && !fileTool) return false;
+    const canonTool = clean(String(payload.tool_name ?? "")).trim().toLowerCase();
+    const fileTool = FILE_TOOL_ALIASES.has(canonTool);
+    const rawPathKeys = PATH_KEYS.map((k) => tin[k]);
+    const extraStrings: string[] = [];
+    for (const k of EXTRA_PATH_KEYS) {
+      const v = tin[k];
+      if (typeof v === "string" && v) extraStrings.push(v);
+      else if (Array.isArray(v)) {
+        for (const item of v) if (typeof item === "string" && item) extraStrings.push(item);
+      }
+    }
+    const hasNonStringPathKey = rawPathKeys.some((v) => v && typeof v !== "string");
+    const pathStrings = [
+      ...rawPathKeys.filter((v): v is string => typeof v === "string" && Boolean(v)),
+      ...extraStrings,
+    ];
+    const hasExplicitPaths = hasNonStringPathKey || pathStrings.length > 0;
+    const pathChecked = fileTool || hasExplicitPaths;
+    if (payload.tool_name !== "Bash" && !pathChecked) return false;
     const [cwd, home] = [String(payload.cwd ?? ""), env.HOME ?? ""];
     const data = expandTilde(env.QA_SDET_DATA || "~/.local/share/qa-sdet", home);
     const xdg = env.XDG_DATA_HOME ? path.join(expandTilde(env.XDG_DATA_HOME, home), "qa-sdet", "profiles") : data;
@@ -267,21 +298,24 @@ export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.Pro
     if ([cwd, home, env.CLAUDE_PROJECT_DIR ?? "", ...given].some(odd)) return true;
     const roots = given.map(realish);
     const cwdReal = fs.realpathSync(cwd);
-    if (roots.some((r) => under(cwdReal, r) || (fileTool && under(r, cwdReal)))) return true;
+    if (roots.some((r) => underCi(cwdReal, r) || (pathChecked && underCi(r, cwdReal)))) return true;
     const homeReal = realish(home);
     const names = roots.map((r) => (r.startsWith(`${homeReal}/`) ? r.slice(homeReal.length) : r)); // in every spelling
     if (names[0] !== roots[0]) names.push(`/${names[0].split("/")[1]}`); // the folders above the data folder in HOME
-    const values = Object.values(tin).filter((v): v is string => typeof v === "string");
+    const namesLower = names.map((n) => n.toLowerCase());
+    const values = [
+      ...Object.values(tin).filter((v): v is string => typeof v === "string"),
+      ...extraStrings,
+    ];
     const texts = [...values, values.join(" ")] // Python joins a file tool's strings with a space
       .map(clean)
       .flatMap((t) => [t, t.replace(/\\\n/g, "").replace(/[\\'"]/g, "")]); // as bash reads it
-    if (texts.some((t) => QA_TOOL_HINT_RE.test(t) || names.some((n) => t.includes(n)))) return true;
-    const fields = (fileTool ? ["file_path", "notebook_path", "path"] : ["command"]).map((k) => tin[k]);
-    const glob = payload.tool_name === "Glob" && tin.pattern ? [tin.pattern] : [];
-    if ([...fields, ...glob].some((v) => v && typeof v !== "string")) return true; // Python str()s it
-    if (!fileTool) return false;
-    const qs = fields.filter((v): v is string => Boolean(v)).map(clean);
-    if (!qs.length) qs.push(".");
+    if (texts.some((t) => QA_TOOL_HINT_RE.test(t) || namesLower.some((n) => t.toLowerCase().includes(n)))) return true;
+    const glob = canonTool === "glob" && tin.pattern ? [tin.pattern] : [];
+    if (payload.tool_name === "Bash") return Boolean(tin.command && typeof tin.command !== "string"); // Python str()s it
+    if (hasNonStringPathKey || glob.some((v) => v && typeof v !== "string")) return true; // Python str()s it
+    const qs = pathStrings.map(clean);
+    if (!qs.length && fileTool) qs.push(".");
     const globs = (glob as string[]).map(clean).flatMap((g) => (g.startsWith("/") ? [g] : qs.map((d) => `${d}/${g}`)));
     for (const q of [...qs, ...globs]) {
       const base = [cwd, cwdReal].find((b) => under(q, b));
@@ -1029,7 +1063,13 @@ export async function handleRpcUiRequest(
   writeResponse: (payload: Record<string, unknown>) => void,
 ): Promise<void> {
   if (req.method === "notify") {
-    if (ctx.hasUI && req.message) ctx.ui.notify(req.message, req.notifyType ?? "info");
+    if (ctx.hasUI && req.message) {
+      try {
+        ctx.ui.notify(req.message, req.notifyType ?? "info");
+      } catch {
+        /* ignore UI notification errors */
+      }
+    }
     return;
   }
   if (req.method === "setStatus" || req.method === "setWidget" || req.method === "setTitle" || req.method === "set_editor_text") {
@@ -1215,4 +1255,369 @@ export function createUsageAccumulator(effort?: string): {
       };
     },
   };
+}
+
+export interface SubagentUsage {
+  turns: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+}
+
+export interface SubagentOutcome {
+  agent: SubagentRole;
+  status: "completed" | "failed" | "aborted";
+  model?: string;
+  thinking?: string; // the thinking level it was started at (none: the model's or Pi's default)
+  output: string;
+  stderr: string;
+  errorMessage?: string;
+  usage: SubagentUsage;
+}
+
+export interface AssistantMessageLike {
+  role?: string;
+  content?: unknown;
+  provider?: string;
+  model?: string;
+  stopReason?: string;
+  errorMessage?: string;
+  usage?: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    cost?: { total?: number };
+  };
+}
+
+/** Extract non-empty text blocks from one assistant message without retaining message history or toolResults. */
+export function extractAssistantText(msg: AssistantMessageLike): string {
+  if (msg.role !== "assistant" || !Array.isArray(msg.content)) return "";
+  const texts = msg.content
+    .filter((p): p is { type: "text"; text: string } => Boolean(p) && typeof p === "object" && (p as { type?: unknown }).type === "text" && typeof (p as { text?: unknown }).text === "string")
+    .map((p) => p.text)
+    .filter(Boolean);
+  return texts.join("\n");
+}
+
+function recordAssistantMessage(
+  msg: AssistantMessageLike,
+  usage: SubagentUsage,
+): { model?: string; stopReason?: string; errorMessage?: string } {
+  if (msg.role !== "assistant") return {};
+  const tokens = usageTokens(msg.usage);
+  usage.turns += 1;
+  usage.input += tokens.input;
+  usage.output += tokens.output;
+  usage.cacheRead += tokens.cacheRead;
+  usage.cacheWrite += tokens.cacheWrite;
+  usage.cost += msg.usage?.cost?.total ?? 0;
+  return {
+    model: msg.model ? (msg.provider ? `${msg.provider}/${msg.model}` : msg.model) : undefined,
+    stopReason: msg.stopReason,
+    errorMessage: msg.errorMessage,
+  };
+}
+
+/** Spawn and monitor one isolated Pi subagent child process: tracks only the latest assistant text (no retained
+ * toolResult history), forwards RPC UI requests safely, kills the detached process group on abort, and destroys stdio
+ * after a short post-exit grace timer so lingering grandchildren cannot hang completion. */
+export async function runSubagentProcess(params: {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  role: SubagentRole;
+  task: string;
+  initialModel?: string;
+  thinking?: string;
+  ctx: UiContext;
+  signal?: AbortSignal;
+  onProgress?: (outcome: SubagentOutcome) => void;
+  abortKillGraceMs?: number;
+  postExitStdioGraceMs?: number;
+}): Promise<SubagentOutcome> {
+  const { role, task, ctx, signal, onProgress } = params;
+  const abortKillGraceMs = params.abortKillGraceMs ?? 5000;
+  const postExitStdioGraceMs = params.postExitStdioGraceMs ?? 250;
+  const usage: SubagentUsage = { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+
+  if (signal?.aborted) {
+    return {
+      agent: role,
+      status: "aborted",
+      model: params.initialModel,
+      thinking: params.thinking,
+      output: "",
+      stderr: "",
+      errorMessage: "Aborted before start",
+      usage,
+    };
+  }
+
+  let lastOutput = "";
+  let stderr = "";
+  let actualModel = params.initialModel;
+  let stopReason: string | undefined;
+  let errorMessage: string | undefined;
+  let wasAborted = false;
+
+  const snapshot = (status: SubagentOutcome["status"] = "completed"): SubagentOutcome => ({
+    agent: role,
+    status,
+    model: actualModel,
+    thinking: params.thinking,
+    output: lastOutput,
+    stderr,
+    errorMessage,
+    usage: { ...usage },
+  });
+
+  const outcome = await new Promise<{ code: number | null; sig: NodeJS.Signals | null; spawnErr?: Error }>((resolve) => {
+    let settled = false;
+    let exited = false;
+    let exitCode: number | null = null;
+    let exitSig: NodeJS.Signals | null = null;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let stdioTimer: ReturnType<typeof setTimeout> | undefined;
+    let uiChain = Promise.resolve();
+    const detached = process.platform !== "win32";
+
+    let proc: ReturnType<typeof spawn>;
+    try {
+      proc = spawn(params.command, params.args, {
+        cwd: params.cwd,
+        env: params.env,
+        shell: false,
+        detached,
+        stdio: [role === "qa-explorer" ? "pipe" : "ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      resolve({ code: null, sig: null, spawnErr: err instanceof Error ? err : new Error(String(err)) });
+      return;
+    }
+
+    const killChild = (sig: NodeJS.Signals) => {
+      if (detached && proc.pid) {
+        try {
+          process.kill(-proc.pid, sig);
+          return;
+        } catch {
+          /* process group already gone or not permitted; fall back to proc.kill */
+        }
+      }
+      try {
+        proc.kill(sig);
+      } catch {
+        /* already exited */
+      }
+    };
+
+    const finish = (res: { code: number | null; sig: NodeJS.Signals | null; spawnErr?: Error }) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      if (stdioTimer) {
+        clearTimeout(stdioTimer);
+        stdioTimer = undefined;
+      }
+      signal?.removeEventListener("abort", onAbort);
+      resolve(res);
+    };
+
+    const writeJsonLine = (obj: Record<string, unknown>) => {
+      if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) return;
+      try {
+        proc.stdin.write(`${JSON.stringify(obj)}\n`);
+      } catch {
+        /* ignore broken pipe during shutdown */
+      }
+    };
+
+    const endRpcChild = () => {
+      if (proc.stdin && !proc.stdin.destroyed) {
+        try {
+          proc.stdin.end();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    const onAbort = () => {
+      if (exited || settled) return;
+      wasAborted = true;
+      if (role === "qa-explorer") {
+        writeJsonLine({ type: "abort" });
+        endRpcChild();
+      }
+      killChild("SIGTERM");
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          if (!exited) killChild("SIGKILL");
+        }, abortKillGraceMs);
+        killTimer.unref?.();
+      }
+    };
+
+    const handleLine = (line: string) => {
+      if (!line.trim()) return;
+      let rec: Record<string, unknown>;
+      try {
+        rec = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (role === "qa-explorer" && rec.type === "extension_ui_request") {
+        const req = rec as unknown as RpcUiRequest;
+        uiChain = uiChain
+          .then(() => handleRpcUiRequest(req, ctx, writeJsonLine))
+          .catch(() => {});
+        return;
+      }
+      if (role === "qa-explorer" && rec.type === "response" && rec.id === "prompt-1") {
+        if (rec.success === false) {
+          errorMessage = typeof rec.error === "string" ? rec.error : "RPC prompt rejected";
+          endRpcChild();
+        } else if ((rec.data as { disposition?: string } | undefined)?.disposition === "handled") {
+          endRpcChild();
+        }
+        return;
+      }
+      if (role === "qa-explorer" && rec.type === "agent_settled") {
+        if (rec.aborted === true) wasAborted = true;
+        void uiChain.finally(() => endRpcChild());
+        return;
+      }
+      if (rec.type === "message_end" && rec.message && typeof rec.message === "object") {
+        const msg = rec.message as AssistantMessageLike;
+        if (msg.role === "assistant") {
+          const text = extractAssistantText(msg);
+          if (text) lastOutput = text;
+          const meta = recordAssistantMessage(msg, usage);
+          if (meta.model) actualModel = meta.model;
+          if (meta.stopReason) stopReason = meta.stopReason;
+          if (meta.errorMessage) errorMessage = meta.errorMessage;
+          onProgress?.(snapshot("completed"));
+        }
+      }
+    };
+
+    const splitter = createLfLineSplitter(handleLine);
+    proc.stdout?.on("data", (chunk) => splitter.push(chunk));
+    proc.stderr?.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    proc.stdin?.on("error", () => {
+      /* ignore EPIPE during teardown */
+    });
+    proc.on("exit", (code, sig) => {
+      exited = true;
+      exitCode = code;
+      exitSig = sig;
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      if (!settled && !stdioTimer) {
+        stdioTimer = setTimeout(() => {
+          if (settled) return;
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+          proc.stdin?.destroy();
+          splitter.flush();
+          finish({ code: exitCode, sig: exitSig });
+        }, postExitStdioGraceMs);
+        stdioTimer.unref?.();
+      }
+    });
+    proc.on("error", (spawnErr) => {
+      exited = true;
+      finish({ code: null, sig: null, spawnErr });
+    });
+    proc.on("close", (code, sig) => {
+      if (!settled) {
+        splitter.flush();
+        finish({ code, sig });
+      }
+    });
+
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    if (role === "qa-explorer" && !wasAborted) {
+      writeJsonLine({ id: "prompt-1", type: "prompt", message: task });
+    }
+  });
+
+  let status: SubagentOutcome["status"] = "completed";
+  if (wasAborted || stopReason === "aborted") {
+    status = "aborted";
+    errorMessage ||= "Subagent aborted";
+  } else if (outcome.spawnErr) {
+    status = "failed";
+    errorMessage = `Failed to spawn ${role}: ${outcome.spawnErr.message}`;
+  } else if (outcome.sig) {
+    status = "failed";
+    errorMessage ||= `${role} terminated by ${outcome.sig}`;
+  } else if (outcome.code !== 0) {
+    status = "failed";
+    errorMessage ||= `${role} exited with code ${outcome.code}`;
+  } else if (stopReason === "error") {
+    status = "failed";
+  }
+
+  return snapshot(status);
+}
+
+/** Run `fn` across `items` with bounded concurrency; if any worker throws, abort sibling workers via an internal
+ * AbortController and wait for them to finish cleanup before rethrowing. */
+export async function mapConcurrent<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, idx: number, signal: AbortSignal) => Promise<R>,
+  parentSignal?: AbortSignal,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) controller.abort();
+    else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  let hasError = false;
+  let firstError: unknown;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (!hasError) {
+      const idx = next++;
+      if (idx >= items.length) return;
+      try {
+        out[idx] = await fn(items[idx], idx, controller.signal);
+      } catch (err) {
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        controller.abort();
+        return;
+      }
+    }
+  });
+  try {
+    await Promise.all(workers);
+  } finally {
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  }
+  if (hasError) throw firstError;
+  return out;
 }

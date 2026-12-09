@@ -1,52 +1,31 @@
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AgentToolResult, ExtensionAPI, ExtensionContext, JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, parseFrontmatter, truncateHead } from "@earendil-works/pi-coding-agent";
-import { StringEnum, type Message } from "@earendil-works/pi-ai";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
 import {
   buildSubagentArgs,
-  createLfLineSplitter,
-  handleRpcUiRequest,
+  discoverSubagents,
   logPluginEvent,
+  mapConcurrent,
   parsePromptField,
   prependBinToPath,
-  discoverSubagents,
   readQaConfig,
   resolveSubagentModel,
+  runSubagentProcess,
   subagentFailureNotice,
-  usageTokens,
   type PiModelRef,
-  type RpcUiRequest,
+  type SubagentOutcome,
   type SubagentRole,
+  type SubagentUsage,
 } from "./bridge.ts";
 
 const MAX_MAPPER_CONCURRENCY = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
-
-interface SubagentUsage {
-  turns: number;
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cost: number;
-}
-
-interface SubagentOutcome {
-  agent: SubagentRole;
-  status: "completed" | "failed" | "aborted";
-  model?: string;
-  thinking?: string; // the thinking level it was started at (none: the model's or Pi's default)
-  output: string;
-  stderr: string;
-  errorMessage?: string;
-  usage: SubagentUsage;
-}
 
 interface SubagentToolDetails {
   results: SubagentOutcome[];
@@ -100,19 +79,6 @@ function removeTempDir(dir: string | null): void {
   } catch {
     /* ignore cleanup failure */
   }
-}
-
-function lastAssistantText(messages: Message[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg.role !== "assistant") continue;
-    const texts = msg.content
-      .filter((p): p is { type: "text"; text: string } => p.type === "text")
-      .map((p) => p.text)
-      .filter(Boolean);
-    if (texts.length > 0) return texts.join("\n");
-  }
-  return "";
 }
 
 function truncateText(text: string, maxBytes = DEFAULT_MAX_BYTES): string {
@@ -172,22 +138,6 @@ function toModelRefs(ctx: ExtensionContext): { active?: PiModelRef; available: P
   return { active, available, all };
 }
 
-function recordAssistantMessage(msg: Message, usage: SubagentUsage): { model?: string; stopReason?: string; errorMessage?: string } {
-  if (msg.role !== "assistant") return {};
-  const tokens = usageTokens(msg.usage);
-  usage.turns += 1;
-  usage.input += tokens.input;
-  usage.output += tokens.output;
-  usage.cacheRead += tokens.cacheRead;
-  usage.cacheWrite += tokens.cacheWrite;
-  usage.cost += msg.usage?.cost?.total ?? 0;
-  return {
-    model: msg.model ? (msg.provider ? `${msg.provider}/${msg.model}` : msg.model) : undefined,
-    stopReason: msg.stopReason,
-    errorMessage: msg.errorMessage,
-  };
-}
-
 async function runSingleSubagent(params: {
   pluginRoot: string;
   role: SubagentRole;
@@ -218,7 +168,13 @@ async function runSingleSubagent(params: {
   });
   if (!resolved.ok) {
     // a config that can't run it: nothing is started, and nothing else is swapped in
-    if (ctx.hasUI) ctx.ui.notify(resolved.error, "error");
+    if (ctx.hasUI) {
+      try {
+        ctx.ui.notify(resolved.error, "error");
+      } catch {
+        /* ignore UI notification errors */
+      }
+    }
     void logPluginEvent(pluginRoot, ctx.cwd, "notice", { kind: "pi_subagent_config_error", agent: role, detail: resolved.error });
     return { agent: role, status: "failed", output: "", stderr: "", errorMessage: resolved.error, usage };
   }
@@ -240,185 +196,32 @@ async function runSingleSubagent(params: {
     const invocation = getPiInvocation(cliArgs);
     const env = childEnv(pluginRoot, ctx.cwd, role, task, resolved.thinking);
 
-    const messages: Message[] = [];
-    let stderr = "";
-    let actualModel = resolved.modelSpec;
-    let stopReason: string | undefined;
-    let errorMessage: string | undefined;
-    let wasAborted = false;
-
-    const snapshot = (status: SubagentOutcome["status"] = "completed"): SubagentOutcome => ({
-      agent: role,
-      status,
-      model: actualModel,
+    const result = await runSubagentProcess({
+      command: invocation.command,
+      args: invocation.args,
+      cwd: ctx.cwd,
+      env,
+      role,
+      task,
+      initialModel: resolved.modelSpec,
       thinking: resolved.thinking,
-      output: lastAssistantText(messages),
-      stderr,
-      errorMessage,
-      usage: { ...usage },
+      ctx,
+      signal,
+      onProgress,
     });
-
-    const outcome = await new Promise<{ code: number | null; sig: NodeJS.Signals | null; spawnErr?: Error }>(
-      (resolve) => {
-        let settled = false;
-        let exited = false;
-        let killTimer: ReturnType<typeof setTimeout> | undefined;
-        let uiChain = Promise.resolve();
-
-        const proc = spawn(invocation.command, invocation.args, {
-          cwd: ctx.cwd,
-          env,
-          shell: false,
-          stdio: [role === "qa-explorer" ? "pipe" : "ignore", "pipe", "pipe"],
-        });
-
-        const finish = (res: { code: number | null; sig: NodeJS.Signals | null; spawnErr?: Error }) => {
-          if (settled) return;
-          settled = true;
-          if (killTimer) clearTimeout(killTimer);
-          signal?.removeEventListener("abort", onAbort);
-          resolve(res);
-        };
-
-        const writeJsonLine = (obj: Record<string, unknown>) => {
-          if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) return;
-          try {
-            proc.stdin.write(`${JSON.stringify(obj)}\n`);
-          } catch {
-            /* ignore broken pipe during shutdown */
-          }
-        };
-
-        const endRpcChild = () => {
-          if (proc.stdin && !proc.stdin.destroyed) {
-            try {
-              proc.stdin.end();
-            } catch {
-              /* ignore */
-            }
-          }
-        };
-
-        const onAbort = () => {
-          if (exited || settled) return;
-          wasAborted = true;
-          if (role === "qa-explorer") {
-            writeJsonLine({ type: "abort" });
-            endRpcChild();
-          }
-          proc.kill("SIGTERM");
-          killTimer = setTimeout(() => {
-            if (!exited) proc.kill("SIGKILL");
-          }, 5000);
-        };
-
-        const handleLine = (line: string) => {
-          if (!line.trim()) return;
-          let rec: Record<string, unknown>;
-          try {
-            rec = JSON.parse(line) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-          if (role === "qa-explorer" && rec.type === "extension_ui_request") {
-            const req = rec as unknown as RpcUiRequest;
-            uiChain = uiChain.then(() => handleRpcUiRequest(req, ctx, writeJsonLine));
-            return;
-          }
-          if (role === "qa-explorer" && rec.type === "response" && rec.id === "prompt-1") {
-            if (rec.success === false) {
-              errorMessage = typeof rec.error === "string" ? rec.error : "RPC prompt rejected";
-              endRpcChild();
-            } else if ((rec.data as { disposition?: string } | undefined)?.disposition === "handled") {
-              endRpcChild();
-            }
-            return;
-          }
-          if (role === "qa-explorer" && rec.type === "agent_settled") {
-            if (rec.aborted === true) wasAborted = true;
-            uiChain.finally(() => endRpcChild());
-            return;
-          }
-          const ev = rec as unknown as JsonAgentSessionEvent;
-          if (ev.type === "message_end") {
-            const m = ev.message;
-            if (m.role === "user" || m.role === "assistant" || m.role === "toolResult") {
-              const msg = m as Message;
-              messages.push(msg);
-              const meta = recordAssistantMessage(msg, usage);
-              if (meta.model) actualModel = meta.model;
-              if (meta.stopReason) stopReason = meta.stopReason;
-              if (meta.errorMessage) errorMessage = meta.errorMessage;
-              onProgress?.(snapshot("completed"));
-            }
-          }
-        };
-
-        const splitter = createLfLineSplitter(handleLine);
-        proc.stdout?.on("data", (chunk) => splitter.push(chunk));
-        proc.stderr?.on("data", (chunk) => {
-          stderr += chunk.toString("utf8");
-        });
-        proc.stdin?.on("error", () => {
-          /* ignore EPIPE during teardown */
-        });
-        proc.on("exit", () => {
-          exited = true;
-        });
-        proc.on("error", (spawnErr) => finish({ code: null, sig: null, spawnErr }));
-        proc.on("close", (code, sig) => {
-          splitter.flush();
-          finish({ code, sig });
-        });
-
-        if (signal) {
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
-        }
-
-        if (role === "qa-explorer" && !wasAborted) {
-          writeJsonLine({ id: "prompt-1", type: "prompt", message: task });
-        }
-      },
-    );
-
-    let status: SubagentOutcome["status"] = "completed";
-    if (wasAborted || stopReason === "aborted") {
-      status = "aborted";
-      errorMessage ||= "Subagent aborted";
-    } else if (outcome.spawnErr) {
-      status = "failed";
-      errorMessage = `Failed to spawn ${role}: ${outcome.spawnErr.message}`;
-    } else if (outcome.sig) {
-      status = "failed";
-      errorMessage ||= `${role} terminated by ${outcome.sig}`;
-    } else if (outcome.code !== 0) {
-      status = "failed";
-      errorMessage ||= `${role} exited with code ${outcome.code}`;
-    } else if (stopReason === "error") {
-      status = "failed";
-    }
-    const failure = subagentFailureNotice({ role, status, model: actualModel, turns: usage.turns, errorMessage, stderr });
+    const failure = subagentFailureNotice({
+      role,
+      status: result.status,
+      model: result.model,
+      turns: result.usage.turns,
+      errorMessage: result.errorMessage,
+      stderr: result.stderr,
+    });
     if (failure) await logPluginEvent(pluginRoot, ctx.cwd, "notice", failure);
-
-    return snapshot(status);
+    return result;
   } finally {
     removeTempDir(tmpDir);
   }
-}
-
-async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T, idx: number) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (true) {
-      const idx = next++;
-      if (idx >= items.length) return;
-      out[idx] = await fn(items[idx], idx);
-    }
-  });
-  await Promise.all(workers);
-  return out;
 }
 
 function formatOutcome(o: SubagentOutcome): string {
@@ -521,24 +324,29 @@ export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void 
         usage: { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
       }));
 
-      const results = await mapConcurrent(items, concurrency, async (item, idx) => {
-        const res = await runSingleSubagent({
-          pluginRoot,
-          role: item.agent as SubagentRole,
-          task: item.task,
-          explicitModel: item.model,
-          explicitThinking: asText(item.thinking),
-          ctx,
-          signal,
-          onProgress: (partial) => {
-            live[idx] = partial;
-            const summary = live.map((r, i) => `#${i + 1} ${r.agent}: ${r.usage.turns}t`).join(" | ");
-            emit([...live], `Running ${items.length} subagents (${summary})...`);
-          },
-        });
-        live[idx] = res;
-        return res;
-      });
+      const results = await mapConcurrent(
+        items,
+        concurrency,
+        async (item, idx, workerSignal) => {
+          const res = await runSingleSubagent({
+            pluginRoot,
+            role: item.agent as SubagentRole,
+            task: item.task,
+            explicitModel: item.model,
+            explicitThinking: asText(item.thinking),
+            ctx,
+            signal: workerSignal,
+            onProgress: (partial) => {
+              live[idx] = partial;
+              const summary = live.map((r, i) => `#${i + 1} ${r.agent}: ${r.usage.turns}t`).join(" | ");
+              emit([...live], `Running ${items.length} subagents (${summary})...`);
+            },
+          });
+          live[idx] = res;
+          return res;
+        },
+        signal,
+      );
 
       const body = results
         .map((r, i) => `=== ${r.agent} #${i + 1} (${r.status}${r.model ? `, ${r.model}` : ""}${r.thinking ? `, thinking ${r.thinking}` : ""}) ===\n${truncateText(formatOutcome(r), PER_TASK_OUTPUT_CAP)}`)

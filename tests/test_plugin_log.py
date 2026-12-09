@@ -28,6 +28,23 @@ class PluginLogCore(Base):
                 "tool_fail: Set-Cookie refused JSESSIONID=[REDACTED]",
             ),
             ("Session ID: 4711 expired", "Session ID: [REDACTED] expired"),
+            (
+                "curl -H 'Cookie: a=1; sid=S3cr3tVal99' https://qa.example/api",
+                "curl -H 'Cookie: [REDACTED]' https://qa.example/api",
+            ),
+            (
+                "curl -b 'a=1; sid=S3cr3tVal99' https://qa.example/api",
+                "curl -b '[REDACTED]' https://qa.example/api",
+            ),
+            (
+                'curl --cookie "theme=dark; sid=S3cr3tVal99" https://qa.example/api',
+                'curl --cookie "[REDACTED]" https://qa.example/api',
+            ),
+            ("X-Session-Id: S3cr3tVal99", "X-Session-Id: [REDACTED]"),
+            (
+                "curl -b 'cookies.txt' 'https://qa.example/api?page=2'",
+                "curl -b 'cookies.txt' 'https://qa.example/api?page=2'",
+            ),
         ):
             self.assertEqual(pl.scrub_text(text, 0), want)
 
