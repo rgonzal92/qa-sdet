@@ -943,12 +943,26 @@ def _add_found(cands: dict[str, DupCandidate], found: Sequence[DupCandidate]) ->
         cands[c.key] = prior.merged(c) if (prior := cands.get(c.key)) else c
 
 
-def _rank_key(cand: DupCandidate, signal_tokens: set[str]) -> tuple[int, int, int, str]:
+def _rank_key(
+    cand: DupCandidate, signal_tokens: set[str], title_tokens: set[str], title: str = ""
+) -> tuple[int, int, int, int, int, str]:
+    """A candidate's place, best first: its summary the draft's title (`title`, core.norm'd), its summary's overlap with
+    the title's terms, then how many queries found it, its overlap with every signal, a defect type before others.
+    Ranked by the queries first, an exact-title duplicate fell below loose matches, was not viewed, and was cut (#180):
+    first, it is always viewed and never cut to MAX_CANDIDATES."""
     sum_dom, sum_fill = _tokenize_ranked(cand.summary)
-    overlap = len(signal_tokens & set(sum_dom + sum_fill))
+    words = set(sum_dom + sum_fill)
+    exact = bool(title) and core.norm(cand.summary) == title
     kind = cand.issuetype.strip().lower()
     type_pref = 2 if (not kind or kind in DEFECT_TYPES) else (0 if kind in NON_DEFECT_TYPES else 1)
-    return (-len(cand.matched_queries), -overlap, -type_pref, cand.key)
+    return (
+        -exact,
+        -len(title_tokens & words),
+        -len(cand.matched_queries),
+        -len(signal_tokens & words),
+        -type_pref,
+        cand.key,
+    )
 
 
 def _select_shortlist(cands: Mapping[str, DupCandidate], signals: DefectSignals) -> tuple[list[str], list[str]]:
@@ -959,7 +973,8 @@ def _select_shortlist(cands: Mapping[str, DupCandidate], signals: DefectSignals)
         + signals.symptom_terms
         + tuple(e.lower() for e in signals.error_signatures)
     )
-    ranked = sorted(cands.values(), key=lambda c: _rank_key(c, sig_tokens))
+    title_tokens, title = set(signals.title_terms), core.norm(signals.title)
+    ranked = sorted(cands.values(), key=lambda c: _rank_key(c, sig_tokens, title_tokens, title))
     open_keys = [c.key for c in ranked if c.lifecycle == "open"]
     closed_keys = [c.key for c in ranked if c.lifecycle != "open"]
     picked = open_keys[:ENRICH_OPEN_SLOTS] + closed_keys[:ENRICH_RESOLVED_SLOTS]

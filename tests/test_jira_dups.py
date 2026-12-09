@@ -740,6 +740,47 @@ Payload persists 131 without validation error.
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["items"], [])
 
+    def test_an_exact_title_match_ranks_first_and_is_never_cut(self):
+        """#180: ranked by how many queries matched first, a bug whose summary is the draft's title fell below loose
+        matches that two queries found, was not viewed, and with 15 of them was cut from the candidates."""
+        title = "Speed limit field accepts 131"
+        sig = jira_dups.DefectSignals(
+            title=title,
+            title_terms=("speed", "limit", "field", "accepts", "131"),
+            area_terms=("zones", "editor"),
+            symptom_terms=("layout", "glitch"),
+        )
+        for n in (4, 8, 15):
+            loose = {f"PROJ-{100 + i}": f"Zone editor layout glitch {i}" for i in range(n)}
+            summaries = {"PROJ-900": title, **loose}
+
+            def answer(argv, loose=loose, summaries=summaries, **kw):
+                if argv[1:4] == ["jira", "workitem", "search"]:
+                    jql = argv[argv.index("--jql") + 1]
+                    hits = {} if "statusCategory = Done" in jql else dict(loose)
+                    if '"speed limit"' in jql and "statusCategory != Done" in jql:
+                        hits = {"PROJ-900": title, **hits}
+                    return done(0, out=json.dumps([_search_item(k, s) for k, s in hits.items()]))
+                if argv[1:4] == ["jira", "workitem", "view"]:
+                    return done(0, out=json.dumps(_view_item(argv[4], summaries[argv[4]])))
+                raise AssertionError(argv)
+
+            with self.subTest(n=n), fake_acli(answer):
+                res = _search(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+                self.assertEqual(res["items"][0]["key"], "PROJ-900")
+                self.assertTrue(res["items"][0]["enriched"])
+
+    def test_the_rank_puts_title_overlap_before_the_queries_that_matched(self):
+        tokens = {"speed", "limit", "field", "accepts", "131", "layout", "glitch", "editor"}
+        title = {"speed", "limit", "field", "accepts", "131"}
+        exact = jira_dups.DupCandidate(key="PROJ-900", summary="Speed limit field accepts 131", matched_queries=("a",))
+        loose = jira_dups.DupCandidate(key="PROJ-1", summary="Zone editor layout glitch", matched_queries=("a", "b"))
+        wider = jira_dups.DupCandidate(
+            key="PROJ-2", summary="Speed limit field accepts 131 in the zone editor", matched_queries=("a", "b")
+        )
+        rank = lambda c: jira_dups._rank_key(c, tokens, title, "speed limit field accepts 131")
+        self.assertEqual([c.key for c in sorted([loose, wider, exact], key=rank)], ["PROJ-900", "PROJ-2", "PROJ-1"])
+
 
 class Candidate(unittest.TestCase):
     """A candidate's two reads (a search item, a Jira view), its merge, its JSON and its words."""
