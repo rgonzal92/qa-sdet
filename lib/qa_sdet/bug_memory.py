@@ -48,12 +48,6 @@ def new_hash(con: sqlite3.Connection, route: str, symptom: str) -> str:
     return h if held is None or core.same_page(held[0], route) else core.page_bug_hash(route, symptom)
 
 
-def _on_its_page(con, h, route):
-    """Whether a sighting on `route` is on bug `h`'s own page (a new bug's is): only that one makes it REGRESSED."""
-    held = con.execute("SELECT page FROM bugs WHERE hash=?", (h,)).fetchone()
-    return held is None or core.same_page(held[0], route)
-
-
 def store(con, bugs, stamp: Stamp):
     """The run file's bugs: each is upserted and sighted; one that an earlier version of the file listed and this one
     doesn't is un-sighted, and dropped when only this file ever saw it. `bugs`: ingest's rows (bug_row), each with the
@@ -76,7 +70,6 @@ def store(con, bugs, stamp: Stamp):
             h = hits[0][0] if len(hits) == 1 else None
         if not h or h == core.bug_hash(b["route"], b["symptom"]):  # its own hash, not a bug it names: new_hash's
             h = new_hash(con, b["route"], b["symptom"])
-        on_page = _on_its_page(con, h, b["route"])
         own = b["run_id"]  # results.carry_prior put back a bug an earlier attempt saw
         if own and own != stamp.rid and ran_as(own, h):
             continue  # that attempt's sighting counts it: nothing saw it again
@@ -84,7 +77,9 @@ def store(con, bugs, stamp: Stamp):
         fresh = int(
             not ran(h) and not con.execute("SELECT 1 FROM bugs WHERE hash=? AND last_run=?", (h, stamp.rid)).fetchone()
         )
-        regress = int(fresh and on_page)  # REGRESSES' `?`: seen again on another page, a FIXED bug stays FIXED
+        # REGRESSES' `?`. A hash an explorer names from another page (a shared endpoint's re-check) regresses too:
+        # a new bug whose own hash collides never gets here under that hash (new_hash)
+        regress = fresh
         now_seen.add(h)
         con.execute(
             "INSERT OR IGNORE INTO sightings(run_id,src,hash,page,build) VALUES(?,?,?,?,?)",
@@ -156,26 +151,18 @@ def store(con, bugs, stamp: Stamp):
 
 def _unregress(con, h, rid):
     """The sighting by run `rid` that made a FIXED bug REGRESSED is gone (a checkpoint listed it, the final file didn't):
-    another run that saw it on its own page since the fix keeps it REGRESSED, else it is FIXED again."""
+    another run that saw it since the fix keeps it REGRESSED, else it is FIXED again."""
     fixed = con.execute(
-        "SELECT fixed_ts, page FROM bugs WHERE hash=? AND status='REGRESSED' AND regressed_by=?", (h, rid)
+        "SELECT fixed_ts FROM bugs WHERE hash=? AND status='REGRESSED' AND regressed_by=?", (h, rid)
     ).fetchone()
     if not fixed:
         return
-    since = next(
-        (
-            run_id
-            for run_id, page in con.execute(
-                "SELECT s.run_id, s.page FROM sightings s JOIN runs r ON r.id=s.run_id WHERE s.hash=? AND r.ts >= ? "
-                "ORDER BY r.ts",
-                (h, fixed[0]),
-            )
-            if core.same_page(page, fixed[1])
-        ),
-        None,
-    )
+    since = con.execute(
+        "SELECT s.run_id FROM sightings s JOIN runs r ON r.id=s.run_id WHERE s.hash=? AND r.ts >= ? ORDER BY r.ts LIMIT 1",
+        (h, fixed[0]),
+    ).fetchone()
     if since:
-        con.execute("UPDATE bugs SET regressed_by=? WHERE hash=?", (since, h))
+        con.execute("UPDATE bugs SET regressed_by=? WHERE hash=?", (since[0], h))
     else:
         con.execute(
             "UPDATE bugs SET status='FIXED', regressed_count=max(coalesce(regressed_count, 0) - 1, 0), "

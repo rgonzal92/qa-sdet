@@ -959,7 +959,7 @@ class BugMemory(MemBase):
 class BugOnAnotherPage(MemBase):
     """Issue #182: core.bug_hash reads the route as core.norm does (lower case, punctuation as spaces), so two pages
     memory keeps apart (`/Admin/Users` and `/admin/users`) gave one hash for one symptom. The newcomer is another bug
-    with a hash that also covers its route; a FIXED bug turns REGRESSED only when seen again on its own page."""
+    with a hash that also covers its route, so it never turns the first page's FIXED bug REGRESSED."""
 
     SYMPTOM = "Save button does nothing"
 
@@ -1013,16 +1013,14 @@ class BugOnAnotherPage(MemBase):
             [(first, "/#/zones", "OPEN", 1), (core.page_bug_hash("/zones", self.SYMPTOM), "/zones", "OPEN", 1)],
         )
 
-    def test_a_fixed_bug_named_from_another_page_is_sighted_there_without_regressing(self):
-        """An explorer that names a known bug's hash on another page (a shared endpoint) reports a sighting: it counts,
-        and the FIXED bug stays FIXED until it shows on its own page."""
+    def test_a_fixed_bug_named_from_another_page_regresses(self):
+        """An explorer that names a known bug's hash on another page (the card's shared-endpoint re-check) saw that bug
+        again: it turns REGRESSED. Only a new bug whose own hash collides is kept apart (new_hash)."""
         first = core.bug_hash("/zones", self.SYMPTOM)
         self.sight("/zones")
         bug_memory.set_status(self.con, first, "FIXED")
         self.sight("/maps", hash=first)
-        self.assertEqual(self.rows(), [(first, "/zones", "FIXED", 2)])
-        self.sight("/zones")
-        self.assertEqual(self.rows(), [(first, "/zones", "REGRESSED", 3)])
+        self.assertEqual(self.rows(), [(first, "/zones", "REGRESSED", 2)])
 
 
 class BugReference(unittest.TestCase):
