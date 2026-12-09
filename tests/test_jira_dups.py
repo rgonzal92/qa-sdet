@@ -616,6 +616,35 @@ class SearchAndEnrichment(unittest.TestCase):
             self.assertEqual(results_map[bid].to_dict()["items"][0]["key"], "PROJ-70")
             self.assertTrue(results_map[bid].to_dict()["items"][0]["enriched"])
 
+    def test_search_batch_sends_each_search_once_across_drafts(self):
+        """#219: drafts on one page share their context query, and it was sent once per draft."""
+        searches = []
+
+        def fake_batch(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                searches.append((argv[argv.index("--jql") + 1], argv[argv.index("--limit") + 1]))
+                return done(0, out=json.dumps([_search_item("PROJ-70", "Zones revert")]))
+            if argv[1:4] == ["jira", "workitem", "view"]:
+                return done(0, out=json.dumps(_view_item(argv[4], "Zones revert")))
+            raise AssertionError(argv)
+
+        shared = dict(area_terms=("zones",), symptom_terms=("reverts", "post"))
+        sigs = {
+            "BUG-1": jira_dups.DefectSignals(title="Speed field accepts 131", title_terms=("speed", "131"), **shared),
+            "BUG-2": jira_dups.DefectSignals(title="Name field accepts blank", title_terms=("name", "blank"), **shared),
+        }
+        opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
+        with fake_acli(fake_batch):
+            got = jira_dups.search_batch(sigs, opts)
+        self.assertEqual(len(searches), len(set(searches)), searches)
+        for bid in sigs:  # each draft still has every query it planned, and the hit they share
+            entry = got[bid]
+            self.assertEqual(entry.status, "complete")
+            planned = [q.purpose for q in jira_dups.build_queries(sigs[bid], ["PROJ"])]
+            self.assertEqual([q["purpose"] for q in entry.queries], [*planned, "untyped_fallback"])  # 1 open hit
+            self.assertEqual([c.key for c in entry.items], ["PROJ-70"])
+            self.assertIn("open_context", entry.items[0].matched_queries)
+
     def test_failure_and_incompleteness_matrix(self):
         sig = jira_dups.extract_signals("# Speed accepts 131")
 

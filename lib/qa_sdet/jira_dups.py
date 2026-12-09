@@ -899,13 +899,19 @@ def build_fallback_query(
 
 
 # ---------- Phase 1 discovery + Phase 2 selective enrichment ----------
-def _run_search_query(acli: str, query: SearchQuery, exclude_set: set[str]) -> tuple[JsonObj, list[DupCandidate], str]:
-    """Execute one read-only `acli jira workitem search` with default fields (never rejected updated/resolution)."""
-    data, err = jira.acli_json(
-        acli,
-        ["jira", "workitem", "search", "--jql", query.jql, "--limit", str(query.limit), "--json"],
-        timeout=60,
+def _send_search(acli: str, jql: str, limit: int) -> tuple[Any, str | None]:
+    """One read-only `acli jira workitem search` with default fields (never rejected updated/resolution): its JSON and
+    error, as jira.acli_json gives them."""
+    return jira.acli_json(
+        acli, ["jira", "workitem", "search", "--jql", jql, "--limit", str(limit), "--json"], timeout=60
     )
+
+
+def _read_search(
+    query: SearchQuery, answer: tuple[Any, str | None], exclude_set: set[str]
+) -> tuple[JsonObj, list[DupCandidate], str]:
+    """A query's record, hits and error kind, read from its search's `answer` (_send_search)."""
+    data, err = answer
     if err:
         kind = jira.classify_acli_error(err)
         rec: JsonObj = {
@@ -1089,8 +1095,8 @@ def _finalize_draft(
 
 def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOptions) -> dict[str, DupSearchResult]:
     """Run context-aware Jira duplicate discovery & enrichment across a batch of defects using one bounded pool
-    (max_workers=6) and cross-draft `workitem view` deduplication."""
-    from concurrent.futures import ThreadPoolExecutor
+    (max_workers=6), each search (by JQL and limit) and each `workitem view` sent once across the drafts."""
+    from concurrent.futures import Future, ThreadPoolExecutor
 
     projects = _clean_projects(options.projects)
     excludes = _clean_excludes(options.exclude_keys)
@@ -1122,45 +1128,44 @@ def search_batch(signals_by_id: Mapping[str, DefectSignals], options: SearchOpti
     q_recs: dict[str, list[JsonObj]] = {bid: [] for bid in planned}
     q_err_kinds: dict[str, list[str]] = {bid: [] for bid in planned}
     cands: dict[str, dict[str, DupCandidate]] = {bid: {} for bid in planned}
-    auth_err = ""
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        # Wave 1: Primary discovery queries (Q1, Q2, Q3, Q5) across all active drafts
-        futs = [(bid, pool.submit(_run_search_query, acli, q, exclude_set)) for bid, qs in planned.items() for q in qs]
-        for bid, fut in futs:
-            rec, found, kind = fut.result()
-            q_recs[bid].append(rec)
-            if kind:
-                q_err_kinds[bid].append(kind)
-                if kind == "auth" and not auth_err:
-                    auth_err = rec["error"]
-            _add_found(cands[bid], found)
-        if auth_err:
-            for bid in planned:
-                out[bid] = _failed_auth_result(auth_err, projects, excludes, q_recs[bid])
-            return out
+        # each search sent once a batch, by its JQL and limit: drafts on one page share their context query (#219)
+        sent: dict[tuple[str, int], Future[tuple[Any, str | None]]] = {}
 
-        # Wave 1b: Conditional untyped fallback (Q4) when a query error occurred OR unique open hits < 3
-        fb_futs = []
-        for bid in planned:
+        def run(pairs: list[tuple[str, SearchQuery]]) -> str:
+            """Each draft's queries `pairs` ([(bid, query)]) searched and read into its records and hits; the text of
+            an authentication error, '' for none."""
+            for _, q in pairs:
+                if (q.jql, q.limit) not in sent:
+                    sent[(q.jql, q.limit)] = pool.submit(_send_search, acli, q.jql, q.limit)
+            auth = ""
+            for bid, q in pairs:
+                rec, found, kind = _read_search(q, sent[(q.jql, q.limit)].result(), exclude_set)
+                q_recs[bid].append(rec)
+                if kind:
+                    q_err_kinds[bid].append(kind)
+                    auth = auth or (rec["error"] if kind == "auth" else "")
+                _add_found(cands[bid], found)
+            return auth
+
+        def fallback(bid: str) -> SearchQuery | None:
+            """Draft `bid`'s untyped fallback (Q4) when a query error occurred OR unique open hits < 3."""
             open_hits = sum(1 for c in cands[bid].values() if c.lifecycle == "open")
-            needs_fb = ("query" in q_err_kinds[bid]) or (open_hits < MIN_OPEN_BEFORE_FALLBACK)
-            if needs_fb:
-                fb = build_fallback_query(effective_sigs[bid], projects, excludes, extra_only=options.extra_only)
-                if fb is not None:
-                    fb_futs.append((bid, pool.submit(_run_search_query, acli, fb, exclude_set)))
-        for bid, fut in fb_futs:
-            rec, found, kind = fut.result()
-            q_recs[bid].append(rec)
-            if kind:
-                q_err_kinds[bid].append(kind)
-                if kind == "auth" and not auth_err:
-                    auth_err = rec["error"]
-            _add_found(cands[bid], found)
-        if auth_err:
-            for bid in planned:
-                out[bid] = _failed_auth_result(auth_err, projects, excludes, q_recs[bid])
-            return out
+            if "query" in q_err_kinds[bid] or open_hits < MIN_OPEN_BEFORE_FALLBACK:
+                return build_fallback_query(effective_sigs[bid], projects, excludes, extra_only=options.extra_only)
+            return None
+
+        failed = lambda err: {
+            **out,
+            **{bid: _failed_auth_result(err, projects, excludes, q_recs[bid]) for bid in planned},
+        }
+        # Wave 1: Primary discovery queries (Q1, Q2, Q3, Q5) across all active drafts
+        if auth_err := run([(bid, q) for bid, qs in planned.items() for q in qs]):
+            return failed(auth_err)
+        # Wave 1b: Conditional untyped fallback (Q4)
+        if auth_err := run([(bid, fb) for bid in planned if (fb := fallback(bid)) is not None]):
+            return failed(auth_err)
 
         # Wave 2: Selective enrichment (top K=6 per draft, deduplicated across drafts)
         shortlists: dict[str, list[str]] = {}
