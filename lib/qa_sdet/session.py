@@ -755,10 +755,14 @@ def build_js(bs, hosts):
             "if (t) return t; await new Promise(r => setTimeout(r, 100)); } return ''; })()"
         )
     own_path = bval.startswith("/") and bval[1:2] not in ("/", "\\")  # "//host" and "/\\host" fetch that host
+    # an answer that is not ok (a 404 or 500 page) is no build: the eval fails, and the build is unknown
+    failed = "{ throw new Error('the build source answered HTTP ' + r.status); }"
     if btype == "url" and bval and (own_path or core.url_allowed(bval, hosts)):
-        return f"fetch({json.dumps(bval)}).then(r => r.text())"
+        return f"fetch({json.dumps(bval)}).then(r => {{ if (!r.ok) {failed} return r.text(); }})"
     if btype == "header" and bval:
-        return f"fetch(location.href).then(r => r.headers.get({json.dumps(bval)}) || '')"
+        return (
+            f"fetch(location.href).then(r => {{ if (!r.ok) {failed} return r.headers.get({json.dumps(bval)}) || ''; }})"
+        )
     return None
 
 
@@ -955,7 +959,7 @@ KEYBOARD_RC = r"""
 # window size or the color scheme and put it back in a `finally`; kind start is page-start's first look
 # (session.start_code): the page state, then, on the target's own host, signed in, with no HTTP error, the build
 # sources (a url or header read through the context's own request, which the page's request log doesn't list and the
-# settle doesn't wait for; the page's fetch when that fails) and the looks.
+# settle doesn't wait for; the page's fetch when that fails; an answer that is not ok is no build) and the looks.
 PAGE_RC = r"""async page => { const D = __DATA__;
   const said = e => String((e && e.message) || e).slice(0, 300);
   const settle = async () => { const t0 = Date.now(); let s = null, last = '', since = Date.now(), via = false, seen = '';
@@ -983,7 +987,8 @@ PAGE_RC = r"""async page => { const D = __DATA__;
       let r = null; try { r = await page.context().request.get(u, {timeout: 10000}); } catch (e) {}
       if (r && r.ok()) return b.type === 'url' ? r.text()
         : r.headersArray().filter(h => h.name.toLowerCase() === b.value.toLowerCase()).map(h => h.value).join(', ');
-      return page.evaluate(([u, url, h]) => fetch(u).then(r => url ? r.text() : (r.headers.get(h) || '')), [u, b.type === 'url', b.value]); };
+      return page.evaluate(([u, url, h]) => fetch(u).then(r => { if (!r.ok) throw new Error('the build source answered HTTP ' + r.status);
+        return url ? r.text() : (r.headers.get(h) || ''); }), [u, b.type === 'url', b.value]); };
 __KEYBOARD__
   const build = async b => { try { const t = b.type === 'selector' ? await page.evaluate(async sel => {
         for (let i = 0; i < 20; i++) { const t = ((document.querySelector(sel) || {}).textContent || '').trim(); if (t) return t;

@@ -1961,6 +1961,28 @@ class StartCodeInNode(Base):
         self.assertGreaterEqual(ms, session.CONFIRM_MS)
         self.assertLess(ms, session.CONFIRM_MS + 400)  # one more sample, never a long wait
 
+    def test_a_build_source_that_answers_an_error_is_no_build(self):  # issue #211
+        self.config(**{**SESSION_CFG, "buildSource": {"type": "url", "value": "/version.json"}})
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        cfg = core.config()
+        pairs, _ = session._build_sources(cfg, core.allowed_hosts(cfg))
+        for body in ('{"error":"Not Found","path":"/version.json"}', "<html>" + "Not found. " * 40 + "</html>"):
+            with self.subTest(body=body[:20]):
+                page, _ = self.run_start(
+                    [[10**9, SHELL]],
+                    [bs for bs, _ in pairs],
+                    {"status": 404, "body": body},
+                    {"status": 404, "body": body},
+                )
+                self.assertEqual(session._start_build(cfg, core.allowed_hosts(cfg), {}, pairs, page), "unknown", page)
+        self.assertIn("build_unreadable", [n["kind"] for n in notices(self.home)])
+        good, _ = self.run_start([[10**9, SHELL]], [bs for bs, _ in pairs], {"status": 404, "body": "x"},
+                                 {"status": 200, "body": "1.43.0"})  # fmt: skip
+        self.assertEqual(session._start_build(cfg, core.allowed_hosts(cfg), {}, pairs, good), "1.43.0")
+        for btype in ("url", "header"):  # the eval read source by source checks the answer too
+            self.assertIn("r.ok", session.build_js({"type": btype, "value": "/v"}, {"qa.example.com"}))
+
 
 PAGE_STATE_NODE = r"""
 const [forms, path] = ARGS;
