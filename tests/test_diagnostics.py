@@ -438,6 +438,17 @@ class Normalize(unittest.TestCase):
         self.assertEqual(dg.norm_bounce_item(a), dg.norm_bounce_item(b))
         self.assertNotIn("PROJ", dg.norm_bounce_item(a))
 
+    def test_a_bounce_items_quote_runs_past_an_apostrophe_and_to_the_end_when_left_open(self):
+        """Found by the audit: the quote rule stopped at an apostrophe (`can't`) and left an unclosed quote alone."""
+        for item in (
+            "bug 'Depot manager can't reassign Northgate crews' has no draft",
+            "case TC-2 step 3: can't parse capture target 'Northgate crew roster total'",
+            "case TC-2 step 3: no element matches 'Northgate crew roster tot",
+        ):
+            with self.subTest(item=item):
+                self.assertNotIn("Northgate", dg.norm_bounce_item(item))
+        self.assertEqual(dg.norm_bounce_item("bug 'Depot can't move' has no draft"), "bug '…' has no draft")
+
     def test_a_denial_reason_keeps_its_rule_not_its_host(self):
         reasons = [
             f"playwright-cli goto to non-allowlisted host: {h} (allowed: ['qa.example'])" for h in ("a.x", "b.y")

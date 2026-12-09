@@ -42,8 +42,8 @@ _TECH_PREFIXES = {
     "SRC",
 }
 # the credential of a URL is masked before this runs (`[REDACTED]@`, the guard's `[masked]@`): it stays in the host part,
-# which _replace_url cuts at its last `@`
-_URL_RE = re.compile(r"(https?://)((?:\[[A-Za-z-]+\]@)?[^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
+# which _replace_url cuts at its last `@`; any scheme (`postgres://`, `redis://`, `ssh://`), scrub's userinfo rule's
+_URL_RE = re.compile(r"\b([a-z][a-z0-9+.-]{0,30}://)((?:\[[A-Za-z-]+\]@)?[^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
 # not `\b`: `_` joins a key to a word (`PROJ-124_notes`), and the key is still the ticket's; a Jira project key may
 # hold underscores (`MY_PROJ-12`, matching core.KEY_RE)
 _JIRA_KEY_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9_]+)-(\d+)(?![A-Za-z0-9])", re.ASCII)
@@ -161,7 +161,7 @@ def _lint_words() -> set[str]:
     return _LINT_WORDS
 
 
-_QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
+_SNAPSHOT = "### Snapshot"  # playwright-cli's page snapshot: the page's own text, no quote marks around it
 # Playwright names the element a call hit by its markup, its text with it (`<span>…</span> intercepts pointer events`),
 # and playwright-cli's output the page's title: app text no quote marks (found in an audit)
 _MARKUP_TEXT_RE = re.compile(r"(<[A-Za-z][^<>]*>)[^<>]+(?=</)")
@@ -418,9 +418,11 @@ class Anonymizer:
         return f"{m.group(1)}-{self._word(m.group(2))}" if m else self._word(out) if out else ""
 
     def excerpt(self, s):
-        """What a failed call printed: text(), and nothing it quotes (a record's name, a typed value)."""
-        out = _PAGE_TITLE_RE.sub(r"\1 <redacted>", _MARKUP_TEXT_RE.sub(r"\1<redacted>", self.text(s)))
-        return _QUOTED_RE.sub("'<redacted>'", out)
+        """What a failed call printed: text(), and nothing it quotes (a record's name, a typed value: from its first
+        quote to the last of its kind on the line, diagnostics.QUOTED_RE) or snapshots (all after `### Snapshot`)."""
+        out, snap, _ = self.text(s).partition(_SNAPSHOT)
+        out = _PAGE_TITLE_RE.sub(r"\1 <redacted>", _MARKUP_TEXT_RE.sub(r"\1<redacted>", out))
+        return diagnostics.QUOTED_RE.sub("'<redacted>'", out) + (f"{snap} <redacted>" if snap else "")
 
     def lint(self, s):
         """A lint's note: text(), then every word that isn't the lints' own (_lint_words) aliased, so what it quotes
@@ -516,9 +518,12 @@ class Anonymizer:
             return "<n>"  # slash-separated date or phone/code (12/31/1985, 555/1234)
         if w.startswith("--") and not _safe_word(w, vocab):
             return "--" + self._word(w[2:])
-        if "/" in w and "://" not in w and not w.startswith(("/", "./", "../", "~", "<", *_PLUGIN_DIRS)):
+        # what a `./` or `../` path names, its words aliased too: a sibling repo's name (found in an audit)
+        below = re.sub(r"^(?:\.\.?/)+", "", w)
+        if "/" in w and "://" not in w and not w.startswith(("/", "~", "<")) and not below.startswith(_PLUGIN_DIRS):
             # a relative path: text() leaves a short one alone (`and/or`), and here it may be `<folder>/<record>`
-            return "/".join(x if not x or _safe_word(x, vocab) else self._seg(x) for x in w.split("/"))
+            keep = lambda x: not x or x in (".", "..") or _safe_word(x, vocab)
+            return "/".join(x if keep(x) else self._seg(x) for x in w.split("/"))
         return w if _safe_word(w, vocab) else self._word(w)
 
     def _chain(self, s):
@@ -672,7 +677,7 @@ def _friction_sections(by_type, anon, shadowed=0):
                            lambda e: f"[{anon.agent(e.get('agent', 'main'))}] {anon.reason(e.get('held', ''))}",
                            call, " — e.g. {}"),
         bounces and _section(f"Stop-Hook Bounces & Parked Files ({len(bounces)})", _bounce_rows(bounces),
-                             lambda e: f"[{anon.agent(e['agent'])}] {e['kind']}: {anon.text(e['item'])}",
+                             lambda e: f"[{anon.agent(e['agent'])}] {e['kind']}: {anon.excerpt(e['item'])}",
                              lambda e: f"`{anon.name(e['run'])}`" if e["run"] else "", " (run {})", ", "),
         cli and _section(f"CLI Errors (`qa-mem`) ({len(cli)})", cli,
                          lambda e: f"`qa-mem {_cli_name(e, anon)}` exit {e.get('exit_code', '?')}",
@@ -897,9 +902,9 @@ def _digest_head(events, by_type, bad_lines, cursor_evicted):
         f"- **Plugin version(s):** {', '.join(versions)}",
         f"- **Window:** {min(tss) if tss else '?'} to {max(tss) if tss else '?'} ({len(events)} events, {len(by_type['run_summary'])} run summaries, {len(by_type['user_note'])} user notes)",
         "- **Anonymized:** hosts (the configured ones, and any name ending in a common domain suffix), Jira keys, local "
-        "paths, emails, locator arguments, what a failed call quotes, every word of a command but its tool, verb, "
-        "flags and the plugin's own words, a number of four digits or more in a command, and the words of routes, source "
-        "paths, run folders and slugs (`w1`, `w2`…: one word, one alias); of a lint's note, every word but the lint's own",
+        "paths, emails, locator arguments, what a failed call or a stop check quotes, a page snapshot, every word of a "
+        "command but its tool, verb, flags and the plugin's own words, a number of four digits or more in a command, "
+        "and the words of routes, source paths, run folders and slugs (`w1`, `w2`…: one word, one alias); of a lint's note, every word but the lint's own",
         "- **Not masked:** the free words of user notes, agent notes and messages. A record, product or company name "
         "typed there stays: read the digest before you share it",
     ]

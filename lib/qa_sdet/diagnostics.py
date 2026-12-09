@@ -48,8 +48,11 @@ NOTABLE_TURNS, NOTABLE_FRICTION = 35, 3
 SAMPLES = 3
 
 _REF = re.compile(r"\bf?\d*e\d+\b")  # a snapshot ref: e5, f1e12
+# Quoted text, from its first quote to the last of its kind on the line (an apostrophe inside, `can't`, ends nothing),
+# one left open (a log's cut) to the line's end; the digest's excerpt hides the same
+QUOTED_RE = re.compile(r"'[^\n]*'|\"[^\n]*\"|'[^\n]*|\"[^\n]*")
 _BOUNCE_SUBS = (
-    (re.compile(r"'[^'\n]*'"), "'…'"),  # a quoted argument: a folder, a fragment
+    (QUOTED_RE, "'…'"),  # a quoted argument: a folder, a fragment
     (re.compile(r"(?<![\w.-])/(?:[^\s/:'\"`]+/)+([^\s/:'\"`]+)"), r"…/\1"),  # a path: its file name
     (re.compile(rf"\b({run_folder.KINDS})-{run_folder.SLUG}?\.(jsonl|json|log|md)\b"), r"\1-<slug>.\2"),
     (re.compile(r"\bTC-\d+\b"), "TC-<n>"),
@@ -534,7 +537,7 @@ def _bounce_unresolved(w: Window) -> Finding | None:
     return _finding(
         "bounce_unresolved",
         len(rows),
-        _counted(items, "text", "left open {n} time(s)") + [_ev("run", "run", r) for r in _samples(rows, "run")],
+        _counted(items, "excerpt", "left open {n} time(s)") + [_ev("run", "run", r) for r in _samples(rows, "run")],
     )
 
 
@@ -738,7 +741,7 @@ def _recurring_stop_bounces(w: Window) -> Finding | None:
     return _finding(
         "recurring_stop_bounces",
         sum(n for _, n in hits),
-        [_ev(f"{kind}, {n} times", "text", item) for (kind, item), n in hits[:SAMPLES]],
+        [_ev(f"{kind}, {n} times", "excerpt", item) for (kind, item), n in hits[:SAMPLES]],
     )
 
 

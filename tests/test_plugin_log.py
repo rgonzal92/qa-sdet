@@ -462,6 +462,90 @@ class PluginLogAnonymizerAndExport(Base):
         fresh = digest.Anonymizer(self.proj, core.config())
         self.assertEqual(fresh.text("curl https://admin:hunter22@db.acmefin.net/x"), "curl https://<host-1>/w1")
 
+    def test_a_url_of_any_scheme_loses_its_host_and_its_path(self):
+        """Found by the audit: only an http(s) URL had its host aliased, so a database's connection URL kept it (the
+        credential masked, `[REDACTED]@db.…`, which the bare-host rule never reads after an `@`)."""
+        sec = "S3cr3tFAKEvalue42"
+        anon = digest.Anonymizer(self.proj, {})
+        for text in (
+            f"connect postgres://qa_app:{sec}@db.acmetransit.com:5432/roster failed",
+            f"redis://:{sec}@cache.acmetransit.com:6379/0",
+            "mongodb+srv://cluster0.acmetransit.net/roster?retryWrites=true",
+            "git clone ssh://git@code.acmetransit.com/roster.git",
+        ):
+            for fn in (anon.text, anon.command, anon.excerpt):
+                with self.subTest(text=text, fn=fn.__name__):
+                    out = fn(text)
+                    self.assertNotIn("acmetransit", out)
+                    self.assertNotIn("roster", out)
+                    self.assertNotIn(sec, out)
+        self.assertEqual(
+            digest.Anonymizer(self.proj, {}).text(f"postgres://qa_app:{sec}@db.acmetransit.com:5432/roster"),
+            "postgres://<host-1>/w1",
+        )
+
+    def test_an_excerpt_redacts_quoted_text_past_an_apostrophe_a_length_or_the_logs_cut(self):
+        """Found by the audit: a quote ended at the first apostrophe (`can't`), a quote over 200 characters stayed,
+        and one the log's 400-character cut left open stayed: each from its first quote to the last of its kind on
+        the line, an unclosed one to the end."""
+        anon = digest.Anonymizer(self.proj, {})
+        long = "Northgate " * 30
+        for text in (
+            "run-cases: case TC-2 step 3: can't parse capture target 'Northgate crew roster total'",
+            "bug 'Depot manager can't reassign Northgate crews': no draft",
+            f"evidence: no element matches '{long}'",
+            f'evidence: no element matches "{long}"',
+            "evidence: no element matches 'Northgate crew roster tot",
+            'fill e5 "Northgate',
+        ):
+            with self.subTest(text=text[:40]):
+                out = anon.excerpt(text)
+                self.assertNotIn("Northgate", out)
+                self.assertIn("<redacted>", out)
+        self.assertEqual(
+            anon.excerpt("bug 'Depot can't move' and \"Northgate\" kept"), "bug '<redacted>' and '<redacted>' kept"
+        )
+
+    def test_a_stop_bounce_item_shows_no_quoted_text(self):
+        """Found by the audit: a stop_bounce item went through text(), not excerpt() as a notice's items do, so what
+        it quoted (a bug's title) reached the digest, and the bounce normalizer's quote stopped at an apostrophe."""
+        item = "bug 'Depot manager can't reassign Northgate crews' has no draft"
+        events = [
+            {"type": "stop_bounce", "agent": "qa-explorer", "kind": "verify_run", "items": [item], "ts": f"t{i}"}
+            for i in range(2)
+        ]
+        events.append({"type": "notice", "kind": "bounce_unresolved", "agent": "qa-explorer", "items": [item]})
+        md = digest.render_digest(events, digest.Anonymizer(self.proj, {}))
+        self.assertIn("Stop-Hook Bounces", md)
+        self.assertIn("`recurring_stop_bounces`", md)
+        self.assertNotIn("Northgate", md)
+        self.assertNotIn("Depot", md)
+
+    def test_a_command_aliases_a_one_level_relative_path(self):
+        """Found by the audit: a word that starts with `./` or `../` was kept whole as a path, and text() keeps a
+        short relative path, so a sibling repo's name (`../acme-billing-api`) reached the digest."""
+        anon = digest.Anonymizer(self.proj, {})
+        for cmd in (
+            "cd ../acme-billing-api && git status",
+            "./acme-billing-tool --help",
+            "ls ../../acme-billing-api/src",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("acme", anon.command(cmd))
+        self.assertEqual(
+            digest.Anonymizer(self.proj, {}).command("cd ../acme-billing-api && git status"), "cd ../w1 && git status"
+        )
+
+    def test_an_excerpt_shows_nothing_of_a_snapshot(self):
+        """Found by the audit: page text after `### Snapshot` (playwright-cli's output, the log's line breaks gone) is
+        unquoted, so it stayed in a failed call's excerpt."""
+        anon = digest.Anonymizer(self.proj, {})
+        out = anon.excerpt(
+            "### Page - Page URL: https://qa.example.com/depots ### Snapshot - paragraph [ref=e4]: Northgate Depot is closed"
+        )
+        self.assertNotIn("Northgate", out)
+        self.assertTrue(out.endswith("### Snapshot <redacted>"), out)
+
     def test_the_projects_qa_out_shows_under_the_project_alias(self):
         """A path in the project's qa-out shows as <project>/qa-out/… with the plugin's own names below it kept."""
         self.proj = self.t / "zone-planner"
