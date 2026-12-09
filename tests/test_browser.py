@@ -605,6 +605,28 @@ class RunCases(ScriptBase):
         lines = run_folder.browser_file(self.run_dir, slug, "auto-locators").read_text().splitlines()
         self.assertEqual({json.loads(x)["locator"] for x in lines}, {f'{frame}getByLabel("Time zone")'})
 
+    def test_a_locator_only_the_tool_reads_is_looked_for_in_the_briefs_frame_and_a_select_reads_its_choice(self):
+        """#245: a regex name runs on its own and read the top page only: a not-visible check passed while the heading
+        showed in the frame. #232: `text` on a select read every option, so a choice it did not show matched."""
+        slug = self.dispatch("/console/preferences")
+        frame = "locator('#prefs').contentFrame()."
+        with run_folder.brief(self.run_dir, slug).open("a") as f:
+            f.write(f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it\n")
+        self.open("/console/preferences")
+        script = {
+            "TC-1": [
+                {"check": 'getByRole("heading", { name: /Prefer/ })', "read": "visible", "expect": "false", "timeout": 1},
+                {"check": frame + 'getByLabel("Time zone")', "read": "text", "expect": "Europe/Madrid", "timeout": 1},
+                ["select", 'getByRole("combobox", { name: /Time/ })', "Europe/Madrid"],
+                {"check": frame + 'getByLabel("Time zone")', "read": "text", "expect": "Europe/Madrid", "timeout": 1},
+            ]
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn(f"step 1 check visible {frame}getByRole(\"heading\", {{ name: /Prefer/ }}): 'true' NO MATCH", out)
+        self.assertIn("step 2 check text " + frame + "getByLabel(\"Time zone\"): 'UTC' NO MATCH ('Europe/Madrid')", out)
+        self.assertNotIn("FAILED", out)
+        self.assertIn("step 4 check text " + frame + "getByLabel(\"Time zone\"): 'Europe/Madrid' match", out)
+
     def test_a_failing_case_keeps_its_capture_and_a_passing_one_takes_no_image(self):
         """A failing case with an inline capture step keeps TC-1-dropdown.png, taken before the next step; a passing
         case takes no image (2026-12-09: images only for what failed or was blocked)."""

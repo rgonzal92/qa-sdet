@@ -97,19 +97,34 @@ POLL, WAIT, MAX_WAIT = 0.3, 5, 8  # seconds between a check's reads; how long it
 BUDGET = 90  # seconds of steps a call: the explorer's Bash call stops at 120, and closing each case takes a few
 STEP_SECONDS, CLOSE_SECONDS = 30, 15
 MISSING = "does not match any elements"
-# a check's read, on the one element its locator names (a locator that matches several fails: narrow it)
+# a check's read, on the one element its locator names (a locator that matches several fails: narrow it). `text` is what
+# a person sees: a select's chosen option, a field's value (a password's as dots), else the element's text (#232: a
+# select's inner text is every option, a field's none)
 READ_JS = {
-    "text": "el.innerText ?? el.textContent ?? ''",
+    "text": "el.tagName === 'SELECT' ? [...el.selectedOptions].map(o => o.label).join(', ') "
+    ": el.tagName === 'TEXTAREA' ? String(el.value ?? '') "
+    ": el.tagName === 'INPUT' ? (/^(checkbox|radio)$/i.test(el.type) ? '' : /^password$/i.test(el.type) "
+    "? '\\u2022'.repeat(String(el.value ?? '').length) : String(el.value ?? '')) "
+    ": el.innerText ?? el.textContent ?? ''",
     "value": "el.tagName === 'SELECT' ? [...el.selectedOptions].map(o => o.text).join(', ') "
     ": /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '')",
     "visible": "String(el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, visibilityProperty: true}) "
     ": el.getClientRects().length > 0)",
 }
+# Whether a text holds the expected text as a whole, as _holds says: not inside a longer word or number (#233: "13"
+# matched "Rows: 130"). A letter or a digit is any script's (\p{L}, \p{N}), as Python's unicodedata reads it.
+HOLDS_JS = (
+    r"const holds = (g, w) => { const before = /[\p{L}\p{N}]$/u, after = /^[\p{L}\p{N}]/u, "
+    r"head = after.test(w), tail = before.test(w); "
+    r"for (let i = g.indexOf(w); i >= 0; i = g.indexOf(w, i + 1)) "
+    r"if (!(head && before.test(g.slice(0, i))) && !(tail && after.test(g.slice(i + w.length)))) return true; "
+    r"return false; };"
+)
 # The read, again every 100 ms in the page until it matches the expected value (as _matches does) or the time is up, or
 # the element leaves the page (a re-render: the next read finds the new one). One playwright-cli process a check, not
 # one every POLL. The expected value enters as JSON data; the locator is the eval's target, never code.
 READ_POLL_JS = (
-    "async el => {{ const read = () => {read}, want = {want}, end = Date.now() + {ms}; "
+    "async el => {{ {holds}const read = () => {read}, want = {want}, end = Date.now() + {ms}; "
     "const norm = s => String(s).split(/[\\s\\x1c-\\x1f\\u0085]+/).filter(Boolean).join(' '); "
     "const hit = v => want === null || ({contains}norm(v) === norm(want)); "
     "let v = read(); while (!hit(v) && el.isConnected && Date.now() < end) {{ "
@@ -169,7 +184,8 @@ class CaseRun:
 # EVIDENCE_RC runs), taken in the same call: a capture step's where it stands, and the case's at its first NO MATCH
 # (D.miss) right after that check; a pass takes none; D.mark: the style the browser draws their boxes in (no Pillow).
 # Every step, locator and value is JSON data (__DATA__), never code; the batch stops at the first step that fails. Its
-# answer: {out: [{k} | {k, v} | {k, capture: _shoot's answer} | {k, error, kind: missing|strict|invalid|ambiguous|other},
+# answer: {out: [{k} | {k, v} | {k, v?, capped} (a check whose wait the time cap cut: the batch stops there) |
+# {k, capture: _shoot's answer} | {k, error, kind: missing|strict|invalid|ambiguous|other},
 # each with frame/frame2: the D.frames prefix a locator that named no frame was found in], href, urls ({k: the URL its
 # step began on, when it changed}), miss? (the case's image, _shoot's answer), stopped? (the step the time cap kept from
 # starting)}. A read that found the element but could not finish (it left the page mid-read) keeps the value read before
@@ -183,8 +199,10 @@ BATCH_JS = r"""async page => { const D = __DATA__;
   const build = _build, near = _near, twice = _twice;  // a framed app's lookup (D.frames): evidence's own
   const nearLoc = async c => { const got = await near(c); return Array.isArray(got) ? got[0] : c; };
   // a step's loc (and loc2) as near finds it, polled until its wait ends; nowhere: an act is missing, a check reads once
-  // at its end (a negative check, the element gone from everywhere at once, reads it in the frame now)
-  const place = async s => { const until = Math.min(END, Date.now() + (s.read ? s.ms : 5000));
+  // at its end (a negative check, the element gone from everywhere at once, reads it in the frame now). A check keeps
+  // when its own wait ends (s.own): the call's cap may end it first
+  const place = async s => { const own = Date.now() + (s.read ? s.ms : 5000), until = Math.min(END, own);
+    if (s.read) s.own = own;
     const neg = (s.read === 'visible' && s.want === 'false') || (s.read === 'count' && s.want === '0');
     for (const [key, fk, tk] of [['loc', 'frame', 'target'], ['loc2', 'frame2', 'target2']]) {
       if (!s[key]) continue;
@@ -201,7 +219,8 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     try { L = s.loc ? build(s.loc) : null; if (s.loc2) build(s.loc2); } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
     return run(L); };
   const norm = v => String(v).split(/[\s\x1c-\x1f\u0085]+/).filter(Boolean).join(' ');
-  const matches = (read, v, want) => { const g = norm(v), w = norm(want); return read === 'text' && w ? g.includes(w) : g === w; };
+  __HOLDS__
+  const matches = (read, v, want) => { const g = norm(v), w = norm(want); return read === 'text' && w ? holds(g, w) : g === w; };
   const READ = {text: el => (__TEXT__), value: el => (__VALUE__), visible: el => (__VISIBLE__)};
   const value = async (L, read, ms) => { let n;
     try { n = await L.count(); } catch (e) { throw Object.assign(new Error(said(e)), {kind: 'invalid'}); }
@@ -209,11 +228,13 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (n === 0) return read === 'visible' ? 'false' : null;
     try { return String(await L.evaluate(READ[read], undefined, {timeout: Math.max(250, ms)})); }
     catch (e) { if (strict(e)) throw e; return undefined; } };
-  const check = async (s, L) => { const end = Math.min(END, Date.now() + s.ms); let v = null;
+  // a check polled until its value comes or its wait ends; one the call's cap ended (capped) has no result to judge
+  const check = async (s, L) => { const own = s.own || Date.now() + s.ms, end = Math.min(END, own); let v = null;
     for (;;) {
       try { const got = await value(L, s.read, end - Date.now()); if (got !== undefined) v = got; }
       catch (e) { return {k: s.k, error: said(e), kind: e.kind || (strict(e) ? 'strict' : 'other')}; }
       if (v !== null && (s.want === null || matches(s.read, v, s.want))) return {k: s.k, v};
+      if (Date.now() + 100 >= end && own > END) return {k: s.k, ...(v !== null ? {v} : {}), capped: true};
       if (Date.now() + 100 >= end) return v !== null ? {k: s.k, v} : {k: s.k, error: missing(s.target), kind: 'missing'};
       await sleep(100); } };
   const needDebounce = async next => {
@@ -280,7 +301,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (D.frames) Object.assign(r, {...(s.frame ? {frame: s.frame} : {}), ...(s.frame2 ? {frame2: s.frame2} : {}),
       ...(s.frame === '' ? {top: true} : {}), ...(s.frame2 === '' ? {top2: true} : {})});  // top: found in no frame
     out.push(r);
-    if (r.error) return done();
+    if (r.error || r.capped) return done();
     // the case's first NO MATCH (D.miss: none yet in an earlier batch): its image now, while what it read is there
     if (s.read && s.want !== null && !missed && !matches(s.read, r.v, s.want)) { missed = true;
       if (D.miss) res.miss = await shoot([{kind: 'locator', value: s.loc, raw: s.target}], D.miss.png, D.miss.plain); }
@@ -289,6 +310,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
 BATCH_JS = (
     BATCH_JS.replace("__BUILD__", evidence.LOCATOR_BUILD_JS)
     .replace("__HELPERS__", evidence.TARGET_HELPERS_JS)
+    .replace("__HOLDS__", HOLDS_JS)
     .replace("__TEXT__", READ_JS["text"])
     .replace("__VALUE__", READ_JS["value"])
     .replace("__VISIBLE__", READ_JS["visible"])
@@ -573,8 +595,11 @@ def _error(said: str) -> str:
 
 def read_js(read: str, want: str | None, ms: int) -> str:
     """The eval of a text, value or visible check: READ_POLL_JS for `ms` milliseconds at most."""
-    contains = "want ? norm(v).includes(norm(want)) : " if read == "text" else ""
-    return READ_POLL_JS.format(read=READ_JS[read], want=json.dumps(want), ms=ms, contains=contains)
+    text = read == "text"
+    contains = "want ? holds(norm(v), norm(want)) : " if text else ""
+    return READ_POLL_JS.format(
+        holds=f"{HOLDS_JS} " if text else "", read=READ_JS[read], want=json.dumps(want), ms=ms, contains=contains
+    )
 
 
 def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None, str]:
@@ -603,27 +628,67 @@ _WS_RE = re.compile(r"[\s\ufeff]+")
 
 
 def _matches(read: str, value: str, want: str) -> bool:
-    """A text holds the expected text (whitespace collapsed, as a person reads it; an empty expected text is an empty
-    text, not every text); a value, a count or visible is it."""
+    """A text holds the expected text as a whole word or number (_holds; whitespace collapsed, as a person reads it; an
+    empty expected text is an empty text, not every text); a value, a count or visible is it."""
     got, want = _WS_RE.sub(" ", value).strip(), _WS_RE.sub(" ", want).strip()
-    return want in got if read == "text" and want else got == want
+    return _holds(got, want) if read == "text" and want else got == want
 
 
-def check(step: dict, deadline: float) -> tuple[str | None, str]:
+def _holds(got: str, want: str) -> bool:
+    """Whether `got` holds `want` somewhere not inside a longer word or number: where `want` begins (or ends) with a
+    letter or a digit, the character before (after) it is none ("13" is not in "Rows: 130", "1 item" not in "11
+    items"). HOLDS_JS is the page's copy."""
+    import unicodedata
+
+    word = lambda c: bool(c) and unicodedata.category(c)[0] in "LN"
+    head, tail, n = word(want[:1]), word(want[-1:]), len(want)
+    i = got.find(want)
+    while i >= 0:
+        if not (head and word(got[i - 1 : i])) and not (tail and word(got[i + n : i + n + 1])):
+            return True
+        i = got.find(want, i + 1)
+    return False
+
+
+def _capped(value: object) -> str:
+    """Why a check the call's time cap cut is no result: what it read last, if anything."""
+    last = f"; last read {core.short(str(value), 200)!r}" if value is not None else ""
+    return f"not finished: time cap ({BUDGET} s a call){last}"
+
+
+def _places(loc: str, frames: tuple, end: float) -> tuple[list[str], str]:
+    """Where a step run on its own finds `loc` on a framed app (evidence.tool_places: each of the brief's frames, then
+    the top document, through the tool's own locator, as the batch's _near looks): (the targets, "") or ([], why)."""
+    found, closed = evidence.tool_places(loc, frames, _left(end))
+    return (found, "") if closed is None else ([], _error(closed.said))
+
+
+def check(step: dict, deadline: float, frames: tuple = ()) -> tuple[str | None, str, str]:
     """A check step: its value read until it matches `expect` (with none: until there is one) or its timeout ends; in the
     page once the element is there (read_js), again every POLL seconds while it is missing or after it left the page.
-    (the last value, "") then, a mismatch included: that is a result to judge. (None, why) when the element never
-    answered, or answered with an error no wait mends (several matches, a locator it can't parse)."""
+    On a framed app (`frames`) a bare locator is read where it is found (_places): in two places it fails; nowhere, a
+    negative check reads it in the first frame (it is not shown), any other in the top document (it is missing).
+    (the last value, "", the target read) then, a mismatch included: that is a result to judge. (None, why, target)
+    when the element never answered, or answered with an error no wait mends (several matches, a locator it can't
+    parse), or the call's time cap, not its own timeout, ended its wait (_capped: no result to judge)."""
     loc, read, want = step["check"], step["read"], step.get("expect")
-    end = min(deadline, time.monotonic() + float(step.get("timeout", WAIT)))
+    own = time.monotonic() + float(step.get("timeout", WAIT))
+    end = min(deadline, own)
+    negative = (read == "visible" and want == "false") or (read == "count" and want == "0")
     while True:
-        value, err = _read(loc, read, want, end)
+        found, err = _places(loc, frames, end)
+        if err or len(found) > 1:
+            return None, err or evidence.twice(loc, found), loc
+        target = found[0] if found else frames[0][0] + loc if negative else loc
+        value, err = _read(target, read, want, end)
         if err and MISSING not in err:
-            return None, err
+            return None, err, target
         if value is not None and (want is None or _matches(read, value, want)):
-            return value, ""
+            return value, "", target
+        if time.monotonic() + POLL >= end and own > deadline:
+            return None, _capped(value), target
         if time.monotonic() + POLL >= end:
-            return (value, "") if value is not None else (None, err)
+            return (value, "", target) if value is not None else (None, err, target)
         time.sleep(POLL)
 
 
@@ -800,20 +865,43 @@ def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
         st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
         return
     if isinstance(step, dict):
-        value, err = check(step, cr.deadline)
+        value, err, target = check(step, cr.deadline, cr.frames)
         if value is None:
             _stop(st, k, step, err)
         else:
-            _checked(cr, st, k, step, value)
+            _checked(cr, st, k, step | {"check": target}, value)  # as it was read: the case's image boxes it there
         return
     if step[0] in NAVIGATIONS:
         st.lines += _read_bodies(cr, f"step {k} {step[0]}")
+    placed, err = _placed(cr, step)
+    if err:
+        _stop(st, k, step, err)
+        return
     targeted = step[0] == "type" and len(_type_words(step)[0]) == 2
-    ok, said = _type_into(step, cr.deadline) if targeted else session.pw(step, _left(cr.deadline))
+    ok, said = _type_into(placed, cr.deadline) if targeted else session.pw(placed, _left(cr.deadline))
     if not ok:
         _stop(st, k, step, _error(said))
     elif step[0] == "find":
         st.lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
+
+
+def _placed(cr: CaseRun, step: list) -> tuple[list, str]:
+    """An act run on its own, its target locators (a drag's two) where they are on a framed app (_places), each looked
+    for again while it is nowhere, for 5 s at most as the batch waits (then as written: the tool says it is missing):
+    (the step to run, "") or (step, why: in two places, or the browser gone)."""
+    words = [i for i, w in enumerate(step) if i and not OPTION_RE.match(w)]
+    field = step[0] == "type" and len(words) == 2
+    out = list(step)
+    for i in words[: 2 if step[0] == "drag" else 1 if step[0] in _TARGETED or field else 0]:
+        until = min(cr.deadline, time.monotonic() + 5)
+        found, err = _places(step[i], cr.frames, until)
+        while not (err or found) and time.monotonic() + POLL < until:
+            time.sleep(POLL)
+            found, err = _places(step[i], cr.frames, until)
+        if err or len(found) > 1:
+            return step, err or evidence.twice(step[i], found)
+        out[i] = found[0] if found else step[i]
+    return out, ""
 
 
 def _type_into(step: list, deadline: float) -> tuple[bool, str]:
@@ -901,6 +989,9 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
             )
             st.hint = HINTS.get(str(r.get("kind")), "")
             return
+        if r.get("capped"):  # the call's time cap ended its wait: no result to judge, no NO MATCH
+            _stop(st, k, step, _capped(r.get("v")))
+            return
         if isinstance(step, dict):
             if "capture" in step:
                 cap = r.get("capture")
@@ -952,16 +1043,19 @@ def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
 
 def _passed(cr: CaseRun, st: CaseState) -> list[str]:
     """A passing case's last lines: its end URL, and no image. Its capture steps' images (taken before its result was
-    known) go with their lines, and so does an image under the case's own name an earlier call left (the report finds a
-    case's images by name, and would cite it for this pass): each removed as evidence.finish removes a failed image."""
+    known) go with their lines, and so does every image of the case an earlier call left, its own name's and its
+    captures' (#169: the report finds a case's images by name, results.case_evidence_paths, a sibling case's left
+    alone, and would cite them for this pass; never a bug's): each removed as evidence.finish removes a failed image."""
     why = "a passing case keeps no image"
     for shot, _ in st.captures:
         if shot is not None:
             evidence.finish(shot, None, why)
-    try:
-        evidence.finish(evidence.new_shot(run_folder.new_image(cr.run, cr.case_id), ""), None, why)
-    except core.BadInput:  # no evidence folder it may write in: no image of the case there either
-        pass
+    earlier = [Path(rel).name for rel in results.case_evidence_paths(cr.run, {"id": cr.case_id})]
+    for slug in ("", *(run_folder.image_slug(n, cr.case_id) for n in earlier if not run_folder.is_bug_image(n))):
+        try:
+            evidence.finish(evidence.new_shot(run_folder.new_image(cr.run, cr.case_id, slug or ""), ""), None, why)
+        except core.BadInput:  # no evidence folder it may write in, or a name it may not touch
+            pass
     dropped = {at for _, at in st.captures}
     lines = [line for i, line in enumerate(st.lines) if i not in dropped]
     return [*lines, f"  end: {st.href or _href() or '?'}"]

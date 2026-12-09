@@ -94,6 +94,8 @@ class Page:
                 return True, json.dumps(self.url) + "\n"
             if target in self.missing:
                 return False, f'### Error\n"{target}" does not match any elements.'
+            if js == evidence.PROBE_JS:  # where a bare locator is on a framed app: it is here
+                return True, json.dumps("found") + "\n"
             if "getBoundingClientRect" in js:  # evidence's read of a locator only the tool reads: its box
                 answer = json.dumps({"box": self.box, "href": self.url})
                 return (True, json.dumps(answer) + "\n") if self.box else (False, "### Error\nno box")
@@ -1628,15 +1630,15 @@ class NodeBatch(unittest.TestCase):
 
     SETTLE, FLUSH = 160, 20
 
-    def batch(self, scene, script, last=False, frames=None, miss=None):
+    def batch(self, scene, script, last=False, frames=None, miss=None, budget=5000):
         """BATCH_JS's answer, its log, its images' arguments (shots: evidence's _shoot faked) and the request listeners
         left, for the steps of script on the page scene sets (`last`: the case's last batch, D.last; `miss`: D.miss, the
-        image a case with no NO MATCH yet takes at its first)."""
+        image a case with no NO MATCH yet takes at its first; `budget`: the call's time cap, ms)."""
         items = [steps.batch_item(k, s) for k, s in enumerate(script, 1)]
         for it in items:
             if it and "capture" in it:
                 it["png"] = f"/tmp/cap-{it['k']}.png"
-        data = {"steps": items, "budget": 5000, "settle": self.SETTLE, "flush": self.FLUSH}
+        data = {"steps": items, "budget": budget, "settle": self.SETTLE, "flush": self.FLUSH}
         if last:
             data["last"] = True
         if miss:
@@ -1840,6 +1842,29 @@ class BatchFrames(NodeBatch):
         got = self.framed(scene, [["drag", "#card", "#done"]])
         self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP, "top2": True}])
         self.assertEqual(got["log"][self.find(got, "drag")[0]][1:4:2], ["#app >> #card", "#done"])
+
+
+class BatchTimeCap(NodeBatch):
+    """#170: a check that starts near the call's time cap had its wait cut at the cap and the value read then was
+    answered as its result, a NO MATCH with the mismatch's image. Its answer now says the cap cut it (capped)."""
+
+    SCENE = "state['#toast'] = {n: 1, visible: true, text: 'Saving'}; setTimeout(() => { state['#toast'].text = 'Saved'; }, 1000);"
+    CHECK = {"check": "#toast", "read": "text", "expect": "Saved", "timeout": 5}
+
+    def test_a_check_the_cap_cut_says_so_and_takes_no_mismatch_image(self):
+        for frames in (None, BatchFrames.FRAMES):
+            with self.subTest(frames=frames):
+                got = self.batch(self.SCENE, [self.CHECK], miss={"png": "/tmp/TC-1.png"}, budget=300, frames=frames)
+                (r,) = got["res"]["out"]
+                self.assertEqual((r.get("v"), r.get("capped")), ("Saving", True), got["res"])
+                self.assertEqual((got["shots"], "miss" in got["res"]), ([], False))
+
+    def test_a_check_its_own_timeout_ended_is_not_capped(self):
+        got = self.batch(self.SCENE, [self.CHECK | {"timeout": 0.2}], miss={"png": "/tmp/TC-1.png"}, budget=3000)
+        self.assertEqual(got["res"]["out"], [{"k": 1, "v": "Saving"}])
+        self.assertEqual(len(got["shots"]), 1)  # the NO MATCH's image
+        got = self.batch(self.SCENE, [self.CHECK], budget=3000)  # its value comes before the cap
+        self.assertEqual(got["res"]["out"], [{"k": 1, "v": "Saved"}])
 
 
 class BatchActs(NodeBatch):
@@ -2162,6 +2187,210 @@ class ParseLocator(unittest.TestCase):
             "getByLabel(`Name ${n}`)",
         ):
             self.assertIsNone(locators.parse_locator(loc), loc)
+
+
+class EarlierImages(RunCasesBase):
+    """The report finds a case's images by name (results.case_evidence_paths), so what a pass leaves in evidence/ is
+    cited for it: an earlier call's capture of the case (#169), and never a bug's image through a link (#171)."""
+
+    def evidence(self, *names):
+        ev = self.d / "evidence"
+        ev.mkdir(exist_ok=True)
+        for n in names:
+            (ev / n).write_bytes(sample_png(200, 120))
+        return ev
+
+    def test_a_pass_removes_every_image_an_earlier_call_took_of_the_case(self):
+        """#169: TC-1 failed in one call and its capture saved TC-1-menu.png; run again without that capture, it
+        passed, and the report cited TC-1-menu.png as the pass's evidence. A sibling case's images, another case's and
+        a bug's stay."""
+        plan = json.loads(run_folder.plan(self.d).read_text())
+        plan["cases"].append({**plan["cases"][0], "id": "TC-1-b", "title": "A sibling"})
+        run_folder.plan(self.d).write_text(json.dumps(plan))
+        ev = self.evidence("TC-1-menu.png", "tc-1-Old.PNG", "TC-1.png", "TC-1-b.png", "TC-1-b-x.png", "TC-2-x.png",
+                           "BUG-1.png")  # fmt: skip
+        check = {"check": STATUS, "read": "text", "expect": "Saved"}
+        code, out, _ = self.run_cases({"TC-1": [check]}, Page(self.clock, texts={STATUS: ["Saved"]}))
+        self.assertEqual(code, 0, out)
+        self.assertIn("'Saved' match", out)
+        self.assertEqual(results.case_evidence_paths(self.d, {"id": "TC-1"}), [])
+        self.assertEqual(
+            sorted(p.name for p in ev.iterdir()), ["BUG-1.png", "TC-1-b-x.png", "TC-1-b.png", "TC-2-x.png"]
+        )
+
+    def test_a_case_image_that_is_a_link_to_a_bug_image_never_touches_the_bug_image(self):
+        """#171: evidence/TC-1.png a link to BUG-1.png: a pass deleted BUG-1.png, a fail wrote the case's image over
+        it. The name as written is acted on: the link goes, or is replaced by the case's own image."""
+        ev = self.evidence("BUG-1.png")
+        bug, link = ev / "BUG-1.png", ev / "TC-1.png"
+        before = bug.read_bytes()
+        link.symlink_to("BUG-1.png")
+        check = {"check": STATUS, "read": "text", "expect": "Saved", "timeout": 1}
+        code, out, _ = self.run_cases({"TC-1": [check]}, Page(self.clock, texts={STATUS: ["Saved"]}))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(bug.read_bytes(), before)
+        self.assertFalse(link.is_symlink() or link.exists())
+        link.symlink_to("BUG-1.png")
+        code, out, _ = self.run_cases({"TC-1": [check]}, Page(self.clock, texts={STATUS: ["Saving"]}))
+        self.assertIn("NO MATCH", out)
+        self.assertIn(f"image: {link}", out)
+        self.assertEqual(bug.read_bytes(), before)
+        self.assertTrue(link.is_file() and not link.is_symlink())
+
+
+class TimeCap(RunCasesBase):
+    """#170: a check that starts near the end of the call's time cap has its wait cut by the cap, not its own timeout:
+    the value it read then is no result to judge. It fails as unfinished, never as a NO MATCH with a mismatch image."""
+
+    def test_a_check_the_cap_cut_is_not_finished_not_a_no_match(self):
+        check = {"check": STATUS, "read": "text", "expect": "Saved", "timeout": 5}
+        with mock.patch.object(steps, "BUDGET", 3):
+            code, out, page = self.run_cases({"TC-1": [check]}, Page(self.clock, texts={STATUS: ["Saving"]}))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("NO MATCH", out)
+        self.assertIn("FAILED step 1 check text getByRole('status'): not finished: time cap (3 s a call); "
+                      "last read 'Saving'", out)  # fmt: skip
+        self.assertEqual(page.shots, [])  # no box on the mismatched element: the page as the case stopped
+        self.assertEqual(page.verbs().count("screenshot"), 1)
+
+    def test_a_check_its_own_timeout_ended_is_still_a_no_match(self):
+        check = {"check": STATUS, "read": "text", "expect": "Saved", "timeout": 1}
+        with mock.patch.object(steps, "BUDGET", 30):
+            code, out, _ = self.run_cases({"TC-1": [check]}, Page(self.clock, texts={STATUS: ["Saving"]}))
+        self.assertIn("'Saving' NO MATCH ('Saved')", out)
+        self.assertNotIn("time cap", out)
+
+    def test_a_batch_check_the_cap_cut_is_not_finished(self):
+        steps_ = {"TC-1": [{"check": STATUS, "read": "text", "expect": "Saved", "timeout": 5}]}
+        answer = {"out": [{"k": 1, "v": "Saving", "capped": True}], "href": f"{BASE}/form"}
+        with mock.patch.object(steps, "BATCH", True):
+            code, out, page = self.run_cases(steps_, BatchPage(self.clock, [answer]))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("NO MATCH", out)
+        self.assertIn(f"FAILED step 1 check text {STATUS}: not finished: time cap", out)
+        self.assertEqual(page.verbs().count("screenshot"), 1)
+
+
+class TextChecks(unittest.TestCase):
+    """What a `text` check reads and when it matches: the text a person sees, a form control's shown value too (#232),
+    and the expected text contained in it as a whole word or number, never inside a longer one (#233). Python's
+    _matches and the page's two reads (BATCH_JS, READ_POLL_JS) agree."""
+
+    CASES = (  # (text read, expected, matches)
+        ("Rows: 130", "13", False),
+        ("11 items", "1 item", False),
+        ("Speed limit 45 km/h", "5 km/h", False),
+        ("Rows: 13", "13", True),
+        ("Saved 130", "Saved", True),
+        ("130 and then 13", "13", True),  # a later whole one
+        ("(13)", "13", True),
+        ("Saved!", "Saved", True),
+        ("Unsaved", "Saved", False),
+        ("Speed: 45 km/h", "/h", True),  # its edge is no word: nothing to keep apart
+        ("Größe 12", "Größe", True),
+        ("Größer", "Größe", False),
+        ("Total: 1 234", "1 234", True),
+        ("x", "", False),
+        ("", "", True),
+    )
+
+    def test_a_text_holds_the_expected_text_as_a_whole_word_or_number(self):
+        for value, want, hit in self.CASES:
+            with self.subTest(value=value, want=want):
+                self.assertIs(steps._matches("text", value, want), hit)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the page's reads")
+    def test_the_pages_reads_agree_with_python(self):
+        """BATCH_JS's matches, and READ_POLL_JS's wait: a read that matches returns at once, one that doesn't waits its
+        whole time (400 ms)."""
+        pairs = json.dumps([[v, w] for v, w, _ in self.CASES])
+        matches = steps.BATCH_JS.split("const matches = ", 1)[1].split(";\n", 1)[0]
+        js = (
+            "const norm = v => String(v).split(/[\\s\\x1c-\\x1f\\u0085]+/).filter(Boolean).join(' ');\n"
+            f"{steps.HOLDS_JS}\nconst matches = {matches};\n"
+            f"const polls = {json.dumps([steps.read_js('text', w, 400) for _, w, _ in self.CASES])}.map(s => eval(s));\n"
+            f"const t0 = Date.now();\nPromise.all({pairs}.map(([v, w], i) => polls[i]({{isConnected: true, "
+            "innerText: v}).then(r => [matches('text', v, w), Date.now() - t0 < 200 && JSON.parse(r).v === v])))"
+            ".then(r => console.log(JSON.stringify(r)));"
+        )
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [[hit, hit] for _, _, hit in self.CASES])
+        self.assertIn("holds(norm(v), norm(want))", steps.read_js("text", "13", 300))
+        self.assertNotIn("holds(", steps.read_js("value", "13", 300))  # a value is the expected value whole
+
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the page's read")
+    def test_a_form_control_reads_what_a_person_sees(self):
+        """#232: `text` read a select's every option and an input's or a text area's empty inner text, so `expect:
+        "Open"` matched a select showing Closed, and `expect: ""` a field holding text."""
+        els = {
+            "select": "{tagName: 'SELECT', innerText: 'Open\\nClosed', selectedOptions: [{label: 'Closed', text: 'Closed'}]}",
+            "multi": "{tagName: 'SELECT', innerText: 'A\\nB\\nC', selectedOptions: [{label: 'A', text: 'A'}, {label: 'C', text: 'C'}]}",
+            "input": "{tagName: 'INPUT', type: 'text', value: 'Speed 13', innerText: ''}",
+            "textarea": "{tagName: 'TEXTAREA', value: 'typed later', innerText: 'as loaded'}",
+            "button": "{tagName: 'INPUT', type: 'submit', value: 'Save', innerText: ''}",
+            "box": "{tagName: 'INPUT', type: 'checkbox', value: 'on', innerText: ''}",
+            "password": "{tagName: 'INPUT', type: 'password', value: 'hunter2', innerText: ''}",
+            "div": "{tagName: 'DIV', innerText: 'Shown text', textContent: 'Shown text and hidden'}",
+        }  # fmt: skip
+        read = steps.READ_JS["text"]
+        js = f"console.log(JSON.stringify({{{', '.join(f'{k}: (el => ({read}))({v})' for k, v in els.items())}}}))"
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(
+            json.loads(out.stdout),
+            {"select": "Closed", "multi": "A, C", "input": "Speed 13", "textarea": "typed later", "button": "Save",
+             "box": "", "password": "•" * 7, "div": "Shown text"},
+        )  # fmt: skip
+
+
+FRAME = "locator('#module').contentFrame()."
+REGEX = "getByText(/Device offline/)"
+
+
+class FramedStepPath(RunCasesBase):
+    """#245: a step the batch can't carry (a regex name, an option the batch doesn't read) runs on its own, and read
+    the top page only: on a framed app a not-visible check passed while the element showed in the frame. Its bare
+    locator is looked for in the brief's frames and the top document, as the batch looks, through the tool's own read."""
+
+    def setUp(self):
+        super().setUp()
+        brief(self.d, extra=NOTHING + f"FRAME: this page loads in a frame: put `{FRAME}` in front of a locator\n")
+
+    def test_a_not_visible_check_reads_in_the_frame_it_is_shown_in(self):
+        page = Page(self.clock, texts={FRAME + REGEX: ["true"]}, missing={REGEX})
+        check = {"check": REGEX, "read": "visible", "expect": "false", "timeout": 1}
+        code, out, page = self.run_cases({"TC-1": [check]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"step 1 check visible {FRAME}{REGEX}: 'true' NO MATCH ('false')", out)
+        reads = [c[3] for c in page.calls if c[:2] == ["--raw", "eval"] and "const read" in c[2]]
+        self.assertEqual(reads, [FRAME + REGEX])
+
+    def test_one_found_nowhere_is_not_shown_and_a_shown_one_is_read_where_it_is(self):
+        page = Page(self.clock, missing={REGEX, FRAME + REGEX})
+        check = {"check": REGEX, "read": "visible", "expect": "false", "timeout": 1}
+        code, out, _ = self.run_cases({"TC-1": [check]}, page)
+        self.assertIn(f"{REGEX}: 'false' match", out)
+        page = Page(self.clock, texts={REGEX: ["Device offline"]}, missing={FRAME + REGEX})
+        code, out, _ = self.run_cases({"TC-1": [check | {"read": "text", "expect": "Device offline"}]}, page)
+        self.assertIn(f"step 1 check text {REGEX}: 'Device offline' match", out)  # the shell's own
+
+    def test_an_act_runs_in_the_frame_and_one_in_both_places_runs_in_neither(self):
+        save = "getByRole('button', { name: /Save/i })"
+        code, out, page = self.run_cases({"TC-1": [["click", save]]}, Page(self.clock, missing={save}))
+        self.assertEqual(code, 0, out)
+        self.assertIn(["click", FRAME + save], page.calls)
+        self.assertNotIn("FAILED", out)
+        code, out, page = self.run_cases({"TC-1": [["click", save]]}, Page(self.clock))
+        self.assertIn(f"FAILED step 1 click {save}: \"{save}\" matches in `{FRAME}` and the page outside its frames",
+                      out)  # fmt: skip
+        self.assertFalse([c for c in page.calls if c[0] == "click"])
+
+    def test_a_count_counts_in_the_frame_the_locator_is_in(self):
+        page = Page(self.clock, counts={"option": 2}, missing={"getByRole('option')"})  # BATCH False: on its own
+        code, out, page = self.run_cases({"TC-1": [{"check": "getByRole('option')", "read": "count"}]}, page)
+        self.assertEqual(page.counted, [([[["css", "#module"], None]], ["role", "option", None, False])])
+        self.assertIn(f"check count {FRAME}getByRole('option'): '2'", out)
 
 
 if __name__ == "__main__":
