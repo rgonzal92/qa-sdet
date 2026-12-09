@@ -871,7 +871,7 @@ class Scan(CodeMapCase):
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.assertEqual(cli.run_cmd(self.con, "codemap-scan", [f"--out={self.out}", str(FIX)]), 0)
+            self.assertEqual(cli.main(["codemap-scan", f"--out={self.out}", str(FIX)]), 0)
         self.assertEqual(json.loads(buf.getvalue())["skipped"], [])
         self.assertTrue((self.out / "scan-frontend.json").exists())
         self.assertIn(
@@ -889,7 +889,7 @@ class InitDir(CodeMapCase):
         proj = self.t / "proj"
         buf = io.StringIO()
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(proj)}), contextlib.redirect_stdout(buf):
-            self.assertEqual(cli.run_cmd(self.con, "codemap-scan", [str(FIX)]), 0)
+            self.assertEqual(cli.main(["codemap-scan", str(FIX)]), 0)
         init = core.qa_out_of(proj) / "init"
         out = json.loads(buf.getvalue())
         self.assertEqual(out["init_dir"], str(init))
@@ -897,7 +897,7 @@ class InitDir(CodeMapCase):
         self.assertTrue(all(m["out"].startswith(str(init) + "/") for m in out["areas"]["frontend"]["mappers"]))
         given = self.t / "elsewhere"
         with contextlib.redirect_stdout(io.StringIO()) as b2:
-            cli.run_cmd(self.con, "codemap-scan", [f"--out={given}", str(FIX)])
+            cli.main(["codemap-scan", f"--out={given}", str(FIX)])
         self.assertEqual(json.loads(b2.getvalue())["init_dir"], str(given.resolve()))
 
 
