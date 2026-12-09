@@ -42,8 +42,8 @@ def checked(verdict="", match="PROJ-70", **search):
 
 class Matrix(Base):
     """bug_standing.of: one closed standing per Bug, first match wins: filed here, in Jira (memory's link or its hash's
-    key), to check (not CONFIRMED, no BUG-n or no draft), the duplicate verdict that counts (duplicate, regression,
-    likely duplicate), else to file; the check-first reasons and `seen before` ride beside it."""
+    key), to check (not CONFIRMED or no BUG-n), the duplicate verdict that counts (duplicate, regression; with its draft,
+    likely duplicate), to check (no draft), else to file; the check-first reasons and `seen before` ride beside it."""
 
     def setUp(self):
         super().setUp()
@@ -145,15 +145,30 @@ class Matrix(Base):
         self.assertEqual(bug_standing.check_of("BUG-1", [entry()], dups).assessment.verdict, "confirmed_duplicate")
         self.assertIsNone(bug_standing.check_of("BUG-2", two, dups))
 
-    def test_a_bug_with_no_confirmed_draft_is_to_check(self):
+    def test_a_bug_that_is_not_confirmed_or_has_no_draft_is_to_check(self):
         dups = {"BUG-1": checked("confirmed_duplicate")}
-        self.assertEqual(self.of(entry(classification="SUSPECTED")).standing, "to check")
+        self.assertEqual(self.of(entry(classification="SUSPECTED"), dups=dups).standing, "to check")
         self.assertEqual(self.of(entry(id="")).standing, "to check")
         self.assertEqual(self.of(entry(classification="SUSPECTED"), states={self.h: state()}).standing, "filed here")
         (self.d / "bugs/BUG-1.md").unlink()
-        self.assertEqual(self.of(dups=dups).standing, "to check")  # a verdict judges a draft: none here
+        self.assertEqual(self.of().standing, "to check")
         self.assertIsNone(self.of().draft)
         self.assertEqual(self.of(states={self.h: state(seen=("r0", "r1"), filed=("r0",))}).standing, "in Jira")
+
+    def test_a_confirmed_duplicate_or_regression_counts_without_its_draft_file(self):
+        """The verdict says where a CONFIRMED bug stands with Jira whether or not its draft is still on disk; a likely
+        duplicate asks for a check before filing, and with no draft there is nothing to file."""
+        (self.d / "bugs/BUG-1.md").unlink()
+        for verdict, standing, key in (
+            ("confirmed_duplicate", "duplicate", "PROJ-70"),
+            ("regression", "regression", "PROJ-70"),
+            ("likely_duplicate", "to check", ""),
+            ("related_distinct", "to check", ""),
+        ):
+            with self.subTest(verdict=verdict):
+                bug = self.of(dups={"BUG-1": checked(verdict)})
+                self.assertEqual((bug.standing, bug.jira_key, bug.draft), (standing, key, None))
+        self.assertEqual(bug_standing.unfiled([self.of(dups={"BUG-1": checked("confirmed_duplicate")})]), [])
 
     def test_memorys_link_beats_a_duplicate_verdict(self):
         dups = {"BUG-1": checked("confirmed_duplicate")}
@@ -318,6 +333,21 @@ class AddedToTheIssueItMatched(Base):
         self.assertIn(
             "\n**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131 (PROJ-77)\n", self.rendered("PROJ-70")
         )
+
+
+class DuplicateWithNoDraftFile(Base):
+    def test_every_output_says_the_issue_it_duplicates(self):
+        """Was: the Jira comment said `New finding: BUG-1` and the handoff `Check the bug`."""
+        d = self.rundir("2026-12-09-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", FAILING_RUN)])
+        said = DupAssessment(verdict="confirmed_duplicate", match="PROJ-70", reason="same")
+        jira_dups.save_dups_v2(d, {"BUG-1": DupSearchResult(status="complete", assessment=said)})
+        report.write_report(d)
+        self.assertIn("\n**Defects**\n\n- Known issue: PROJ-70 (HIGH) Speed accepts 131\n", (d / "JIRA.md").read_text())
+        handoff = report.render_handoff(d)
+        self.assertIn("1. Duplicate of PROJ-70 (comment if new evidence applies): ", handoff)
+        self.assertNotIn("Check the bug", handoff)
+        self.assertNotIn("--key PROJ-70", handoff)  # no draft to add there
+        self.assertNotIn("workitem create", handoff)
 
 
 class SharedBugId(StageBase):
