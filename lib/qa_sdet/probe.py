@@ -463,11 +463,11 @@ BROKEN_JS = r"""(() => { const kinds = {}, order = [], CAP = 3, vis = el => { if
     g.n++; if (g.items.length < CAP && !g.seen.has(v)) { g.seen.add(v); g.items.push(v); } };
   const bad = /\b(NaN|undefined|Invalid Date)\b|\[object Object\]/, tpl = /\{\{[^}]{1,60}\}\}|\x24\{[^}]{1,60}\}|\{\d\}/,
     key = /\b(?:errors?|labels?|common|messages?|validation|buttons?|tooltips?|placeholders?)(?:\.[a-z][a-z0-9_-]*)+\b/, zero = /\b0 \w+ (?:shown|found|loaded)\b/i,
-    iso = /\b\d{4}-\d\d-\d\dT\d\d:\d\d/, name = /\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/, pct = /(\d{3,})(?:[.,]\d+)?\s?%/;
+    iso = /\b\d{4}-\d\d-\d\dT\d\d:\d\d/, name = /\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/, pct = /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?!\d)|\d+)([.,]\d+)?\s?%/g;
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n; (n = w.nextNode());) { const t = n.textContent.trim(), p = n.parentElement; if (!t || !p || /^(SCRIPT|STYLE|TEXTAREA|PRE|CODE|NOSCRIPT)$/.test(p.tagName) || !vis(p)) continue;
     if (bad.test(t)) add('text', t.slice(0, 80)); if (tpl.test(t) || key.test(t)) add('leaked template or key', t.slice(0, 80)); if (zero.test(t)) add('zero count (see the request behind it)', t.slice(0, 60));
-    if (iso.test(t)) add('raw timestamp', t.slice(0, 60)); if (name.test(t)) add('internal name', t.slice(0, 60)); const m = t.match(pct); if (m && +m[1] > 100) add('over 100%', t.slice(0, 60)); }
+    if (iso.test(t)) add('raw timestamp', t.slice(0, 60)); if (name.test(t)) add('internal name', t.slice(0, 60)); if ([...t.matchAll(pct)].some(m => +(m[1].replace(/,/g, '') + (m[2] || '').replace(',', '.')) > 100)) add('over 100%', t.slice(0, 60)); }
   for (const i of document.images) if (i.complete && !i.naturalWidth && vis(i)) add('broken image', (i.alt || i.src).slice(0, 80));
   if (document.documentElement.scrollWidth > innerWidth + 2) add('wider than the window', '');
   for (const b of document.querySelectorAll('[aria-busy=true]')) if (vis(b)) add('still busy', b.id || b.tagName);

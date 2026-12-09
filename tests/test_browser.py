@@ -1194,6 +1194,13 @@ class Probe(BrowserBase):
         self.pw("click", "getByRole('link', { name: 'Summary' })")
         self.assertIn("over 100%: Active: 8 (800%)", self.probe())
 
+    def test_a_percentage_is_read_whole_with_its_decimals(self):  # issue #235
+        self.open("/form.html")
+        texts = ("Error rate 0.125%", "Battery 2.500%", "Load 100.5%", "Load 250%", "Share 99,5%", "Growth 1,250%")
+        self.js(f"document.body.innerHTML = {json.dumps(''.join(f'<p>{t}</p>' for t in texts))}")
+        hits = [h for h in json.loads(self.js(f"JSON.stringify({probe.BROKEN_JS})")) if h.startswith("over 100%")]
+        self.assertEqual(hits, ["over 100%: Load 100.5%", "over 100%: Load 250%", "over 100%: Growth 1,250%"])
+
 
 class PageProbe(BrowserBase):
     """`qa-mem probe <kind>` on the fixture pages: the planted bugs it must catch, the frames it reads by itself."""
