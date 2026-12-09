@@ -2127,3 +2127,103 @@ class RouteWalk(Base):
         self.assertEqual(found["pruned_hubs"], [])
         self.assertIn("src/GenericTable.js", [c["file"] for c in found["components"]])
         self.assertIn("/other", [r["route"] for r in found["routes"]])
+
+    def test_source_routes_records_each_router_file_not_last_repo_file(self):
+        """source_routes must attribute every route to its own router file even when non-router files sort after it."""
+        from qa_sdet import consumers
+
+        repo = self.repo(
+            {
+                "src/a_routes.tsx": (
+                    "import { Zones } from './pages/Zones';\n"
+                    "export const aRoutes = createBrowserRouter([{ path: '/zones', element: <Zones /> }]);\n"
+                ),
+                "src/b_routes.tsx": (
+                    "import { Reports } from './pages/Reports';\n"
+                    "export const bRoutes = createBrowserRouter([{ path: '/reports', element: <Reports /> }]);\n"
+                ),
+                "src/pages/Zones.tsx": "export const Zones = () => null;\n",
+                "src/pages/Reports.tsx": "export const Reports = () => null;\n",
+                "src/z_utils.ts": "export const fmt = (v: string) => v.trim();\n",
+            },
+            name="source_routes_where",
+        )
+        got = {r["route"]: r["file"] for r in consumers.source_routes([str(repo)])}
+        self.assertEqual(got, {"/zones": "src/a_routes.tsx", "/reports": "src/b_routes.tsx"})
+
+    def test_readers_tracks_named_default_exports_and_dollar_prefixed_exports(self):
+        """Narrowing keeps 'default' as export key while seeding its local function/class name, and matches $ exports."""
+        from qa_sdet import consumers
+
+        named_default = consumers.parse(
+            "/r/fmt.ts",
+            "export const LIMIT = 100;\n"
+            "export default function formatSpeed(v: number) {\n"
+            "  return Math.min(v, LIMIT);\n"
+            "}\n"
+            "export function renderBadge(v: number) {\n"
+            "  return `${formatSpeed(v)} km/h`;\n"
+            "}\n"
+            "export function unrelated() {\n"
+            "  return 1;\n"
+            "}\n",
+        )
+        self.assertEqual(consumers._readers(named_default, {"default"}), {"default", "renderBadge"})
+        self.assertEqual(consumers._readers(named_default, {"LIMIT"}), {"LIMIT", "default", "renderBadge"})
+
+        named_cls = consumers.parse(
+            "/r/cls.ts",
+            "export default class ZoneHelper {\n  static clamp(v: number) { return v; }\n}\n"
+            "export const useZone = (v: number) => ZoneHelper.clamp(v);\n",
+        )
+        self.assertEqual(consumers._readers(named_cls, {"default"}), {"default", "useZone"})
+
+        anon_extends = consumers.parse(
+            "/r/ext.ts",
+            "class Base {}\nexport default class extends Base {}\nexport class Other extends Base {}\n",
+        )
+        self.assertEqual(consumers._readers(anon_extends, {"default"}), {"default"})
+
+        dollar = consumers.parse(
+            "/r/dollar.ts",
+            "export const $limit = 10;\n"
+            "export const limit = 20;\n"
+            "export function checkDollar(v: number) { return v > $limit; }\n"
+            "export function checkPlain(v: number) { return v > limit; }\n",
+        )
+        self.assertEqual(consumers._readers(dollar, {"$limit"}), {"$limit", "checkDollar"})
+        self.assertEqual(consumers._readers(dollar, {"limit"}), {"limit", "checkPlain"})
+
+    def test_cross_and_find_down_avoid_duplicate_repo_scans(self):
+        """cross() caches _operations_with_spreads once per call; find_down() runs _rest_calls once."""
+        from qa_sdet import consumers
+
+        app = self.repo(
+            {
+                "backend/ZonesResolver.cs": (
+                    '[ExtendObjectType("Query")]\n'
+                    "public class ZonesResolver { public Task<List<Zone>> GetZonesAsync() => null; }\n"
+                ),
+                "frontend/src/pages/Zones.js": (
+                    'export const Zones = () => { fetch("/api/zones"); return gql`query ZoneList { ...MissingFrag }`; };\n'
+                ),
+                "frontend/src/routes.js": (
+                    "import { Zones } from './pages/Zones';\n"
+                    "export const r = createBrowserRouter([{ path: '/zones', element: <Zones /> }]);\n"
+                ),
+            },
+            name="dedup_scans",
+        )
+        idx = consumers.Index([str(app)])
+        resolver = os.path.realpath(app / "backend/ZonesResolver.cs")
+        with mock.patch.object(
+            consumers, "_operations_with_spreads", wraps=consumers._operations_with_spreads
+        ) as ops_spy:
+            crossed = consumers.cross(idx, [resolver])
+        self.assertEqual(ops_spy.call_count, 1)
+        self.assertTrue(any(s.kind == "graphql-fragment" for s in crossed.uncalled_endpoints))
+
+        with mock.patch.object(consumers, "_rest_calls", wraps=consumers._rest_calls) as rest_spy:
+            down = consumers.find_down([], [str(app)], route="/zones")
+        self.assertEqual(rest_spy.call_count, 1)
+        self.assertIn("GET /api/zones", down["endpoints"])

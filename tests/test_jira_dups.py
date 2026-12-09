@@ -1170,6 +1170,22 @@ class CacheAndAssessments(Base):
         self.assertEqual(res["BUG-2"].status, "complete")
         self.assertFalse(any("auth login" in e for e in res["BUG-1"].errors))
 
+    def test_route_terms_keeps_spa_hash_hashbang_and_section_routes(self):
+        """SPA hash, hashbang and sectionHosts routes keep their page/section area terms instead of stripping '#'."""
+        self.assertEqual(jira_dups._route_terms(["/#/speed-zones/42"]), ["speed", "zones"])
+        self.assertEqual(jira_dups._route_terms(["/#!/incidents/create"]), ["incidents", "create"])
+        self.config(sectionHosts=["/workspace"])
+        core.reset_section_hosts()
+        try:
+            self.assertEqual(
+                jira_dups._route_terms(["/workspace#/section/group-a/faults"]),
+                ["workspace", "group", "faults"],
+            )
+        finally:
+            core.reset_section_hosts()
+        sigs = jira_dups.extract_signals("# Limit saves 131", route="/#/speed-zones/42")
+        self.assertEqual(sigs.area_terms, ("speed", "zones"))
+
 
 if __name__ == "__main__":
     unittest.main()

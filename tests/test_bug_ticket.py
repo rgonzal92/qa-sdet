@@ -956,6 +956,39 @@ class DuplicateDetection(Base):
         self.assertEqual(ctx["jira_duplicates"]["project"], "PROJ,OPS")
         self.assertTrue(calls)
 
+    def test_archived_ticket_draft_keeps_run_context_attachments_and_run_scoped_stage_name(self):
+        """Archived ticket drafts under qa-out/archive/<KEY>-<slug>/bugs/ keep full run context and run-scoped stage name."""
+        self.config(jiraProject="PROJ", jiraKeyPrefix="PROJ")
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        run = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "bug": "BUG-1"}], "bugs": [bug]}
+        archived = self.rundir("archive/PROJ-1-login", plan=PLAN1, runs=[("form", run)])
+        draft = archived / "bugs/BUG-1.md"
+        draft.write_text("# Speed accepts 131\n\n## Actual\nIt saves 131.\n")
+        (archived / "evidence/BUG-1.png").write_bytes(b"png")
+        self.assertFalse(core.is_run_dir(archived))
+        self.assertTrue(bug_ticket._is_draft_dir(archived))
+
+        # Symlinked folder under qa-out/archive/ is never treated as a draft dir
+        link = self.proj / "qa-out/archive/PROJ-1-link"
+        link.symlink_to(archived)
+        self.assertFalse(bug_ticket._is_draft_dir(link))
+
+        for req in (
+            bug_ticket.ContextRequest(ticket="PROJ-1", bug="BUG-1", dup_check=False),
+            bug_ticket.ContextRequest(file=str(draft), dup_check=False),
+        ):
+            ctx = bug_ticket.bug_context(self.proj, req)
+            self.assertEqual(ctx["source"]["kind"], "draft")
+            self.assertIsNotNone(ctx["run"])
+            self.assertEqual(ctx["run"]["tickets"], ["PROJ-1"])
+            self.assertEqual(ctx["run"]["entry"]["title"], "Speed accepts 131")
+            self.assertEqual([c["id"] for c in ctx["run"]["failed_cases"]], ["TC-2"])
+            self.assertEqual(ctx["link_ticket"], "PROJ-1")
+            self.assertIn(str((archived / "evidence/BUG-1.png").resolve()), ctx["manual_attachments"])
+
+        staged = bug_ticket.stage_ticket(self.proj, bug_ticket.StageRequest(ticket=str(draft)))
+        self.assertEqual(Path(staged["staged"]).name, "PROJ-1-login-BUG-1.json")
+
 
 if __name__ == "__main__":
     unittest.main()

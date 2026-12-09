@@ -634,6 +634,79 @@ class ConsumersDownCli(Base):
         self.assertTrue(res2["capped"])
         self.assertTrue(any(u["kind"] == "hop-cap" for u in res2["unresolved"]))
 
+    def test_same_repo_terms_are_scoped_per_repo_across_bff_and_downstream_service(self):
+        """Same-repo injected service/validator terms searched in bff-api must not suppress matching names in zones-api."""
+        ws = self.t / "ws_multi_scope"
+        bff = ws / "bff-api"
+        zones = ws / "zones-api"
+
+        _write(
+            bff,
+            "Resolvers/ZonesResolver.cs",
+            """
+            [ExtendObjectType(OperationTypeNames.Mutation)]
+            public class ZonesResolver {
+                private readonly IZoneService _svc;
+                public ZonesResolver(IZoneService svc) { _svc = svc; }
+                public Task<ZoneDto> UpdateZone(ZoneInput input) => _svc.UpdateAsync(input);
+            }
+            """,
+        )
+        _write(
+            bff,
+            "Services/ZoneService.cs",
+            """
+            public class ZoneService : IZoneService {
+                public Task<ZoneDto> UpdateAsync(ZoneInput input) =>
+                    _http.PostAsJsonAsync("/api/v1/zones/update", input);
+            }
+            """,
+        )
+        _write(
+            bff,
+            "Validators/ZoneInputValidator.cs",
+            "public class ZoneInputValidator : AbstractValidator<ZoneInput> { public ZoneInputValidator() { RuleFor(x => x.Name).NotEmpty(); } }\n",
+        )
+
+        _write(
+            zones,
+            "Controllers/ZonesController.cs",
+            """
+            [Route("api/v1/zones")]
+            public class ZonesController {
+                private readonly IZoneService _svc;
+                public ZonesController(IZoneService svc) { _svc = svc; }
+                [HttpPost("update")]
+                public Task<IActionResult> Update([FromBody] ZoneInput input) => _svc.UpdateAsync(input);
+            }
+            """,
+        )
+        _write(
+            zones,
+            "Services/ZoneService.cs",
+            "public class ZoneService : IZoneService { public Task<IActionResult> UpdateAsync(ZoneInput input) => null; }\n",
+        )
+        _write(
+            zones,
+            "Validators/ZoneInputValidator.cs",
+            "public class ZoneInputValidator : AbstractValidator<ZoneInput> { public ZoneInputValidator() { RuleFor(x => x.Limit).LessThanOrEqualTo(130); } }\n",
+        )
+
+        res = backend_trace.chase(
+            [str(ws)],
+            backend_trace.ChaseQuery(operations={"UpdateZone": ("updateZone",)}),
+        )
+        found = {(Path(f["repo"]).name, f["file"]) for f in res["files"]}
+        for want in (
+            ("bff-api", "Resolvers/ZonesResolver.cs"),
+            ("bff-api", "Services/ZoneService.cs"),
+            ("bff-api", "Validators/ZoneInputValidator.cs"),
+            ("zones-api", "Controllers/ZonesController.cs"),
+            ("zones-api", "Services/ZoneService.cs"),
+            ("zones-api", "Validators/ZoneInputValidator.cs"),
+        ):
+            self.assertIn(want, found, found)
+
 
 if __name__ == "__main__":
     unittest.main()

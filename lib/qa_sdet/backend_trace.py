@@ -634,13 +634,13 @@ def chase(
 
     found_order: list[JsonObj] = []
     visited: set[tuple[str, str]] = set()
-    searched_terms: set[str] = set()
+    searched_terms: set[tuple[str, str]] = set()
     utf16_cache: dict[str, tuple[str, ...]] = {}
     queue: deque[tuple[str, str, int, str, str]] = deque()  # (repo, rel, hop, via, matched_term)
 
     # Hop 1 across all discovered repos, structurally filtered and ranked before enqueueing
     seed_map = {t: (why, tier) for t, why, tier in seeds}
-    searched_terms.update(seed_map)
+    searched_terms.update(("*", t) for t in seed_map)
     for repo, rel, hit_term, hit_why in _rank_hop1(
         _search_repos(repos, seed_map.keys(), forbidden, utf16_cache), seed_map
     ):
@@ -679,7 +679,11 @@ def chase(
             }
         )
         next_terms, _ = _extract_next_hops(repo, rel, text, unresolved)
-        unseen_next = [(term, why, same_only) for term, why, same_only in next_terms if term not in searched_terms]
+        unseen_next = [
+            (term, why, same_only)
+            for term, why, same_only in next_terms
+            if ("*", term) not in searched_terms and not (same_only and (repo, term) in searched_terms)
+        ]
         if hop >= max_hops:
             if unseen_next:
                 capped = True
@@ -697,9 +701,9 @@ def chase(
         batch_same: dict[str, str] = {}
         batch_all: dict[str, str] = {}
         for term, why, same_only in unseen_next:
-            if term in searched_terms:
+            if ("*", term) in searched_terms or (same_only and (repo, term) in searched_terms):
                 continue
-            searched_terms.add(term)
+            searched_terms.add((repo if same_only else "*", term))
             if same_only:
                 batch_same[term] = why
             else:
@@ -756,6 +760,8 @@ def chase(
             }
             if missed_same:
                 other = [r for r in repos if r != repo]
+                if other:
+                    searched_terms.update(("*", t) for t in missed_same)
                 got_sib = (
                     enqueue(_search_repos(other, missed_same.keys(), forbidden, utf16_cache), missed_same, hop + 1)
                     if other

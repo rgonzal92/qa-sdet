@@ -627,21 +627,6 @@ def _read_bindings(con):
     return out
 
 
-def shell_home(con, route):
-    """(repo, folder) of the shell menu file that binds `route` to a module, or None for a page no menu binds. The
-    folder is the shell's own source ('' when the menu sits at the top of the repo, or in its public/ folder there):
-    a row from outside it is the module's."""
-    row = con.execute(
-        "SELECT repo, src FROM codemap WHERE page=? AND kind='route' AND value LIKE 'module %at %' LIMIT 1", (route,)
-    ).fetchone()
-    if not row:
-        return None
-    folder = os.path.dirname(row["src"])
-    if os.path.basename(folder) in ("public", "static", "assets", "config"):
-        folder = os.path.dirname(folder)
-    return row["repo"], folder
-
-
 def module_target(con, route, bindings=None):
     """The module page mounted at this shell route, or None."""
     bound = _module_bindings(con) if bindings is None else bindings

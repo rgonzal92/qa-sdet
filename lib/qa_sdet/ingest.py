@@ -33,6 +33,7 @@ from . import (
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Mapping
     from typing import Any
 
     from .contracts import JsonObj, Known
@@ -600,14 +601,15 @@ STAT = "stat: "  # the file's own stat once it had settled
 APPLIED = "corrections applied: "  # a plan's memory corrections applied, by digest (_apply_corrections)
 HEADS = "trace heads: "  # a held trace's repos' HEADs as the plan read them (JSON): moved, the trace is dropped
 TRACE_STATUS = "trace: "  # a plan's trace-ingest outcome (`stored #N (...)` or `skipped (<reason>)`)
+HELD_CHECKED = "trace checked: "  # a held trace's last retry epoch and repo state stamp (cooldown)
 
 
 @core.record
 class Sentinel:
     """`<file>.ingested`, beside each file ingest read: what it read of it. Its lines, in the order every qa-mem
     version wrote them: the sha1, the time, then each optional line that has a value (TRACE_PENDING or DROPPED_ROWS,
-    LOGS, STAT, APPLIED, HEADS and TRACE_STATUS). Its sha1 holds the content, so clock skew or copied mtimes can't
-    cause loops."""
+    LOGS, STAT, APPLIED, HEADS, TRACE_STATUS and HELD_CHECKED). Its sha1 holds the content, so clock skew or copied
+    mtimes can't cause loops."""
 
     sha1: str  # the content's sha1 when it was ingested: the file is unchanged while it matches
     time: str  # when it was ingested
@@ -618,6 +620,7 @@ class Sentinel:
     applied: str = ""  # a plan's memory corrections applied, their digests space-separated ('' for none)
     heads: str = ""  # a held trace's {repo: HEAD} as the plan read them, JSON ('' for none)
     trace: str = ""  # a plan's trace-ingest outcome (`stored #N (...)` or `skipped (<reason>)`, '' for none)
+    checked: str = ""  # '<epoch> <repo stamp>' of the last held-trace retry (cooldown; '' before first retry)
 
 
 def _sentinel_path(f):
@@ -643,6 +646,7 @@ def read_sentinel(f) -> Sentinel | None:
         applied=line(APPLIED) or "",
         heads=line(HEADS) or "",
         trace=line(TRACE_STATUS) or "",
+        checked=line(HELD_CHECKED) or "",
     )
 
 
@@ -650,7 +654,7 @@ def write_sentinel(f, s: Sentinel) -> None:
     """Write file f's sentinel: its lines in their order, an optional one only when it has a value."""
     optional = ((TRACE_PENDING, s.held), (DROPPED_ROWS, s.dropped or None), (LOGS, s.logs or None),
                 (STAT, s.stat or None), (APPLIED, s.applied or None), (HEADS, s.heads or None),
-                (TRACE_STATUS, s.trace or None))  # fmt: skip
+                (TRACE_STATUS, s.trace or None), (HELD_CHECKED, s.checked or None))  # fmt: skip
     core.write(
         _sentinel_path(Path(f)), f"{s.sha1}\n{s.time}\n" + "".join(f"{k}{v}\n" for k, v in optional if v is not None)
     )
@@ -696,37 +700,87 @@ def plan_trace_status(plan_path: str | Path) -> dict[str, str]:
     return {"state": "ingested", "detail": f"ingested at {s.time}", "ingested_at": s.time}
 
 
-def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False, applied=None):
+@core.record
+class PlanOpts:
+    """Optional context for `ingest_plan`: project folder, notice file, held-trace retry flag, applied corrections,
+    and a per-batch cache of `backend_trace.discover_repos` results."""
+
+    project: Path | None = None  # the project folder holding qa-out (fallback repo)
+    notice_at: Path | None = None  # plan.json path for partial-ingest notices
+    trace_only: bool = False  # True when retrying a trace a dirty repo held back
+    applied: set[str] | None = None  # correction digests already applied (mutated with new ones)
+    root_cache: dict[tuple[str, ...], list[str]] | None = None  # per-batch cache of discover_repos(roots)
+
+
+def _lacks_repo(item: object) -> bool:
+    if isinstance(item, dict):
+        src = item.get("src") if item.get("src") is not None else item.get("file")
+        return bool(core.as_text(src).strip()) and not core.as_text(item.get("repo")).strip()
+    return isinstance(item, str) and bool(item.strip())
+
+
+def _needs_root_repos(plan: Mapping[str, Any]) -> bool:
+    """Whether any tracked source file in `plan` lacks an explicit `repo` path and needs `sourceRoots` fallback."""
+    sa = plan.get("source_analysis")
+    if not isinstance(sa, dict):
+        return False
+    if isinstance(sa.get("files"), list) and any(_lacks_repo(x) for x in sa["files"]):
+        return True
+    if isinstance(sa.get("components"), list):
+        for comp in sa["components"]:
+            if not isinstance(comp, dict):
+                continue
+            if isinstance(comp.get("location"), str) and comp["location"].strip():
+                return True
+            if isinstance(comp.get("files"), list) and any(_lacks_repo(x) for x in comp["files"]):
+                return True
+    if isinstance(plan.get("impact_map"), list):
+        for entry in plan["impact_map"]:
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("files"), list)
+                and any(_lacks_repo(x) for x in entry["files"])
+            ):
+                return True
+    return False
+
+
+def ingest_plan(con, plan, ts, opts: PlanOpts | None = None):
     """A plan.json's questions (app-wide '*', tagged with their ticket), its structured memory corrections, and any
     reusable source-trace knowledge from clean repos (`source_analysis` + verified `impact_map`). Trace extraction is
     best effort so missing or partial optional fields never fail question ingestion or park `plan.json`. Returns
-    {corrected: {facts, consumers}, trace: save_trace's result or None}. trace_only: the retry of a trace a dirty repo
-    held back; the questions and corrections were kept the first time. `applied`: the digests of the corrections
-    applied before (_apply_corrections), this pass's added."""
+    {corrected: {facts, consumers}, trace: save_trace's result or None}."""
+    o = opts or PlanOpts()
     out = {"corrected": {"facts": 0, "consumers": 0}, "trace": None}
     if not isinstance(plan, dict):
         return out
     keys = [t["key"] for t in plan_file.tickets(plan)]
     sa = plan.get("source_analysis")
-    if not trace_only:
+    if not o.trace_only:
         with con:
             _store_questions(
                 con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, tenant=core.last_tenant(con)
             )
-            out["corrected"] = _apply_corrections(con, plan, applied)
+            out["corrected"] = _apply_corrections(con, plan, o.applied)
     if not isinstance(sa, dict):
         return out
     cfg = core.config()
     roots = core.strs(cfg, "sourceRoots")
     root_repos: list[str] = []
-    if roots:
-        from . import backend_trace
+    if roots and _needs_root_repos(plan):
+        key = tuple(roots)
+        if o.root_cache is not None and key in o.root_cache:
+            root_repos = o.root_cache[key]
+        else:
+            from . import backend_trace
 
-        root_repos = backend_trace.discover_repos(roots)
+            root_repos = backend_trace.discover_repos(roots)
+            if o.root_cache is not None:
+                o.root_cache[key] = root_repos
     fallbacks = [
         *core.strs(cfg, "sourcePaths"),
         *(r for r, _, _ in codemap.codemap_repos(con)),
-        *([str(project)] if project else []),
+        *([str(o.project)] if o.project else []),
         *root_repos,
     ]
     try:
@@ -735,9 +789,9 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None, trace_only=False, a
         raise
     except (OSError, ValueError, TypeError, sqlite3.DatabaseError) as e:
         print(f"qa-mem: trace of plan.json not kept: {e}", file=sys.stderr)
-        if notice_at is not None:
+        if o.notice_at is not None:
             _notice(
-                notice_at,
+                o.notice_at,
                 "ingest_partial",
                 {"part": "trace", "file": "plan.json", "error_type": type(e).__name__, "detail": str(e)},
             )
@@ -749,7 +803,67 @@ def _tree(root):
     return core.qa_out_of(root)
 
 
-def ingest_pending(root, only=None, known: Known | None = None, include_codemaps: bool = True):
+HELD_RETRY_SECONDS = 60  # cooldown between retries of a held plan.json trace while its dirty repo looks unchanged
+
+
+def _held_repos(held: str, heads: str) -> list[str]:
+    repos: list[str] = []
+    if held.startswith("dirty repo:"):
+        r = held[len("dirty repo:") :].strip()
+        if r:
+            repos.append(r)
+    try:
+        was = json.loads(heads) if heads else {}
+    except ValueError:
+        was = {}
+    if isinstance(was, dict):
+        for r in was:
+            if isinstance(r, str) and r and r not in repos:
+                repos.append(r)
+    return sorted(repos)
+
+
+def _held_repo_stamp(held: str, heads: str) -> str:
+    """Fast, subprocess-free fingerprint of a held trace's repos' HEADs and git index stats."""
+    repos = _held_repos(held, heads)
+    if not repos:
+        return ""
+    meta = trace_memory.live_repo_meta(repos)
+    parts = []
+    for r in repos:
+        head = str((meta.get(r) or {}).get("head") or "")
+        idx = "-"
+        if gd := trace_memory._git_dirs(r):
+            try:
+                st = os.stat(os.path.join(gd[0], "index"))
+                idx = f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
+            except OSError:
+                pass
+        parts.append(f"{r}\0{head}\0{idx}")
+    return hashlib.sha1("\n".join(parts).encode(), usedforsecurity=False).hexdigest()[:16]
+
+
+def _held_cooling(was: Sentinel, now: float, cooldown: float) -> bool:
+    """Whether a held plan.json trace was retried within `cooldown` seconds and its dirty repo's git state is unchanged."""
+    if cooldown <= 0 or not was.checked:
+        return False
+    ts_s, _, stamp = was.checked.partition(" ")
+    try:
+        checked_at = float(ts_s)
+    except ValueError:
+        return False
+    if now - checked_at >= cooldown or now < checked_at - 5:
+        return False
+    return bool(stamp) and _held_repo_stamp(was.held or "", was.heads) == stamp
+
+
+def ingest_pending(
+    root,
+    only=None,
+    known: Known | None = None,
+    include_codemaps: bool = True,
+    held_cooldown: float = HELD_RETRY_SECONDS,
+):
     """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and (when
     `include_codemaps` is True: qa-mapper stop or manual CLI ingest) code map that changed since its last ingest;
     `only`: that one file of the tree (a plan.json as it is written), scrubbed and ingested alone. `known` (Known): the
@@ -763,7 +877,7 @@ def ingest_pending(root, only=None, known: Known | None = None, include_codemaps
     else:
         scrub.scrub_file(Path(only), run_folder.write_lock)
     if not (
-        todo := pending(root, only, include_codemaps=include_codemaps)
+        todo := pending(root, only, include_codemaps=include_codemaps, held_cooldown=held_cooldown)
     ):  # the common case on every stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
@@ -781,7 +895,7 @@ def ingest_pending(root, only=None, known: Known | None = None, include_codemaps
     with open(db.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # Stop and SubagentStop may fire together
         todo = pending(
-            root, only, include_codemaps=include_codemaps
+            root, only, include_codemaps=include_codemaps, held_cooldown=held_cooldown
         )  # re-read under the lock: another hook may have ingested or the agent rewritten
         if not todo:
             return 0
@@ -823,12 +937,19 @@ class Pending:
     trace_only: bool  # the same plan, its trace a dirty repo held back: retry the trace alone
 
 
-def pending(root, only=None, include_codemaps: bool = True) -> list[Pending]:
+def pending(
+    root,
+    only=None,
+    include_codemaps: bool = True,
+    held_cooldown: float = HELD_RETRY_SECONDS,
+) -> list[Pending]:
     """The run files, plan.json and (when `include_codemaps`) code-map-*.json whose content changed since their last
     ingest, or a run file whose logs did (_logs_stamp), or a plan whose trace a dirty repo held back (trace only:
-    Sentinel.held), oldest first. A file whose sentinel has its stat, unchanged since, is not read again; a settled one
-    whose sentinel lacks it gets it now."""
-    out, settled_by = [], time.time_ns() - SETTLE_NS
+    Sentinel.held, throttled by `held_cooldown` while its dirty repo's git state is unchanged), oldest first. A file
+    whose sentinel has its stat, unchanged since, is not read again; a settled one whose sentinel lacks it gets it now."""
+    out, now = [], time.time()
+    settled_by = time.time_ns() - SETTLE_NS
+    cooldown = 0.0 if only is not None else held_cooldown
     for f in (
         [Path(only)]
         if only is not None
@@ -845,7 +966,7 @@ def pending(root, only=None, include_codemaps: bool = True) -> list[Pending]:
             logs = _logs_stamp(f)
             same_logs = was.logs == logs
             held = was.held is not None  # a plan's trace a dirty repo held back
-            if was.stat == stamp and same_logs and not held:
+            if was.stat == stamp and same_logs and (not held or _held_cooling(was, now, cooldown)):
                 continue
             data = f.read_bytes()
         except OSError:
@@ -854,6 +975,13 @@ def pending(root, only=None, include_codemaps: bool = True) -> list[Pending]:
         # racy-git: a write within SETTLE_NS of the last one may leave the same stat behind (a coarse clock)
         settled = max(st.st_mtime_ns, st.st_ctime_ns) <= settled_by
         if was.sha1 == digest and same_logs and held:  # the same plan: retry its trace alone
+            if _held_cooling(was, now, cooldown):
+                if settled and was.stat != stamp:
+                    try:
+                        write_sentinel(f, core.replace(was, stat=stamp))
+                    except OSError:
+                        pass
+                continue
             out.append(Pending(f, data, st.st_mtime, digest, stamp if settled else "", logs, True))
             continue
         if was.sha1 == digest and same_logs:
@@ -1026,8 +1154,6 @@ def init_status(init_dir):
                 pg = core.norm_route(str(r.get("page") or ""))
                 if not pg or pg == "*" or pg in known_routes:
                     continue
-                if any(core.same_page(pg, kr) for kr in known_routes):
-                    continue
                 unknown[pg] = unknown.get(pg, 0) + 1
             for pg, cnt in sorted(unknown.items()):
                 out["route_warnings"].append(f"{cm.name}: {cnt} row{'s' * (cnt != 1)} on '{pg}' (not in router routes)")
@@ -1142,12 +1268,13 @@ def _moved(heads: str) -> str:
 
 def _ingest_files(con, todo: list[Pending], known: Known | None = None):
     n = 0
+    root_cache: dict[tuple[str, ...], list[str]] = {}
     for idx, p in enumerate(todo):
         f, data, digest = p.file, p.data, p.sha1
         err = f.with_name(f.name + ".error")
         ts = finished(p.mtime)
         try:
-            held, dropped_note, trace_note, was = None, "", "", read_sentinel(f) or Sentinel("", "")
+            held, dropped_note, trace_note, checked, was = None, "", "", "", read_sentinel(f) or Sentinel("", "")
             applied, heads = set(was.applied.split()), was.heads
             if f.name == "plan.json" and p.trace_only and (moved := _moved(heads)):
                 print(f"qa-mem: trace of {f} not kept: {moved} moved since the plan read it", file=sys.stderr)
@@ -1158,11 +1285,12 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
             elif f.name == "plan.json":
                 plan = plan_file.parse(data)
                 project = core.project_of(f.parent.parent)
-                res = ingest_plan(con, plan, ts, project, f, p.trace_only, applied)
+                res = ingest_plan(con, plan, ts, PlanOpts(project, f, p.trace_only, applied, root_cache))
                 tr = res.get("trace") or {}
                 reason = str(tr.get("reason") or "")
                 held = reason if reason.startswith("dirty repo:") else None
                 heads = (heads or _heads(f.parent.parent, tr.get("repos"))) if held else ""
+                checked = f"{time.time():.3f} {_held_repo_stamp(held, heads)}" if held and p.trace_only else ""
                 LAST_SUMMARY["plans"] = LAST_SUMMARY.get("plans", 0) + 1
                 if tr.get("stored"):
                     ev = int(tr.get("evicted") or 0)
@@ -1190,7 +1318,16 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
             write_sentinel(
                 f,
                 Sentinel(
-                    digest, core.now(), held, dropped_note, p.logs, p.stat, " ".join(sorted(applied)), heads, trace_note
+                    digest,
+                    core.now(),
+                    held,
+                    dropped_note,
+                    p.logs,
+                    p.stat,
+                    " ".join(sorted(applied)),
+                    heads,
+                    trace_note,
+                    checked,
                 ),
             )
             err.unlink(missing_ok=True)

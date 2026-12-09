@@ -254,7 +254,7 @@ ACLI_PERM_RE = re.compile(r"(?<!-)\b403\b|forbidden|permission|access denied|not
 ACLI_RATE_RE = re.compile(r"(?<!-)\b429\b|rate.?limit|too many requests|throttl", re.I)
 ACLI_QUERY_RE = re.compile(
     r"(?<!-)\b400\b|error in the jql|\bjql\b|issue ?type|field ['\"]?[^'\"]+['\"]? (?:does not|cannot|not)|"
-    r"does not exist|unreadable json",
+    r"does not exist|is invalid|invalid (?:value|issue|key)|unreadable json",
     re.I,
 )
 ACLI_NET_RE = re.compile(
@@ -480,17 +480,6 @@ def _view_ticket(acli, key, ac_field):
         data, err = view(base_fields)
         return data, err, False
     return data, err, bool(ac_field)
-
-
-def _ticket_calls(acli, key, ac_field):
-    """(view result, view error, ac field used, comments, comments error) of one ticket: its view (without the AC field
-    when acli refuses it) beside its comment list."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        v = pool.submit(_view_ticket, acli, key, ac_field)
-        c = pool.submit(acli_json, acli, ["jira", "workitem", "comment", "list", "--key", key, "--json"])
-        return (*v.result(), *c.result())
 
 
 def tickets(acli, keys, ac_field):

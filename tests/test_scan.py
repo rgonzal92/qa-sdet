@@ -1717,6 +1717,23 @@ class Remap(CodeMapCase):
         live_dr = self.scan(main_repo, stamp="dr2")
         self.assertEqual(live_dr["areas"]["frontend"]["files"], 2)
 
+    def test_scan_routes_json_keeps_real_router_file_when_later_files_exist(self):
+        """scan-routes.json records src/routes.tsx instead of a later non-router file like src/z_utils.ts."""
+        repo = git_repo(
+            self.dir / "router-where",
+            {
+                "src/routes.tsx": (
+                    "import { Zones } from './Zones';\n"
+                    "export const routes = createBrowserRouter([{ path: '/zones', element: <Zones /> }]);\n"
+                ),
+                "src/Zones.tsx": "export const Zones = () => <div>Zones</div>;\n",
+                "src/z_utils.ts": "export const helper = (x: number) => x + 1;\n",
+            },
+        )
+        s = self.scan(repo, stamp="rw1")
+        routes_doc = json.loads(Path(s["routes_file"]).read_text())
+        self.assertEqual([(r["route"], r["file"]) for r in routes_doc["router_routes"]], [("/zones", "src/routes.tsx")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -66,6 +66,59 @@ class HeldTrace(MemBase):
         self.assertEqual(ingest.ingest_pending(self.home), 1)
         self.assertEqual(self.traces(), 1)
 
+    def test_held_trace_cooldown_skips_repeat_retries_until_expiry_clean_or_explicit(self):
+        import time
+        from unittest import mock
+
+        repo, d = self.held("cool")
+        plan_path = run_folder.plan(d)
+        # First retry while still dirty records the cooldown stamp
+        self.assertEqual(ingest.ingest_pending(self.home), 1)
+        # Subsequent hook calls inside cooldown skip without touching the DB or running git status
+        with mock.patch.object(core, "connect", side_effect=AssertionError("DB opened during cooldown")):
+            self.assertEqual(ingest.pending(self.home), [])
+            self.assertEqual(ingest.ingest_pending(self.home), 0)
+        # Explicit only= or held_cooldown=0 still retries immediately
+        self.assertEqual(ingest.ingest_pending(self.home, only=plan_path), 1)
+        self.assertEqual(ingest.ingest_pending(self.home, held_cooldown=0), 1)
+        # Once cooldown elapses, pending() retries automatically
+        future = time.time() + ingest.HELD_RETRY_SECONDS + 5
+        with mock.patch.object(time, "time", return_value=future):
+            self.assertEqual([p.file for p in ingest.pending(self.home)], [plan_path])
+        # Cleaning the repo via git bypasses cooldown immediately and stores the trace
+        git(repo, "checkout", "-q", "--", "api/zones.js")
+        self.assertEqual(ingest.ingest_pending(self.home), 1)
+        self.assertEqual(self.traces(), 1)
+
+    def test_ingest_plan_skips_discover_repos_with_explicit_repos_and_caches_batch(self):
+        from unittest import mock
+
+        from qa_sdet import backend_trace
+
+        ws = self.t / "ws_roots"
+        repo = self.make_repo("rootcache")
+        ws_repo = ws / "app"
+        git_repo(ws_repo, {"src/a.ts": "export const a = 1;\n", "src/b.ts": "export const b = 2;\n"})
+        self.config(sourceRoots=[str(ws)])
+
+        # Explicit repo on every tracked file -> discover_repos is never called
+        d_explicit = self.rundir("tickets/PROJ-50-explicit", plan=self.make_plan(repo, components=[]))
+        with mock.patch.object(backend_trace, "discover_repos", wraps=backend_trace.discover_repos) as spy:
+            self.assertEqual(ingest.ingest_pending(self.home, only=run_folder.plan(d_explicit)), 1)
+        self.assertEqual(spy.call_count, 0)
+
+        # Two plans with relative paths (no explicit repo) in one batch -> discover_repos runs once
+        for idx, rel in ((51, "src/a.ts"), (52, "src/b.ts")):
+            p = {
+                "kind": "plan",
+                "tickets": [{"key": f"PROJ-{idx}", "summary": f"Item {idx}"}],
+                "source_analysis": {"summary": f"Summary {idx}", "files": [rel]},
+            }
+            self.rundir(f"tickets/PROJ-{idx}-rel", plan=p)
+        with mock.patch.object(backend_trace, "discover_repos", wraps=backend_trace.discover_repos) as spy:
+            self.assertEqual(ingest.ingest_pending(self.home), 2)
+        self.assertEqual(spy.call_count, 1)
+
 
 class TraceFiles(MemBase):
     def test_a_dirty_repo_past_the_file_cap_still_holds_the_trace(self):

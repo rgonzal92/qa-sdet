@@ -223,6 +223,19 @@ def _memory(route: str, symptom: str) -> JsonObj:
     return {"db": True, "matches": [{k: row[k] for k in keep} for _, row in hits]}
 
 
+def _is_draft_dir(d: Path) -> bool:
+    """Whether `d` is an active run folder or an archived ticket folder (`qa-out/archive/<KEY>-<slug>`)."""
+    try:
+        if core.is_run_dir(d):
+            return True
+        if d.is_symlink() or d.parent.is_symlink():
+            return False
+        real = Path(os.path.realpath(d))
+    except (OSError, ValueError):
+        return False
+    return real.parent.name == core.ARCHIVE_DIR and real.parent.parent.name == "qa-out"
+
+
 def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     """Everything a ticket rests on, in one read: the source text, a draft's run (its bug entry, failed cases,
     attachments, cached duplicates and audit warnings), the memory DB's matches, the Jira config, a duplicate search
@@ -234,7 +247,7 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     if path is None and not req.query.strip():
         raise core.BadInput("bug-context: give a file, --run or --ticket with --bug, or --query '<what happens>'")
     text = _read_source(path) if path else scrub.redact(req.query.strip())
-    is_draft = path is not None and path.parent.name == "bugs" and core.is_run_dir(path.parent.parent)
+    is_draft = path is not None and path.parent.name == "bugs" and _is_draft_dir(path.parent.parent)
     run, files, warnings, recorded = _run_context(path, text) if is_draft and path else (None, [], [], False)
     if path and not is_draft:
         _, found, _ = strip_local_refs(text, [path.parent, proj])
@@ -638,8 +651,8 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
         payload["additionalAttributes"] = extra
     d = drafts_dir(proj, make=True)
     src = Path(req.ticket)
-    # a run's draft (<run>/bugs/BUG-1.md) is named by its run: every run has a BUG-1
-    in_run = src.parent.name == "bugs" and core.is_run_dir(src.parent.parent)
+    # a run's draft (<run>/bugs/BUG-1.md, active or archived) is named by its run: every run has a BUG-1
+    in_run = src.parent.name == "bugs" and _is_draft_dir(src.parent.parent)
     staged = d / f"{src.parent.parent.name + '-' if in_run else ''}{src.stem}.json"
     files = _attachments([*own, *found])  # the run's bug's own files first
     link_ticket = req.link.strip().upper()

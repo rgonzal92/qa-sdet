@@ -74,6 +74,24 @@ class ChunkedKeySearch(Base):
         self.assertIn("401", err)
         self.assertEqual(items, [])
 
+    def test_invalid_key_error_bisects_batch_and_reads_valid_keys(self):
+        for err_fmt in (
+            "The issue key '{}' for field 'key' is invalid.",
+            "Error: invalid key '{}'",
+        ):
+            with self.subTest(err_fmt=err_fmt):
+                self.assertEqual(jira.classify_acli_error(err_fmt.format("PROJ-99")), "query")
+                self.assertFalse(jira.is_auth_error(err_fmt.format("PROJ-99")))
+                states = {"PROJ-1": DONE, "PROJ-2": DONE, "PROJ-3": DONE}
+                with fake_acli(key_search(states, bad=("PROJ-99",), error=err_fmt)):
+                    found, warnings, err = jira.search_keys(
+                        "/usr/bin/acli", ["PROJ-1", "PROJ-99", "PROJ-2", "PROJ-3"], "key,status"
+                    )
+                self.assertEqual(err, "")
+                self.assertEqual(sorted(x["key"] for x in found), ["PROJ-1", "PROJ-2", "PROJ-3"])
+                self.assertEqual(len(warnings), 1)
+                self.assertIn("PROJ-99", warnings[0])
+
     def test_the_inbox_archives_the_other_folders_beside_a_deleted_ticket(self):
         self.config(jiraKeyPrefix="PROJ")
         a = self.rundir("tickets/PROJ-1-a", plan=PLAN1)

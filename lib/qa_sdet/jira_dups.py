@@ -577,9 +577,9 @@ def _route_terms(raw_routes: Sequence[str]) -> list[str]:
     for raw in raw_routes:
         if not raw:
             continue
-        norm = core.mask_ids(core.norm_route(str(raw).split("?", 1)[0].split("#", 1)[0]))
-        for seg in norm.split("/"):
-            if not seg or seg == ":id":
+        norm = core.norm_route(raw)
+        for seg in re.split(r"[/#!]+", norm):
+            if not seg or seg == ":id" or seg.lower() == core.SECTION_SEGMENT:
                 continue
             seg = seg.rsplit(".", 1)[0] if "." in seg else seg
             for tok in re.findall(r"[A-Za-z0-9]+", seg):

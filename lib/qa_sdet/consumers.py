@@ -1189,6 +1189,7 @@ def source_routes(repos: Sequence[str]) -> list[JsonObj]:
     prefixes = _lazy_route_prefixes(idx, router_set)
     for path, found in parsed_entries.items():
         repo = idx._repo_of(path)
+        where = os.path.relpath(path, repo).replace(os.sep, "/")
         expanded = (
             [(_join_route(pref, route), comp) for pref in prefs for route, comp in found]
             if (prefs := prefixes.get(path))
@@ -1378,25 +1379,36 @@ _GOES_ON = tuple(".?:+-*/&|,=)]}>")  # a line at the top level that carries on t
 
 
 def _chunks(text: str) -> list[list]:
-    """[first line, last line, what] of each top-level statement of a parsed file's text (comments gone, strings kept):
-    what it exports (one name, 'default'), 'import', or '' for anything else (module code, a type, an export list, a
-    statement whose end can't be told): a change there may reach every export."""
+    """[first line, last line, what, local] of each top-level statement of a parsed file's text (comments gone, strings
+    kept): `what` is what it exports (one name, 'default'), 'import', or '' for anything else (module code, a type, an
+    export list, a statement whose end can't be told: a change there may reach every export); `local` is the local
+    identifier of a named `export default function/class <Name>` ('' otherwise)."""
     out: list[list] = []
-    depth, quote = 0, ""
+    depth, quote, is_var = 0, "", False
     for n, line in enumerate(text.split("\n"), 1):
         top = depth == 0 and not quote
         if top and line[:1].strip() and not line.startswith((")", "]", "}")):
             m = _TOP_EXPORT.match(line)
             kind = "import" if _TOP_IMPORT.match(line) else ""
+            local = ""
             if m and m.group(2) not in ("interface", "type") and (m.group(1) or (m.group(2) and m.group(3))):
                 kind = "default" if m.group(1) else m.group(3)
-            out.append([n, n, kind, bool(m and m.group(2) in ("const", "let", "var"))])
+                if (
+                    m.group(1)
+                    and m.group(2)
+                    and m.group(2).startswith(("function", "class"))
+                    and m.group(3) not in (None, "extends", "implements")
+                ):
+                    local = m.group(3)
+            is_var = bool(m and m.group(2) in ("const", "let", "var"))
+            out.append([n, n, kind, local])
         elif out and line.strip():
             out[-1][1] = n
             if top and not line.lstrip().startswith(_GOES_ON) and not out[-1][0] == n - 1 == 0:
                 prev = text.split("\n")[n - 2].rstrip() if n > 1 else ""
                 if not prev.endswith(("=", "(", ",", "=>", "?", ":", "&&", "||", "+")):
                     out[-1][2] = ""  # a second statement at the top level: no longer one export's
+                    out[-1][3] = ""
         i = 0
         while i < len(line):
             c = line[i]
@@ -1413,8 +1425,9 @@ def _chunks(text: str) -> list[list]:
                 depth += 1
             elif c in "})]":
                 depth = max(depth - 1, 0)
-            elif c == "," and depth == 0 and out and out[-1][3]:
+            elif c == "," and depth == 0 and out and is_var:
                 out[-1][2] = ""  # `export const a = 1, b = 2`: two names
+                out[-1][3] = ""
             i += 1
     return out
 
@@ -1457,25 +1470,38 @@ def _readers(mod: Mod, names: set[str]) -> set[str] | None:
     ADR 0014) when an unnamed top-level chunk (destructuring like `const { limit } = config`, or a module-level
     statement like `rules.push(...)`) references a changed identifier (#126)."""
     chunks, lines = _chunks(mod.text), mod.text.split("\n")
-    own: list[tuple[str, bool, str]] = []  # (its name, exported, its text) of each top-level declaration
+    own: list[tuple[str, str, bool, str]] = []  # (export/private name, local identifier, exported, text)
     unnamed: list[str] = []  # top-level destructuring / module statements whose side effects can reach any export
-    for first, last, kind, _ in chunks:
+    for first, last, kind, local in chunks:
         chunk_text = "\n".join(lines[first - 1 : last])
         private = _TOP_PRIVATE.match(lines[first - 1]) if not kind else None
         if kind not in ("", "import") or private:
-            own.append((kind or private.group(1), bool(kind), chunk_text))  # type: ignore[union-attr]
+            name = kind or private.group(1)  # type: ignore[union-attr]
+            local_id = local or ("" if name == "default" else name)
+            own.append((name, local_id, bool(kind), chunk_text))
         elif kind == "" and chunk_text.strip() and not _EXPORT_LIST.match(chunk_text.lstrip()):
             unnamed.append(chunk_text)
     read = set(names)  # the changed names and every declaration that reads one, exported or not
-    while read:
-        word = re.compile(rf"\b(?:{'|'.join(map(re.escape, read))})\b")
+    for name, local_id, _, _ in own:
+        if name in read and local_id:
+            read.add(local_id)
+    while search := read - {"default"}:
+        word = re.compile(rf"(?<![\w$])(?:{'|'.join(map(re.escape, search))})(?![\w$])")
         if any(word.search(u) for u in unnamed):
             return None
-        more = {(name, exported) for name, exported, text in own if name not in read and word.search(text)}
+        more = [
+            (name, local_id, exported)
+            for name, local_id, exported, text in own
+            if name not in read and word.search(text)
+        ]
         if not more:
             break
-        read |= {name for name, _ in more}
-        names = names | {name for name, exported in more if exported}  # it changes with the one it reads
+        for name, local_id, exported in more:
+            read.add(name)
+            if local_id:
+                read.add(local_id)
+            if exported:
+                names = names | {name}  # it changes with the one it reads
     # `export { clamp as validate }`: a declaration that reads the change, exported by a list (found by audit)
     listed = {alias for m in _EXPORT_LIST.finditer(mod.text) for name, alias in _items(m.group(1)) if name in read}
     return names | listed
@@ -1702,18 +1728,18 @@ def cross(idx: Index, files: Iterable[str], after: Crossing | None = None) -> Cr
     prior = after or Crossing([], [], [], set(), {})
     todo = [f for f in files if f not in prior.accounted]
     documents = set(idx.graphql)
-    kept: list[Operations] = []
+    kept: list[tuple[Operations, list[tuple[str, str, str]]]] = []
 
-    def ops() -> Operations:  # the frontend's operations, read once and only when an adapter needs them
+    def ops_and_spreads() -> tuple[Operations, list[tuple[str, str, str]]]:  # read once, only when an adapter needs it
         if not kept:
-            kept.append(_operations(idx))
+            kept.append(_operations_with_spreads(idx))
         return kept[0]
 
     endpoints, uncalled = _endpoint_adapter(idx, [f for f in todo if f in idx.mods])
     backend = [f for f in todo if f not in idx.mods and f not in documents and _backend_source(idx.rel(f))]
-    served, gql_gaps = _operation_adapter(idx, backend, ops)
+    served, gql_gaps = _operation_adapter(idx, backend, ops_and_spreads)
     changed = [f for f in todo if f in documents]
-    whole = {d: callers for d in changed if (callers := _document_adapter(d, ops()))}
+    whole = {d: callers for d in changed if (callers := _document_adapter(d, ops_and_spreads()[0]))}
     return Crossing(
         [*prior.endpoints, *endpoints, *served],
         [*prior.uncalled_endpoints, *uncalled, *gql_gaps],
@@ -1935,11 +1961,6 @@ def _root_fields_and_spreads(body: str, at: int) -> tuple[set[str], set[str]]:
     return fields, spreads
 
 
-def _root_fields(body: str, at: int) -> set[str]:
-    """The root fields the operation whose header ends at `at` selects (aliases skipped)."""
-    return _root_fields_and_spreads(body, at)[0]
-
-
 def _operations_with_spreads(idx: Index) -> tuple[Operations, list[tuple[str, str, str]]]:
     """(Operations, unresolved root fragment spreads [(file, op_name, fragment_name)]) across all frontend gql literals,
     .graphql documents, codegen exports, and code map rows. Expands root `fragment X on Query|Mutation|Subscription`
@@ -2045,7 +2066,7 @@ def _strip_graphql(text: str) -> str:
 
 
 def _operation_adapter(
-    idx: Index, files: Iterable[str], operations: Callable[[], Operations]
+    idx: Index, files: Iterable[str], operations: Callable[[], tuple[Operations, list[tuple[str, str, str]]]]
 ) -> tuple[list[Endpoint], list[Spot]]:
     """(the operations each backend resolver serves, discovery gaps for any unresolved root GraphQL fragment spreads).
     A file named like a secret (source_files.classes) is never read, as one too large: a changed one stays a
@@ -2069,7 +2090,8 @@ def _operation_adapter(
         for m in _PUBLIC_METHOD.findall(text):
             names |= {m, re.sub(r"Async$", "", m), re.sub(r"^Get(?=[A-Z])|Async$", "", m)}
         served = {n.lower() for n in names}
-        for op, (fields, callers) in sorted(operations().items()):
+        ops, _ = operations()
+        for op, (fields, callers) in sorted(ops.items()):
             if callers and (op.lower() in served or {x.lower() for x in fields} & served):
                 out.append(
                     Endpoint(
@@ -2077,7 +2099,7 @@ def _operation_adapter(
                     )
                 )
     if saw_resolver:
-        _, spreads = _operations_with_spreads(idx)
+        _, spreads = operations()
         for src, op_name, frag in spreads:
             spots.append(
                 Spot(
@@ -2826,7 +2848,11 @@ _COMMON_UI_BOOLS = {
 
 
 def _down_signals(
-    idx: Index, mine: set[str], ops: Operations, op_users: dict[str, set[str]]
+    idx: Index,
+    mine: set[str],
+    ops: Operations,
+    op_users: dict[str, set[str]],
+    rest_calls: Sequence[tuple[str, tuple[str, str]]],
 ) -> tuple[dict[str, list[str]], list[str], list[str], list[JsonObj]]:
     """Extract (operations {op: root_fields}, endpoints, capability_fields, local_gates) from a downward subtree."""
     used_ops: dict[str, list[str]] = {}
@@ -2835,7 +2861,6 @@ def _down_signals(
         if callers & mine:
             roots = sorted(ops[op][0]) if op in ops else []
             used_ops[op] = roots
-    rest_calls = _rest_calls(idx)
     endpoints = sorted({f"{ref[0]} /{ref[1]}".strip() for f, ref in rest_calls if f in mine})
     local_gates: list[JsonObj] = []
     for path in sorted(mine, key=idx.show):
@@ -2896,12 +2921,13 @@ def find_down(
     mine = set(down.used)
     ops = _operations(idx)
     op_users = _op_users(idx, ops)
-    used_ops, endpoints, cap_fields, local_gates = _down_signals(idx, mine, ops, op_users)
+    rest_calls = _rest_calls(idx)
+    used_ops, endpoints, cap_fields, local_gates = _down_signals(idx, mine, ops, op_users, rest_calls)
     runs_by_file: dict[str, list[str]] = {}
     for op, callers in op_users.items():
         for f in callers & mine:
             runs_by_file.setdefault(f, []).append(f"POST /graphql#{op}")
-    for f, ref in _rest_calls(idx):
+    for f, ref in rest_calls:
         if f in mine:
             runs_by_file.setdefault(f, []).append(f"{ref[0]} /{ref[1]}".strip())
     for k in runs_by_file:
