@@ -775,11 +775,20 @@ def blocked_said(c):
     return " ".join(x for x in (head, note) if x) or "No reason recorded."
 
 
-def actual_said(c, qid=""):
+def question_ids(c, entries):
+    """{`Q1`: the report's id} of each question case `c`'s text names by an id the report gave another (a run's Q1
+    renumbered Q2: results.question_entries' `named_by`)."""
+    return {said: x.id for x in entries for cid, said in x.named_by if cid == c["id"] and said != x.id}
+
+
+def actual_said(c, qid="", renamed=None):
     """What a case saw, plain (REPORT.md's Actual): a pass or failure its `actual` (a failure with its bugs); a blocked
     case its reason (blocked_said); a case not run, that the run ended first; an unclear one, its note and the question
-    it waits on (`qid`, the report's id for it), unless the note names it already."""
+    it waits on (`qid`, the report's id for it), unless the note names it already. `renamed`: question_ids', each
+    `Q1` the text says written as the report's id."""
     text = plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
+    if renamed:
+        text = re.sub(r"(?i)\bq\d+\b", lambda m: renamed.get(m.group().upper(), m.group()), text)
     st, note = c.get("status"), _upper_first(sentence(text))
     if st == "FAIL":
         bugs = ", ".join(sorted(results.case_bugs(c)))

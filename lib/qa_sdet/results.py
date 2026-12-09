@@ -1088,6 +1088,9 @@ class Question:
     tickets: list[str]  # the plan tickets it counts for: its `ticket`, else every one (question_of); a case's own
     question: JsonObj | None  # the question, as merge_questions gives it; None for a case's
     case: JsonObj | None  # the inconclusive case; None for a question
+    # (case id, `Q1`) of each inconclusive case whose text names this question by the id its own run, else the plan,
+    # wrote it with (#213: a run's Q1 renumbered Q2 is still what its case's `see Q1` means); () for a case's
+    named_by: tuple[tuple[str, str], ...] = ()
 
 
 @core.record
@@ -1146,15 +1149,42 @@ def own_number(text: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def question_entries(items: list[JsonObj], cases: list[JsonObj], keys: list[str]) -> list[Question]:
-    """The questions every report gives: `items` (question_items' of the plan, then of each run) merged, the open ones
-    by rank, then the resolved; then each inconclusive case of `cases` (this folder's runs') no open question is
-    about. Each keeps the id its text starts with while no other has it; the rest are numbered on past them."""
+def question_entries(
+    items: list[JsonObj],
+    cases: list[JsonObj],
+    keys: list[str],
+    runs: Sequence[tuple[str, JsonObj]] = (),
+) -> list[Question]:
+    """The questions every report gives: `items` (question_items' of the plan, then of each run, `where` a run's
+    target or file name) merged, the open ones by rank, then the resolved; then each inconclusive case of `cases`
+    (this folder's runs', reported in `runs`) no open question is about. Each keeps the id its text starts with while no
+    other has it; the rest are numbered on past them. A case that names a question by id (`see Q1`) names the one its
+    own run wrote with that id, else one no run asked (the plan's), before any is renumbered (`named_by`, #213)."""
     merged = merge_questions(items)
     ordered = sorted([q for q in merged if not q["resolved"]], key=question_rank) + [q for q in merged if q["resolved"]]
     open_qs = [q for q in ordered if not q["resolved"]]
+    where_run: dict[str, set[str]] = {}  # a case's id -> the labels of the runs that reported it
+    for name, r in runs:
+        for x in entries(r, "cases"):
+            where_run.setdefault(workspace.flat(x.get("id")), set()).add(str(r.get("target") or name))
+    any_run = set().union(*where_run.values())
+    named_by: dict[int, list[tuple[str, str]]] = {}  # id() of a merged question -> (case id, `Q1`) naming it
+    for case in cases:
+        if case.get("status") != "QUESTION":
+            continue
+        mine = where_run.get(workspace.flat(case.get("id")), set())
+        text = " ".join(core.as_text(case.get(k)).lower() for k in ("notes", "actual"))
+        for qid in sorted(set(re.findall(r"\bq\d+\b", text))):  # "see Q1"
+            said_so = [m for m in merged if _question_key(m["text"])[0] == qid]
+            for m in (
+                [m for m in said_so if mine & set(m["where"])]  # its own run's
+                or [m for m in said_so if not any_run & set(m["where"])]  # else one no run asked: the plan's
+                or said_so
+            ):
+                named_by.setdefault(id(m), []).append((case["id"], qid.upper()))
+    waits = lambda c: any(cid == c["id"] for m in open_qs for cid, _ in named_by.get(id(m), ())) or asked(c, open_qs)
     said: list[tuple[JsonObj | None, JsonObj | None]] = [(q, None) for q in ordered]
-    said += [(None, c) for c in cases if c.get("status") == "QUESTION" and not asked(c, open_qs)]
+    said += [(None, c) for c in cases if c.get("status") == "QUESTION" and not waits(c)]
     own = [own_number(q["text"]) if q else 0 for q, _ in said]
     nxt, taken, out = max(own, default=0), set(), []
     for n, (q, c) in zip(own, said, strict=True):
@@ -1163,7 +1193,8 @@ def question_entries(items: list[JsonObj], cases: list[JsonObj], keys: list[str]
             n = nxt
         taken.add(n)
         if q is not None:
-            out.append(Question(f"Q{n}", question_rank(q), [k for k in keys if question_of(q, k, keys)], q, None))
+            tickets = [k for k in keys if question_of(q, k, keys)]
+            out.append(Question(f"Q{n}", question_rank(q), tickets, q, None, tuple(named_by.get(id(q), ()))))
         elif c is not None:
             out.append(Question(f"Q{n}", 0, [k for k in keys if owns(k, c)], None, c))
     return out
@@ -1183,13 +1214,14 @@ def _entry_of(entries: Sequence[Question], q: JsonObj) -> Question:
 
 
 def asked_by(c: JsonObj, entries: Sequence[Question]) -> str:
-    """The id of the question an inconclusive case waits on: its own entry, else the open question it asks; ''."""
-    return next(
+    """The id of the question an inconclusive case waits on: the open question it names by id (`named_by`), else its
+    own entry or the open question it asks in words; ''."""
+    is_open = lambda x: x.question is not None and not x.question["resolved"]
+    return next((x.id for x in entries if is_open(x) and any(cid == c["id"] for cid, _ in x.named_by)), "") or next(
         (
             x.id
             for x in entries
-            if (x.case is not None and x.case["id"] == c["id"])
-            or (x.question is not None and not x.question["resolved"] and asked(c, [x.question]))
+            if (x.case is not None and x.case["id"] == c["id"]) or (is_open(x) and asked(c, [x.question]))
         ),
         "",
     )
@@ -1632,7 +1664,7 @@ def testing_of(
         prior_passed=prior_passed(cases),  # verdict() takes each ticket's own from them
         questions=items,
         unread=unread,
-        asked=question_entries(items + said, own, keys) if judged else (),  # the verdicts alone: none
+        asked=question_entries(items + said, own, keys, runs) if judged else (),  # the verdicts alone: none
         impact=impact,
         checks=checks,
         no_evidence=frozenset(evidence_gaps(own, run_dir, checks.evidence if checks else None)),
@@ -2060,18 +2092,16 @@ def question_of(q, key, keys):
 
 
 def asked(c, open_qs):
-    """Whether an open question is this QUESTION case's own: it names the case, the case names it ("see Q1"), or one
-    says what the other says.
+    """Whether an open question is this QUESTION case's own in words: it names the case, or one says what the other
+    says. A case naming a question by id ("see Q1") is question_entries' `named_by`: which Q1 it means depends on the
+    run that reported it (#213).
     Found live: What to do listed one question twice, by its text and by its case."""
     flat = lambda x: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(x).lower()).split())
     said = [t for t in (flat(c.get("notes")), flat(c.get("actual"))) if len(t) >= 12]
-    named = set(re.findall(r"\bq\d+\b", flat(c.get("notes")) + " " + flat(c.get("actual"))))  # "see Q1"
     for q in open_qs:
         text = flat(q["text"])
-        if (
-            re.search(rf"\b{re.escape(flat(c['id']))}\b", text)
-            or _question_key(q["text"])[0] in named
-            or any(t in text or text in t for t in said if len(text) >= 12)
+        if re.search(rf"\b{re.escape(flat(c['id']))}\b", text) or any(
+            t in text or text in t for t in said if len(text) >= 12
         ):
             return True
     return False

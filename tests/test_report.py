@@ -3591,6 +3591,44 @@ class ReportReadsAsDecided(Rendering):
         self.assertEqual(row(tests, "TC-5")[3], "Is zero a valid speed? See Q1.")
         self.assertIn("❓ **AC-1** Saves 0-130. Unclear: see Q1.\n", section(r, "Acceptance criteria"))
 
+    def test_a_renumbered_run_question_keeps_the_tests_that_point_at_it(self):
+        """#213: the plan's Q1 and a run's Q1 both kept, the run's renumbered Q2: its test's `see Q1` points at Q2,
+        and a test of a run with no Q1 of its own still points at the plan's."""
+        plan = {"kind": "explore", "title": "/form", "questions": ["Q1 [HIGH] Should dates show in ISO format?"]}
+        form = {
+            "mode": "explore",
+            "target": "/form",
+            "status": "COMPLETED",
+            "questions": ["Q1 [HIGH] Is the Save button meant to be disabled for viewers?"],
+            "cases": [
+                {
+                    "id": "TC-9",
+                    "title": "Viewer save",
+                    "status": "QUESTION",
+                    "notes": "Save is disabled for a viewer; unclear if intended, see Q1",
+                }
+            ],
+        }
+        dates = {
+            "mode": "explore",
+            "target": "/list",
+            "status": "COMPLETED",
+            "cases": [{"id": "TC-8", "title": "Dates", "status": "QUESTION", "notes": "Dates show as 12/09; see Q1"}],
+        }
+        d = self.rundir("2026-12-09-explore-form", plan=plan, runs=[("form", form), ("list", dates)])
+        report.write_report(d)
+        self.assertEqual(report_invariants.written(d), [])
+        r = (d / "REPORT.md").read_text()
+        self.assertEqual(
+            section(r, "Questions").strip(),
+            "- **Q1 (High)** Should dates show in ISO format?\n"
+            "- **Q2 (High)** Is the Save button meant to be disabled for viewers? Raised on /form.",
+        )  # each test waits on a question: none asks one of its own
+        tests = section(r, "Tests")
+        self.assertEqual(row(tests, "TC-9")[3], "Save is disabled for a viewer; unclear if intended, see Q2.")
+        self.assertEqual(row(tests, "TC-8")[3], "Dates show as 12/09; see Q1.")
+        self.assertIn("Answer Q1 and Q2.\n", section(r, "What to do next"))
+
     def test_a_failed_test_of_an_excluded_criterion_fails_it(self):
         """#185: an excluded AC whose test ran and failed is Not Met in REPORT.md and JIRA.md, its exclusion beside it;
         a passing test of an excluded AC still reads Not tested (ExcludedAndOmittedAcs)."""

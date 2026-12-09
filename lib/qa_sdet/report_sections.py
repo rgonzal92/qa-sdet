@@ -34,6 +34,7 @@ from .report_blocks import (
     numbered,
     place,
     plural,
+    question_ids,
     ran_as,
     sentence,
     severity,
@@ -535,9 +536,9 @@ def result_cell(c):
 
 def _actual(rep: Report, c):
     """A test's Actual: what it saw, plain (report_blocks.actual_said), an unclear one sent to the question it waits
-    on (results.asked_by: its own, or the open one it asks, #184)."""
+    on (results.asked_by: its own, or the open one it asks, #184), each question its text names by the report's id."""
     qid = results.asked_by(c, rep.questions) if c["status"] == "QUESTION" else ""
-    said = actual_said(c, qid)
+    said = actual_said(c, qid, question_ids(c, rep.questions))
     same = lambda s: re.sub(r"\W+", " ", s).strip().lower()
     expected = sentence(plan_file.text(c.get("expected")))  # without its source (#188)
     return "" if c["status"] == "PASS" and same(said) == same(expected) else said  # a pass that saw it: said once
