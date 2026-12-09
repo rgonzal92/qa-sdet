@@ -188,8 +188,9 @@ def parse(rules: str) -> RuleKinds:
     zone, zone_at = _timezone(said)
     hard: list[int] = []
     for n, plain in said:
-        line, limited, waived = _reading(plain)
+        parts, waived = _reading(plain)
         kinds.allowed += [k for k in waived if k not in kinds.allowed]
+        line = " ".join(text for text, _ in parts)
         clock = bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
         one = bool(ONE_TARGET_RE.search(line))
         view = bool(EXPLICIT_VIEW_BAN_RE.search(line))
@@ -199,14 +200,16 @@ def parse(rules: str) -> RuleKinds:
             kinds.view_ban or view,
         )
         marks = ["clock limit"] * clock + ["one target"] * one + ["view ban"] * view + [f"allowed: {k}" for k in waived]
-        ban, ask = _ban_ask(line, limited)
-        hard += [n] * (ban and not ask)
+        read = [(text, *_ban_ask(text, limited)) for text, limited in parts]
+        hard += [n] * any(ban and not ask for _, ban, ask in read)
         for label, named in ACTION_KINDS.items():
-            if not re.search(named, line, re.I) or not (ban or ask):
-                continue
-            mine = kinds.gated if ask else kinds.banned
-            marks.append(f"{'gated' if ask else 'banned'}: {label}")
-            mine += [label] * (label not in mine)
+            for text, ban, ask in read:
+                if not re.search(named, text, re.I) or not (ban or ask):
+                    continue
+                mine = kinds.gated if ask else kinds.banned
+                mark = f"{'gated' if ask else 'banned'}: {label}"
+                marks += [mark] * (mark not in marks)
+                mine += [label] * (label not in mine)
         marks += window_marks.get(n, []) + [TIMEZONE_MARK] * (n == zone_at)
         if marks:
             kinds.read[n] = marks
@@ -219,32 +222,80 @@ def parse(rules: str) -> RuleKinds:
 # where a line's clauses end: a `;`, or a sentence's `.`, `!` or `?` before a space or the line's end (never in `08:00`
 # or `1.5`); the end kept with its clause
 _CLAUSE_END_RE = re.compile(r"(;|[.!?](?=\s|$))")
+# where a waiver and a ban beside it part inside a clause (#198): `, but`, `but` or `, and`, split there only when one
+# side waives and the other bans a kind of action (_ban_beside_waiver), so a list (`delete, deactivate, and export`)
+# and a waiver's own limit (`exports need no approval, but never ones with personal data`) stay one clause
+_JOINT_RE = re.compile(r",\s*(?:but|and)\b|\s+but\b", re.I)
 
 
-def _reading(plain: str) -> tuple[str, bool, list[str]]:
-    """A line as it is read for bans, gates, the view ban, the clock limit and the one-target rule, whether a waiver's
-    condition is left in it (then it still asks), and the NO_DATA_CHANGE kinds it waives approval for. A waiver is
-    scoped to its own clause (#161): in a line of two clauses or more, a clause that waives with no condition left
-    (_waived) is dropped whole, and only the kinds named in the clauses dropped are waived; the rest of the line, and
-    a line with no such clause or of one clause, is read whole as _waived reads it, its kinds waived when it waives
-    with no condition left."""
-    parts = _CLAUSE_END_RE.split(plain)
-    clauses = [(text, end) for text, end in zip(parts[::2], [*parts[1::2], ""], strict=True) if text.strip()]
-    free = [text for text, _ in clauses if (said := _waived(text))[0] != text and not said[1]]
-    if len(clauses) > 1 and free:
-        line, limited = _waived("".join(text + end for text, end in clauses if text not in free))
-        return line, limited, [k for k in NO_DATA_CHANGE if any(re.search(ACTION_KINDS[k], c, re.I) for c in free)]
+def _reading(plain: str) -> tuple[list[tuple[str, bool]], list[str]]:
+    """A line as it is read for bans, gates, the view ban, the clock limit and the one-target rule: its parts, each
+    read alone for a ban or an ask (_ban_ask) with whether a waiver's condition is left in it (then it still asks),
+    and the NO_DATA_CHANGE kinds it waives approval for. A waiver is scoped to its own clause (#161, #198): in a line
+    of two clauses or more (_clauses), a clause that waives with no condition left (_waived) is dropped whole, and only
+    the kinds named in the clauses dropped are waived; a clause that waives with a condition is a part of its own, which
+    asks; the clauses that waive nothing are joined into one part, so a `never` clause is a hard ban whatever a clause
+    beside it waives. A line with no waiver, or of one clause, is one part, read whole as _waived reads it, its kinds
+    waived when it waives with no condition left."""
+    clauses = [(text, end, *_waived(text)) for text, end in _clauses(plain)]
+    waivers = [(text, line, limited) for text, _, line, limited in clauses if line != text]
+    if len(clauses) > 1 and waivers:
+        free = [text for text, _, limited in waivers if not limited]
+        rest = "".join(text + end for text, end, line, _ in clauses if line == text)
+        parts = [(rest, False)] * bool(rest.strip()) + [(line, True) for _, line, limited in waivers if limited]
+        return parts, [k for k in NO_DATA_CHANGE if any(re.search(ACTION_KINDS[k], c, re.I) for c in free)]
     line, limited = _waived(plain)
     waived = line != plain and not limited
-    return line, limited, [k for k in NO_DATA_CHANGE if waived and re.search(ACTION_KINDS[k], plain, re.I)]
+    return [(line, limited)], [k for k in NO_DATA_CHANGE if waived and re.search(ACTION_KINDS[k], plain, re.I)]
+
+
+def _clauses(plain: str) -> list[tuple[str, str]]:
+    """A line's clauses, each its text and the end kept with it: split at a `;` or a sentence's end (_CLAUSE_END_RE),
+    then at a joint between a waiver and a ban (_JOINT_RE)."""
+    parts = _CLAUSE_END_RE.split(plain)
+    out = []
+    for text, end in zip(parts[::2], [*parts[1::2], ""], strict=True):
+        if not text.strip():
+            continue
+        start = 0
+        for m in _JOINT_RE.finditer(text):
+            if _ban_beside_waiver(text[start : m.start()], text[m.end() :]):
+                out.append((text[start : m.start()], m.group(0)))
+                start = m.end()
+        out.append((text[start:], end))
+    return out
+
+
+def _ban_beside_waiver(one: str, other: str) -> bool:
+    """Whether one of two texts waives an approval and the other bans a kind of action (ACTION_KINDS)."""
+
+    def waives(text: str) -> bool:
+        return _waived(text)[0] != text
+
+    def bans(text: str) -> bool:
+        line = _waived(text)[0]
+        return bool(BAN_RE.search(line)) and any(re.search(k, line, re.I) for k in ACTION_KINDS.values())
+
+    return (waives(one) and bans(other)) or (waives(other) and bans(one))
 
 
 def _waived(plain: str) -> tuple[str, bool]:
-    """A line with the approval it waives dropped (WAIVED_RE; ALLOWED_WITHOUT_RE in a line with no ban or negation),
-    and whether a condition is left in the line it waived (WAIVER_LIMIT_RE): then the line still asks."""
+    """A line with the approval it waives dropped (WAIVED_RE; ALLOWED_WITHOUT_RE in a line with no ban, nor a negation
+    up to the waiver's end or after it outside its condition), and whether a condition is left in the line it waived
+    (WAIVER_LIMIT_RE): then the line still asks. A negation inside the condition (`allowed without approval when they
+    hold no personal data`, #198) is the condition's, not the waiver's."""
     line = WAIVED_RE.sub(" ", plain)
-    line = line if BAN_RE.search(line) or NEGATED_RE.search(line) else ALLOWED_WITHOUT_RE.sub(" ", line)
+    if not BAN_RE.search(line):
+        line = ALLOWED_WITHOUT_RE.sub(lambda m: m.group(0) if _negated(line, m) else " ", line)
     return line, line != plain and bool(WAIVER_LIMIT_RE.search(line))
+
+
+def _negated(line: str, m: re.Match[str]) -> bool:
+    """Whether a negation reads on the permission `m` matched in `line`: before it, in it, or after it up to its
+    condition (WAIVER_LIMIT_RE)."""
+    tail = line[m.end() :]
+    cut = WAIVER_LIMIT_RE.search(tail)
+    return bool(NEGATED_RE.search(line[: m.end()] + " " + tail[: cut.start() if cut else len(tail)]))
 
 
 def _ban_ask(line: str, limited: bool) -> tuple[bool, bool]:
@@ -371,14 +422,14 @@ def exclusion_error(ref: str, rules: str = "") -> str:
     clean = _RULE_PREFIX_RE.sub("", RULE_BULLET_RE.sub("", ref)).strip()
     if not clean:
         return "needs a `ref` quoting a hard-ban rule from qa-rules.md"
-    line, limited, _ = _reading(clean)
-    ban, ask = _ban_ask(line, limited)
-    if ask:
+    read = [_ban_ask(line, limited) for line, limited in _reading(clean)[0]]
+    hard = any(ban and not ask for ban, ask in read)
+    if not hard and any(ask for _, ask in read):
         return (
             "quotes an approval-gated or conditional rule, not a hard ban: make it a case with a pending `approvals` "
             "item instead"
         )
-    if not ban:
+    if not hard:
         return (
             "does not quote a hard-ban (FORBIDDEN) rule: only hard bans may exclude an AC; approval-gated actions "
             "need a case with a pending `approvals` item"

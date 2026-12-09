@@ -66,17 +66,43 @@ TABLE = (
         False,
     ),
     ("Deleting needs approval. Exporting needs no approval.", ["allowed: export", "gated: delete or remove"], 0, 0),
-    # ... and a line of one clause, or whose waiver keeps a condition, reads as a whole, as before
+    # ... and a line of one clause reads as a whole, as before
     ("Exports need no approval, and reports are shared.", ALLOWED, False, False),
+    ("Exports need no approval, but never ones with personal data.", ["gated: export"], False, False),
+    # #198: a `never` clause is a hard ban whatever a neighbouring clause waives: a waiver's clause, its condition
+    # kept, is read apart from a ban's, at `;`, a sentence's end, or a `, but`, `but` or `, and` between a waiver and a
+    # ban of a kind (before: the waiver's `approval` or condition made the ban a gate, or its kind read as banned)
+    ("Exports need no approval, but never delete records.", ["allowed: export", "banned: delete or remove"], 1, 0),
+    ("Exports need no approval but never delete records.", ["allowed: export", "banned: delete or remove"], 1, 0),
+    (
+        "Exports are allowed without approval when they hold no personal data; never delete production records.",
+        ["gated: export", "banned: delete or remove"],
+        True,
+        False,
+    ),
+    (
+        "Never delete production records, and exports need no approval.",
+        ["allowed: export", "banned: delete or remove"],
+        True,
+        False,
+    ),
+    ("Exports need no approval; never delete records.", ["allowed: export", "banned: delete or remove"], True, False),
     (
         "Never delete devices; exports need no approval unless they hold personal data.",
-        ["gated: export", "gated: delete or remove"],
-        False,
+        ["gated: export", "banned: delete or remove"],
+        True,
         False,
     ),
     (
         "No approval is required to export, and you can't delete devices after 17:00.",
-        ["allowed: export", "banned: export", "banned: delete or remove", "window: latest end"],
+        ["allowed: export", "banned: delete or remove", "window: latest end"],
+        True,
+        False,
+    ),
+    # ... and a list joined by `, and` stays one clause: each kind it names is banned
+    (
+        "Never delete, deactivate, and export records; reading needs no approval.",
+        ["banned: deactivate or disable", "banned: export", "banned: delete or remove"],
         True,
         False,
     ),
@@ -204,6 +230,17 @@ class AcrossLines(unittest.TestCase):
             ("- Never export reports; approval is not required to delete test records.", [], ["export"], []),
             ("- Never disable alarms; you don't need approval to export.", [], ["deactivate or disable"], ["export"]),
             ("- Deleting needs approval. Exporting needs no approval.", ["delete or remove"], [], ["export"]),
+            # #198: in every row delete is a hard ban, and export is not banned
+            ("- Exports need no approval, but never delete records.", [], ["delete or remove"], ["export"]),
+            (
+                "- Exports are allowed without approval when they hold no personal data; never delete production "
+                "records.",
+                ["export"],
+                ["delete or remove"],
+                [],
+            ),
+            ("- Never delete production records, and exports need no approval.", [], ["delete or remove"], ["export"]),
+            ("- Exports need no approval; never delete records.", [], ["delete or remove"], ["export"]),
         ):
             with self.subTest(text):
                 rules = safety_rules.parse(text)
@@ -273,6 +310,7 @@ class Exclusion(unittest.TestCase):
         "- Do not move a device into another group without explicit user approval.\n"
         "- Viewing another tenant read-only requires explicit user approval.\n"
         "- Never export customer data; viewing it needs no approval.\n"
+        "- Exports need no approval, but never delete production records.\n"
     )
 
     def test_a_rule_exclusion_quotes_a_hard_ban_line(self):
@@ -282,6 +320,9 @@ class Exclusion(unittest.TestCase):
             # #161: a ban and a waiver on one line is a hard ban for what it bans (before: refused as approval-gated)
             ("Never export customer data; viewing it needs no approval.", ""),
             ("Never export customer data", ""),
+            # #198: a ban beside a waiver joined by `, but` (before: refused as approval-gated)
+            ("Exports need no approval, but never delete production records.", ""),
+            ("never delete production records", ""),
             ("", "needs a `ref` quoting a hard-ban rule"),
             ("Viewing another tenant read-only requires explicit user approval.", "approval-gated or conditional"),
             (
