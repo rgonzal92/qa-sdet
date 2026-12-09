@@ -27,7 +27,7 @@ if TYPE_CHECKING:  # NOSONAR
 
 
 CHECK_STATUSES = ("pass", "fail", "error")
-OVERRIDE_ACCEPT_BLOCKED = "accept_blocked"  # case.precheck_override: user chose to run read-only and accept BLOCKED
+OVERRIDE_ACCEPT_BLOCKED = approvals.OVERRIDE_ACCEPT_BLOCKED  # case.precheck_override: run read-only, accept BLOCKED
 WINDOW_LEAD_MINUTES = 60  # a precheck taken >60 min before an approved window's start is stale
 DEFAULT_TTL_HOURS = 4  # a precheck older than this is stale
 
@@ -193,9 +193,9 @@ def case_lint_warnings(plan: JsonObj) -> list[LintItem]:
 
 
 def _overridden(case: JsonObj) -> bool:
-    """The case runs read-only and accepts BLOCKED (`precheck_override: "accept_blocked"`): no live check of it
-    refuses dispatch or asks for a resolution plan."""
-    return workspace.flat(case.get("precheck_override")).lower() == OVERRIDE_ACCEPT_BLOCKED
+    """The case runs read-only and accepts BLOCKED (approvals.overridden): no live check of it refuses dispatch or asks
+    for a resolution plan."""
+    return approvals.overridden(case)
 
 
 # ---------- reading & writing .data/precheck.json ----------
@@ -388,8 +388,12 @@ def record_check(run_dir: str | Path, rec: RecordInput) -> str:
 
 # ---------- recording accepted BLOCKED cases without an explorer run ----------
 def unblock_cases(run: Path, case_ids: Iterable[str]) -> None:
-    """Remove resolved/passing cases from `.data/run-precheck.json` (deleting the file if none remain)."""
+    """Remove resolved/passing cases from `.data/run-precheck.json` (deleting the file if none remain), and their
+    `precheck_override` from plan.json: a case unblocked no longer runs read-only (found by the audit: it outlived its
+    block)."""
     drop = {workspace.flat(x) for x in case_ids if workspace.flat(x)}
+    if drop:
+        plan_file.edit(run, lambda raw: approvals.clear_overrides(raw, drop))
     slug = run_folder.PRECHECK_RUN_SLUG
     path = run_folder.run_file(run, slug)
     if not drop or not path.exists():
@@ -653,69 +657,91 @@ def agency_zone(run: Path, rules: str, tz: str = "") -> ZoneInfo | None:
     return None
 
 
-def _timed(item: approvals.ApprovalItem) -> bool:
+def _timed(item: approvals.ApprovalItem, wr: safety_rules.WindowRules) -> bool:
     """Whether an approval's action runs in a time window: a live device effect, or a window parameter on anything but
-    a saved-record change not due during the run (resolution_plans' window blocker, read from the item alone)."""
+    a saved-record change not due during the run (resolution_plans' window blocker, read from the item alone), or,
+    when qa-rules.md has time rules (`wr`), any operational action but such a change (found by the audit: the
+    live-effect words miss `Reboot device ...` and `Push firmware to receiver ...`)."""
     said = f"{item.summary} {item.target}"
     if windows.is_live_device_effect(said):
         return True
-    return any(windows.is_window_param(k) for k in item.parameters) and not windows.is_non_due_saved_record_change(said)
+    if windows.is_non_due_saved_record_change(said):
+        return False
+    return any(windows.is_window_param(k) for k in item.parameters) or bool(wr.lines and item.kind == "operational")
+
+
+def _clock_said(
+    item: approvals.ApprovalItem, cases: list[JsonObj], wr: safety_rules.WindowRules, ref_now: datetime
+) -> str:
+    """Why a timed item (_timed) can't run now, or '': its approved window not open yet, ended, against the time rules
+    or one this check can't read (a day it can't anchor: windows.parse_window); with no window but a run from now
+    (resolution_plans' own `immediate ...` texts, windows.is_immediate_run, among them), that run for the task's
+    minutes (`cases`, the dispatch's cases it covers) against the time rules."""
+    raws = [v for k, v in item.parameters.items() if windows.is_window_param(k) and not approvals.is_placeholder(v)]
+    if unread := [v for v in raws if not windows.parse_window(v, ref_now) and not windows.is_immediate_run(v)]:
+        return (
+            f"its approved window ({unread[0]}) can't be read as a date and a clock range: write it as "
+            "`YYYY-MM-DD HH:MM-HH:MM <zone>`"
+        )
+    spans = [(w, v) for v in raws if (w := windows.parse_window(v, ref_now))]
+    for (start, end), raw in spans:
+        start, end = start.astimezone(ref_now.tzinfo), end.astimezone(ref_now.tzinfo)
+        if ref_now < start:
+            return f"its approved window ({raw}) has not opened yet"
+        if ref_now > end:
+            return f"its approved window ({raw}) has ended"
+        if why := windows.rule_conflict(wr, start, end):
+            return f"its approved window ({raw}) is {why}, against qa-rules.md"
+    if spans:
+        return ""
+    steps = max((len(s) for c in cases if isinstance(s := c.get("steps"), list)), default=0)
+    mins = windows.rule_minutes(wr, windows.task_minutes(max(1, len(cases)), steps, item.summary))
+    if why := windows.rule_conflict(wr, ref_now, ref_now + timedelta(minutes=mins)):
+        return f"a {mins}-min run from now ({ref_now:%H:%M}) is {why}, against qa-rules.md"
+    return ""
 
 
 def time_refusals(
-    plan: JsonObj, run_dir: Path, given_ids: Iterable[str] | None = None, *, now: datetime | None = None
+    plan: JsonObj,
+    run_dir: Path,
+    given_ids: Iterable[str] | None = None,
+    routes: Iterable[str] = (),
+    *,
+    now: datetime | None = None,
 ) -> list[LintItem]:
     """The dispatch gate's word on the clock (found by the audit: qa-rules.md's time rules shaped the proposed windows
-    only, so a window picked against them, or one not open yet, ran at once). Each given case (None: every case) an
-    approved timed action covers (_timed), unless it runs read-only (precheck_override) or is recorded BLOCKED: refused
-    before its approved window opens, after it ends, and when that window, or a run from now for the task's minutes
-    when none can be read, breaks the time rules (windows.rule_conflict), in the agency's zone (agency_zone)."""
+    only, so a window picked against them, or one not open yet, ran at once). Each approved timed action (_timed) a
+    dispatch of the cases `given_ids` (None: every case) on the page `routes` names carries (approvals.carried: the
+    brief's scoping, a case run read-only (precheck_override) or recorded BLOCKED none of it): refused before its
+    approved window opens, after it ends, when the window can't be read, and when that window, or a run from now for
+    the task's minutes when it has none, breaks the time rules (windows.rule_conflict), in the agency's zone
+    (agency_zone)."""
     rules = workspace.read_rules(core.project_of(run_dir))
     wr = safety_rules.parse(rules).window
     zone = agency_zone(run_dir, rules)
     ref_now = (now or datetime.now(UTC)).astimezone(zone)  # zone None: the OS clock's
-    want = None if given_ids is None else {workspace.flat(x) for x in given_ids}
     blocked = blocked_ids(run_dir)
-    items = [i for i in approvals.read(plan).items if i.status == "approved" and _timed(i)]
+    want = None if given_ids is None else {workspace.flat(x) for x in given_ids}
+    by_case = {cid: c for c in plan_file.entries(plan, "cases") if (cid := workspace.flat(c.get("id")))}
+    off = approvals.read_only_ids(plan) | blocked
     out: list[LintItem] = []
-    for case in plan_file.entries(plan, "cases"):
-        cid = workspace.flat(case.get("id"))
-        if not cid or (want is not None and cid not in want) or _overridden(case) or cid in blocked:
+    for item in approvals.carried(plan, given_ids, routes, held=blocked):
+        if not _timed(item, wr):
             continue
-        for item in (i for i in items if not i.cases or cid in i.cases):
-            said = ""
-            spans = [
-                (w, v)
-                for k, v in item.parameters.items()
-                if windows.is_window_param(k) and v and (w := windows.parse_window(v, ref_now))
-            ]
-            for (start, end), raw in spans:
-                start, end = start.astimezone(ref_now.tzinfo), end.astimezone(ref_now.tzinfo)
-                if ref_now < start:
-                    said = f"its approved window ({raw}) has not opened yet"
-                elif ref_now > end:
-                    said = f"its approved window ({raw}) has ended"
-                elif why := windows.rule_conflict(wr, start, end):
-                    said = f"its approved window ({raw}) is {why}, against qa-rules.md"
-            if not spans:
-                steps = case.get("steps")
-                mins = windows.task_minutes(1, len(steps) if isinstance(steps, list) else 0, item.summary)
-                if why := windows.rule_conflict(wr, ref_now, ref_now + timedelta(minutes=mins)):
-                    said = f"a {mins}-min run from now ({ref_now:%H:%M}) is {why}, against qa-rules.md"
-            if said:
-                lines = ", ".join(map(str, wr.lines))
-                out.append(
-                    plan_file.LintItem(
-                        f"{cid} ({item.id}, a timed action): {said}"
-                        + (f" (line {lines})" if lines and "qa-rules" in said else "")
-                        + ": dispatch it inside the allowed time, or ask the user for a new window and write it in "
-                        "the approval's `window` parameter",
-                        "live check",
-                        refuses=True,
-                        cases=(cid,),
-                    )
+        ids = [c for c in item.cases if c in by_case and c not in off and (want is None or c in want)]
+        if said := _clock_said(item, [by_case[c] for c in ids], wr, ref_now):
+            lines = ", ".join(map(str, wr.lines))
+            out.append(
+                plan_file.LintItem(
+                    f"{', '.join(ids) or ', '.join(item.routes) or 'every page'} ({item.id}, a timed action): {said}"
+                    + (f" (line {lines})" if lines and "qa-rules" in said else "")
+                    + ": dispatch it inside the allowed time, or ask the user for a new window and write it in "
+                    "the approval's `window` parameter",
+                    "live check",
+                    refuses=True,
+                    cases=tuple(ids),
                 )
-                break
+            )
     return out
 
 

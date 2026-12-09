@@ -3,7 +3,7 @@ length warned, a task's window length, and the solver's earliest, shortest confl
 time rules and the busy times the prechecks saw. Replaces the direct tests of precheck's window helpers."""
 
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import support  # noqa: F401  (puts lib/ on the path)
 
@@ -151,6 +151,62 @@ class Solver(unittest.TestCase):
             (at(9, 9, 0), at(9, 9, 5), ""),
         ):
             self.assertEqual(windows.rule_conflict(wr, start, end), said)
+
+    def test_a_window_too_long_or_short_or_into_the_weekend_breaks_the_rules(self):
+        """Found by the audit: rule_conflict read no length limit (a 5-hour window passed `at most 10 minutes`) and
+        weekdays only by the start alone (Friday 23:55 to Saturday 00:05 passed). The solver keeps to both."""
+        from qa_sdet import safety_rules
+
+        at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=UTC)  # 2026-12-11 is a Friday
+        wr = safety_rules.parse("- Keep windows at most 10 minutes.\n- Windows at least 5 minutes.").window
+        self.assertEqual(windows.rule_conflict(wr, at(9, 10, 0), at(9, 15, 0)), "longer than 10 min")
+        self.assertEqual(windows.rule_conflict(wr, at(9, 10, 0), at(9, 10, 3)), "shorter than 5 min")
+        self.assertEqual(windows.rule_conflict(wr, at(9, 10, 0), at(9, 10, 10)), "")
+        weekdays = "- Weekdays only."
+        wr = safety_rules.parse(weekdays).window
+        self.assertEqual(windows.rule_conflict(wr, at(11, 23, 55), at(12, 0, 5)), "on a weekend (weekdays only)")
+        self.assertEqual(windows.rule_conflict(wr, at(11, 23, 50), at(12, 0, 0)), "")  # ends as Saturday begins
+        self.assertEqual(windows.rule_conflict(wr, at(11, 9, 0), at(14, 9, 0)), "on a weekend (weekdays only)")
+        # the solver proposes no window that runs into the weekend, and every window it proposes keeps to the rules
+        win, why = windows.compute_window([], weekdays, now=at(11, 23, 52), duration_min=10)
+        self.assertEqual(win, "2026-12-14 00:00-00:10 UTC", why)
+        rules = "- Keep windows at most 10 minutes.\n- Weekdays only."
+        for minutes in range(0, 60 * 24 * 3, 7):
+            now = at(11, 0, 0) + timedelta(minutes=minutes)
+            win, _ = windows.compute_window([], rules, now=now, duration_min=15)
+            start, end = windows.parse_window(win, now)
+            self.assertEqual(windows.rule_conflict(safety_rules.parse(rules).window, start, end), "", (now, win))
+
+    def test_a_window_read_only_when_its_day_is_a_date(self):
+        """Found by the audit: `tomorrow 14:00-14:10` and `12/10/2026 02:00-02:10` read as today's clock range; a window
+        whose day is a relative word or a date in another form reads as none (the dispatch gate refuses it)."""
+        ref = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+        for text in (
+            "tomorrow 14:00-14:10",
+            "Tonight 22:00-22:10 UTC",
+            "Friday 22:00-22:10",
+            "Fri 22:00-22:10",
+            "next Monday 08:00-08:10",
+            "12/10/2026 02:00-02:10",
+            "10.12.2026 02:00-02:10",
+            "Dec 10 02:00-02:10 UTC",
+            "10 December 02:00-02:10",
+            "2026-12-10 2:00 AM-2:10 AM",
+            "2:00-2:10 pm",
+        ):
+            self.assertIsNone(windows.parse_window(text, ref), text)
+        # a date-less clock range is today's, a dated one its date's, as before
+        self.assertEqual(
+            windows.parse_window("14:00-14:10 UTC", ref),
+            (datetime(2026, 12, 9, 14, 0, tzinfo=UTC), datetime(2026, 12, 9, 14, 10, tzinfo=UTC)),
+        )
+        self.assertEqual(
+            windows.parse_window("2026-12-10 02:00-02:10 UTC (America/Chicago)", ref),
+            (datetime(2026, 12, 10, 2, 0, tzinfo=UTC), datetime(2026, 12, 10, 2, 10, tzinfo=UTC)),
+        )
+        # a busy time the precheck saw is still read as it was: the solver keeps clear of it
+        seen = [windows.Seen(busy=("tomorrow 10:00-10:30",), observed="busy")]
+        self.assertEqual(windows.compute_window(seen, now=ref)[0], "2026-12-09 10:30-10:35 UTC")
 
     def test_a_short_window_is_warned(self):
         """A rule-capped window under 5 min says it will likely run out; a 5-min one does not."""

@@ -594,12 +594,14 @@ class Dispatch(Base):
         self.assertIn("NOT APPLICABLE", Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text())
         cli("marker", "stop", str(self.proj))
         (self.proj / "qa-rules.md").write_text(orig_rules)
-        write = base | {"kind": "operational", "summary": "Send one test command", "parameters": {"window": "10:00"}}
+        # a window the dispatch gate's clock reads (a bare `10:00` is none: it is refused, test_precheck.GateClock)
+        run_now = "immediate 5-min run"
+        write = base | {"kind": "operational", "summary": "Send one test command", "parameters": {"window": run_now}}
         declined = base | {"id": "APR-2", "kind": "data_change", "summary": "Delete all zones", "status": "declined"}
         other = declined | {"id": "APR-3", "summary": "Edit group", "cases": ["TC-2"]}  # no case of this brief
         plan.write_text(json.dumps({**data, "approvals": {"reviewed": True, "items": [write, declined, other]}}))
         said = brief()
-        line = "Send one test command (target: device D-2; window: 10:00)"
+        line = f"Send one test command (target: device D-2; window: {run_now})"
         self.assertIn(f"\nMAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):\n- {line}\n", said)  # fmt: skip
         self.assertEqual(brief_format.may_change(said), [line])
         self.assertNotIn("\nAPPROVED SCOPE (", said)

@@ -86,6 +86,22 @@ _SINGLE_DUE_RE = re.compile(
     r"\b(?:due|scheduled|fires?|runs?|starts?|executes?|triggers?)\s+(?:at\s+)?(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?\b",
     re.I,
 )
+# a day parse_window can't anchor: a relative word, a weekday or a date in another form than YYYY-MM-DD (found by the
+# audit: `tomorrow 14:00-14:10` and `12/10/2026 02:00-02:10` read as today's clock range); read only with no ISO date
+_OTHER_DAY_RE = re.compile(
+    r"\b(?:today|tonight|tomorrow|yesterday|(?:mon|tues|wednes|thurs|fri|satur|sun)day|next\s+\w+"
+    r"|this\s+(?:morning|afternoon|evening|night|week))\b"
+    r"|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b\.?(?=\s*\d)"
+    r"|\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b",
+    re.I,
+)
+_AM_PM_RE = re.compile(r"\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b", re.I)  # a 12-hour clock: `2:00 PM` is no 02:00
+_ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+# the window texts resolution_plans writes for a run that needs no free time (`immediate 5-min run ...`, `none
+# possible; execute immediately ...`): the dispatch gate checks a run from now for them (is_immediate_run)
+_IMMEDIATE_RE = re.compile(r"\s*(?:none\s+possible;\s*)?(?:immediate(?:ly)?|execute\s+immediately)\b", re.I)
 _ALWAYS_BUSY_RE = re.compile(
     r"\b(?:always(?:[- ]due)?|all[- ]day|24\s*/\s*7|continuous(?:ly)?|non[- ]?stop|every\s+(?:minute|second|5\s*min)|"
     r"no\s+(?:free|open|clear|task[- ]free)\s+(?:window|slot)|targets?\s+[^.;]{0,60}\s+all[- ]day|"
@@ -188,10 +204,27 @@ def _tz_from_token(tok: str | None, default_tz):
         return default_tz
 
 
+def is_immediate_run(text: str) -> bool:
+    """Whether an approval's window text asks for a run from now: resolution_plans' own (`immediate 5-min run ...`,
+    `none possible; execute immediately ...`), which the dispatch gate checks as a run from now, not as a window."""
+    return bool(_IMMEDIATE_RE.match(text))
+
+
 def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | None:
     """Parse a deterministic time window from an approval parameter value into UTC `(start, end)`, or None.
     Supports ISO timestamps (`2026-12-08T14:00Z to 2026-12-08T14:15Z`), dated ranges (`2026-12-08 14:00-14:15`),
-    and same-day clock ranges (`14:00-14:15`, interpreted in `ref_now`'s timezone unless Z/UTC/offset is given)."""
+    and same-day clock ranges (`14:00-14:15`, interpreted in `ref_now`'s timezone unless Z/UTC/offset is given). None
+    too for a day it can't anchor (`tomorrow`, `Friday`, `12/10/2026`, `Dec 10`), a 12-hour clock (`2:00 PM`) and a
+    date with no clock range beside it: never today's clock range by guess (found by the audit)."""
+    s = workspace.flat(text)
+    if _AM_PM_RE.search(s) or (not _ISO_DATE_RE.search(s) and _OTHER_DAY_RE.search(s)):
+        return None
+    return _read_window(s, ref_now, dated=True)
+
+
+def _read_window(text: str, ref_now: datetime, *, dated: bool = False) -> tuple[datetime, datetime] | None:
+    """parse_window's reading of `text`, which a busy time the precheck saw keeps whole (_extract_busy: a range read
+    as today's keeps the solver clear of it). `dated`: a date with no clock range beside it reads as none."""
     s = workspace.flat(text)
     if not s:
         return None
@@ -236,6 +269,8 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
                 return start.astimezone(UTC), end.astimezone(UTC)
             except ValueError:
                 return None
+    if dated and _ISO_DATE_RE.search(s):
+        return None
     if m := _CLOCK_RANGE_RE.search(s):
         t1, t2, tz_tok = m.groups()
         hm1, hm2 = safety_rules.clock_hm(t1), safety_rules.clock_hm(t2)
@@ -251,8 +286,9 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
 
 
 def _window_minutes(text: str, ref_now: datetime | None = None) -> int | None:
-    """Duration in minutes of a parseable window string, or None when unparseable."""
-    win = parse_window(text, ref_now or datetime.now().astimezone())
+    """Duration in minutes of a parseable window string, or None when unparseable (its day aside: a length is the same
+    on any day, so `tomorrow 14:00-14:02` is still warned)."""
+    win = _read_window(text, ref_now or datetime.now().astimezone())
     if win is None:
         return None
     return round((win[1] - win[0]).total_seconds() / 60)
@@ -305,7 +341,7 @@ def _extract_busy(seen: Sequence[Seen], ref_now: datetime) -> tuple[str, list[tu
         for entry in res.busy:
             if _ALWAYS_BUSY_RE.search(entry):
                 return (res.observed or entry), []
-            if win := parse_window(entry, ref_now):
+            if win := _read_window(entry, ref_now):
                 intervals.append(win)
             elif single := _parse_single_clock(entry, ref_now):
                 intervals.append(single)
@@ -315,13 +351,13 @@ def _extract_busy(seen: Sequence[Seen], ref_now: datetime) -> tuple[str, list[tu
         if obs:
             spans: list[tuple[int, int]] = []
             for m in _DATE_CLOCK_RANGE_RE.finditer(obs):
-                if win := parse_window(m.group(0), ref_now):
+                if win := _read_window(m.group(0), ref_now):
                     intervals.append(win)
                     spans.append(m.span())
             for m in _CLOCK_RANGE_RE.finditer(obs):
                 if any(a <= m.start() and m.end() <= b for a, b in spans):
                     continue
-                if win := parse_window(m.group(0), ref_now):
+                if win := _read_window(m.group(0), ref_now):
                     intervals.append(win)
                     spans.append(m.span())
             for m in _SINGLE_DUE_RE.finditer(obs):
@@ -354,11 +390,36 @@ def _fmt_window(start: datetime, end: datetime) -> str:
     return f"{start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} {tz}"
 
 
+def rule_minutes(wr: safety_rules.WindowRules, minutes: int) -> int:
+    """A task's `minutes` kept to qa-rules.md's length limits (`wr`): cut to its most, raised to its least, at least 1.
+    The solver's window length, and the dispatch gate's run from now (precheck.time_refusals)."""
+    if wr.max_minutes is not None:
+        minutes = min(minutes, wr.max_minutes)
+    if wr.min_minutes is not None:
+        minutes = max(minutes, wr.min_minutes)
+    return max(1, minutes)
+
+
+def _on_weekend(start: datetime, end: datetime) -> bool:
+    """Whether the time from `start` to `end` runs on a Saturday or Sunday in `start`'s zone: a window that ends as
+    Saturday begins runs on none of it."""
+    last = max(start, end - timedelta(microseconds=1)).astimezone(start.tzinfo or UTC).date()
+    days = min((last - start.date()).days, 6)
+    return any((start.date() + timedelta(days=n)).weekday() >= 5 for n in range(days + 1))
+
+
 def rule_conflict(wr: safety_rules.WindowRules, start: datetime, end: datetime) -> str:
     """Why the time from `start` to `end` (aware, in the agency's zone) breaks qa-rules.md's window constraints (`wr`),
-    as compute_window reads them, or '' when it keeps to them. Names a time, never a rule's words (ADR 0007)."""
+    as compute_window reads them, or '' when it keeps to them: its length too, and every day it runs on (found by the
+    audit: a 5-hour window passed `at most 10 minutes`, Friday 23:55 to Saturday 00:05 passed `weekdays only`). Names a
+    time, never a rule's words (ADR 0007)."""
     hm = lambda t: f"{t[0]:02d}:{t[1]:02d}"
-    if wr.weekdays_only and start.weekday() >= 5:
+    minutes = (end - start).total_seconds() / 60
+    if wr.max_minutes is not None and minutes > wr.max_minutes:
+        return f"longer than {wr.max_minutes} min"
+    if wr.min_minutes is not None and minutes < wr.min_minutes:
+        return f"shorter than {wr.min_minutes} min"
+    if wr.weekdays_only and _on_weekend(start, end):
         return "on a weekend (weekdays only)"
     if wr.allowed_start and (start.hour, start.minute) < wr.allowed_start:
         return f"before {hm(wr.allowed_start)}"
@@ -399,12 +460,7 @@ def compute_window(
         return None, f"no window possible: {always_reason}"
 
     wr = safety_rules.parse(rules).window
-    dur_min = duration_min or DEFAULT_WINDOW_MINUTES
-    if wr.max_minutes is not None:
-        dur_min = min(dur_min, wr.max_minutes)
-    if wr.min_minutes is not None:
-        dur_min = max(dur_min, wr.min_minutes)
-    dur_min = max(1, dur_min)
+    dur_min = rule_minutes(wr, duration_min or DEFAULT_WINDOW_MINUTES)
     dur = timedelta(minutes=dur_min)
 
     cand = _round_up_step((local_now.astimezone(UTC) + timedelta(minutes=WINDOW_LEAD_MIN)).astimezone(local_tz))
@@ -449,6 +505,10 @@ def compute_window(
                 )
                 continue
         end_local = end_utc.astimezone(local_tz)
+        if wr.weekdays_only and _on_weekend(cand, end_local):  # it runs into Saturday: the weekend branch rolls on
+            next_d = cand.date() + timedelta(days=1)
+            cand = datetime(next_d.year, next_d.month, next_d.day, tzinfo=local_tz).astimezone(UTC).astimezone(local_tz)
+            continue
         day_blackouts: list[tuple[datetime, datetime]] = []
         for b1, b2 in wr.blackouts:
             bs = datetime(cand.year, cand.month, cand.day, b1[0], b1[1], tzinfo=local_tz)

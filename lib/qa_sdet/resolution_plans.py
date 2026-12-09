@@ -388,9 +388,11 @@ def _fill_parameters(
     extra: dict[str, str] | None = None,
     switch_target: bool = False,
 ) -> dict[str, str]:
-    """Return a parameter map with every existing and required parameter filled concretely (zero placeholders).
-    Window keys are always updated to `window`; when `switch_target` is True, target/baseline/cleanup keys are also
-    overwritten so stale values from an earlier target never remain."""
+    """Return a parameter map with every parameter a plan works out filled concretely: its window, baseline, cleanup,
+    target and tenant. Window keys are always updated to `window`; when `switch_target` is True, target/baseline/cleanup
+    keys are also overwritten so stale values from an earlier target never remain. Any other parameter (one the rule
+    requires, `approver`) is kept as written, blank or a placeholder left so: the dispatch gate asks the user for it
+    (found by the audit: a made-up `Specified by approved resolution plan` the table never showed passed the gate)."""
     out = dict(base)
     if extra:
         out.update({k: v for k, v in extra.items() if v})
@@ -409,11 +411,8 @@ def _fill_parameters(
         elif any(w in kl for w in ("target", "device", "record", "schedule", "task")):
             if missing or switch_target:
                 out[k] = target
-        elif missing:
-            if any(w in kl for w in ("tenant", "group")):
-                out[k] = target
-            else:
-                out[k] = f"Specified by approved resolution plan ({target})"
+        elif missing and any(w in kl for w in ("tenant", "group")):
+            out[k] = target
     if not any("baseline" in k.lower() for k in out):
         out["baseline"] = baseline
     if not any(w in k.lower() for k in out for w in ("cleanup", "restore", "revert", "rollback")):

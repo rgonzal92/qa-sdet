@@ -122,6 +122,13 @@ def _approval_blocks(job: Job) -> list[str]:
     if a.declined:
         head = "DECLINED APPROVALS (the user declined these: a case that needs one is BLOCKED, --blocked-by declined; do not do it):"
         out += ["", head] + [f"- {x}" for x in a.declined]
+    if a.read_only:
+        head = (
+            "READ-ONLY CASES (the user chose to run these read-only and accept BLOCKED: change nothing in them; the "
+            "approvals after a case are not for this run, and a step that needs a change is BLOCKED, --blocked-by "
+            "precheck):"
+        )
+        out += ["", head] + [f"- {x}" for x in a.read_only]
     return out
 
 

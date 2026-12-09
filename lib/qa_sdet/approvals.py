@@ -161,6 +161,9 @@ VAGUE_RE = re.compile(  # what makes such a pick the explorer's guess, not the u
     re.I,
 )
 MAY_CHANGE_LINES = 20  # the most MAY CHANGE lines a brief passes on to its explorer
+# a case's `precheck_override`: the user chose to run it read-only and accept BLOCKED (precheck's live checks; here so
+# the brief's scoping reads it too): it carries no approval, and a batch's end or its block's end clears it
+OVERRIDE_ACCEPT_BLOCKED = "accept_blocked"
 DOC = "references/run-setup.md, Run approvals"  # where the gate's refusals send the coordinator
 
 
@@ -200,6 +203,8 @@ class Scoped:
     scope: list[str]  # the approved target-scope items' lines (legacy non-read-only or view-ban only)
     declined: list[str]  # the declined items' lines, each after the cases it blocks
     dropped: tuple[ApprovalItem, ...] = ()  # legacy read-only target_scope items auto-dropped (ADR 0007)
+    # each given case run read-only (precheck_override), with the items it does not carry: `TC-1: <line>; <line>`
+    read_only: tuple[str, ...] = ()
 
 
 def step_acts(step: str) -> str:
@@ -330,12 +335,40 @@ def upsert_item(plan_raw: JsonObj, patch: JsonObj, *, reviewed: bool = True) -> 
         block["reviewed"] = True
 
 
+def overridden(case: JsonObj) -> bool:
+    """The case runs read-only and accepts BLOCKED (`precheck_override: "accept_blocked"`): no live check or clock of it
+    refuses dispatch, and it carries none of its approvals (for_cases)."""
+    return workspace.flat(case.get("precheck_override")).lower() == OVERRIDE_ACCEPT_BLOCKED
+
+
+def read_only_ids(plan: JsonObj) -> set[str]:
+    """The ids of the plan's cases that run read-only (overridden)."""
+    return {cid for c in plan_file.entries(plan, "cases") if overridden(c) and (cid := workspace.flat(c.get("id")))}
+
+
+def clear_overrides(plan_raw: JsonObj, case_ids: Iterable[str] | None = None) -> bool:
+    """Drop `precheck_override` from the cases `case_ids` names (None: every case) of the raw plan; whether it did."""
+    want = None if case_ids is None else {workspace.flat(x) for x in case_ids}
+    hit = [
+        c
+        for c in plan_file.entries(plan_raw, "cases")
+        if "precheck_override" in c and (want is None or workspace.flat(c.get("id")) in want)
+    ]
+    for c in hit:
+        del c["precheck_override"]
+    return bool(hit)
+
+
 def reset_run_approvals(run: str | Path) -> bool:
     """A batch of pages ended (ADR 0007): plan.json's decisions go back to pending (`reviewed` false, each approved or
-    declined item pending, its parameters, target, cases and routes kept), so the next run asks the user again. A new
-    exploration's empty reviewed block, and a plan with no `approvals`, are left as they are. Whether it wrote."""
+    declined item pending, its parameters, target, cases and routes kept), and a case's `precheck_override` is dropped
+    (the user decides again whether it runs read-only), so the next run asks the user again. A new exploration's empty
+    reviewed block, and a plan with no `approvals`, keep their approvals as they are. Whether it wrote."""
 
     def reset(plan: JsonObj) -> bool:
+        return clear_overrides(plan) | reset_block(plan)
+
+    def reset_block(plan: JsonObj) -> bool:
         block = plan.get("approvals")
         if not isinstance(block, dict):
             return False
@@ -457,7 +490,8 @@ def for_cases(
     cases, or names no case and one of `routes`, or names neither; the legacy `may_change` lines name neither, so they
     reach every brief. Legacy `target_scope` items whose covered cases are read-only are auto-dropped (returned in
     `dropped`, omitted from refusals/scope/declined) unless qa-rules.md (`rules`, safety_rules.read) explicitly
-    forbids viewing (ADR 0007)."""
+    forbids viewing (ADR 0007). A given case that runs read-only (overridden) is no case of the dispatch: an item only
+    such cases name is in none of its lines but `read_only` (found by the audit: its reboot reached MAY CHANGE)."""
     a = read(plan)
     active, dropped = _active(plan, a, given_ids, routes, rules)
     return Scoped(
@@ -470,7 +504,36 @@ def for_cases(
             if i.status == "declined"
         ],
         dropped=dropped,
+        read_only=_read_only_said(plan, a, given_ids, active),
     )
+
+
+def _read_only_said(
+    plan: JsonObj, a: PlanApprovals, given_ids: Iterable[str] | None, active: list[ApprovalItem]
+) -> tuple[str, ...]:
+    """Each given case that runs read-only, with the items naming it that the dispatch does not carry (Scoped)."""
+    if given_ids is None:
+        return ()
+    off = read_only_ids(plan)
+    kept = {id(i) for i in active}
+    out = []
+    for cid in dict.fromkeys(workspace.flat(x) for x in given_ids):
+        if cid in off:
+            held = [line(i) for i in a.items if cid in i.cases and id(i) not in kept and not i.bad_scope]
+            out.append(f"{cid}: " + "; ".join(held) if held else cid)
+    return tuple(out)
+
+
+def carried(
+    plan: JsonObj, given_ids: Iterable[str] | None, routes: Iterable[str] = (), *, held: Iterable[str] = ()
+) -> list[ApprovalItem]:
+    """The approved items a dispatch of the cases `given_ids` (None: every case) on `routes` carries: for_cases'
+    scoping, less the cases that run read-only and `held` (precheck's recorded BLOCKED), as the dispatch gate's clock
+    reads them (precheck.time_refusals)."""
+    off = read_only_ids(plan) | {workspace.flat(x) for x in held}
+    ids = None if given_ids is None else {workspace.flat(x) for x in given_ids} - off
+    mine = _mine(read(plan).items, ids, list(routes))
+    return [i for i in mine if i.status == "approved" and not (i.cases and set(i.cases) <= off)]
 
 
 def standing_refusals(plan: JsonObj, rules: RuleKinds | None = None) -> list[LintItem]:
@@ -485,8 +548,9 @@ def _active(
     plan: JsonObj, a: PlanApprovals, given_ids: Iterable[str] | None, routes: Iterable[str], rules: RuleKinds | None
 ) -> tuple[list[ApprovalItem], tuple[ApprovalItem, ...]]:
     """(The items of `a` that cover a dispatch of `given_ids` on `routes` (_mine), the legacy read-only target_scope
-    items among them auto-dropped (ADR 0007)): for_cases' scoping."""
-    mine = _mine(a.items, None if given_ids is None else set(given_ids), list(routes))
+    items among them auto-dropped (ADR 0007)): for_cases' scoping. A given case that runs read-only is none of it."""
+    ids = None if given_ids is None else set(given_ids) - read_only_ids(plan)
+    mine = _mine(a.items, ids, list(routes))
     dropped = tuple(i for i in mine if is_read_only_target_scope(i, plan, rules))
     dropped_ids = {id(i) for i in dropped}
     return [i for i in mine if id(i) not in dropped_ids], dropped

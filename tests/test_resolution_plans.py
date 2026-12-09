@@ -14,7 +14,18 @@ from test_precheck import _ticket_plan
 
 from support import ROOT, MemBase, cli
 
-from qa_sdet import approvals, core, impact_map, plan_file, plan_lint, precheck, report, resolution_plans, run_folder
+from qa_sdet import (
+    approvals,
+    core,
+    impact_map,
+    plan_file,
+    plan_lint,
+    precheck,
+    report,
+    resolution_plans,
+    run_folder,
+    windows,
+)
 
 
 def _check_like(patch):
@@ -255,6 +266,63 @@ class Proposals(Base):
         b = _json(resolution_plans.propose(plan, run, now=now, rules="", tz="UTC"))[0]
         self.assertEqual(b["plans"][0]["window"], "2026-12-09 14:05-14:10 UTC")  # no rule: the day is free
         # (with no time rule a paused task still runs at once: the always-due test's "none possible" window)
+
+    def test_a_parameter_no_plan_works_out_is_left_for_the_user(self):
+        """Found by the audit: a parameter the rule requires and no plan works out (`approver`) was filled with
+        `Specified by approved resolution plan (...)`, a value nobody gave and the table never showed, so after
+        precheck-apply the gate's missing-parameter refusal was gone. It stays blank: the gate asks for it."""
+        apr = {"id": "APR-1", "kind": "operational", "summary": "Send a reboot command to Device-101",
+               "target": "Device-101", "cases": ["TC-1"], "parameters": {"window": "", "approver": ""},
+               "status": "pending"}  # fmt: skip
+        plan = _ticket_plan(
+            [{"live_checks": [{"route": "/devices", "check": "Device-101 schedules", "expect": "0 tasks due"}]}],
+            items=[apr],
+            reviewed=False,
+        )
+        run = self._make_run("PROJ-913-approver", plan)
+        now = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
+        self._fail(run, "Task due 14:00-14:30 UTC on Device-101", busy=("2026-12-09 14:00-14:30 UTC",))
+        _pin_checked_at(run, "2026-12-09T13:55:00Z")
+        b = _json(resolution_plans.propose(plan, run, now=now, rules="", tz="UTC"))[0]
+        for p in b["plans"]:
+            if patch := p.get("approval_patch"):
+                self.assertEqual(patch["parameters"]["approver"], "", p["id"])
+        resolution_plans.apply(run, "TC-1", "P1", now=now, rules="", tz="UTC")
+        refusals = [i.text for i in approvals.for_cases(plan_file.load(run), ["TC-1"]).refusals]
+        self.assertEqual(len(refusals), 1, refusals)
+        self.assertIn("approved with no value for approver", refusals[0])
+
+    def test_every_window_a_plan_writes_is_one_the_gate_reads(self):
+        """A plan's window is a date and clock range the dispatch gate's clock reads (windows.parse_window), or its
+        own run from now (windows.is_immediate_run): never one the gate refuses as unreadable."""
+        apr = {"id": "APR-1", "kind": "operational", "summary": "Send a reboot command to Device-101",
+               "target": "Device-101", "cases": ["TC-1"], "parameters": {"window": ""}, "status": "pending"}  # fmt: skip
+        plan = _ticket_plan(
+            [{"live_checks": [{"route": "/devices", "check": "Device-101 schedules", "expect": "0 tasks due"}]}],
+            items=[apr],
+            reviewed=False,
+        )
+        now = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
+        windows_said = set()
+        for n, (busy, candidates) in enumerate(
+            ((("2026-12-09 14:00-14:30 UTC",), ()), (("always",), ()), (("always",), ("Device-102",)))
+        ):
+            run = self._make_run(f"PROJ-914-windows-{n}", plan)
+            self._fail(run, "Task due on Device-101", busy=busy, candidates=candidates)
+            _pin_checked_at(run, "2026-12-09T13:55:00Z")
+            for p in _json(resolution_plans.propose(plan, run, now=now, rules="", tz="UTC"))[0]["plans"]:
+                if window := (p.get("approval_patch") or {}).get("parameters", {}).get("window"):
+                    windows_said.add(window)
+        self.assertEqual(
+            {w for w in windows_said if windows.is_immediate_run(w)},
+            {
+                "immediate 5-min run while blocking task paused",
+                "none possible; execute immediately for 5 min while blocking task is paused",
+                "immediate 5-min run on task-free candidate Device-102",
+            },
+        )
+        for w in windows_said:
+            self.assertTrue(windows.parse_window(w, now) or windows.is_immediate_run(w), w)
 
     def test_skip_plan_records_blocked_without_explorer_run(self):
         plan = _ticket_plan(

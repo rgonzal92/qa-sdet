@@ -613,7 +613,7 @@ def gate(
     said = [i.text for i in refusals(plan, run, given_ids, routes, mode, m)]
     if not said:
         # the clock last, and at dispatch only: the plan lint, written by day for a night run, must not refuse it
-        if timed := precheck.time_refusals(plan, run, given_ids):
+        if timed := precheck.time_refusals(plan, run, given_ids, routes):
             raise core.BadInput("dispatch: not now:\n" + "\n".join(f"- {i.text}" for i in timed))
         return
     if m is None:

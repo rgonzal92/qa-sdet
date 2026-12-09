@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from support import MemBase, cli
 
-from qa_sdet import audit, brief, core, ops, plan_lint, precheck, report, run_folder
+from qa_sdet import approvals, audit, brief, brief_format, core, ops, plan_file, plan_lint, precheck, report, run_folder
 
 
 def _ticket_plan(cases, items=(), reviewed=True, key="PROJ-900"):
@@ -497,6 +497,137 @@ class PrecheckEvidenceFixtures(MemBase):
         self.assertIn("missing expect", live[0].text)
         self.assertIn("precheck_override", live[1].text)
         self.assertLessEqual({plan_lint.sentence(i) for i in live}, set(plan_lint.write_warnings(plan, run)))
+
+
+REBOOT = {
+    "id": "APR-1",
+    "kind": "operational",
+    "summary": "Send a reboot command to the test device",
+    "target": "device qa-sdet-dev-1",
+    "cases": ["TC-1"],
+    "parameters": {"window": "2099-01-01 22:00-22:10 UTC"},
+    "status": "approved",
+}
+NIGHT = "- Live device commands only between 22:00 and 05:00.\n"
+
+
+class GateClock(PrecheckEvidenceFixtures):
+    """Found by the audit of the dispatch gate (v0.100.5): what a case run read-only carries, the clock of a dispatch
+    with no case, a window the gate can't read, and an operational action the live-effect words miss."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="demo", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], timezone="UTC")
+
+    def test_a_case_run_read_only_carries_none_of_its_approvals(self):
+        """`precheck_override: accept_blocked` exempted the case from the live-check and clock refusals, yet its
+        approved reboot reached MAY CHANGE, and nothing told the explorer the case was read-only."""
+        check = {"route": "/devices", "check": "Device online", "expect": "online"}
+        plan = _ticket_plan([{"live_checks": [check], "precheck_override": "accept_blocked"}], items=[REBOOT])
+        run = self._make_run("PROJ-920-read-only", plan)
+        scoped = approvals.for_cases(plan, ["TC-1"], ["/devices"])
+        self.assertEqual(scoped.may_change, [])
+        self.assertEqual(len(scoped.read_only), 1)
+        self.assertIn("TC-1", scoped.read_only[0])
+        self.assertIn("Send a reboot command", scoped.read_only[0])
+        out = ops.dispatch(self.con, run, "/devices")
+        text = run_folder.brief(run, out["slug"]).read_text()
+        ops.marker_stop(self.proj)
+        self.assertEqual(brief_format.may_change(text), [])
+        self.assertRegex(text, r"READ-ONLY CASES \([^\n]*\):\n- TC-1: [^\n]*Send a reboot command")
+        # an item a case the run does carry needs too is in MAY CHANGE, and on the clock
+        both = _ticket_plan(
+            [{"live_checks": [check], "precheck_override": "accept_blocked"}, {}],
+            items=[{**REBOOT, "cases": ["TC-1", "TC-2"]}],
+        )
+        run_folder.plan(run).write_text(json.dumps(both))
+        self.assertEqual(len(approvals.for_cases(both, ["TC-1", "TC-2"], ["/devices"]).may_change), 1)
+        with self.assertRaisesRegex(core.BadInput, "not now:\n- TC-2 .*has not opened yet"):
+            plan_lint.gate(both, run, "ticket", ["TC-1", "TC-2"], ["/devices"])
+
+    def test_the_override_ends_with_its_block_and_with_the_batch(self):
+        """The override outlived what it was for: a precheck that passed later and a batch's end both left it on."""
+        check = {"route": "/devices", "check": "Device online", "expect": "online"}
+        plan = _ticket_plan([{"live_checks": [check], "precheck_override": "accept_blocked"}], items=[REBOOT])
+        run = self._make_run("PROJ-921-unblock", plan)
+        precheck.record_check(run, precheck.RecordInput(case_id="TC-1", index=1, status="pass", observed="online"))
+        self.assertNotIn("precheck_override", plan_file.load(run)["cases"][0])
+        run_folder.plan(run).write_text(json.dumps(plan))
+        self.assertTrue(approvals.reset_run_approvals(run))
+        self.assertNotIn("precheck_override", plan_file.load(run)["cases"][0])
+        # a plan with no decision to reset still loses the override at the batch's end
+        undecided = _ticket_plan([{"precheck_override": "accept_blocked"}], reviewed=False)
+        run_folder.plan(run).write_text(json.dumps(undecided))
+        self.assertTrue(approvals.reset_run_approvals(run))
+        self.assertNotIn("precheck_override", plan_file.load(run)["cases"][0])
+
+    def test_a_dispatch_with_no_case_is_on_the_clock(self):
+        """An exploration's item names no case, only its page: time_refusals read the given cases alone, so its
+        reboot ran whatever the time."""
+        item = {**REBOOT, "cases": [], "routes": ["/devices"]}
+        plan = {"kind": "explore", "targets": ["/devices"], "approvals": {"reviewed": True, "items": [item]}}
+        run = self._make_run("PROJ-922-explore", plan)
+        now = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
+        (said,) = precheck.time_refusals(plan, run, [], ["/devices"], now=now)
+        self.assertIn("has not opened yet", said.text)
+        self.assertEqual(precheck.time_refusals(plan, run, [], ["/alarms"], now=now), [])
+        with self.assertRaisesRegex(core.BadInput, "not now:\n- /devices .*has not opened yet"):
+            plan_lint.gate(plan, run, "explore", [], ["/devices"])
+
+    def test_a_window_the_gate_cannot_read_is_refused(self):
+        """`tomorrow 14:00-14:10` read as today's 14:00 and `2:00 AM-2:10 AM` as no window at all, so the clock check
+        let both run at once. The plugin's own immediate-run texts keep the run-from-now check."""
+        (self.proj / "qa-rules.md").write_text(NIGHT)
+        run = self._make_run("PROJ-923-unreadable", _ticket_plan([{}]))
+        said = lambda window, h: [
+            i.text
+            for i in precheck.time_refusals(
+                _ticket_plan([{}], items=[{**REBOOT, "parameters": {"window": window}}]),
+                run,
+                ["TC-1"],
+                now=datetime(2026, 12, 9, h, 0, tzinfo=UTC),
+            )
+        ]
+        for window in ("tomorrow 23:00-23:10", "12/10/2026 02:00-02:10", "2026-12-10 2:00 AM-2:10 AM", "ASAP"):
+            with self.subTest(window):
+                (got,) = said(window, 23)
+                self.assertIn(f"its approved window ({window}) can't be read", got)
+        for window in (
+            "none possible; execute immediately for 5 min while blocking task is paused",
+            "immediate 5-min run while blocking task paused",
+            "immediate 5-min run on task-free candidate qa-sdet-dev-2",
+        ):
+            with self.subTest(window):
+                self.assertEqual(said(window, 23), [])
+                self.assertIn("a 5-min run from now", said(window, 14)[0])
+        self.assertEqual(said("TBD", 23), [])  # a placeholder is the approval refusal's: never read as a window
+
+    def test_an_operational_action_is_on_the_clock_under_time_rules(self):
+        """The live-effect words missed `Reboot device ...` and `Push firmware to receiver ...`: with no window
+        parameter they ran by day under a night-only rule. Under time rules every approved operational item but a
+        saved-record change is on the clock; with none, nothing is."""
+        run = self._make_run("PROJ-924-operational", _ticket_plan([{}]))
+        now = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
+        for summary in (
+            "Send a reboot command to the test device",
+            "Reboot device qa-sdet-dev-1",
+            "Push firmware to receiver qa-sdet-rx-1",
+        ):
+            plan = _ticket_plan([{}], items=[{**REBOOT, "summary": summary, "parameters": {}}])
+            with self.subTest(summary):
+                (self.proj / "qa-rules.md").write_text("")
+                self.assertEqual(precheck.time_refusals(plan, run, ["TC-1"], now=now), [])
+                (self.proj / "qa-rules.md").write_text(NIGHT)
+                (got,) = precheck.time_refusals(plan, run, ["TC-1"], now=now)
+                self.assertIn("a 5-min run from now (14:00) is inside the blocked time 05:00-22:00", got.text)
+                self.assertEqual(precheck.time_refusals(plan, run, ["TC-1"], now=now.replace(hour=23)), [])
+        record = {**REBOOT, "summary": "Edit inactive scheduled task", "target": "task qa-sdet-1", "parameters": {}}
+        self.assertEqual(precheck.time_refusals(_ticket_plan([{}], items=[record]), run, ["TC-1"], now=now), [])
+        # a run from now is as long as the rules' length limits make it, as the solver's window is: never refused for it
+        reboot = _ticket_plan([{}], items=[{**REBOOT, "parameters": {}}])
+        for rules in ("- Keep windows at least 30 minutes.\n", "- Keep windows at most 3 minutes.\n"):
+            (self.proj / "qa-rules.md").write_text(rules)
+            self.assertEqual(precheck.time_refusals(reboot, run, ["TC-1"], now=now), [], rules)
 
 
 if __name__ == "__main__":
