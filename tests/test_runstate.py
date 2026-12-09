@@ -404,6 +404,7 @@ class TicketFolder(Rendering):
         on = lambda q, i: {**PLAN1["cases"][0], "id": i, "route": f"/list?status={q}"}
         plan = {**PLAN1, "cases": [on("open", "TC-1"), {**on("closed", "TC-2"), "ac": "AC-2"}]}
         ran = lambda q, i: {
+            "run_id": f"ticket-list-{q}",  # as the tool writes every run file: dispatch saves it to memory first
             "target": f"/list?status={q}",
             "build": "1.42",
             "status": "COMPLETED",
