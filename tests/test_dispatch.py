@@ -995,8 +995,38 @@ class Dispatch(Base):
             re.search(r"^run_id: (\S+)$", Path(self.dispatch("/form")[1]["brief"]).read_text(), re.M).group(1)
             for _ in range(3)
         ]
-        self.assertRegex(ids[0], r"^ticket-form-\d{8}-\d{4}")
+        self.assertRegex(ids[0], r"^ticket-form-[0-9a-f]{6}-\d{8}-\d{4}")
         self.assertEqual(len(set(ids)), 3, ids)
+
+    def test_two_run_folders_dispatched_in_one_minute_get_two_run_ids(self):
+        """Found by audit: two explorations of one route dispatched in the same UTC minute got one run id, and the
+        second run's `runs` row in memory replaced the first's. The id names its run folder (a short hash of it) and
+        still ends with the time dispatched_at and the plugin-log digest read."""
+        from qa_sdet import digest, ingest, ops, results, runfile
+
+        runs = [ops.make_rundir(self.proj, "explore-list") for _ in range(2)]
+        at = time.struct_time((2026, 12, 9, 10, 30, 5, 2, 343, 0))  # one UTC minute for both
+        ids = []
+        for run in runs:
+            run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
+            with mock.patch.object(time, "gmtime", return_value=at):
+                code, out, err = cli("dispatch", str(run), "--route", "/list")
+            self.assertEqual(code, 0, err)
+            ids.append(run_folder.brief_fields(run, "list").run_id)
+            runfile.merge(run, "list", json.dumps({"facts": [{"text": f"seen in {run.name}", "kind": "rule"}]}))
+            ops.marker_stop(self.proj)
+        self.assertNotEqual(ids[0], ids[1])
+        for rid in ids:
+            self.assertRegex(rid, r"^explore-list-[0-9a-f]{6}-20261209-1030$")
+            when = time.strftime("%Y%m%d-%H%M", time.gmtime(results.dispatched_at({"run_id": rid}, 0)))
+            self.assertEqual(when, "20261209-1030")
+            self.assertNotIn("list", digest.Anonymizer().text(rid).removeprefix("explore-"))  # its slug anonymized
+        ingest.ingest_pending(self.proj)
+        con = core.connect()
+        try:
+            self.assertEqual(sorted(r[0] for r in con.execute("SELECT id FROM runs")), sorted(ids))
+        finally:
+            con.close()
 
     def test_the_brief_the_marker_and_the_held_notice_name_one_run_id(self):  # the plugin log joins a run by it
         self.form_run("INCOMPLETE", TC_1="PASS")

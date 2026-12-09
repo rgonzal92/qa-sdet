@@ -521,7 +521,7 @@ def _dispatch(
             target=target,
             slug=slug,
             used=used,
-            run_id=_run_id("precheck", slug, used),
+            run_id=_run_id("precheck", slug, used, run),
             earlier=None,
             done={},
             given=[],
@@ -581,7 +581,7 @@ def _dispatch(
         target=target,
         slug=slug,
         used=used,
-        run_id=_run_id(mode, slug, used),
+        run_id=_run_id(mode, slug, used, run),
         earlier=earlier,
         done=done,
         given=given,
@@ -661,12 +661,18 @@ def _dispatch_precheck(job, asked, agent):
     }
 
 
-def _run_id(mode, slug, used):
-    """<mode>-<slug>-<UTC yyyymmdd-hhmm>, new for each dispatch: memory keys a run's bug sightings by run id and file,
-    so a re-run under the earlier id un-lists the bugs that attempt found. When an id `used` by this slug's brief or
-    run file has the same minute, the seconds are added, and then a counter past the highest one used."""
+def _run_id(mode, slug, used, run):
+    """<mode>-<slug>-<folder>-<UTC yyyymmdd-hhmm>, new for each dispatch: memory keys a run's bug sightings by run id
+    and file, so a re-run under the earlier id un-lists the bugs that attempt found, and its `runs` row by run id, so
+    one run folder's would replace another's. <folder> is 6 hex digits of the run folder's real path (found by audit:
+    two explorations of one route dispatched in one minute shared an id). The time stays last, as
+    results.dispatched_at reads it. When an id `used` by this slug's brief or run file has the same minute, the seconds
+    are added, and then a counter past the highest one used."""
+    import hashlib
+
     now = time.gmtime()
-    rid = f"{mode}-{slug}-{time.strftime('%Y%m%d-%H%M', now)}"
+    folder = hashlib.sha1(os.fsencode(os.path.realpath(run)), usedforsecurity=False).hexdigest()[:6]
+    rid = f"{mode}-{slug}-{folder}-{time.strftime('%Y%m%d-%H%M', now)}"
     if not any(u.startswith(rid) for u in used):
         return rid
     rid += time.strftime("%S", now)
