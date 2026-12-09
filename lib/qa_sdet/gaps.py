@@ -558,7 +558,11 @@ def history(con, route=None, builds=5, as_json=False):
     count = lambda sql: dict(con.execute(sql.format(marks), keys).fetchall())
     new = count("SELECT first_build, count(*) FROM bugs WHERE first_build IN ({}) AND status != 'INVALID' GROUP BY 1")
     fixed = count("SELECT fixed_build, count(*) FROM bugs WHERE fixed_build IN ({}) GROUP BY 1")
-    back = count("SELECT last_build, count(*) FROM bugs WHERE last_build IN ({}) AND status='REGRESSED' GROUP BY 1")
+    # a regression on the build of the run that regressed the bug: it stays there when the bug is seen again or fixed
+    back = count(
+        "SELECT r.build, count(*) FROM bugs b JOIN runs r ON r.id=b.regressed_by "
+        "WHERE r.build IN ({}) AND b.status != 'INVALID' GROUP BY 1"
+    )
     for b, last in top:
         rs = by_build.get(b, [])
         out.append(

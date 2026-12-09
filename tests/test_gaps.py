@@ -708,6 +708,27 @@ class History(MemBase):
         ).fetchone()
         self.assertEqual(tuple(counts), (1, 1, 1, 1))
 
+    def test_a_regression_stays_on_the_build_it_happened_on(self):
+        """Issue #214: history counted a regression on the bug's last build, and only while it was REGRESSED: seen
+        again on 1.2 it moved there, and fixed again it was gone. It belongs to the build of the run that regressed it."""
+        bug = {"route": "/form", "title": "t", "symptom": "s"}
+        h = core.bug_hash("/form", "s")
+        regressed = lambda: {
+            b["build"]: b["regressed"] for b in json.loads(gaps.history(self.con, as_json=True))["builds"]
+        }
+        self.go("1.0", "2026-01-01T00:00:00Z", bugs=[bug])
+        with mock.patch.object(core, "now", return_value="2026-01-02T00:00:00Z"):
+            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+        self.go("1.1", "2026-01-03T00:00:00Z", bugs=[bug])
+        self.assertEqual(regressed(), {"1.1": 1, "1.0": 0})
+        self.go("1.2", "2026-01-04T00:00:00Z", bugs=[bug])
+        self.assertEqual(regressed(), {"1.2": 0, "1.1": 1, "1.0": 0})
+        with mock.patch.object(core, "now", return_value="2026-01-05T00:00:00Z"):
+            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+        self.go("1.3", "2026-01-06T00:00:00Z")
+        self.assertEqual(regressed(), {"1.3": 0, "1.2": 0, "1.1": 1, "1.0": 0})
+        self.assertIn("1 regressed", next(x for x in gaps.history(self.con).splitlines() if "build 1.1" in x))
+
     def test_history_by_build_and_by_page_and_hotspots(self):
         self.go(
             "1.0",
