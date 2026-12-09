@@ -93,7 +93,7 @@ ACTION_KINDS = {  # a rule-gated kind of action: how a rule line names it (plan_
 # explorer does only under a MAY CHANGE line, so a waiver can't spare their ask
 NO_DATA_CHANGE = ("export",)
 
-# the window solver's lines (precheck.compute_window): allowed hours, blackouts, a start or end limit, a duration
+# the window solver's lines (windows.compute_window): allowed hours, blackouts, a start or end limit, a duration
 _RULE_CLOCK_RANGE_RE = re.compile(r"\b(\d{1,2}:\d{2})\s*(?:to|and|[-–—]|through)\s*(\d{1,2}:\d{2})\b", re.I)
 _BLACKOUT_LINE_RE = re.compile(
     r"\b(?:no|avoid|do\s+not|don'?t|never|blackout|freeze|forbid\w*|prohibit\w*)\b[^.;\n]*?"
@@ -130,14 +130,14 @@ WINDOW_MARKS = (
     "window: weekdays only",
 )
 TIMEZONE_MARK = "timezone"
-# the agency's timezone a line names: `timezone: <IANA>` or `Area/Location` (precheck.resolve_timezone's tier 2)
+# the agency's timezone a line names: `timezone: <IANA>` or `Area/Location` (resolution_plans' agency timezone, tier 2)
 _RULES_IANA_RE = re.compile(r"\b([A-Za-z]+/[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)?)\b")
 _RULES_TZ_LABEL_RE = re.compile(r"\b(?:time\s*zone|tz)\s*[:=]\s*([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*)\b", re.I)
 
 
 @core.record
 class WindowRules:
-    """The time-window constraints qa-rules.md declares, for precheck.compute_window: none for a file with none."""
+    """The time-window constraints qa-rules.md declares, for windows.compute_window: none for a file with none."""
 
     allowed_start: tuple[int, int] | None = None  # the latest start any allowed-hours line gives
     allowed_end: tuple[int, int] | None = None  # the earliest end any allowed-hours line gives

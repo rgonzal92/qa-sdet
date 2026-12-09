@@ -1,20 +1,22 @@
-"""plan.json, read one way. Its one read, scrubbed, for every reader (`read`, `load`, and `parse` for a caller that
-holds the text), and the shape rules every reader of a plan shares: the plan's kind (`kind`: as written when it is one
-of KINDS, else what the plan holds), a field written as a text or a list of them (`text`, `texts`), memory_corrections
-and known_bugs as lists (`corrections`, `known_bugs`: no other module spells them), the tickets that have a key and a
-key spelled one way (`tickets`, `key`), and the dict entries under a key (`entries`). Callers pass the plan object; a
-field with one reader stays a plain read there. Imports only run_folder (scrub when it reads, safety_rules for a
-`decided_by: "rule"` exclusion's hard-ban reading)."""
+"""plan.json, read one way and written one way. Its one read, scrubbed, for every reader (`read`, `load`, and `parse`
+for a caller that holds the text), its one write, of the raw file (`edit`), and the shape rules every reader of a plan
+shares: the plan's kind (`kind`: as written when it is one of KINDS, else what the plan holds), a field written as a
+text or a list of them (`text`, `texts`), memory_corrections and known_bugs as lists (`corrections`, `known_bugs`: no
+other module spells them), the tickets that have a key and a key spelled one way (`tickets`, `key`), and the dict
+entries under a key (`entries`); and the edit that moves cases out of scope (`move_out_of_scope`). Callers pass the
+plan object; a field with one reader stays a plain read there. Imports only run_folder and workspace (scrub when it
+reads, safety_rules for a `decided_by: "rule"` exclusion's hard-ban reading)."""
 
 from __future__ import annotations
 
 import json
 import re
 
-from . import core, run_folder
+from . import core, run_folder, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from .contracts import JsonObj
@@ -50,6 +52,32 @@ def load(run: str | Path) -> JsonObj:
     """The run folder's plan (read()), or {} when it is missing, unreadable or no object."""
     plan, _ = read(run)
     return plan if isinstance(plan, dict) else {}
+
+
+# ---------- the one write
+def edit(run: str | Path, change: Callable[[JsonObj], bool], *, new: bool = False) -> bool:
+    """plan.json's one write, every writer's: under the run folder's lock (workspace.qa_out_lock), the file read raw,
+    never its scrubbed copy (a value the scrub masks is written back as it is), `change` edits the object in place and
+    says whether it changed it, and the whole object is written back (one format: indent 1, text as it reads). `new`:
+    only a plan that is not there yet (no file and no link in its place), `change` filling an empty object. A plan that
+    is missing (without `new`), unreadable or no object is left as it is, and a `change` that raises writes nothing.
+    Whether it wrote."""
+    f = run_folder.plan(run)
+    with workspace.qa_out_lock(run_folder.require_dir(run, "plan.json", need_data=False)):
+        if new:
+            if f.exists() or f.is_symlink():
+                return False
+            plan: object = {}
+        else:
+            try:
+                # not a vulnerability (S2083): the path is run_folder's name for the plan inside the run folder
+                plan = json.loads(f.read_text(encoding="utf-8-sig"))  # NOSONAR
+            except (OSError, ValueError, RecursionError):
+                return False
+        if not isinstance(plan, dict) or not change(plan):
+            return False
+        core.write(f, json.dumps(plan, indent=1, ensure_ascii=False) + "\n")
+    return True
 
 
 # ---------- its shape
@@ -388,3 +416,74 @@ def out_of_scope_acs(ticket: JsonObj) -> list[tuple[str, str]]:
         for aid in ac_ids_in(line):
             out.append((aid, line))
     return out
+
+
+# ---------- moving cases out of scope (an edit of the raw plan, inside `edit`)
+# A COPY of results' AC id rule (results.ac_id, ac_key, case_acs), the report's: results imports plan_file, so an import
+# back would be a cycle. tests/test_plan_file.py (AcIdsAsTheReportReadsThem) pins the copy to results' rule.
+def _ac_key(a: object) -> str:
+    return re.sub(r"\s+", "", str(a)).upper()
+
+
+def _ac_id(ac: JsonObj) -> str:
+    said = ac.get("id")
+    return str(said).strip() if isinstance(said, (str, int)) and not isinstance(said, bool) else ""
+
+
+def _case_acs(c: JsonObj) -> set[str]:
+    ac = c.get("ac")
+    ids = ac if isinstance(ac, list) else re.split(r"[,;]", str(ac or ""))
+    return {_ac_key(a) for a in ids if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()}
+
+
+def move_out_of_scope(plan: JsonObj, cases: Sequence[str], reason: str, ref: str) -> str:
+    """Move `cases` out of `plan` (the raw object `edit` gives) for `reason`, the user's decision cited by `ref`: an AC
+    whose covering cases, its ticket's, are all among them is `excluded` (decided by the user); each ticket with such
+    an AC or a moved case gets an `out_of_scope` line (the plan, when it has no ticket); the cases go; an impact entry
+    they alone covered keeps the reason as its exclusion. A case's AC ids are read as the report reads them
+    (`_case_acs`). The label the lines start with: the excluded ACs, else the cases."""
+    case_set = set(cases)
+    raw_cases = entries(plan, "cases")
+    raw_tickets = [t for t in entries(plan, "tickets") if workspace.flat(t.get("key"))]
+    single_tkey = key(raw_tickets[0]) if len(raw_tickets) == 1 else ""
+    case_ac_map: dict[tuple[str, str], set[str]] = {}  # (ticket, AC) -> the cases that cover it
+    moved_by_ticket: dict[str, list[str]] = {}
+    for c in raw_cases:
+        cid = workspace.flat(c.get("id"))
+        tkey = workspace.flat(c.get("ticket")).upper() or single_tkey
+        if cid in case_set and tkey:
+            moved_by_ticket.setdefault(tkey, []).append(cid)
+        for said in _case_acs(c):
+            case_ac_map.setdefault((tkey, said), set()).add(cid)
+    excluded: list[str] = []
+    for t in raw_tickets:
+        tkey = key(t)
+        mine: list[str] = []
+        for ac in entries(t, "acs"):
+            aid = _ac_id(ac)
+            cov = case_ac_map.get((tkey, _ac_key(aid)), set())
+            if cov and cov <= case_set:
+                ac["excluded"] = {"reason": reason, "decided_by": "user", "ref": ref}
+                mine.append(aid)
+        excluded += mine
+        if mine or tkey in moved_by_ticket:
+            own = t.get("plan")
+            if not isinstance(own, dict):
+                own = t["plan"] = {}
+            lines = own.get("out_of_scope")
+            if not isinstance(lines, list):
+                lines = own["out_of_scope"] = texts(lines)
+            lines.append(f"{', '.join(mine or moved_by_ticket[tkey])}: {reason}")
+    label = ", ".join(excluded or cases)
+    if not raw_tickets and isinstance(oos := plan.setdefault("out_of_scope", []), list):
+        oos.append(f"{label}: {reason}")
+    plan["cases"] = [c for c in raw_cases if workspace.flat(c.get("id")) not in case_set]
+    for imp in entries(plan, "impact_map"):
+        if not isinstance(imp.get("covering_cases"), list):
+            continue
+        covering = [x for v in imp["covering_cases"] if (x := workspace.flat(v))]
+        if covering and any(x in case_set for x in covering):
+            imp["covering_cases"] = kept = [x for x in covering if x not in case_set]
+            if not kept and not workspace.flat(imp.get("exclusion_reason")):
+                imp |= {"exclusion_reason": reason, "decided_by": "user", "ref": ref}
+    return label

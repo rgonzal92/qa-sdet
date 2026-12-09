@@ -144,7 +144,8 @@ def releases(run: str | Path) -> Path:
 
 
 def precheck(run: str | Path) -> Path:
-    """The run folder's live precheck results (.data/precheck.json), written only by qa-mem (ADR 0005)."""
+    """The run folder's live precheck results and the resolution plans last shown (.data/precheck.json), written only
+    by qa-mem (ADR 0005)."""
     return data(run) / "precheck.json"
 
 

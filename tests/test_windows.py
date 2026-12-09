@@ -1,0 +1,189 @@
+"""Time windows (windows), pure with the clock passed in: whether a text asks for a window, a window's text read and its
+length warned, a task's window length, and the solver's earliest, shortest conflict-free window within qa-rules.md's
+time rules and the busy times the prechecks saw. Replaces the direct tests of precheck's window helpers."""
+
+import unittest
+from datetime import UTC, datetime
+
+import support  # noqa: F401  (puts lib/ on the path)
+
+from qa_sdet import core, windows
+
+
+class LiveEffectReading(unittest.TestCase):
+    def test_a_task_created_and_run_during_the_run_is_a_live_effect(self):
+        """A scheduled task the run creates and runs, or a command sent to a controller, is a live device effect: its
+        window stays (found in real use: read as a saved-record change, the lint said to drop the window)."""
+        for text in (
+            "Create and run a scheduled task that sends a clock command to the controller",
+            "Add and execute a schedule task on group A",
+            "Send a clock command to the controller",
+        ):
+            self.assertTrue(windows.is_live_device_effect(text), text)
+            self.assertFalse(windows.is_non_due_saved_record_change(text), text)
+        for text in ("Create a scheduled task (not due during the run)", "Edit the schedule record", "Delete the rule"):
+            self.assertTrue(windows.is_non_due_saved_record_change(text), text)
+
+    def test_window_parameters_and_inactive_tasks(self):
+        """Bare `schedule`/`interval` are no window parameters, `schedule_window`/`time_interval` are; an inactive
+        device with a task due during the window stays a live device effect, an inactive task's edit does not."""
+        self.assertFalse(windows.is_window_param("schedule"))
+        self.assertFalse(windows.is_window_param("interval"))
+        self.assertTrue(windows.is_window_param("schedule_window"))
+        self.assertTrue(windows.is_window_param("time_interval"))
+        mixed = "Move inactive device; scheduled task due during the approved window"
+        self.assertTrue(windows.is_live_device_effect(mixed))
+        self.assertFalse(windows.is_non_due_saved_record_change(mixed))
+        self.assertFalse(windows.is_live_device_effect("Edit inactive scheduled task"))
+        self.assertTrue(windows.is_non_due_saved_record_change("Edit inactive scheduled task"))
+        self.assertTrue(windows.is_non_due_saved_record_change("Delete saved scheduler task (not due during the run)"))
+
+    def test_observed_text_that_names_a_busy_time(self):
+        for said in ("Recurring task due 10:00-10:30 UTC", "Task due at 14:00", "all day", "2 tasks due in the window"):
+            self.assertTrue(windows.names_busy_time(said), said)
+        self.assertFalse(windows.names_busy_time("0 protocol B devices in Tenant-B"))
+
+
+class TaskMinutes(unittest.TestCase):
+    def test_a_single_quick_action_gets_5_min_and_a_longer_task_10(self):
+        """5 min for one case's quick action; 10 for several cases, a 6-step workflow or a task due during the run."""
+        self.assertEqual(windows.task_minutes(1, 1, "Run quick command on Device-101"), 5)
+        self.assertEqual(windows.task_minutes(2, 1, "Run quick command on Device-101"), 10)
+        self.assertEqual(windows.task_minutes(1, 6, "Multi-step live sequence"), 10)
+        self.assertEqual(windows.task_minutes(1, 1, "Verify scheduled task fires during the approved window"), 10)
+        self.assertEqual(windows.task_minutes(1, 1, "Scheduled task not due during the window"), 5)
+
+
+class Solver(unittest.TestCase):
+    def test_the_earliest_slot_after_the_busy_times_the_prechecks_saw(self):
+        """A recorded busy range and one the observed text names: the window starts after both, 5 min by default."""
+        now = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+        seen = [windows.Seen(busy=("2026-12-08 10:00-10:30 UTC",), observed="Recurring task due 10:00-10:30 UTC")]
+        win, why = windows.compute_window(seen, "- Keep test windows at most 15 minutes.", now=now)
+        self.assertEqual(win, "2026-12-08 10:30-10:35 UTC")
+        self.assertIn("earliest 5-min conflict-free window", why)
+        later = [windows.Seen(busy=(), observed="Task due at 10:40 UTC; another 10:45-11:00 UTC")]
+        self.assertEqual(windows.compute_window(later, now=now, duration_min=40)[0], "2026-12-08 11:00-11:40 UTC")
+
+    def test_an_always_due_task_leaves_no_window(self):
+        now = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+        for seen in (
+            windows.Seen(busy=("always",), observed="Recurring daily task targets Device-101 directly, all day"),
+            windows.Seen(busy=(), observed="Task runs all day on Device-101"),
+        ):
+            win, why = windows.compute_window([seen], now=now)
+            self.assertIsNone(win)
+            self.assertTrue(why.startswith("no window possible: "), why)
+
+    def test_the_window_moves_with_the_clock(self):
+        """The window is the clock's: two minutes later the earliest slot is the next 5-minute mark (#162: so
+        precheck-apply re-solves it and says when it moved)."""
+        self.assertEqual(
+            windows.compute_window([], now=datetime(2026, 12, 8, 10, 2, tzinfo=UTC))[0], "2026-12-08 10:05-10:10 UTC"
+        )
+        self.assertEqual(
+            windows.compute_window([], now=datetime(2026, 12, 8, 10, 4, tzinfo=UTC))[0], "2026-12-08 10:10-10:15 UTC"
+        )
+
+    def test_compute_window_respects_project_time_rules(self):
+        seen = [windows.Seen(busy=(), observed="busy")]
+        # Allowed hours 08:00-17:00 + max 10 min -> 07:30 jumps to 08:00-08:10 (clamping a 15-min request)
+        rules = "- Allowed testing window: 08:00 to 17:00.\n- Keep windows at most 10 minutes."
+        win, why = windows.compute_window(seen, rules, now=datetime(2026, 12, 8, 7, 30, tzinfo=UTC), duration_min=15)
+        self.assertEqual(win, "2026-12-08 08:00-08:10 UTC", why)
+        # Blackout 12:00-13:00 -> 11:55 jumps to 13:00-13:10
+        rules_blk = rules + "\n- No changes between 12:00 and 13:00."
+        win2, _ = windows.compute_window(
+            seen, rules_blk, now=datetime(2026, 12, 8, 11, 55, tzinfo=UTC), duration_min=15
+        )
+        self.assertEqual(win2, "2026-12-08 13:00-13:10 UTC")
+        # Weekdays only: Saturday 2026-12-12 -> rolls to Monday 2026-12-14 08:00-08:10
+        rules_wk = rules + "\n- Weekdays only."
+        win3, _ = windows.compute_window(seen, rules_wk, now=datetime(2026, 12, 12, 10, 0, tzinfo=UTC), duration_min=15)
+        self.assertEqual(win3, "2026-12-14 08:00-08:10 UTC")
+
+    def test_a_short_window_is_warned(self):
+        """A rule-capped window under 5 min says it will likely run out; a 5-min one does not."""
+        now = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+        win_short, why_short = windows.compute_window(
+            [], "- Keep windows at most 3 minutes.", now=now, tz="America/Chicago"
+        )
+        self.assertEqual(win_short, "2026-12-08 14:05-14:08 -06:00 (America/Chicago)")
+        self.assertIn("warning: 3 min is under the 5-min realistic explorer runtime", why_short)
+        self.assertIn("will likely run out", windows.short_window_warning("2026-12-08 14:00-14:03 -06:00", now))
+        self.assertEqual(windows.short_window_warning("2026-12-08 14:00-14:05 -06:00", now), "")
+        self.assertEqual(windows.short_window_warning("as soon as possible", now), "")
+        with self.assertRaises(core.BadInput):
+            windows.compute_window([], now=now, tz="Not/A_Real_Zone")
+
+    def test_window_math_overnight_blackouts_dst_iso_and_compound_rules(self):
+        """Regression tests for overnight blackouts, DST fall-back/spring-forward, ISO parse_window ordering and
+        reversed explicit dates (semicolon-separated rules and multiple blackouts per line: test_safety_rules)."""
+        # 1. Overnight blackout (22:00-06:00) carried over from yesterday blocks 02:00 -> jumps to 06:00
+        win_night, _ = windows.compute_window(
+            [], "- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
+        )
+        self.assertEqual(win_night, "2026-12-08 06:00-06:05 UTC")
+        # Overnight blackout starting same evening blocks 23:30 -> rolls to next day 06:00
+        win_late, _ = windows.compute_window(
+            [], "- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 23, 30, tzinfo=UTC)
+        )
+        self.assertEqual(win_late, "2026-12-09 06:00-06:05 UTC")
+
+        # 2. DST fall-back (America/Chicago 2026-11-01): fold=1 (07:10 UTC = 01:10 CST -06:00) never emits expired -05:00
+        fb_now = datetime(2026, 11, 1, 7, 10, tzinfo=UTC)
+        win_fb, _ = windows.compute_window([], now=fb_now, tz="America/Chicago")
+        self.assertEqual(win_fb, "2026-11-01 01:15-01:20 -06:00 (America/Chicago)")
+        self.assertEqual(
+            windows.parse_window(win_fb or "", fb_now),
+            (datetime(2026, 11, 1, 7, 15, tzinfo=UTC), datetime(2026, 11, 1, 7, 20, tzinfo=UTC)),
+        )
+        # Fall-back straddling boundary (06:50 UTC = 01:50 CDT -05:00 -> 01:55 -05:00 to 01:10 -06:00) round-trips
+        fb_straddle = datetime(2026, 11, 1, 6, 50, tzinfo=UTC)
+        win_fbs, _ = windows.compute_window([], now=fb_straddle, duration_min=15, tz="America/Chicago")
+        self.assertEqual(win_fbs, "2026-11-01T01:55-05:00 to 2026-11-01T01:10-06:00 (America/Chicago)")
+        self.assertEqual(
+            windows.parse_window(win_fbs or "", fb_straddle),
+            (datetime(2026, 11, 1, 6, 55, tzinfo=UTC), datetime(2026, 11, 1, 7, 10, tzinfo=UTC)),
+        )
+
+        # 3. DST spring-forward (America/Chicago 2026-03-08): 02:00-02:59 does not exist -> never emitted
+        sf_now = datetime(2026, 3, 8, 7, 56, tzinfo=UTC)  # 01:56 CST
+        win_sf, _ = windows.compute_window([], now=sf_now, tz="America/Chicago")
+        self.assertEqual(win_sf, "2026-03-08 03:00-03:05 -05:00 (America/Chicago)")
+        self.assertEqual(
+            windows.parse_window(win_sf or "", sf_now),
+            (datetime(2026, 3, 8, 8, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 5, tzinfo=UTC)),
+        )
+        sf_straddle = datetime(2026, 3, 8, 7, 50, tzinfo=UTC)  # 01:50 CST -> 01:55 -06:00 to 03:10 -05:00
+        win_sfs, _ = windows.compute_window([], now=sf_straddle, duration_min=15, tz="America/Chicago")
+        self.assertEqual(win_sfs, "2026-03-08T01:55-06:00 to 2026-03-08T03:10-05:00 (America/Chicago)")
+        self.assertEqual(
+            windows.parse_window(win_sfs or "", sf_straddle),
+            (datetime(2026, 3, 8, 7, 55, tzinfo=UTC), datetime(2026, 3, 8, 8, 10, tzinfo=UTC)),
+        )
+
+        # 4. parse_window: ISO without seconds parsed before the dated range; reversed explicit end date -> None
+        ref = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+        self.assertEqual(
+            windows.parse_window("2026-12-08T14:00-06:00 to 2026-12-08T14:15-06:00", ref),
+            (datetime(2026, 12, 8, 20, 0, tzinfo=UTC), datetime(2026, 12, 8, 20, 15, tzinfo=UTC)),
+        )
+        self.assertIsNone(windows.parse_window("2026-12-09 14:00 to 2026-12-08 14:15 UTC", ref))
+        self.assertIsNone(windows.parse_window("2026-12-08 14:00 to 2026-12-08 13:00 UTC", ref))
+
+    def test_a_window_written_in_an_agency_zone_round_trips(self):
+        now = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)  # 14:00 CST (America/Chicago)
+        win, _ = windows.compute_window([], now=now, tz="America/Chicago")
+        self.assertEqual(win, "2026-12-08 14:05-14:10 -06:00 (America/Chicago)")
+        self.assertEqual(
+            windows.parse_window(win or "", now),
+            (datetime(2026, 12, 8, 20, 5, tzinfo=UTC), datetime(2026, 12, 8, 20, 10, tzinfo=UTC)),
+        )
+        self.assertEqual(getattr(windows.load_zone("America/Chicago"), "key", None), "America/Chicago")
+        for bad in ("", "Not/A_Real_Zone", "../etc/passwd"):
+            self.assertIsNone(windows.load_zone(bad), bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

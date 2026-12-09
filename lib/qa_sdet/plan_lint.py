@@ -20,6 +20,7 @@ from . import (
     run_folder,
     safety_rules,
     saved_walk,
+    windows,
     workspace,
 )
 
@@ -277,7 +278,7 @@ def _rule_warnings(case: CaseRead, kinds: safety_rules.RuleKinds) -> tuple[list[
     what a rule bans, and a window a rule limits is wrong even in an unsaved preview."""
     out, sharper = [], set()
     said = " ; ".join(case.steps + case.prereqs)
-    if kinds.clock and (m := CLOCK_RE.search(said)) and not precheck.is_non_due_saved_record_change(said):
+    if kinds.clock and (m := CLOCK_RE.search(said)) and not windows.is_non_due_saved_record_change(said):
         out.append(
             f"{case.id} uses a clock window ({m.group(0)}), and a safety rule (qa-rules.md{_cited(kinds, 'clock limit')}) limits time windows: check "
             "the window it allows before the run, even for an unsaved preview"
@@ -455,22 +456,22 @@ def _item_warnings(
     have_checks = cases_with_checks if cases_with_checks is not None else set()
     ctexts = case_texts or {}
     item_blob = " ".join(x for x in (item.summary, item.target, *(ctexts.get(cid, "") for cid in item.cases)) if x)
-    saved_only = precheck.is_non_due_saved_record_change(item_blob)
+    saved_only = windows.is_non_due_saved_record_change(item_blob)
     for k, v in item.parameters.items():
         if not RUN_STEP_PARAM_RE.search(k) and (PARAM_CHECK_RE.search(k) or PARAM_CHECK_RE.search(v)):
             out.append(
                 f"{item.id} parameter `{k}` reads like a live check ({core.short(v or k, 60)}): move it into the "
                 "case's `live_checks` so precheck verifies it before approvals are asked"
             )
-        if item.status != "declined" and precheck.is_window_param(k):
+        if item.status != "declined" and windows.is_window_param(k):
             if saved_only:
                 out.append(
                     f"{item.id} is a saved-record change (not a live device effect) and needs no `{k}` parameter: "
                     "drop it instead of asking the user for a time window"
                 )
-            elif not approvals.is_placeholder(v) and (short_warn := precheck.short_window_warning(v)):
+            elif not approvals.is_placeholder(v) and (short_warn := windows.short_window_warning(v)):
                 out.append(
-                    f"{item.id} parameter `{k}` {short_warn}; widen it to at least {precheck.MIN_WINDOW_MINUTES} min"
+                    f"{item.id} parameter `{k}` {short_warn}; widen it to at least {windows.MIN_WINDOW_MINUTES} min"
                 )
         if (
             item.status != "declined"

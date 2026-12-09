@@ -2,14 +2,14 @@
 approvals planning recorded and the user's decision on each (`read`, an `ApprovalItem` each), and what they say for one
 dispatch (`for_cases`, a `Scoped`): the gate's refusals (ADR 0013), the brief's MAY CHANGE, APPROVED SCOPE and DECLINED
 APPROVALS lines. One rule scopes all four: an item covers a dispatch when it names one of its given cases, or names no
-case and one of its routes (an exploration's write on its page), or names neither. Imports core and workspace only."""
+case and one of its routes (an exploration's write on its page), or names neither. Its edits of an item take the raw
+plan plan_file's one writer (`edit`) gives. Imports core, plan_file and workspace only."""
 
 from __future__ import annotations
 
-import json
 import re
 
-from . import core, plan_file, run_folder, workspace
+from . import core, plan_file, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -306,7 +306,7 @@ def decline_for_cases(plan_raw: JsonObj, cases: Iterable[str]) -> None:
 
 
 def upsert_item(plan_raw: JsonObj, patch: JsonObj, *, reviewed: bool = True) -> None:
-    """Insert or replace one approval item by id in `plan_raw`, setting `reviewed` (used by `precheck.apply_plan`)."""
+    """Insert or replace one approval item by id in `plan_raw`, setting `reviewed` (resolution_plans.apply)."""
     block = plan_raw.get("approvals")
     if not isinstance(block, dict):
         block = {"reviewed": reviewed, "items": []}
@@ -332,13 +332,9 @@ def reset_run_approvals(run: str | Path) -> bool:
     """A batch of pages ended (ADR 0007): plan.json's decisions go back to pending (`reviewed` false, each approved or
     declined item pending, its parameters, target, cases and routes kept), so the next run asks the user again. A new
     exploration's empty reviewed block, and a plan with no `approvals`, are left as they are. Whether it wrote."""
-    f = run_folder.plan(run)
-    with workspace.qa_out_lock(run_folder.require_dir(run, "approvals", need_data=False)):
-        try:
-            plan = json.loads(f.read_text(encoding="utf-8-sig"))  # raw: written back whole, never its scrubbed copy
-        except (OSError, ValueError, RecursionError):
-            return False
-        block = plan.get("approvals") if isinstance(plan, dict) else None
+
+    def reset(plan: JsonObj) -> bool:
+        block = plan.get("approvals")
         if not isinstance(block, dict):
             return False
         items = (
@@ -352,8 +348,9 @@ def reset_run_approvals(run: str | Path) -> bool:
         block["reviewed"] = False
         for i in decided:
             i["status"] = "pending"
-        core.write(f, json.dumps(plan, indent=1, ensure_ascii=False) + "\n")
-    return True
+        return True
+
+    return plan_file.edit(run, reset)  # the raw plan: written back whole, never its scrubbed copy
 
 
 def present(plan: JsonObj) -> bool:

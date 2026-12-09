@@ -322,6 +322,76 @@ class Read(Base):
         self.assertNotIn("abcdefghijklmnopqrst", err)
 
 
+class AcIdsAsTheReportReadsThem(unittest.TestCase):
+    """move_out_of_scope reads a case's AC ids with a copy of results' rule (results imports plan_file, so plan_file
+    cannot import it back without a cycle): the copy reads every id as results does."""
+
+    def test_the_copy_reads_ac_ids_as_results_does(self):
+        from qa_sdet import results
+
+        for ac in ("AC-1", "ac-1 , AC 2; ac-3", ["AC-1", " ac-2 "], [1, True, None, {"id": "AC-9"}, ""], 7, None, ""):
+            with self.subTest(ac=ac):
+                self.assertEqual(plan_file._case_acs({"ac": ac}), results.case_acs({"ac": ac}))
+        for aid in ("AC-1", " ac 1 ", 3, True, None, ["AC-1"], {"x": 1}):
+            with self.subTest(id=aid):
+                self.assertEqual(plan_file._ac_id({"id": aid}), results.ac_id({"id": aid}))
+                self.assertEqual(plan_file._ac_key(aid), results.ac_key(aid))
+
+
+class Write(Base):
+    """plan.json's one writer (#162): under the run folder's lock, the raw file read (never its scrubbed copy),
+    edited in place and written back whole; with `new`, only a plan that is not there yet."""
+
+    def test_the_raw_plan_is_edited_and_written_back_whole(self):
+        d = self.rundir("2026-11-23-PROJ-1")
+        f = run_folder.plan(d)
+        f.write_text(json.dumps({"kind": "plan", "note": TOKEN, "title": "Zoné"}), encoding="utf-8")
+
+        def retitle(plan):
+            plan["title"] = "Zones"
+            return True
+
+        self.assertTrue(plan_file.edit(d, retitle))
+        self.assertEqual(
+            f.read_text(encoding="utf-8"),
+            json.dumps({"kind": "plan", "note": TOKEN, "title": "Zones"}, indent=1) + "\n",
+        )
+        before = f.read_bytes()
+        self.assertFalse(plan_file.edit(d, lambda plan: False))  # no change: nothing written
+        with self.assertRaises(KeyError):  # a change that fails writes nothing
+            plan_file.edit(d, lambda plan: plan.update(title="half") or plan["missing"])
+        self.assertEqual(f.read_bytes(), before)
+        self.assertFalse(plan_file.edit(d, retitle, new=True))  # a plan is there: new leaves it
+        self.assertEqual(f.read_bytes(), before)
+        for body in ("{", '["kind"]'):  # unreadable, or no object: left as it is
+            f.write_text(body)
+            self.assertFalse(plan_file.edit(d, retitle))
+            self.assertEqual(f.read_text(), body)
+        f.unlink()
+        self.assertFalse(plan_file.edit(d, retitle))  # missing: left missing
+        self.assertFalse(f.exists())
+        f.symlink_to(d / "elsewhere.json")  # a link in its place, even a dangling one: new leaves it
+        self.assertFalse(plan_file.edit(d, retitle, new=True))
+        self.assertTrue(f.is_symlink())
+        f.unlink()
+        self.assertTrue(plan_file.edit(d, lambda plan: plan.update(kind="explore", title="Zoné") or True, new=True))
+        self.assertEqual(json.loads(f.read_text(encoding="utf-8")), {"kind": "explore", "title": "Zoné"})
+        self.assertIn("Zoné", f.read_text(encoding="utf-8"))  # written as it reads, not \\u-escaped
+
+    def test_no_module_but_plan_file_writes_plan_json(self):
+        import re
+        from pathlib import Path
+
+        root = Path(plan_file.__file__).parents[2]
+        for f in sorted(root.glob("lib/qa_sdet/*.py")):
+            if f.name == "plan_file.py":
+                continue
+            src = f.read_text()
+            names = ["run_folder.plan(", *(f"{n}," for n in re.findall(r"(\w+) = run_folder\.plan\(", src))]
+            for name in names:
+                self.assertNotIn(f"core.write({name}", src, f"{f.name} writes plan.json itself")
+
+
 class NoKind(Base):
     """Named change 1: a plan with no `kind` reads as what it holds, in every reader."""
 

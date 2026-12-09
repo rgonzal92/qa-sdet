@@ -285,15 +285,15 @@ def cmd_precheck_plans(args: list[str]) -> int | None:
     o = usage.parse("precheck-plans", args)
     if len(o["_"]) != 1:
         raise core.BadInput(f"usage: qa-mem precheck-plans {usage.COMMANDS['precheck-plans']}")
-    from . import plan_file, precheck
+    from . import plan_file, precheck, resolution_plans
 
     run = run_folder.require_dir(o["_"][0], "precheck-plans")
     plan, why = plan_file.read(run)
     if not isinstance(plan, dict):
         raise core.BadInput(f"precheck-plans: {run_folder.plan(run)} is {why or 'no JSON object'}")
-    blockers = precheck.propose_plans(plan, run, tz=o.get("--tz") or "")
+    blockers = resolution_plans.propose(plan, run, tz=o.get("--tz") or "")
     if o.get("--json"):
-        print(json.dumps(blockers, indent=1, ensure_ascii=False))
+        print(json.dumps([b.to_json() for b in blockers], indent=1, ensure_ascii=False))
     else:
         if not blockers:
             missing = [ev for ev in precheck.evaluate(plan, run) if ev.state == "missing"]
@@ -304,7 +304,7 @@ def cmd_precheck_plans(args: list[str]) -> int | None:
                     f"{routes}. Run `qa-mem dispatch '{run}' --route '<route>' --mode precheck` first."
                 )
                 return 0
-        print(precheck.format_plans(blockers, run))
+        print(resolution_plans.format_plans(blockers, run))
     return 0
 
 
@@ -312,9 +312,9 @@ def cmd_precheck_apply(args: list[str]) -> int | None:
     o = usage.parse("precheck-apply", args)
     if len(o["_"]) != 3:
         raise core.BadInput(f"usage: qa-mem precheck-apply {usage.COMMANDS['precheck-apply']}")
-    from . import precheck
+    from . import resolution_plans
 
-    print(precheck.apply_plan(o["_"][0], o["_"][1], o["_"][2], tz=o.get("--tz") or ""))
+    print(resolution_plans.apply(o["_"][0], o["_"][1], o["_"][2], tz=o.get("--tz") or ""))
     return 0
 
 

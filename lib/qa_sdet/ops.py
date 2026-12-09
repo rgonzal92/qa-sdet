@@ -36,7 +36,7 @@ from .workspace import trace_totals as _trace_totals
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from .brief import Order
-    from .contracts import Marker
+    from .contracts import JsonObj, Marker
 
     LiveBrief = tuple[Path, str, brief_format.BriefHead]  # _live_brief's (run, slug, brief head)
 
@@ -73,9 +73,6 @@ def init_explore_plan(run, route, title, objective=None, targets=()):
     page's dispatch until the user decides it (run-setup's Run approvals). No `may_change`: its lines name no page."""
     from . import approvals
 
-    f = run_folder.plan(run)
-    if f.exists() or f.is_symlink():
-        return
     cfg = core.config()
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
     url = (
@@ -93,7 +90,12 @@ def init_explore_plan(run, route, title, objective=None, targets=()):
         "targets": list(targets),
         **approvals.skeleton(reviewed=True),  # nothing to decide: no change is asked yet
     }
-    core.write(f, json.dumps(plan, indent=1) + "\n")
+
+    def fill(new: JsonObj) -> bool:
+        new.update(plan)
+        return True
+
+    plan_file.edit(run, fill, new=True)  # one there already is never replaced
 
 
 # ---------- a ticket's folder: qa-out/tickets/<KEY>-<slug> ----------

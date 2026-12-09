@@ -109,7 +109,7 @@ The read-only browser pass run before approvals are asked that executes a plan's
 _Avoid_: dry run, setup check
 
 **Resolution plan**:
-One of 2 to 4 concrete, complete options drafted by the coordinator after a failed or stale precheck—naming exact changes, exact target, earliest and shortest conflict-free time window (or why no window is possible), baseline, cleanup, residual risk and unblocked cases—so the user picks an option instead of supplying parameters by hand. Always ends with the option to skip writes and accept the case as blocked.
+One of 2 to 4 concrete, complete options drafted by the coordinator after a failed or stale precheck—naming exact changes, exact target, earliest and shortest conflict-free time window (or why no window is possible), baseline, cleanup, residual risk and unblocked cases—so the user picks an option instead of supplying parameters by hand. Always ends with the option to skip writes and accept the case as blocked. The plan applied is the one the user was shown: the same action, target, parameters and cases, its time window alone solved again for the clock.
 _Avoid_: workaround, fallback option
 
 **Ticket bundle**:
