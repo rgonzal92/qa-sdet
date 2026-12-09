@@ -5,6 +5,7 @@ each is followed, or said as a gap, never dropped with the chase reading complet
 import json
 import os
 import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -637,6 +638,117 @@ class Served(Base):
         out = consumers.find_down([], [str(fe)], route="/devices/:id/programs", roots=[str(be)])
         rows = out.get("related_pages", [])
         self.assertIn("/devices/:id/schedule", {r["route"] for r in rows}, rows)
+
+
+SETUP = ROOT / "tests/fixture-impact-setup/app"
+SCHEDULE_API = "frontend/src/api/schedule.ts"
+GET_SCHEDULE = "GET /api/devices/{deviceId}/schedule"
+TITLE = "export type ScheduleEntry = { time: string; programNumber: number; cycleLength: number };\n\n" + (
+    "export const SCHEDULE_TITLE = 'Schedule';\n\n"  # an export above the call that makes none
+)
+HELPER = TITLE + (  # the call in a helper the file keeps to itself
+    "function getJson(deviceId: string) {\n"
+    "  return fetch(`/api/devices/${deviceId}/schedule`).then((r) => r.json());\n}\n\n"
+    "export const loadSchedule = (deviceId: string): Promise<ScheduleEntry[]> => getJson(deviceId);\n"
+)
+
+
+class RelatedPagesByExport(Base):
+    """#191, #192: `consumers --down`'s related pages and endpoints judge a call by the export that makes it: the
+    top-level declaration around it, a helper the file keeps to itself followed to the exports that use it, an export
+    list and an anonymous default read; a call in a module the page imports counts for the page only through an export
+    it uses."""
+
+    def down(self, route="/devices/:id/commands", **edits):
+        app = Path(tempfile.mkdtemp(dir=self.t)) / "app"
+        shutil.copytree(SETUP, app)
+        for rel, text in edits.items():
+            (app / rel).write_text(text)
+        out = consumers.find_down([], [str(app)], route=route, roots=[str(app)])
+        return out, {(r["route"], r["endpoint"]) for r in out.get("related_pages", [])}
+
+    def test_the_fixture_as_it_is(self):
+        _, related = self.down()
+        self.assertIn(("/devices/:id/schedule", GET_SCHEDULE), related)
+        self.assertNotIn("/devices/:id/log", {route for route, _ in related})
+
+    def test_a_call_is_its_exports_whatever_the_shape_of_the_module(self):  # #191
+        shapes = {
+            "a helper the file keeps to itself": HELPER,
+            "an anonymous default": TITLE
+            + (
+                "export default function (deviceId: string) {\n"
+                "  return fetch(`/api/devices/${deviceId}/schedule`).then((r) => r.json());\n}\n"
+            ),
+            "an export list": TITLE
+            + (
+                "const loadSchedule = (deviceId: string) =>\n"
+                "  fetch(`/api/devices/${deviceId}/schedule`).then((r) => r.json());\n\n"
+                "export { loadSchedule };\n"
+            ),
+        }
+        page = (SETUP / "frontend/src/pages/SchedulePage.tsx").read_text()
+        default_page = page.replace("import { loadSchedule, ScheduleEntry } from '../api/schedule';",
+                                    "import loadSchedule from '../api/schedule';\ntype ScheduleEntry = any;")  # fmt: skip
+        for why, api in shapes.items():
+            with self.subTest(why):
+                edits = {SCHEDULE_API: api}
+                if why == "an anonymous default":
+                    edits["frontend/src/pages/SchedulePage.tsx"] = default_page
+                _, related = self.down(**edits)
+                self.assertIn(("/devices/:id/schedule", GET_SCHEDULE), related)
+
+    def test_the_exports_that_make_a_call(self):  # #191
+        app = self.t / "owners"
+        files = {
+            "a.ts": "export const TITLE = 'x';\nclass Api {\n  load() { return fetch('/api/a'); }\n}\n"
+            "export default new Api();\n",
+            "b.ts": "export const B = 1;\nfetch('/api/b');\n",  # module code: every importer runs it
+            "c.ts": "export const C = 1;\nfunction unused() { return fetch('/api/c'); }\n",  # no export calls it
+            "d.ts": "export const D = 1;\nmodule.exports.load = () => fetch('/api/d');\n",
+        }
+        for rel, text in files.items():
+            (app / rel).parent.mkdir(parents=True, exist_ok=True)
+            (app / rel).write_text(text)
+        idx = consumers.Index([str(app)])
+        owners = consumers._call_owners(idx)
+        got = {idx.show(f): owners(f, pos) for f, _, _, pos in consumers._string_calls_at(idx)}
+        self.assertEqual(got, {"a.ts": {"default"}, "b.ts": None, "c.ts": set(), "d.ts": None})
+
+    def test_a_page_importing_another_export_of_the_module_makes_no_call(self):  # #191
+        log = (SETUP / "frontend/src/pages/DeviceLog.tsx").read_text()
+        log = log.replace("import { loadLog } from '../api/commands';",
+                          "import { loadLog } from '../api/commands';\nimport { SCHEDULE_TITLE } from '../api/schedule';")  # fmt: skip
+        log = log.replace("<ol aria-label", "<ol title={SCHEDULE_TITLE} aria-label")
+        _, related = self.down(**{SCHEDULE_API: HELPER, "frontend/src/pages/DeviceLog.tsx": log})
+        self.assertIn(("/devices/:id/schedule", GET_SCHEDULE), related)
+        self.assertNotIn(("/devices/:id/log", GET_SCHEDULE), related)
+
+    def test_a_call_in_a_module_the_page_imports_is_judged_by_export(self):  # #192
+        copy = "POST /api/devices/{deviceId}/schedule/copy"
+        commands = (SETUP / "frontend/src/api/commands.ts").read_text() + (
+            "\nexport const copySchedule = (deviceId: string, from: string): Promise<void> =>\n"
+            "  fetch(`/api/devices/${deviceId}/schedule/copy`, { method: 'POST', body: from }).then(() => undefined);\n"
+        )
+        log = (SETUP / "frontend/src/pages/DeviceLog.tsx").read_text()
+        log = log.replace("import { loadLog }", "import { copySchedule, loadLog }")
+        log = log.replace("return <ol", "copySchedule(deviceId, 'D-2');\n  return <ol")
+        controller = (SETUP / "backend/Schedule/ScheduleController.cs").read_text()
+        controller = controller.replace(
+            "    [HttpGet]",
+            '    [HttpPost("copy")]\n    public async Task<IActionResult> Copy(Guid deviceId) => Ok(await '
+            "_schedule.ForDeviceAsync(deviceId));\n\n    [HttpGet]",
+        )
+        out, related = self.down(
+            **{
+                "frontend/src/api/commands.ts": commands,
+                "frontend/src/pages/DeviceLog.tsx": log,
+                "backend/Schedule/ScheduleController.cs": controller,
+            }
+        )
+        self.assertNotIn("POST /api/devices/:id/schedule/copy", out["endpoints"])
+        self.assertIn("POST /api/devices/:id/commands", out["endpoints"])
+        self.assertIn(("/devices/:id/log", copy), related)
 
 
 if __name__ == "__main__":

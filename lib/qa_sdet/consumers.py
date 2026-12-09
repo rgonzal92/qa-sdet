@@ -32,6 +32,8 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
+    Owners = Callable[[str, int], set[str] | None]  # (file, a call's position) -> the exports making it (_call_owners)
+
 CODE_EXTS = source_files.WALKED_SUFFIXES  # what a module name resolves to: './Badge' is Badge.tsx or Badge/index.ts
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
@@ -2662,7 +2664,14 @@ def _op_users(idx: Index, ops: Operations) -> dict[str, set[str]]:
 def _rest_calls(idx: Index) -> list[tuple[str, tuple[str, str]]]:
     """(file, (METHOD or '', path)) of each REST call a frontend file makes: a string a call takes first (_string_calls:
     a router's path is no call) and the code map's frontend calls; the GraphQL endpoint is left to its operations."""
-    out = [(f, ref) for f, ref, call in _string_calls(idx) if call]
+    return [(f, ref) for f, ref, _ in _rest_calls_at(idx)]
+
+
+def _rest_calls_at(idx: Index) -> list[tuple[str, tuple[str, str], int | None]]:
+    """_rest_calls with where each string starts in its file (None: a code map row, which names no place in it)."""
+    out: list[tuple[str, tuple[str, str], int | None]] = [
+        (f, ref, pos) for f, ref, call, pos in _string_calls_at(idx) if call
+    ]
     for value, label, file, repo in _read_codemap(
         "SELECT coalesce(value, ''), coalesce(label, ''), coalesce(file, ''), repo FROM codemap "
         "WHERE kind='api' AND page!='*'"
@@ -2670,8 +2679,8 @@ def _rest_calls(idx: Index) -> list[tuple[str, tuple[str, str]]]:
         place = _row_file(repo, file, idx.repos)
         ref = codemap.api_ref(value) if codemap.api_ref(value)[1] else codemap.api_ref(label)
         if place and place[0] in idx.mods and ref[1]:
-            out.append((place[0], ref))
-    return [(f, ref) for f, ref in out if not _GRAPHQL_PATH.search(ref[1])]
+            out.append((place[0], ref, None))
+    return [(f, ref, pos) for f, ref, pos in out if not _GRAPHQL_PATH.search(ref[1])]
 
 
 def _sharing(idx: Index, graph: RouteGraph, mine: set[str], entries: set[str]) -> Sharing:
@@ -2928,35 +2937,65 @@ def _down_signals(
 
 
 DOWN_MAX_RELATED = 12  # the related pages `consumers --down` lists
-_EXPORT_AT_RE = re.compile(
-    r"^export\s+(default\s+)?(?:async\s+)?(?:const|let|var|function\*?|class)\s+([A-Za-z_$][\w$]*)", re.M
-)
 
 
-def _export_at(text: str, pos: int) -> str:
-    """The top-level export a position sits in, as an importer names it ('default' for the default one, '' for none):
-    the one a call there belongs to."""
-    name = ""
-    for m in _EXPORT_AT_RE.finditer(text):
-        if m.start() > pos:
-            break
-        name = "default" if m.group(1) else m.group(2)
-    return name
+def _call_owners(idx: Index) -> Owners:
+    """What answers which exports of a file make the call at a position (#191): the top-level declaration around it,
+    with every export that reads it in the file (_readers: a helper the file keeps to itself is followed to the exports
+    that use it, an `export { a, b }` list and a default read too); an empty set when no export does; None when every
+    importer makes it: module code, a Vue or Svelte file, CommonJS, or a declaration a statement with no name reads.
+    Each file's statements are read once."""
+    read: dict[str, tuple[list[int], list[list]]] = {}  # file -> (its newlines, its top-level statements)
+    known: dict[tuple[str, int], set[str] | None] = {}
+
+    def owners(path: str, pos: int) -> set[str] | None:
+        mod = idx.mods[path]
+        if mod.path.endswith((".vue", ".svelte")) or mod.commonjs:
+            return None
+        if path not in read:
+            read[path] = ([m.start() for m in re.finditer("\n", mod.text)], _chunks(mod.text))
+        newlines, chunks = read[path]
+        line = bisect.bisect_left(newlines, pos) + 1
+        at = bisect.bisect_right([ch[0] for ch in chunks], line) - 1
+        if at < 0 or chunks[at][1] < line:
+            return None
+        if (path, at) not in known:
+            first, _, kind, _ = chunks[at]
+            private = _TOP_PRIVATE.match(mod.text.split("\n")[first - 1]) if not kind else None
+            name = kind if kind not in ("", "import") else private.group(1) if private else ""
+            readers = _readers(mod, {name}) if name else None
+            known[(path, at)] = None if readers is None else readers & mod.exports
+        return known[(path, at)]
+
+    return owners
+
+
+def _makes(used: set[str], names: set[str] | None) -> bool:
+    """Whether code using `used` of a file (ALL: every export) makes a call its exports `names` make (None: any)."""
+    return names is None or ALL in used or bool(used & names)
 
 
 def _related_pages(
-    idx: Index, graph: RouteGraph, shells: set[str], mine: set[str], own: Sequence[str], shared: Sequence[JsonObj]
+    idx: Index,
+    graph: RouteGraph,
+    shells: set[str],
+    mine: dict[str, set[str]],
+    own: Sequence[str],
+    shared: Sequence[JsonObj],
+    owners: Owners,
 ) -> list[JsonObj]:
     """The other pages that call an endpoint a backend file serves while it uses what this page's backend chain reads
     (`backend.shared`): where the record this page picks is set up, shown or picked too, with no import between the
     pages. A page counts when its own modules use the export that makes the call (a module two pages import is not one
-    call); by file when the call sits in no export. This page's own endpoints are left out."""
+    call: `owners`), by file when the call sits in no export; a call in a module of this page (`mine`: each with the
+    names it uses) counts when this page uses none of its exports (#192). This page's own endpoints are left out."""
     own_refs = [codemap.api_ref(e) for e in own]
-    calls = [
-        (f, ref, pos)
-        for f, ref, call, pos in _string_calls_at(idx)
-        if call and f not in mine and not _GRAPHQL_PATH.search(ref[1])
-    ]
+    calls = []
+    for f, ref, call, pos in _string_calls_at(idx):
+        if call and not _GRAPHQL_PATH.search(ref[1]):
+            names = owners(f, pos)
+            if f not in mine or not _makes(mine[f], names):
+                calls.append((f, ref, names))
     used: dict[str, dict[str, set[str]]] = {}  # a route file -> what its walk down uses of each module
     rows: dict[tuple[str, str], JsonObj] = {}
     for s in shared:
@@ -2964,14 +3003,13 @@ def _related_pages(
             ref = codemap.api_ref(shown)
             if not ref[1] or any(codemap.same_call(ref, o) for o in own_refs):
                 continue
-            for f, theirs, pos in calls:
+            for f, theirs, names in calls:
                 if not codemap.same_call(ref, theirs):
                     continue
-                name = _export_at(idx.mods[f].text, pos)
-                for rf in sorted((graph.reach.get(f, set()) | ({f} & set(graph.route_files))) - mine):
+                for rf in sorted((graph.reach.get(f, set()) | ({f} & set(graph.route_files))) - set(mine)):
                     if rf not in used:
                         used[rf] = _descend(idx, [rf], (set(graph.route_files) - {rf}) | shells, graph.hubs).used
-                    if name and not {name, ALL} & used[rf].get(f, set()):
+                    if not _makes(used[rf].get(f, set()), names):
                         continue
                     for route, component in graph.route_files[rf]:
                         row = {"route": route, "component": component, "endpoint": shown, "via": s["file"]}
@@ -3008,7 +3046,12 @@ def find_down(
     mine = set(down.used)
     ops = _operations(idx)
     op_users = _op_users(idx, ops)
-    rest_calls = _rest_calls(idx)
+    owners = _call_owners(idx)
+    rest_calls = [  # the page's own calls: in its modules, made by an export it uses (#192)
+        (f, ref)
+        for f, ref, pos in _rest_calls_at(idx)
+        if f in mine and _makes(down.used[f], None if pos is None else owners(f, pos))
+    ]
     used_ops, endpoints, all_caps, local_gates = _down_signals(idx, mine, ops, op_users, rest_calls)
     cap_fields = all_caps[:DOWN_MAX_CAP_FIELDS]
     runs_by_file: dict[str, list[str]] = {}
@@ -3054,7 +3097,7 @@ def find_down(
         ),
         extra_repos=repos,
     )
-    related = _related_pages(idx, graph, shells, mine, endpoints, backend.get("shared") or [])
+    related = _related_pages(idx, graph, shells, down.used, endpoints, backend.get("shared") or [], owners)
     return {
         "mode": "down",
         **({"route": core.norm_route(route)} if route else {"seeds": list(given)}),

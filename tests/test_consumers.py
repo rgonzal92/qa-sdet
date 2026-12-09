@@ -2265,7 +2265,7 @@ class RouteWalk(Base):
         self.assertEqual(consumers._readers(dollar, {"limit"}), {"limit", "checkPlain"})
 
     def test_cross_and_find_down_avoid_duplicate_repo_scans(self):
-        """cross() caches _operations_with_spreads once per call; find_down() runs _rest_calls once."""
+        """cross() caches _operations_with_spreads once per call; find_down() runs _rest_calls_at once."""
         from qa_sdet import consumers
 
         app = self.repo(
@@ -2293,7 +2293,7 @@ class RouteWalk(Base):
         self.assertEqual(ops_spy.call_count, 1)
         self.assertTrue(any(s.kind == "graphql-fragment" for s in crossed.uncalled_endpoints))
 
-        with mock.patch.object(consumers, "_rest_calls", wraps=consumers._rest_calls) as rest_spy:
+        with mock.patch.object(consumers, "_rest_calls_at", wraps=consumers._rest_calls_at) as rest_spy:
             down = consumers.find_down([], [str(app)], route="/zones")
         self.assertEqual(rest_spy.call_count, 1)
         self.assertIn("GET /api/zones", down["endpoints"])
