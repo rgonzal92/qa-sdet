@@ -1,6 +1,8 @@
 # Developer commands (docs/GUIDE.md "Development"). Python tools run from the repo-local .venv (uv); nothing is installed
 # globally. CI runs these same targets. The plugin itself never uses any of this: it runs on the system python3.
-.NOTPARALLEL:  # one target at a time, readable output (a shell alias may add -j)
+ifndef CHECK_JOBS
+.NOTPARALLEL:  # one target at a time, readable output (a shell alias may add -j); only `make check` runs its targets at once
+endif
 .DEFAULT_GOAL := check
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
@@ -18,7 +20,10 @@ MUTANTS ?= qa_sdet.scrub.* qa_sdet.core.x_url_allowed__* qa_sdet.core.x_allowed_
 
 .PHONY: setup hooks format lint typecheck typecheck-pi test test-runtime test-pi test-browser coverage security validate architecture mutation bump check
 
-check: lint typecheck typecheck-pi test test-runtime test-pi validate security ## the routine local gate (CI runs the same pieces)
+CHECKS := lint typecheck typecheck-pi test test-runtime test-pi validate security
+check: ## the routine local gate: its targets at once, each one's output kept together (CI runs the same pieces)
+	@# -j only when no -j came from outside: under a jobserver the sub-make shares it, and a second -j warns
+	@$(MAKE) --no-print-directory $(if $(findstring jobserver,$(MAKEFLAGS)),,-j) --output-sync=target CHECK_JOBS=1 $(CHECKS)
 
 setup: ## .venv from uv.lock, plus the pinned gitleaks and actionlint
 	$(UV) sync --locked
@@ -51,11 +56,11 @@ lint: ## ruff lint and format check, workflow lint
 typecheck: ## mypy against the Python 3.12 runtime floor
 	$(RUN) mypy lib/qa_sdet hooks bin/qa-mem tools
 
-test: ## the unittest suite in .venv (property tests included)
-	$(RUN) python -m unittest discover -s tests
+test: ## the unittest suite in .venv (property tests included), a process per test file (tools/run_tests.py)
+	$(RUN) python tools/run_tests.py
 
 test-runtime: ## the runtime contract: the same suite on Python 3.12 with the standard library only
-	$(UV) run --no-project --python 3.12 python -m unittest discover -s tests
+	$(UV) run --no-project --python 3.12 python tools/run_tests.py
 
 # Pi's own install carries the types pi/ imports (its peer dependencies); the repo keeps zero npm dependencies
 PI_HOME ?= $(HOME)/.pi/agent/install

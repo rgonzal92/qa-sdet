@@ -14,6 +14,7 @@
 
 - One file: `.venv/bin/python -m unittest discover -s tests -p 'test_steps.py'`. Tests import each other (`support`, `test_evidence`), so run them through `discover -s tests` or from inside `tests/`, never by path.
 - One class or test: `cd tests && ../.venv/bin/python -m unittest test_steps.BatchFrames`.
+- `make test` and `make test-runtime` run each test file in its own process, several at once (`tools/run_tests.py`): a test never relies on another file's tests having run, and writes only under its own temp folder.
 - A browser test: `cd tests && QA_SDET_BROWSER=1 ../.venv/bin/python -m unittest test_browser.RunCases` (opt-in, needs playwright-cli and Chrome or Edge).
 - `.venv` has Pillow, so `make check` runs the image tests; `make test-runtime` (standard library only) skips them (`skipUnless(HAVE_PIL)` in `test_evidence.py`, `test_console_card.py`), and the no-Pillow path is tested by mocking `evidence.has_pillow`.
 - Doc budgets (`tests/test_docs.py`): the explorer's first read (`agents/qa-explorer.md` + `references/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`) stays at most 80,000 bytes; `references/ticket-tips.md` stays under half of `playwright-cli-tips.md`, and a section the two share is byte-identical; `skills/qa-memory/SKILL.md` stays at most 5,000 bytes; no `docs/GUIDE.md` line is over 3,000 characters; `README.md` stays at most 100 lines. Keep rules clear and avoid duplication.

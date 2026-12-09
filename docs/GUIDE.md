@@ -1169,7 +1169,7 @@ The plugin itself needs only `python3` (3.12+) and the standard library. Develop
 ```sh
 make setup          # .venv from uv.lock, plus checksum-verified gitleaks and actionlint in .venv/bin
 make hooks          # Git pre-commit checks: ruff, JSON/YAML, merge markers, large files, secrets, workflows, docs contracts
-make check          # the routine gate: lint, typecheck, typecheck-pi, test, test-runtime, test-pi, validate, security
+make check          # the routine gate, its targets at once: lint, typecheck, typecheck-pi, test, test-runtime, test-pi, validate, security
 ```
 
 | Target | What it runs |
@@ -1177,7 +1177,7 @@ make check          # the routine gate: lint, typecheck, typecheck-pi, test, tes
 | `make format` | `ruff format` and safe `ruff check --fix` |
 | `make lint` | `ruff check`, `ruff format --check`, `actionlint` on `.github/workflows/` |
 | `make typecheck` | `mypy` against the Python 3.12 floor (`lib/qa_sdet/contracts.py` holds the JSON types the code imports) |
-| `make test` | the unittest suite in `.venv`, property tests (Hypothesis) included |
+| `make test` | the unittest suite in `.venv`, property tests (Hypothesis) included; `tools/run_tests.py` runs each test file in its own process, one per core, and prints a failing file's output and one summary line |
 | `make test-runtime` | the same suite on Python 3.12 with the standard library only: the runtime contract |
 | `make typecheck-pi` | `tsc --noEmit` on `pi/` and `tests/pi/` against the types of the Pi installed in `~/.pi/agent/install` (`PI_MODULES=` names another); TypeScript 5.9.3 comes through `npx`; skipped when either is missing |
 | `make test-pi` | the Pi extension's bridge and hook tests (Node 22+, no npm dependencies) |
@@ -1195,7 +1195,7 @@ make check          # the routine gate: lint, typecheck, typecheck-pi, test, tes
 
 Dead-code check (by hand, not a gate): `uv run --group analysis vulture lib/qa_sdet hooks bin/qa-mem --min-confidence 60`. A long property run: `HYPOTHESIS_PROFILE=extended make test`.
 
-Without `make` or uv, the suite still runs as before: `python3 -m unittest discover -s tests` (property tests skip).
+Without `make` or uv, the suite still runs as before, one test at a time: `python3 -m unittest discover -s tests` (property tests skip).
 
 The fixture app with planted bugs, for a live run:
 ```sh
