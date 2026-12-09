@@ -9,6 +9,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
+from unittest import mock
 
 from support import MemBase, cli
 
@@ -751,7 +752,12 @@ class GateClock(PrecheckEvidenceFixtures):
         doc = precheck.attempt_doc(run, slug)
         self.assertEqual((doc.status, doc.block_scope, doc.summary), ("ok", "", ""))
         self.assertEqual(precheck.load(run).status, "blocked")  # the file keeps it as it was recorded
-        ops.marker_stop(self.proj)
+        buf = io.StringIO()
+        with redirect_stdout(buf), mock.patch.object(ops.session, "close_qa_safely") as close:
+            ops.teardown(self.proj, run, slug)  # teardown reads it the same way: no second "session expired"
+        self.assertNotIn("recover_sso", buf.getvalue())
+        self.assertIn('"action": "continue"', buf.getvalue())
+        close.assert_not_called()
 
     def test_an_operational_action_is_on_the_clock_under_time_rules(self):
         """The live-effect words missed `Reboot device ...` and `Push firmware to receiver ...`: with no window

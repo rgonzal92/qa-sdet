@@ -758,7 +758,7 @@ def _log_run_summary(root, run, lines):
         if run_folder.is_precheck(run.marker.get("mode") or run_folder.brief_fields(rdir, slug).mode):
             from . import precheck
 
-            pdoc = precheck.load(rdir)
+            pdoc = precheck.attempt_doc(rdir, slug)  # an earlier attempt's block is not this one's (#250)
             fields |= {
                 "mode": "precheck",
                 "route": core.norm_route(run_folder.brief_fields(rdir, slug).route),
@@ -1150,7 +1150,7 @@ def _teardown_precheck(proj: Path, run: Path, slug: str) -> int:
     page visits, or resets approvals."""
     from . import precheck
 
-    doc = precheck.load(run)
+    doc = precheck.attempt_doc(run, slug)  # an earlier attempt's block is not this one's (#250)
     marker_stop(proj)
     pruned = prune(proj, run=run)
     closed = ""
