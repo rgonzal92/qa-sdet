@@ -101,7 +101,7 @@ A role, capability, license, feature-flag or target software-version rule that d
 _Avoid_: version check (alone), permission check (alone)
 
 **Live check**:
-A case's declared read-only check of live app state (record existence, count, protocol, capability, license, membership or absence of a scheduled item in a window) that must hold in the QA environment before approvals are asked. Distinct from a precondition or compatibility gate (the underlying requirement), a live check is the concrete observation that verifies it live.
+A case's declared read-only check of live app state (record existence, count, protocol, capability, license, membership or absence of a scheduled item in a window) that must hold in the QA environment before approvals are asked. Distinct from a precondition or compatibility gate (the underlying requirement), a live check is the concrete observation that verifies it live. A recorded result is that check's only while its route, check, expect and tenant are the ones it was recorded for.
 _Avoid_: preflight check, live assertion
 
 **Precheck**:

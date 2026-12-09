@@ -652,6 +652,86 @@ class GateClock(PrecheckEvidenceFixtures):
         self.assertEqual(said("2026-12-10 14:00-14:10 UTC+1", 13, 5), [])
         self.assertIn("has ended", said("2026-12-10 14:00-14:10 UTC+1", 14, 5)[0])
 
+    def test_a_fresh_check_reads_its_window_in_the_agency_zone(self):
+        """#176: the clock read an approved window in the agency zone and the live check's freshness in the clock's own
+        zone, so a fresh check was refused as stale inside its open window when the two zones differ."""
+        self.config(
+            app="demo", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], timezone="America/Chicago"
+        )
+        check = {"route": "/devices", "check": "Device online", "expect": "online"}
+        item = {**REBOOT, "parameters": {"window": "2026-12-09 14:00-14:10"}}  # Chicago: 20:00-20:10 UTC
+        plan = _ticket_plan([{"live_checks": [check]}], items=[item])
+        run = self._make_run("PROJ-926-zone", plan)
+        precheck.record_check(run, precheck.RecordInput(case_id="TC-1", index=1, status="pass", observed="online"))
+        raw = json.loads(run_folder.precheck(run).read_text())
+        raw["checks"][0]["checked_at"] = "2026-12-09T20:01:00Z"
+        run_folder.precheck(run).write_text(json.dumps(raw))
+        now = datetime(2026, 12, 9, 20, 5, tzinfo=UTC)  # 14:05 Chicago: the window is open
+        self.assertEqual(precheck.time_refusals(plan, run, ["TC-1"], now=now), [])
+        self.assertEqual(precheck.refusals(plan, run, ["TC-1"], now=now), [])
+        (late,) = precheck.refusals(plan, run, ["TC-1"], now=now + timedelta(minutes=10))
+        self.assertIn("already ended", late.text)
+
+    def test_another_page_s_window_never_stales_a_case_s_check(self):
+        """#236: an approved item for another page (`routes: ["/maps"]`, no cases) whose window had ended staled every
+        case's live check, and recording the check again changed nothing. A check's windows are the items a dispatch
+        of its case on its page carries (approvals.carried), as the clock's are."""
+        check = {"route": "/devices", "check": "Device D-1 online", "expect": "online"}
+        maps = {
+            "id": "APR-1",
+            "kind": "operational",
+            "summary": "Reboot device on the maps page",
+            "target": "device qa-sdet-9",
+            "cases": [],
+            "routes": ["/maps"],
+            "parameters": {"window": "2026-12-09 08:00-08:10 UTC"},
+            "status": "approved",
+        }
+        plan = _ticket_plan([{"live_checks": [check]}], items=[maps])
+        run = self._make_run("PROJ-927-routes", plan)
+        precheck.record_check(run, precheck.RecordInput(case_id="TC-1", index=1, status="pass", observed="online"))
+        raw = json.loads(run_folder.precheck(run).read_text())
+        raw["checks"][0]["checked_at"] = "2026-12-09T18:34:00Z"
+        run_folder.precheck(run).write_text(json.dumps(raw))
+        now = datetime(2026, 12, 9, 18, 35, tzinfo=UTC)
+        self.assertEqual(approvals.carried(plan, ["TC-1"], ["/devices"]), [])
+        self.assertEqual(precheck.refusals(plan, run, ["TC-1"], now=now), [])
+        self.assertEqual(plan_lint.refusals(plan, run, ["TC-1"], ["/devices"]), [])
+        # the same item on the case's page, or on every page, is the case's: its ended window stales the check
+        for routes in (["/devices"], []):
+            with self.subTest(routes=routes):
+                mine = _ticket_plan([{"live_checks": [check]}], items=[{**maps, "routes": routes}])
+                (said,) = precheck.refusals(mine, run, ["TC-1"], now=now)
+                self.assertIn("already ended", said.text)
+
+    def test_a_check_recorded_on_another_tenant_is_no_result(self):
+        """#237: a pass recorded on one tenant counted as a fresh pass for a check the plan declares on another."""
+        check = {"route": "/devices", "check": "Device D-1 online", "expect": "online", "tenant": "Agency A"}
+        plan = _ticket_plan([{"live_checks": [check]}])
+        run = self._make_run("PROJ-928-tenant", plan)
+        now = lambda: datetime.now(UTC)
+        record = lambda tenant: precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-1", index=1, status="pass", observed="online", tenant=tenant)
+        )
+        record("Agency A")
+        self.assertEqual(precheck.refusals(plan, run, ["TC-1"], now=now()), [])
+        respelled = json.loads(json.dumps(plan))
+        respelled["cases"][0]["live_checks"][0]["tenant"] = "agency  a"
+        self.assertEqual(precheck.refusals(respelled, run, ["TC-1"], now=now()), [])  # core.same_tenant's spelling
+        moved = json.loads(json.dumps(plan))
+        moved["cases"][0]["live_checks"][0]["tenant"] = "Agency B"
+        [ev] = precheck.evaluate(moved, run, ["TC-1"], now=now())
+        self.assertEqual((ev.state, ev.reason), ("missing", "tenant changed since its precheck was recorded"))
+        (said,) = precheck.refusals(moved, run, ["TC-1"], now=now())
+        self.assertIn("has no precheck result (tenant changed", said.text)
+        record("Agency B")  # the plan's check is on Agency A
+        [ev] = precheck.evaluate(plan, run, ["TC-1"], now=now())
+        self.assertEqual(ev.state, "missing")
+        # a check that names no tenant is read on whichever tenant the precheck was on
+        anyone = json.loads(json.dumps(plan))
+        del anyone["cases"][0]["live_checks"][0]["tenant"]
+        self.assertEqual(precheck.refusals(anyone, run, ["TC-1"], now=now()), [])
+
     def test_an_operational_action_is_on_the_clock_under_time_rules(self):
         """The live-effect words missed `Reboot device ...` and `Push firmware to receiver ...`: with no window
         parameter they ran by day under a night-only rule. Under time rules every approved operational item but a

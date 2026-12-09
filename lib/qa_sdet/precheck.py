@@ -122,12 +122,13 @@ def _parse_utc(ts: str) -> datetime | None:
     return dt.astimezone(UTC)
 
 
-def _case_windows(plan: JsonObj, case_id: str, ref_now: datetime) -> list[tuple[datetime, datetime, str]]:
-    """Every parseable window `(start_utc, end_utc, raw)` declared in `approvals.items` covering `case_id`."""
+def _case_windows(plan: JsonObj, case: JsonObj, ref_now: datetime) -> list[tuple[datetime, datetime, str]]:
+    """Every parseable window `(start_utc, end_utc, raw)` of the approved items a dispatch of `case` on its page
+    carries (approvals.carried, the clock's scoping: found by the audit, #236, an item for another page staled every
+    case's check)."""
     out: list[tuple[datetime, datetime, str]] = []
-    for item in approvals.read(plan).items:
-        if item.status == "declined" or (item.cases and case_id not in item.cases):
-            continue
+    page = [r] if (r := workspace.flat(case.get("route"))) else []
+    for item in approvals.carried(plan, [workspace.flat(case.get("id"))], page):
         for k, v in item.parameters.items():
             if not v or approvals.is_placeholder(v):
                 continue
@@ -506,15 +507,18 @@ _NO_RESULT = "no precheck result recorded"
 
 
 def _changed_since_recorded(item: LiveCheck, result: CheckResult) -> str:
-    """The fields of the plan's check (route, check, expect) that differ from the ones its result was recorded for,
-    joined, or '' for the same check. Both sides are `workspace.flat` text: `plan_checks` reads the plan's that way and
-    `record_check` stores them so. A result recorded for another check is no result for this one (#159)."""
+    """The fields of the plan's check (route, check, expect, tenant) that differ from the ones its result was recorded
+    for, joined, or '' for the same check. Both sides are `workspace.flat` text: `plan_checks` reads the plan's that way
+    and `record_check` stores them so. A result recorded for another check is no result for this one (#159), nor one
+    recorded on another tenant than the check names (#237), compared as memory spells a tenant (core.same_tenant); a
+    check that names none is read on whichever tenant the precheck was on."""
     fields = (
-        ("route", item.route, result.route),
-        ("check", item.check, result.check),
-        ("expect", item.expect, result.expect),
+        ("route", item.route != result.route),
+        ("check", item.check != result.check),
+        ("expect", item.expect != result.expect),
+        ("tenant", bool(item.tenant) and not core.same_tenant(item.tenant, result.tenant)),
     )
-    return ", ".join(name for name, now, then in fields if now != then)
+    return ", ".join(name for name, changed in fields if changed)
 
 
 def _eval_one(
@@ -577,14 +581,17 @@ def evaluate(
     doc = load(run_dir)
     if doc.unreadable:
         return [CheckEval(item, None, "error", f"precheck.json unreadable ({doc.unreadable})") for item in checks]
-    ref_now = now or datetime.now().astimezone()
+    # the clock's zone (found by the audit, #176: the OS clock's read a window the gate read in the agency's)
+    zone = agency_zone(run_dir, workspace.read_rules(core.project_of(run_dir)))
+    ref_now = (now or datetime.now(UTC)).astimezone(zone)
     build = current_build or _current_build(run_dir, doc)
     by_key = {(r.case_id, r.index): r for r in doc.checks}
+    by_case = {cid: c for c in plan_file.entries(plan, "cases") if (cid := workspace.flat(c.get("id")))}
     windows_cache: dict[str, list[tuple[datetime, datetime, str]]] = {}
     out: list[CheckEval] = []
     for item in checks:
         if item.case_id not in windows_cache:
-            windows_cache[item.case_id] = _case_windows(plan, item.case_id, ref_now)
+            windows_cache[item.case_id] = _case_windows(plan, by_case.get(item.case_id, {}), ref_now)
         res = by_key.get((item.case_id, item.index))
         out.append(_eval_one(item, res, windows_cache[item.case_id], ref_now, build))
     return out
@@ -633,7 +640,7 @@ def refusals(
     return out
 
 
-def agency_zone(run: Path, rules: str, tz: str = "") -> ZoneInfo | None:
+def agency_zone(run: str | Path, rules: str, tz: str = "") -> ZoneInfo | None:
     """The agency timezone, 3 tiers: (1) explicit `tz` (`--tz`), or the one `precheck-record --tz` saved in
     .data/precheck.json; (2) config.json's `timezone`, or an IANA zone qa-rules.md (`rules`, its text) names; (3) None:
     the OS clock's."""
