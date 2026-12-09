@@ -5,6 +5,7 @@ answer key, tests/fixture-impact/expected-impact.json) and on small repos made h
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -277,6 +278,30 @@ SPA = {  # a React app: a path alias, a barrel, a namespace import, a lazy route
     "src/lib/limits.ts": "export const max = 130;\n",
     "src/ui/Badge.test.tsx": "import { Badge } from './Badge';\n",
 }
+
+
+class LongLines(Base):
+    """#194: the string scan is linear in a line's length: a generated one-line constants file took a minute."""
+
+    def test_a_long_line_of_strings_is_read_at_once_with_each_call(self):
+        from qa_sdet import consumers
+
+        app = self.t / "app"
+        paths = ", ".join(f"p{i}: '/area/x{i}/y'" for i in range(8000))
+        long_name = "client" + "X" * 300  # a callee longer than any window before its string
+        calls = f"api.get('/api/a/' + id); http.post<Row[]>('/api/b', b); {long_name}.put('/api/c');"
+        git_repo(
+            app, {"src/paths.ts": f"export const PATHS = {{ {paths} }}; export const run = () => {{ {calls} }};\n"}
+        )
+        idx = consumers.Index([str(app)])
+        started = time.monotonic()
+        found = consumers._string_calls_at(idx)
+        self.assertLess(time.monotonic() - started, 5)  # 8,000 strings: 71 s before
+        self.assertEqual(len(found), 8003)
+        self.assertEqual(
+            [(ref, call) for _, ref, call, _ in found[-3:]],
+            [(("GET", "api/a/:id"), True), (("POST", "api/b"), True), (("PUT", "api/c"), True)],
+        )
 
 
 class SmallRepos(Base):

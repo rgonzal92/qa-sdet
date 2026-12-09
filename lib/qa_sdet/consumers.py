@@ -120,6 +120,7 @@ _REQUIRE_SPEC = re.compile(r"\brequire\s*\(\s*(['\"])([^'\"\n]+)\1\s*\)")
 _STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 _CALLEE = re.compile(r"[\w$.]+\s*(?:<[^()\n]*?>)?\s*\(\s*(?:[\w$.]+\s*\+\s*)?$")
 _OPTIONS = re.compile(r"\s*(?:,\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)?\)")
+_PLUS = re.compile(r"\s*\+\s*")  # a string concatenated on
 
 
 # the GraphQL crossing (one operation a request on one /graphql endpoint: no batching, no persisted-query hashes): an
@@ -327,6 +328,8 @@ class Index:
         self._pkg_json: dict[str, JsonObj] = {}  # package.json path -> parsed JSON, read once per walk
         self._origins_at: dict[tuple[str, str], list[tuple[str, str, tuple[str, ...]]]] = {}  # (file, name) -> origins
         self._workspace_pkgs: dict[str, tuple[str, JsonObj]] = {}  # local package name -> (folder, package.json)
+        # _string_calls_at's answer, once read: `--down` asks for it twice
+        self.string_calls: list[tuple[str, tuple[str, str], bool, int]] | None = None
         for repo in self.repos:
             self._read(repo)
         self._index_workspace_packages()
@@ -1770,11 +1773,11 @@ def _concat_arg(text: str, m: re.Match[str]) -> tuple[str, int]:
     """Reconstruct a string-concatenated URL argument (`"/api/rules/" + id + "/status"` -> `` `/api/rules/${x}/status` ``)
     so `codemap.api_ref` reads it identically to a template literal (#136). Returns (literal_text, end_index)."""
     pos = m.end()
-    if not re.match(r"\s*\+", text[pos:]):
+    if not _PLUS.match(text, pos):
         return m.group(), pos
     parts = [m.group()[1:-1]]
-    while pm := re.match(r"\s*\+\s*", text[pos:]):
-        pos += pm.end()
+    while pm := _PLUS.match(text, pos):  # matched in place: a slice of the rest of the file is quadratic (#194)
+        pos = pm.end()
         if sm := _STRING.match(text, pos):
             parts.append(sm.group()[1:-1])
             pos = sm.end()
@@ -1806,18 +1809,35 @@ def _string_calls(idx: Index) -> list[tuple[str, tuple[str, str], bool]]:
     return [(f, ref, call) for f, ref, call, _ in _string_calls_at(idx)]
 
 
+_CALLEE_WINDOW = 256  # how far before a string its callee is looked for: a scan of the whole line is quadratic (#194)
+
+
+def _callee(text: str, line_start: int, at: int) -> re.Match[str] | None:
+    """The call a string at `at` is the first argument of, read back to its line's start at most: in a window before
+    it, widened to the line when the callee fills the window (a name longer than it)."""
+    lo = max(line_start, at - _CALLEE_WINDOW)
+    m = _CALLEE.search(text, lo, at)
+    return _CALLEE.search(text, line_start, at) if m and m.start() == lo > line_start else m
+
+
 def _string_calls_at(idx: Index) -> list[tuple[str, tuple[str, str], bool, int]]:
-    """_string_calls with where each string starts in its file."""
+    """_string_calls with where each string starts in its file. Linear in a line's length (#194): its start is kept as
+    the scan goes, and the callee is read in a window before each string (_callee). Read once per index."""
+    if idx.string_calls is not None:
+        return idx.string_calls
     out = []
     for path in sorted(idx.mods):
         if _server(idx, path):
             continue
         text = idx.mods[path].text
-        skip_to = 0
+        skip_to = line_start = scanned = 0
         for m in _STRING.finditer(text):
             if m.start() < skip_to or "/" not in m.group():
                 continue
-            callee = _CALLEE.search(text, text.rfind("\n", 0, m.start()) + 1, m.start())
+            if (nl := text.rfind("\n", scanned, m.start())) >= 0:
+                line_start = nl + 1
+            scanned = m.start()
+            callee = _callee(text, line_start, m.start())
             arg_text, end_pos = _concat_arg(text, m) if callee else (m.group(), m.end())
             if end_pos > m.end():
                 skip_to = end_pos
@@ -1825,6 +1845,7 @@ def _string_calls_at(idx: Index) -> list[tuple[str, tuple[str, str], bool, int]]
             ref = codemap.api_ref((callee.group() if callee else "") + arg_text + (options.group() if options else ""))
             if ref[1]:
                 out.append((path, ref, bool(callee), m.start()))
+    idx.string_calls = out
     return out
 
 
