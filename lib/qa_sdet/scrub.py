@@ -60,9 +60,35 @@ def _redact_conn_strings(text: str) -> str:
     )
 
 
-# Where a JWT may start: no word character before it, or a percent escape (`%22`, a URL-encoded JSON quote) or a JSON
-# string's escape (`\n`, `\u0022`) right before it, whose last character is a word's
-_JWT_START = r"(?:(?<!\w)|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"
+# Known token shapes, one pattern: each starts with its own literal (`eyJ`, `ghp_`, `AKIA`…), so the engine jumps from
+# one to the next; a check in front of each made every one of them try every position (12x slower, CI's 5 s limit)
+_TOKEN_RE = re.compile(
+    r"(?P<JWT>eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"
+    r"|(?P<AWS_KEY>AKIA[0-9A-Z]{16}\b)"
+    r"|(?P<GITHUB_TOKEN>gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_[A-Za-z0-9_]{30,})"
+    r"|(?P<SLACK_TOKEN>xox[abprs]-[A-Za-z0-9-]{10,})"
+    r"|(?P<ATLASSIAN_TOKEN>ATATT[A-Za-z0-9_=-]{20,})"
+    r"|(?P<SK>sk-[A-Za-z0-9_-]{20,})"
+    r"|(?P<API_KEY>(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b|AIza[0-9A-Za-z_-]{35}\b"
+    r"|SG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b)"
+    r"|(?P<NPM_TOKEN>npm_[0-9A-Za-z]{30,}\b)"
+    r"|(?P<GITLAB_TOKEN>glpat-[A-Za-z0-9_-]{20,})"
+)
+# Where a token may start: no word character before it, or a percent escape (`%22`, a URL-encoded JSON quote) or a
+# JSON string's escape (`\n`, `\u0022`) right before it, whose last character is a word's
+_ESCAPE_END = re.compile(r"(?:%[0-9A-Fa-f]{2}|\\[nrtbf]|\\u[0-9A-Fa-f]{4})\Z")
+
+
+def _token(m: re.Match[str]) -> str:
+    text, at, kind = m.group(0), m.start(), m.lastgroup or ""
+    before = m.string[max(0, at - 6) : at]
+    if (before[-1:].isalnum() or before[-1:] == "_") and not _ESCAPE_END.search(before):
+        return text  # inside a word: `keyJabc…`, `task-…`
+    if kind == "SK":  # sk-ant-…, sk-proj-…: a digit somewhere, so CSS classes like sk-folding-cube-container stay
+        return "[REDACTED-API-KEY]" if re.search(r"\d", text) else text
+    return f"[REDACTED-{kind.replace('_', '-')}]"
+
+
 # A form pair's secret name (`password=…&`, `client_secret=…`): the query rule's names
 _FORM_SECRET = (
     rf"(?:{SECRET_KEYS}|pass|auth|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|"
@@ -74,28 +100,13 @@ _DATA_FLAG = r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|-F|--form(?:-st
 
 # Literal tokens: safe to replace anywhere, including inside code and JSON strings.
 LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
-    (re.compile(rf"{_JWT_START}eyJ[A-Za-z0-9_-]{{8,}}\.[A-Za-z0-9_-]{{8,}}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
-    (re.compile(rf"{_JWT_START}AKIA[0-9A-Z]{{16}}\b"), "[REDACTED-AWS-KEY]"),
+    (_TOKEN_RE, _token),
     (
         re.compile(
             r"(?i)(\baws[ _-]?secret[ _-]?(?:access[ _-]?)?key\s*[:=]\s*['\"]?)(?!\[REDACTED)[A-Za-z0-9/+=]{20,}"
         ),
         r"\1[REDACTED]",
     ),
-    (re.compile(rf"{_JWT_START}gh[pousr]_[A-Za-z0-9]{{30,}}\b"), "[REDACTED-GITHUB-TOKEN]"),
-    (re.compile(rf"{_JWT_START}github_pat_[A-Za-z0-9_]{{30,}}"), "[REDACTED-GITHUB-TOKEN]"),
-    (re.compile(rf"{_JWT_START}xox[abprs]-[A-Za-z0-9-]{{10,}}"), "[REDACTED-SLACK-TOKEN]"),
-    (re.compile(rf"{_JWT_START}ATATT[A-Za-z0-9_=-]{{20,}}"), "[REDACTED-ATLASSIAN-TOKEN]"),
-    # sk-ant-…, sk-proj-…: a digit somewhere, so CSS classes like sk-folding-cube-container stay
-    (
-        re.compile(rf"{_JWT_START}sk-[A-Za-z0-9_-]{{20,}}"),
-        lambda m: "[REDACTED-API-KEY]" if re.search(r"\d", m.group(0)) else m.group(0),
-    ),
-    (re.compile(rf"{_JWT_START}(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{{20,}}\b"), "[REDACTED-API-KEY]"),
-    (re.compile(rf"{_JWT_START}AIza[0-9A-Za-z_-]{{35}}\b"), "[REDACTED-API-KEY]"),
-    (re.compile(rf"{_JWT_START}npm_[0-9A-Za-z]{{30,}}\b"), "[REDACTED-NPM-TOKEN]"),
-    (re.compile(rf"{_JWT_START}SG\.[0-9A-Za-z_-]{{16,}}\.[0-9A-Za-z_-]{{16,}}\b"), "[REDACTED-API-KEY]"),
-    (re.compile(rf"{_JWT_START}glpat-[A-Za-z0-9_-]{{20,}}"), "[REDACTED-GITLAB-TOKEN]"),
     # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`); a placeholder is
     # none, as in a query (`;jsessionid=${sid}` of a repro spec stays runnable)
     (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),
