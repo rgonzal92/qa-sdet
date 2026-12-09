@@ -142,15 +142,20 @@ def _scrub_fields(obj, long_keys=("text",)):
 
 
 _COUNTS = ("turns", "duration_s", "bugs_found", "audit_issues")  # the counts a reader adds up or compares
+# the names a reader groups events by or reads as text: each writer gives a text (#205: a `run` list was a set element)
+_NAMES = ("run", "run_id", "slug", "agent", "role", "cmd", "tool", "file", "route", "kind", "mode", "host", "layer")
 
 
 def _as_written(doc):
     """An event with its fields in the types its writer gives them, for a line edited by hand (found by the code
     audit: a notice's `items` an object, a run's `turns` a word ended show, analyze and export in a traceback):
-    `items` a list of texts, a count a number; one of another type goes, and a number no count can be (`1e999`,
-    JSON's infinity, which no reader can make whole)."""
+    `items` a list of texts, a count a number, a name a text; one of another type goes, and a number no count can be
+    (`1e999`, JSON's infinity, which no reader can make whole)."""
     if "items" in doc:
         doc["items"] = [str(x) for x in doc["items"]] if isinstance(doc["items"], list) else []
+    for k in _NAMES:
+        if k in doc and doc[k] is not None and not isinstance(doc[k], str):
+            del doc[k]
     for k in _COUNTS:
         v = doc.get(k)
         if k in doc and (isinstance(v, bool) or not isinstance(v, (int, float)) or not -1e15 < v < 1e15):  # NaN too

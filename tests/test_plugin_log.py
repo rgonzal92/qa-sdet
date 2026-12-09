@@ -1650,6 +1650,26 @@ class PluginLogAnonymizerAndExport(Base):
 
 
 class PluginLogCli(Base):
+    def test_an_events_name_fields_of_another_type_are_read_without_a_traceback(self):
+        """Issue #205: a tool_fail event whose `run` is a list (or `cmd` an object) ended analyze and export in a
+        TypeError. Such a field goes, as a count of another type does (_as_written)."""
+        self.home.mkdir(parents=True)
+        lines = [
+            {"v": 1, "ts": "2026-12-01T10:00:00Z", "type": "tool_fail", "cmd": "qa-mem x", "run": ["a"]},
+            {"v": 1, "ts": "2026-12-01T10:00:01Z", "type": "tool_fail", "cmd": "qa-mem x", "run": {"r": 1}},
+            {"v": 1, "ts": "2026-12-01T10:00:02Z", "type": "tool_fail", "cmd": "qa-mem x", "run": "r"},
+            {"v": 1, "ts": "2026-12-01T10:00:03Z", "type": "tool_fail", "cmd": {"x": 1}, "agent": ["a"], "run": "r"},
+        ]
+        (self.home / "plugin-log.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        for argv in (["analyze"], ["export", "--all", "--stdout"], ["show"]):
+            with self.subTest(argv=argv):
+                try:
+                    code, out, err = cli("plugin-log", *argv, "--project", str(self.proj))
+                except TypeError as e:
+                    self.fail(f"plugin-log {argv[0]} raised {e}")
+                self.assertEqual(code, 0, err)
+        self.assertIn("recurring_tool_failures", cli("plugin-log", "analyze", "--project", str(self.proj))[1])
+
     def test_cli_error_logs_what_the_command_printed_not_just_its_exit_code(self):
         from unittest import mock
 
