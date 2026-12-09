@@ -796,6 +796,19 @@ _DRAFT_REF_RE = re.compile(r"BUG-(\d+)", re.I | re.ASCII)
 _HASH_REF_RE = re.compile(r"#?\s*([0-9a-fA-F]{4,})\b")
 # bug_refs_in's one pass: BUG-n in any case, a Jira key as written, a hash of 12 characters exactly; each a word
 _REFS_RE = re.compile(rf"\b(?:(?i:{_DRAFT_REF_RE.pattern})|({KEY_RE.pattern})|([0-9a-fA-F]{{12}}))\b", re.ASCII)
+# words shaped like a Jira key whose letters name no project unless the caller's projects do (bug_refs_in, #231): the
+# plan's own AC and case ids (AC-2, TC-12), and a standard's, an encoding's or a clock's name (HTTP-500, UTF-8,
+# ISO-8601, SHA-256, UTC-5)
+NOT_PROJECTS = frozenset(
+    "AC TC HTTP HTTPS UTF UCS ISO IEC IEEE RFC SHA MD CRC HMAC AES RSA TLS SSL CVE CWE ECMA ES ANSI ASCII WCAG MPEG "
+    "PEP UTC GMT IPV".split()
+)
+
+
+def config_projects(cfg: JsonObj | None = None) -> frozenset[str]:
+    """The Jira projects the config names (jiraKeyPrefix, jiraProject), upper case; `cfg`: the config read already."""
+    cfg = config() if cfg is None else cfg
+    return frozenset(p for p in (str(cfg.get(k) or "").strip().upper() for k in ("jiraKeyPrefix", "jiraProject")) if p)
 
 
 def bug_ref(raw: object) -> BugRef:
@@ -812,13 +825,20 @@ def bug_ref(raw: object) -> BugRef:
     return BugRef("none", "")
 
 
-def bug_refs_in(text: object) -> tuple[BugRef, ...]:
+def bug_refs_in(text: object, projects: Iterable[str] | None = None) -> tuple[BugRef, ...]:
     """The bug references a case's free-text `bug` names, in its order, each once ("BUG-2, 61e2ff0fb387, see BUG-2"):
-    as bug_ref reads them, but a hash counts only at 12 characters exactly, so words like `face` and `beef` name none.
-    `TC-12` is a Jira key: a Jira project called TC is possible. () for none."""
+    as bug_ref reads them, but a hash counts only at 12 characters exactly, so words like `face` and `beef` name none,
+    and a key-shaped word of NOT_PROJECTS (HTTP-500, UTF-8, AC-2, TC-12) only when `projects` names its project: a Jira
+    project called TC is possible. `projects`: the Jira projects the caller knows, upper case; None: the config's
+    (config_projects), read only when such a word is there. () for none."""
     seen: dict[tuple[str, str], BugRef] = {}
+    known = None if projects is None else frozenset(projects)
     for m in _REFS_RE.finditer(as_text(text)):
         n, key, h = m.groups()
+        if key and (project := key.rsplit("-", 1)[0]) in NOT_PROJECTS:
+            known = config_projects() if known is None else known
+            if project not in known:
+                continue
         ref = BugRef("draft", f"BUG-{n}") if n else BugRef("jira", key) if key else BugRef("hash", h.lower())
         seen.setdefault((ref.kind, ref.value), ref)
     return tuple(seen.values())

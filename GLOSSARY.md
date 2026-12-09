@@ -326,7 +326,7 @@ A bug memory or Jira already has, that a run must not report as its own new bug;
 _Avoid_: existing bug
 
 **Bug reference**:
-What a bug's `hash` or a case's `bug` names: a draft's BUG-n (any case), a known bug's hash, a Jira key as written (upper case: `proj-12` is none), or nothing (`n/a`, `TBD`). A bug whose `hash` is a Jira key is already in Jira: its label is `PROJ-12 (Jira)`, and memory stores none of it. `core.bug_ref` and `core.bug_refs_in` read one.
+What a bug's `hash` or a case's `bug` names: a draft's BUG-n (any case), a known bug's hash, a Jira key as written (upper case: `proj-12` is none), or nothing (`n/a`, `TBD`). In a case's `bug`, a word shaped like a key whose letters name a standard or the plan's own ids (`HTTP-500`, `UTF-8`, `AC-2`, `TC-12`) is no key unless the config names that project. A bug whose `hash` is a Jira key is already in Jira: its label is `PROJ-12 (Jira)`, and memory stores none of it. `core.bug_ref` and `core.bug_refs_in` read one.
 
 **Bug status**:
 Where a remembered bug stands: OPEN (found), FILED (in Jira), FIXED, INVALID (the user said it is not a bug) or REGRESSED (seen again after its fix).

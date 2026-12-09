@@ -466,16 +466,20 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
-def case_bugs(c):
-    """Bugs a case names in `bug` (core.bug_refs_in): BUG-n ids, known bugs' 12-char hashes and Jira keys ("BUG-2",
-    "BUG-2, 3f9a…", "see BUG-2", "PROJ-12")."""
-    return {r.value for r in core.bug_refs_in(c.get("bug"))}
+def case_bugs(c, projects=None):
+    """Bugs a case names in `bug` (core.bug_refs_in, `projects` as it takes them): BUG-n ids, known bugs' 12-char
+    hashes and Jira keys ("BUG-2", "BUG-2, 3f9a…", "see BUG-2", "PROJ-12"; never HTTP-500 or AC-2)."""
+    return {r.value for r in core.bug_refs_in(c.get("bug"), projects)}
 
 
-def names_bug(text):
-    """Whether a case's `bug` names one (core.bug_refs_in): BUG-n, a known bug's hash or a Jira key; `n/a`, `none` and
-    `TBD` name none."""
-    return bool(core.bug_refs_in(text))
+def names_bug(text, projects=None):
+    """Whether a case's `bug` names one (core.bug_refs_in): BUG-n, a known bug's hash or a Jira key; `n/a`, `none`,
+    `TBD` and words shaped like a key (HTTP-500, UTF-8, AC-2: core.NOT_PROJECTS) name none (#231). `projects`: the
+    Jira projects the caller knows (memory's, the plan's tickets' and known bugs', the config's), when it has them: a
+    Jira key then counts only in one of them; None: any key."""
+    refs = core.bug_refs_in(text, projects)
+    known = None if projects is None else set(projects)
+    return any(r.kind != "jira" or known is None or r.value.rsplit("-", 1)[0] in known for r in refs)
 
 
 def bug_refs(b):

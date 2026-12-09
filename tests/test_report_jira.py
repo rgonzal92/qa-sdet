@@ -1038,6 +1038,34 @@ class JiraTemplate(Rendering):
         self.assertIn("\n- ✅ AC-2 Rejects 131\n- ⏭️ AC-3 Shows units\n", draft)
         self.assertNotIn("Not verified", draft)
 
+    def test_a_known_issue_is_a_key_of_a_project_memory_the_plan_or_the_config_knows(self):
+        """#231: HTTP-500, UTF-8, the plan's AC-2 and TC-1, and a key of a project nobody knows were listed as Known
+        issues; a key of memory's, the plan's or the config's project still is one."""
+        con = core.connect()
+        try:
+            ingest.ingest(
+                con, {**RUN1, "run_id": "earlier", "bugs": [{"route": "/form", "title": "x", "symptom": "x"}]}
+            )
+            con.execute("UPDATE bugs SET status='FILED', jira_key='MEM-9' WHERE hash=?", (core.bug_hash("/form", "x"),))
+            con.commit()
+        finally:
+            con.close()
+        said = "BUG-1 (server answers HTTP-500, body not UTF-8), AC-2, TC-1, TC-40, OPS-3, MEM-4, PROJ-55, KB-7"
+        run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": said}]}
+        plan = {**NO_FIX, "known_bugs": [{"key": "KB-1", "summary": "Export times out"}]}
+        d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", run)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
+        self.config(jiraKeyPrefix="TC")
+        report.write_report(d)
+        defects = (d / "JIRA.md").read_text().split("**Defects**\n\n", 1)[1]
+        self.assertEqual(
+            defects,
+            "- New finding: BUG-1 (HIGH) Speed accepts 131\n- Known issue: KB-7\n- Known issue: MEM-4\n"
+            "- Known issue: PROJ-55\n- Known issue: TC-40\n",
+        )
+        cell = re.search(r"131 saved\. \(([^)]*)\)", (d / "REPORT.md").read_text()).group(1)
+        self.assertNotRegex(cell, r"HTTP|UTF|AC-2")  # REPORT.md lists the case's bugs alike
+
     def test_defects_distinguish_known_issues_from_new_findings_and_link_jira_keys(self):
         con = core.connect()
         try:

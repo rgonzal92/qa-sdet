@@ -14,7 +14,7 @@ from unittest import mock
 import report_invariants
 
 import support
-from support import BASE, PLAN, RID, Browser, Closing, FakeBrowser, brief, cli, triage
+from support import BASE, CFG, PLAN, RID, Browser, Closing, FakeBrowser, brief, cli, triage
 
 from qa_sdet import core, report, report_blocks, results, run_folder, session
 
@@ -117,11 +117,23 @@ class Case(Closing):
     def test_a_fail_names_a_bug_not_a_placeholder(self):
         """The bug is BUG-<n>, a known bug's hash or a Jira key (the error says so): `n/a` or `none` named no bug, and
         the stop check let the run close with a FAIL that traces to nothing."""
-        for bug in ("n/a", "none", "TBD", "see below", "proj-9", "A-1"):  # a Jira key is upper case, 2+ letters
+        # a Jira key is upper case, 2+ letters; a standard's name or a case's id is none (#231)
+        for bug in (
+            "n/a",
+            "none",
+            "TBD",
+            "see below",
+            "proj-9",
+            "A-1",
+            "server answered HTTP-500",
+            "breaks AC-2",
+            "TC-12",
+        ):
             with self.subTest(bug=bug):
                 code, out = self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", bug)
                 self.assertEqual(code, 2, out)
                 self.assertFalse(self.f.exists())
+        self.config(**CFG, jiraKeyPrefix="TC")  # TC-12 is a key once the config names a project TC
         for bug in ("BUG-1", "see BUG-2", "bug-3", "a1b2c3d4e5f6", "PROJ-9", "TC-12"):
             with self.subTest(bug=bug):
                 self.assertEqual(self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", bug)[0], 0)

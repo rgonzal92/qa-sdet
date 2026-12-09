@@ -385,6 +385,22 @@ def _known_summaries(plan: JsonObj) -> dict[str, str]:
     return out
 
 
+def _known_projects(folder: Folder, summaries: dict[str, str]) -> frozenset[str]:
+    """The Jira projects the folder knows: the config's, the plan's tickets' and known bugs' (`summaries`:
+    _known_summaries), and those of memory's Jira keys. A key a case names is a Known issue only in one of them: any
+    `LETTERS-digits` word was one (HTTP-500, UTF-8: #231)."""
+    keys = [*folder.keys, *summaries, *(s.jira_key for s in folder.states.values())]
+    keys += [k for k in plan_file.known_bugs(folder.plan)[1] if isinstance(k, str)]  # a known bug written as its key
+    said = {k.strip().upper() for k in keys if isinstance(k, str)}
+    return core.config_projects(folder.cfg) | {k.rsplit("-", 1)[0] for k in said if workspace.KEY_RE.fullmatch(k)}
+
+
+def _plan_ids(plan: JsonObj) -> set[str]:
+    """The plan's own case and AC ids, upper case: never a Known issue's key, whatever projects are known (#231)."""
+    acs = [a for t in plan_file.entries(plan, "tickets") for a in plan_file.entries(t, "acs")]
+    return {plan_file.text(x.get("id")).upper() for x in [*plan_file.entries(plan, "cases"), *acs]} - {""}
+
+
 def _bug_jira_and_known(folder: Folder, b: JsonObj) -> tuple[str, bool]:
     """(its Jira key or '', whether `b` is a known issue rather than a new finding): its Jira standing (bug_standing)
     worded. Filed here: a new finding with its key, a known issue when that key is the issue its duplicate check
@@ -424,14 +440,15 @@ def _defects(folder: Folder, t: JsonObj, i: TicketResult) -> str:
             else:
                 lines.append(f"- New finding: {head}")
     ticket_upper = plan_file.text(t.get("key")).upper()
+    summaries = _known_summaries(folder.plan)
+    known, own = _known_projects(folder, summaries), _plan_ids(folder.plan)
     case_jira = {
         r.value
         for c in i.mine
         if c["status"] == "FAIL" or (c["status"] == "BLOCKED" and core.block_reason(c.get("blocked_by")) == "bug")
-        for r in core.bug_refs_in(c.get("bug"))
-        if r.kind == "jira"
+        for r in core.bug_refs_in(c.get("bug"), known)
+        if r.kind == "jira" and r.value not in own and r.value.rsplit("-", 1)[0] in known
     }
-    summaries = _known_summaries(folder.plan)
     for key in sorted(case_jira - seen_keys - {ticket_upper}):
         link = _jira_link(key, folder.cfg)
         summary = summaries.get(key.upper(), "")
