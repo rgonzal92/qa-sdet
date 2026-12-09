@@ -447,8 +447,8 @@ class ResolutionPlansIssueC(MemBase):
         self.assertIn("(Recommended)", plans[0]["label"])
         self.assertEqual(plans[-1]["label"], precheck.SKIP_LABEL)
         self.assertEqual(plans[-1]["action"], "skip")
-        # Earliest & shortest conflict-free slot after 10:00-10:30 busy is 10:30-10:45 UTC
-        self.assertEqual(plans[0]["window"], "2026-12-08 10:30-10:45 UTC")
+        # Earliest & shortest conflict-free slot after 10:00-10:30 busy is 10:30-10:35 UTC (single live action = 5 min)
+        self.assertEqual(plans[0]["window"], "2026-12-08 10:30-10:35 UTC")
         # Every plan has complete fields and zero blank/placeholder parameters on approval_patch
         for p in plans:
             for field in ("changes", "target", "window", "baseline", "cleanup", "residual_risk"):
@@ -467,7 +467,7 @@ class ResolutionPlansIssueC(MemBase):
         self.assertTrue(approvals.read(updated).reviewed)
         item = approvals.read(updated).items[0]
         self.assertEqual(item.status, "approved")
-        self.assertEqual(item.parameters["window"], "2026-12-08 10:30-10:45 UTC")
+        self.assertEqual(item.parameters["window"], "2026-12-08 10:30-10:35 UTC")
         self.assertEqual(item.missing_params, [])
         self.assertEqual(approvals.for_cases(updated, ["TC-1"]).refusals, [])
         self.assertEqual(precheck.refusals(updated, run, ["TC-1"], now=fixed_now), [])
@@ -494,17 +494,23 @@ class ResolutionPlansIssueC(MemBase):
             state="fail",
             reason="busy",
         )
-        # Allowed hours 08:00-17:00 + max 10 min -> 07:30 jumps to 08:00-08:10
+        # Allowed hours 08:00-17:00 + max 10 min -> 07:30 jumps to 08:00-08:10 (clamping a 15-min request)
         rules = "- Allowed testing window: 08:00 to 17:00.\n- Keep windows at most 10 minutes."
-        win, why = precheck.compute_window([ev], rules=rules, now=datetime(2026, 12, 8, 7, 30, tzinfo=UTC))
+        win, why = precheck.compute_window(
+            [ev], rules=rules, now=datetime(2026, 12, 8, 7, 30, tzinfo=UTC), duration_min=15
+        )
         self.assertEqual(win, "2026-12-08 08:00-08:10 UTC", why)
         # Blackout 12:00-13:00 -> 11:55 jumps to 13:00-13:10
         rules_blk = rules + "\n- No changes between 12:00 and 13:00."
-        win2, _ = precheck.compute_window([ev], rules=rules_blk, now=datetime(2026, 12, 8, 11, 55, tzinfo=UTC))
+        win2, _ = precheck.compute_window(
+            [ev], rules=rules_blk, now=datetime(2026, 12, 8, 11, 55, tzinfo=UTC), duration_min=15
+        )
         self.assertEqual(win2, "2026-12-08 13:00-13:10 UTC")
         # Weekdays only: Saturday 2026-12-12 -> rolls to Monday 2026-12-14 08:00-08:10
         rules_wk = rules + "\n- Weekdays only."
-        win3, _ = precheck.compute_window([ev], rules=rules_wk, now=datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+        win3, _ = precheck.compute_window(
+            [ev], rules=rules_wk, now=datetime(2026, 12, 12, 10, 0, tzinfo=UTC), duration_min=15
+        )
         self.assertEqual(win3, "2026-12-14 08:00-08:10 UTC")
 
     def test_always_due_conflict_yields_no_window_possible_plus_alternatives_and_oos_apply(self):
@@ -677,7 +683,7 @@ class ResolutionPlansIssueC(MemBase):
 
     def test_agency_timezone_resolution_and_short_window_warning(self):
         """Item B (Q3): 3-tier agency timezone resolution (--tz / precheck -> config / qa-rules.md -> OS local),
-        IANA round-trip parsing, and <15 min short-window warning."""
+        IANA round-trip parsing, task-sized 5/10 min defaults, and <5 min short-window warning."""
         plan = _ticket_plan(
             [
                 {
@@ -740,24 +746,36 @@ class ResolutionPlansIssueC(MemBase):
         with self.assertRaises(core.BadInput):
             precheck.resolve_timezone("Not/A_Real_Zone", run)
 
-        # compute_window formats with offset + IANA name and parse_window round-trips it
+        # compute_window formats with offset + IANA name and parse_window round-trips it (single quick command = 5 min)
         raw = json.loads(run_folder.precheck(run).read_text())
         raw["checks"][0]["checked_at"] = "2026-12-08T20:00:00Z"
         run_folder.precheck(run).write_text(json.dumps(raw))
         blockers = precheck.propose_plans(plan, run, now=fixed_now, rules="")
         win = blockers[0]["plans"][0]["window"]
-        self.assertEqual(win, "2026-12-08 14:15-14:30 -06:00 (America/Chicago)")
+        self.assertEqual(win, "2026-12-08 14:15-14:20 -06:00 (America/Chicago)")
         parsed = precheck.parse_window(win, fixed_now)
-        self.assertEqual(parsed, (datetime(2026, 12, 8, 20, 15, tzinfo=UTC), datetime(2026, 12, 8, 20, 30, tzinfo=UTC)))
+        self.assertEqual(parsed, (datetime(2026, 12, 8, 20, 15, tzinfo=UTC), datetime(2026, 12, 8, 20, 20, tzinfo=UTC)))
 
-        # Short rule-capped window (< 15 min) emits explicit runtime warning
+        # Task-sized window helper: 5 min single quick action, 10 min multi-step / multi-case / due-task run
+        self.assertEqual(precheck.task_window_minutes(plan, ["TC-1"]), 5)
+        self.assertEqual(precheck.task_window_minutes(plan, ["TC-1", "TC-2"]), 10)
+        multi_plan = {
+            "cases": [
+                {"id": "TC-1", "title": "Multi-step live sequence", "steps": ["1", "2", "3", "4", "5", "6"]},
+                {"id": "TC-2", "title": "Verify scheduled task fires during the approved window", "steps": ["1"]},
+            ]
+        }
+        self.assertEqual(precheck.task_window_minutes(multi_plan, ["TC-1"]), 10)
+        self.assertEqual(precheck.task_window_minutes(multi_plan, ["TC-2"]), 10)
+
+        # Short rule-capped window (< 5 min) emits explicit runtime warning; 5-min window does not
         win_short, why_short = precheck.compute_window(
-            [], rules="- Keep windows at most 10 minutes.", now=fixed_now, tz="America/Chicago"
+            [], rules="- Keep windows at most 3 minutes.", now=fixed_now, tz="America/Chicago"
         )
-        self.assertEqual(win_short, "2026-12-08 14:05-14:15 -06:00 (America/Chicago)")
-        self.assertIn("warning: 10 min is under the 15-min realistic explorer runtime", why_short)
+        self.assertEqual(win_short, "2026-12-08 14:05-14:08 -06:00 (America/Chicago)")
+        self.assertIn("warning: 3 min is under the 5-min realistic explorer runtime", why_short)
         self.assertIn("will likely run out", precheck.short_window_warning("2026-12-08 14:00-14:03 -06:00"))
-        self.assertEqual(precheck.short_window_warning("2026-12-08 14:00-14:15 -06:00"), "")
+        self.assertEqual(precheck.short_window_warning("2026-12-08 14:00-14:05 -06:00"), "")
 
     def test_window_math_overnight_blackouts_dst_iso_and_compound_rules(self):
         """Regression tests for overnight blackouts, DST fall-back/spring-forward, ISO parse_window ordering,
@@ -766,24 +784,24 @@ class ResolutionPlansIssueC(MemBase):
         win_night, _ = precheck.compute_window(
             [], rules="- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
         )
-        self.assertEqual(win_night, "2026-12-08 06:00-06:15 UTC")
+        self.assertEqual(win_night, "2026-12-08 06:00-06:05 UTC")
         # Overnight blackout starting same evening blocks 23:30 -> rolls to next day 06:00
         win_late, _ = precheck.compute_window(
             [], rules="- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 23, 30, tzinfo=UTC)
         )
-        self.assertEqual(win_late, "2026-12-09 06:00-06:15 UTC")
+        self.assertEqual(win_late, "2026-12-09 06:00-06:05 UTC")
 
         # 2. DST fall-back (America/Chicago 2026-11-01): fold=1 (07:10 UTC = 01:10 CST -06:00) never emits expired -05:00
         fb_now = datetime(2026, 11, 1, 7, 10, tzinfo=UTC)
         win_fb, _ = precheck.compute_window([], now=fb_now, tz="America/Chicago")
-        self.assertEqual(win_fb, "2026-11-01 01:15-01:30 -06:00 (America/Chicago)")
+        self.assertEqual(win_fb, "2026-11-01 01:15-01:20 -06:00 (America/Chicago)")
         parsed_fb = precheck.parse_window(win_fb or "", fb_now)
         self.assertEqual(
-            parsed_fb, (datetime(2026, 11, 1, 7, 15, tzinfo=UTC), datetime(2026, 11, 1, 7, 30, tzinfo=UTC))
+            parsed_fb, (datetime(2026, 11, 1, 7, 15, tzinfo=UTC), datetime(2026, 11, 1, 7, 20, tzinfo=UTC))
         )
         # Fall-back straddling boundary (06:50 UTC = 01:50 CDT -05:00 -> 01:55 -05:00 to 01:10 -06:00) round-trips
         fb_straddle = datetime(2026, 11, 1, 6, 50, tzinfo=UTC)
-        win_fbs, _ = precheck.compute_window([], now=fb_straddle, tz="America/Chicago")
+        win_fbs, _ = precheck.compute_window([], now=fb_straddle, duration_min=15, tz="America/Chicago")
         self.assertEqual(win_fbs, "2026-11-01T01:55-05:00 to 2026-11-01T01:10-06:00 (America/Chicago)")
         self.assertEqual(
             precheck.parse_window(win_fbs or "", fb_straddle),
@@ -793,13 +811,13 @@ class ResolutionPlansIssueC(MemBase):
         # 3. DST spring-forward (America/Chicago 2026-03-08): 02:00-02:59 does not exist -> never emitted
         sf_now = datetime(2026, 3, 8, 7, 56, tzinfo=UTC)  # 01:56 CST
         win_sf, _ = precheck.compute_window([], now=sf_now, tz="America/Chicago")
-        self.assertEqual(win_sf, "2026-03-08 03:00-03:15 -05:00 (America/Chicago)")
+        self.assertEqual(win_sf, "2026-03-08 03:00-03:05 -05:00 (America/Chicago)")
         self.assertEqual(
             precheck.parse_window(win_sf or "", sf_now),
-            (datetime(2026, 3, 8, 8, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 15, tzinfo=UTC)),
+            (datetime(2026, 3, 8, 8, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 5, tzinfo=UTC)),
         )
         sf_straddle = datetime(2026, 3, 8, 7, 50, tzinfo=UTC)  # 01:50 CST -> 01:55 -06:00 to 03:10 -05:00
-        win_sfs, _ = precheck.compute_window([], now=sf_straddle, tz="America/Chicago")
+        win_sfs, _ = precheck.compute_window([], now=sf_straddle, duration_min=15, tz="America/Chicago")
         self.assertEqual(win_sfs, "2026-03-08T01:55-06:00 to 2026-03-08T03:10-05:00 (America/Chicago)")
         self.assertEqual(
             precheck.parse_window(win_sfs or "", sf_straddle),
@@ -909,9 +927,9 @@ class ResolutionPlansIssueC(MemBase):
 
         blockers = precheck.propose_plans(plan, run, now=fixed_now, rules="")
         p1, p2 = blockers[0]["plans"][0], blockers[0]["plans"][1]
-        self.assertEqual(p1["approval_patch"]["parameters"]["window"], "2026-12-08 13:00-13:15 UTC")
+        self.assertEqual(p1["approval_patch"]["parameters"]["window"], "2026-12-08 13:00-13:05 UTC")
         p2_params = p2["approval_patch"]["parameters"]
-        self.assertEqual(p2_params["window"], "2026-12-08 13:00-13:15 UTC")
+        self.assertEqual(p2_params["window"], "2026-12-08 13:00-13:05 UTC")
         self.assertEqual(p2_params["target"], "Device-202")
         self.assertIn("Device-202", p2_params["baseline"])
         self.assertIn("Device-202", p2_params["cleanup"])
@@ -934,7 +952,7 @@ class ResolutionPlansIssueC(MemBase):
         pause_p2 = blockers_pause[0]["plans"][1]
         self.assertNotIn("13:00", pause_p2["window"])
         self.assertNotIn("13:00", pause_p2["approval_patch"]["parameters"]["window"])
-        self.assertIn("alt free slot: 2026-12-08 13:00-13:15 UTC", pause_p2["summary"])
+        self.assertIn("alt free slot: 2026-12-08 13:00-13:05 UTC", pause_p2["summary"])
 
         # Applying P2 approves APR-1, keeps sibling APR-2 pending -> reviewed stays False, TC-1 not falsely stale
         msg = precheck.apply_plan(run, "TC-1", "P2", now=fixed_now, rules="")

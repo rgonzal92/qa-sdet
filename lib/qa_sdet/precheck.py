@@ -26,8 +26,10 @@ CHECK_STATUSES = ("pass", "fail", "error")
 OVERRIDE_ACCEPT_BLOCKED = "accept_blocked"  # case.precheck_override: user chose to run read-only and accept BLOCKED
 WINDOW_LEAD_MINUTES = 60  # a precheck taken >60 min before an approved window's start is stale
 DEFAULT_TTL_HOURS = 4  # a non-windowed precheck older than this (or from an earlier UTC day) is stale
-DEFAULT_WINDOW_MINUTES = 15  # shortest practical window for an explorer to finish without idling
-MIN_WINDOW_MINUTES = DEFAULT_WINDOW_MINUTES  # floor below which a window will likely run out before explorer teardown
+SINGLE_ACTION_WINDOW_MINUTES = 5  # shortest practical window for a single live action after read-only prep
+MULTI_STEP_WINDOW_MINUTES = 10  # multi-step live workflow, multiple cases, or a task due during the run
+DEFAULT_WINDOW_MINUTES = SINGLE_ACTION_WINDOW_MINUTES
+MIN_WINDOW_MINUTES = 5  # floor below which even a prepared live run will likely run out before teardown
 WINDOW_STEP_MINUTES = 5  # round proposed window starts to clean 5-minute marks
 WINDOW_LEAD_MIN = 2  # minimum lead minutes from now before a proposed window starts
 SKIP_LABEL = "Skip: run read-only, accept BLOCKED"
@@ -407,8 +409,32 @@ def window_duration_minutes(text: str, ref_now: datetime | None = None) -> int |
     return round((win[1] - win[0]).total_seconds() / 60)
 
 
+def task_window_minutes(
+    plan: JsonObj,
+    cases: Sequence[str],
+    item: approvals.ApprovalItem | None = None,
+) -> int:
+    """Shortest practical live-effect window for these cases: 5 min for a single quick action, 10 min for multiple
+    cases, a multi-step workflow (6+ steps), or a case that waits for a scheduled task coming due during the run."""
+    if len(cases) > 1:
+        return MULTI_STEP_WINDOW_MINUTES
+    by_case = {workspace.flat(c.get("id")): c for c in plan_file.entries(plan, "cases")}
+    parts: list[str] = [item.summary] if item and item.summary else []
+    for cid in cases:
+        c = by_case.get(cid)
+        if not c:
+            continue
+        if len(plan_file.texts(c.get("steps"))) >= 6:
+            return MULTI_STEP_WINDOW_MINUTES
+        parts.append(plan_file.text(c.get("title")))
+        parts.append(plan_file.text(c.get("steps")))
+    if _DUE_DURING_RUN_RE.search(_NOT_DUE_RE.sub(" ", " ".join(parts))):
+        return MULTI_STEP_WINDOW_MINUTES
+    return SINGLE_ACTION_WINDOW_MINUTES
+
+
 def short_window_warning(text: str, ref_now: datetime | None = None) -> str:
-    """Warning text when `text` names a window shorter than `MIN_WINDOW_MINUTES` (15 min), else ''."""
+    """Warning text when `text` names a window shorter than `MIN_WINDOW_MINUTES` (5 min), else ''."""
     mins = window_duration_minutes(text, ref_now)
     if mins is None or mins >= MIN_WINDOW_MINUTES:
         return ""
@@ -1133,7 +1159,7 @@ def compute_window(
         dur_min = min(dur_min, wr.max_minutes)
     if wr.min_minutes is not None:
         dur_min = max(dur_min, wr.min_minutes)
-    dur_min = max(5, dur_min)
+    dur_min = max(1, dur_min)
     dur = timedelta(minutes=dur_min)
 
     cand = _round_up_step((local_now.astimezone(UTC) + timedelta(minutes=WINDOW_LEAD_MIN)).astimezone(local_tz))
@@ -1424,8 +1450,13 @@ def _plans_for_blocker(
         f"Execute {', '.join(cases)} on {target}"
     )
 
+    task_mins = task_window_minutes(plan, cases, item)
     if all(ev.state == "stale" for ev in evals):
-        win_str, win_why = compute_window(evals, rules, ref_now) if _is_window_blocker(evals, item) else ("", "")
+        win_str, win_why = (
+            compute_window(evals, rules, ref_now, duration_min=task_mins)
+            if _is_window_blocker(evals, item)
+            else ("", "")
+        )
         summary = f"Re-run read-only precheck on {route}" + (
             f" and target earliest free window {win_str}" if win_str else " to refresh stale state"
         )
@@ -1436,7 +1467,7 @@ def _plans_for_blocker(
         return bool(win_str or not _is_window_blocker(evals, item)), (win_why or "stale precheck"), plans
 
     if _is_window_blocker(evals, item):
-        win_str, win_why = compute_window(evals, rules, ref_now)
+        win_str, win_why = compute_window(evals, rules, ref_now, duration_min=task_mins)
         if win_str is not None:
             baseline = f"Record current group, enabled state, and scheduled tasks on {target} before editing"
             cleanup = (
@@ -1516,7 +1547,7 @@ def _plans_for_blocker(
                 pause_clean = (
                     f"Re-enable blocking task (enabled: false -> true), restore {target} to baseline, reload to verify"
                 )
-                pause_win = f"immediate {DEFAULT_WINDOW_MINUTES}-min run while blocking task paused"
+                pause_win = f"immediate {task_mins}-min run while blocking task paused"
                 pause_extra = {"blocking_task_change": "enabled: true -> false during test, restore false -> true"}
                 if not any(_WINDOW_PARAM_RE.search(k) for k in base_params):
                     pause_extra["window"] = pause_win
@@ -1559,7 +1590,7 @@ def _plans_for_blocker(
         # Always-due / all-day conflict: no task-free window possible (C3)
         pause_base = f"Record blocking schedule/task id, enabled flag, cadence, and {target} state before edit"
         pause_clean = f"Re-enable blocking schedule/task (enabled: false -> true), restore {target} to baseline, and verify reload"
-        pause_win = f"none possible; execute immediately for {DEFAULT_WINDOW_MINUTES} min while blocking task is paused"
+        pause_win = f"none possible; execute immediately for {task_mins} min while blocking task is paused"
         always_extra = {"blocking_task_change": "enabled: true -> false before test, restore false -> true after test"}
         if not any(_WINDOW_PARAM_RE.search(k) for k in base_params):
             always_extra["window"] = pause_win
@@ -1581,7 +1612,7 @@ def _plans_for_blocker(
             "window": pause_win,
             "baseline": pause_base,
             "cleanup": pause_clean,
-            "residual_risk": "Medium: blocking task is paused during the 15-min test; verify re-enable on cleanup",
+            "residual_risk": f"Medium: blocking task is paused during the {task_mins}-min test; verify re-enable on cleanup",
             "unblocks": list(cases),
             "action": "approve",
             "approval_patch": _approval_patch(
@@ -1598,7 +1629,7 @@ def _plans_for_blocker(
             alt = candidates[0]
             alt_base = f"Record current state of {alt} before acting"
             alt_clean = f"Restore {alt} to recorded baseline after {', '.join(cases)} completes"
-            alt_win = f"immediate {DEFAULT_WINDOW_MINUTES}-min run on task-free candidate {alt}"
+            alt_win = f"immediate {task_mins}-min run on task-free candidate {alt}"
             alt_params = _fill_parameters(
                 base_params,
                 window=alt_win,

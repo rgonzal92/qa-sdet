@@ -561,7 +561,7 @@ class ApprovalScope(Base):
 
     def test_saved_record_not_due_needs_no_clock_warning_and_short_window_warns(self):
         """Item B: saved-record CRUD not due during the run does not trigger clock-window warnings or need a
-        `window` parameter; a live-effect approval with a <15-min window warns that it will likely run out."""
+        `window` parameter; a live-effect approval with a <5-min window warns that it will likely run out."""
         # Non-due saved-record deletion mentioning a future clock time does not trigger kinds.clock
         saved_item = self.item(
             kind="data_change",
@@ -590,7 +590,7 @@ class ApprovalScope(Base):
             any("saved-record change" in w and "needs no `window` parameter" in w for w in warns_saved), warns_saved
         )
 
-        # A live-effect approval with a 3-min window warns; a 15-min window does not
+        # A live-effect approval with a 3-min window warns; a 5-min window does not
         short_live = self.item(
             kind="operational",
             summary="Send quick command to Device-101",
@@ -599,14 +599,14 @@ class ApprovalScope(Base):
         )
         warns_short = self.steps("Send quick command to Device-101", rules=RULES, items=[short_live])
         self.assertTrue(
-            any("will likely run out" in w and "widen it to at least 15 min" in w for w in warns_short), warns_short
+            any("will likely run out" in w and "widen it to at least 5 min" in w for w in warns_short), warns_short
         )
 
         ok_live = self.item(
             kind="operational",
             summary="Send quick command to Device-101",
             target="Device-101",
-            parameters={"window": "2026-12-08 14:00-14:15 -06:00", "cleanup": "restore"},
+            parameters={"window": "2026-12-08 14:00-14:05 -06:00", "cleanup": "restore"},
         )
         warns_ok = self.steps("Send quick command to Device-101", rules=RULES, items=[ok_live])
         self.assertEqual([w for w in warns_ok if "will likely run out" in w], [])

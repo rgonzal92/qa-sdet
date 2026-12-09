@@ -469,7 +469,7 @@ def _item_warnings(
 ) -> list[str]:
     """What a needed approval's target and parameters say to the plan lint: missing/placeholder/vague target,
     check-like parameters that belong in `live_checks`, eligible-record fallbacks with no `live_checks`,
-    short time windows (< 15 min), and unnecessary window parameters on saved-record changes."""
+    short time windows (< 5 min), and unnecessary window parameters on saved-record changes."""
     out: list[str] = []
     if item.status != "approved" and not item.target:
         out.append(f"{item.id} has no `target`: name the record, device, tenant or page")
