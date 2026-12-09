@@ -1293,6 +1293,16 @@ class PageProbe(BrowserBase):
         self.assertNotEqual(res["dark"]["background"], "rgb(255, 255, 255)", res)
         self.assertEqual(self.js(count), before)  # the canvas is read from an element that is gone again
 
+    def test_keyboard_leaves_out_the_controls_of_a_closed_disclosure(self):  # issue #242: Tab rightly skips them
+        self.open("/form.html")
+        self.js(
+            "document.body.innerHTML = '<button>Search</button><details><summary>More filters</summary>"
+            '<a href="/x">Inner link</a><button>Inner</button></details><button>Apply</button>\''
+        )
+        res = self.probe("keyboard")
+        self.assertTrue(res["wrapped"], res)
+        self.assertEqual(res["unreachable"], [], res)
+
     def test_keyboard_finds_the_missing_focus_ring_and_the_control_tab_never_reaches(self):
         """interact.html: Archive lane hides its focus ring (outline: none); Refresh is a clickable span Tab skips. The
         walk wraps, Shift+Tab retraces it, and the page is left as it was (no value typed, nothing pressed)."""

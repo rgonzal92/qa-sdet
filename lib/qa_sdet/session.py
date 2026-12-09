@@ -858,8 +858,8 @@ KEYBOARD_RC = r"""
       const look = el => { const c = getComputedStyle(el);
         return [c.outlineStyle === 'none' ? '' : c.outlineStyle + ' ' + c.outlineWidth + ' ' + c.outlineColor, c.boxShadow,
           c.borderColor, c.backgroundColor, c.color, c.textDecorationLine].join('|'); };
-      const vis = el => { const r = el.getBoundingClientRect(), c = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none'; };
+      const vis = el => { const r = el.getBoundingClientRect(), c = getComputedStyle(el);  // checkVisibility: a closed <details>
+        return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none' && (!el.checkVisibility || el.checkVisibility()); };
       const label = el => { const by = id => (document.getElementById(id) || {}).textContent || '';
         const role = el.getAttribute('role'), field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
         const own = l => [...l.childNodes].filter(n => !(n.nodeType === 1 && n.matches('input, select, textarea, output, button')))
