@@ -820,6 +820,34 @@ class AppliedAsPicked(Base):
         resolution_plans.apply(run, "TC-2", "P4")  # a blocker's id is applied
         self.assertEqual(precheck.blocked_ids(run), {"TC-2", "TC-3"})
 
+    def test_blockers_that_start_with_one_case_have_ids_of_their_own(self):
+        """TC-1's checks on /a and /b are two blockers (APR-1's and APR-2's): each is named by its approval, so the
+        command printed under one never applies the other's plan; TC-1 alone names neither."""
+        run, plan = self._two_blockers_run("PROJ-952-shared", (("TC-1", ["/a", "/b"]),))
+        plan["approvals"]["items"].append(
+            {**plan["approvals"]["items"][0], "id": "APR-2", "routes": ["/b"], "summary": "Edit records on /b"}
+        )
+        run_folder.plan(run).write_text(json.dumps(plan, indent=1))
+        shown = resolution_plans.propose(plan, run)
+        self.assertEqual([(b.blocker_id, b.approval_id) for b in shown], [("APR-1", "APR-1"), ("APR-2", "APR-2")])
+        self.assertIn("precheck-apply '" + str(run) + "' APR-2 <P1..P4>", resolution_plans.format_plans(shown, run))
+        before = run_folder.plan(run).read_bytes()
+        with self.assertRaisesRegex(core.BadInput, r"TC-1 .*several blockers.*APR-1, APR-2"):
+            resolution_plans.apply(run, "TC-1", "P4")
+        self.assertEqual(run_folder.plan(run).read_bytes(), before)
+        pick = next(p.id for p in shown[1].plans if p.action == "approve")
+        resolution_plans.apply(run, "APR-2", pick)  # the second blocker's approval alone
+        self.assertEqual(
+            [(i.id, i.status) for i in approvals.read(plan_file.load(run)).items],
+            [("APR-1", "pending"), ("APR-2", "approved")],
+        )
+
+    def test_two_blockers_shown_under_one_id_are_refused(self):
+        """Plans stored before blockers had ids of their own: a shared id applies neither."""
+        a = resolution_plans.Blocker.from_json({"blocker_id": "TC-1", "cases": ["TC-1"]})
+        found = resolution_plans._find([a, a], "TC-1", "P1")
+        self.assertEqual((found.blocker, found.several), (None, ("TC-1", "TC-1")))
+
     def test_an_unreadable_precheck_json_is_never_replaced(self):
         """precheck-plans prints its plans and says the file is unreadable and nothing is stored; precheck-apply
         refuses with the same instruction. The file is left byte for byte."""

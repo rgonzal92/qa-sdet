@@ -121,7 +121,7 @@ class ResolutionPlan:
 class Blocker:
     """One question: the failed, errored or stale live checks that share an approval item (or a case), and its plans."""
 
-    blocker_id: str  # its first case's id, what precheck-apply is given
+    blocker_id: str  # what precheck-apply is given: its first case's id, or its approval's when another starts there
     cases: tuple[str, ...]  # its cases, in the order their checks failed
     approval_id: str  # the approval item its checks share, or ''
     route: str  # the page its checks run on
@@ -229,13 +229,15 @@ def _draft(plan: JsonObj, run: Path, *, now: datetime | None, rules: str | None,
         group_item[gkey] = match
 
     blockers: list[Blocker] = []
+    firsts = [evs[0].item.case_id for evs in groups.values()]
     for gkey, evs in groups.items():
         item = group_item[gkey]
         cases = list(dict.fromkeys(ev.item.case_id for ev in evs))
         win_ok, win_reason, plans = _plans_for(_Draft.of(plan, cases, evs, item, rule_text, ref_now))
         blockers.append(
             Blocker(
-                blocker_id=cases[0],
+                # blockers that start with one case are told apart by their group's key, their approval's id
+                blocker_id=cases[0] if firsts.count(cases[0]) == 1 else gkey,
                 cases=tuple(cases),
                 approval_id=item.id if item else "",
                 route=next((ev.item.route for ev in evs if ev.item.route), ""),
@@ -900,13 +902,11 @@ class _Found:
 
 def _find(blockers: Sequence[Blocker], cid: str, pid: str) -> _Found:
     """The blocker `cid` names and its plan `pid`: the blocker whose id it is, else the one blocker holding case
-    `cid`; none when no blocker holds it, or when several do (`several`, their ids to choose from)."""
-    b = next((b for b in blockers if b.blocker_id == cid), None)
-    if b is None:
-        holding = [b for b in blockers if cid in b.cases]
-        if len(holding) > 1:
-            return _Found(None, None, tuple(b.blocker_id for b in holding))
-        b = holding[0] if holding else None
+    `cid`; none when no blocker holds it, or when several do or share the id (`several`, their ids to choose from)."""
+    holding = [b for b in blockers if b.blocker_id == cid] or [b for b in blockers if cid in b.cases]
+    if len(holding) > 1:  # several hold the case, or (plans stored by an older version) share the id
+        return _Found(None, None, tuple(b.blocker_id for b in holding))
+    b = holding[0] if holding else None
     return _Found(b, next((p for p in b.plans if p.id.upper() == pid), None) if b else None)
 
 
