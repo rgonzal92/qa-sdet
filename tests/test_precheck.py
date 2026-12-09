@@ -408,6 +408,38 @@ class PrecheckEvidenceFixtures(MemBase):
         plan["cases"][0]["precheck_override"] = "accept_blocked"
         self.assertEqual(precheck.refusals(plan, run, ["TC-1"], now=now), [])
 
+    def test_a_rewritten_live_check_reads_missing_until_precheck_runs_again(self):
+        """#159: a result is the observation of the check as it was recorded. A plan whose check was rewritten since
+        (another route, another check, another expect) has no result for it: missing, and the Dispatch gate refuses.
+        An unchanged check still reads pass."""
+        check = {"route": "/alarms", "check": "Active alarm exists", "expect": "count > 0"}
+        plan = _ticket_plan([{"route": "/alarms", "live_checks": [dict(check)]}])
+        run = self._make_run("PROJ-906-rewritten", plan)
+        precheck.record_check(
+            run, precheck.RecordInput(case_id="TC-1", index=1, status="pass", observed="2 active alarms", build="2.1.0")
+        )
+        now = datetime.now(UTC)
+        [ev] = precheck.evaluate(plan, run, ["TC-1"], now=now, current_build="2.1.0")
+        self.assertEqual(ev.state, "pass")
+        self.assertEqual(precheck.refusals(plan, run, ["TC-1"], now=now, current_build="2.1.0"), [])
+        for field, value in (("route", "/alarms/archive"), ("check", "Cleared alarm exists"), ("expect", "count = 0")):
+            with self.subTest(field=field):
+                edited = json.loads(json.dumps(plan))
+                edited["cases"][0]["live_checks"][0][field] = value
+                [ev] = precheck.evaluate(edited, run, ["TC-1"], now=now, current_build="2.1.0")
+                self.assertEqual(ev.state, "missing")
+                self.assertIsNone(ev.result)
+                self.assertIn(f"{field} changed since its precheck was recorded", ev.reason)
+                said = precheck.refusals(edited, run, ["TC-1"], now=now, current_build="2.1.0")
+                self.assertEqual(len(said), 1, said)
+                self.assertIn("has no precheck result", said[0])
+                self.assertIn(f"{field} changed since its precheck was recorded", said[0])
+        # the same text spelled with other whitespace is the same check (record_check stores it flattened)
+        respaced = json.loads(json.dumps(plan))
+        respaced["cases"][0]["live_checks"][0]["check"] = "Active  alarm\nexists "
+        [ev] = precheck.evaluate(respaced, run, ["TC-1"], now=now, current_build="2.1.0")
+        self.assertEqual(ev.state, "pass")
+
     def test_malformed_live_checks_and_override_warned_at_write(self):
         plan = _ticket_plan(
             [

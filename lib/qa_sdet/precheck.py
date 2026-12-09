@@ -809,6 +809,21 @@ def _current_build(run_dir: str | Path, doc: PrecheckDoc) -> str | None:
     return None
 
 
+_NO_RESULT = "no precheck result recorded"
+
+
+def _changed_since_recorded(item: LiveCheck, result: CheckResult) -> str:
+    """The fields of the plan's check (route, check, expect) that differ from the ones its result was recorded for,
+    joined, or '' for the same check. Both sides are `workspace.flat` text: `plan_checks` reads the plan's that way and
+    `record_check` stores them so. A result recorded for another check is no result for this one (#159)."""
+    fields = (
+        ("route", item.route, result.route),
+        ("check", item.check, result.check),
+        ("expect", item.expect, result.expect),
+    )
+    return ", ".join(name for name, now, then in fields if now != then)
+
+
 def _eval_one(
     item: LiveCheck,
     result: CheckResult | None,
@@ -819,7 +834,9 @@ def _eval_one(
     if item.malformed:
         return CheckEval(item, result, "fail", item.malformed)
     if result is None:
-        return CheckEval(item, None, "missing", "no precheck result recorded")
+        return CheckEval(item, None, "missing", _NO_RESULT)
+    if changed := _changed_since_recorded(item, result):
+        return CheckEval(item, None, "missing", f"{changed} changed since its precheck was recorded")
     if result.status == "fail":
         return CheckEval(item, result, "fail", result.observed or "live check failed")
     if result.status == "error":
@@ -906,8 +923,9 @@ def refusals(
             continue
         label = core.short(ev.item.check, 60) or f"check #{ev.item.index}"
         if ev.state == "missing":
+            why = "" if ev.reason == _NO_RESULT else f" ({ev.reason})"
             out.append(
-                f"{cid} live check #{ev.item.index} ({label}) has no precheck result: run "
+                f"{cid} live check #{ev.item.index} ({label}) has no precheck result{why}: run "
                 f"`qa-mem dispatch '{run_dir}' --route '{ev.item.route or '<route>'}' --mode precheck` first"
             )
         elif ev.state == "stale":
