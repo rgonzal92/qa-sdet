@@ -268,6 +268,17 @@ def _restore_archived(qa_out: Path, status: FolderStatus, res: ArchiveResult, mo
         res.skipped.append(f"restoring ({status.mine_why or 'the assignee was not read'}); restored nothing")
 
 
+def _end_left_batch(qa_out: Path, src: Path) -> None:
+    """A batch a stopped session left in ticket folder `src` (the run an expired marker names, or a batch `teardown
+    --no-index` left open: no live one, _archive_done checks), ended before `src` is archived, as the next dispatch
+    ends one (ADR 0007): its decisions pending again. Once archived it is no run folder, and that dispatch can't (#202).
+    Any other folder is left as it is, its plan.json unwritten."""
+    named = run_folder.named_run(qa_out)
+    if (named and named.run.resolve() == src.resolve()) or runstate.batch_opened(src) is not None:
+        runstate.close_batch(src)
+        approvals.reset_run_approvals(src)
+
+
 def _archive_done(qa_out: Path, done: dict[str, bool], res: ArchiveResult, moved: list[tuple[Path, Path]]) -> None:
     """Move ticket folders whose ticket Jira says is done from qa-out/tickets/ into qa-out/archive/, whoever it is
     assigned to; a folder whose key Jira did not return stays, said once."""
@@ -293,6 +304,7 @@ def _archive_done(qa_out: Path, done: dict[str, bool], res: ArchiveResult, moved
             res.skipped.append(f"archive of {core.TICKETS_DIR}/{src.name} (a run is active in it)")
             continue
         try:
+            _end_left_batch(qa_out, src)
             if adir is None:
                 adir = core.ensure_archive_dir(qa_out)
             dst = _free_archive_dest(adir, src.name)

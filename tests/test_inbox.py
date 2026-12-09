@@ -1095,6 +1095,30 @@ class InboxArchive(Base):
         self.assertFalse(t1.exists())
         self.assertTrue((self.home / "archive/PROJ-1-login").is_dir())
 
+    def test_an_archived_folder_of_a_stopped_batch_comes_back_with_its_approvals_pending(self):
+        """#202: a session stopped mid-batch and its marker expired; the inbox archived that ticket's folder before the
+        next dispatch, which ended the batch but could not reset a folder that was gone. Restored, its approvals were
+        still approved and the next dispatch went through unasked. Archiving ends the batch's decisions."""
+        import time
+
+        from qa_sdet import ops
+
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
+        t2 = self.make_ticket("PROJ-2", "PROJ-2", with_report=False)
+        plan = json.loads(run_folder.plan(t1).read_text())
+        item = {"id": "AP-1", "kind": "data_change", "status": "approved", "cases": ["TC-1"], "target": "Zone 1"}
+        plan["approvals"] = {"reviewed": True, "items": [item]}
+        run_folder.plan(t1).write_text(json.dumps(plan))
+        ops.marker_start(self.proj, run_dir=t1, slug="form", t=time.time() - 9 * 3600)
+        self.sync("PROJ-2")  # PROJ-1 done: archived
+        self.assertFalse(t1.exists())
+        self.assertFalse(ops._end_dead_batch(t2.resolve()))
+        self.sync("PROJ-1", "PROJ-2")  # reopened and the user's: restored
+        self.assertTrue(t1.is_dir())
+        self.assertFalse(ops._end_dead_batch(t1.resolve()))
+        block = json.loads(run_folder.plan(t1).read_text())["approvals"]
+        self.assertEqual((block["reviewed"], block["items"][0]["status"]), (False, "pending"))
+
     def test_symlinks_are_never_followed_or_moved(self):
         outside = self.t / "outside"
         outside.mkdir()
