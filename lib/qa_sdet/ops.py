@@ -18,9 +18,11 @@ from .run_folder import EXPLORER_SUBDIRS
 from .workspace import (
     MARKER_HOURS,
     capture_dirs,
+    is_live,
     live_marker,
     page_route,
     project_dir,
+    read_marker,
     route_slug,
     ticket_folder_name,
 )
@@ -409,6 +411,13 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     qa_out = core.qa_out_of(Path(run).resolve())
     notices: list[tuple[Path, str, int, int, str]] = []
     dropped_notices: list[tuple[Path, str, list[str], str]] = []
+    # before the lock, as `qa-mem marker stop` runs: ending a batch logs its run's summary
+    if _end_dead_batch(Path(run).resolve()) and not run_folder.is_precheck(order.mode if order else None):
+        raise core.BadInput(
+            f"dispatch: the last batch of pages in {run} never reached its end (its session stopped), so its "
+            "approvals are pending again. Write them again as the user decided them in this session; when the user "
+            "was not asked in this session, ask first (references/run-setup.md, Run approvals). Then dispatch"
+        )  # a precheck asks for none: it goes on, with them pending
     with _locked(qa_out) if qa_out.is_dir() and not qa_out.is_symlink() else contextlib.nullcontext():
         out = _dispatch(con, run, route, order, notices, dropped_notices)
     for args in notices:
@@ -416,6 +425,29 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     for dargs in dropped_notices:
         _dropped_scope_notice(*dargs)
     return out
+
+
+def _end_dead_batch(run: Path) -> bool:
+    """Whether a batch of pages that never reached its end left approvals decided in `run`: they are pending again
+    (ADR 0007: a session that stopped mid-batch ran none of the batch's ends). Such a batch is ended here as `qa-mem
+    marker stop` ends one by hand: the run an expired marker names (the session stopped with its explorer; another
+    folder's too, before this dispatch takes the marker over), and a batch `teardown --no-index` left open in `run`
+    longer ago than a marker lives (it stopped between two pages)."""
+    from . import approvals, runstate
+
+    project = core.project_of(run)
+    if project is None:  # no run folder: dispatch says so itself
+        return False
+    asked = False
+    m = read_marker(core.qa_out_of(run))
+    if m is not None and not is_live(m):
+        ended = marker_stop(project, reset=True)
+        asked = ended is not None and ended.resolve() == run
+    left = runstate.batch_opened(run)
+    if left is not None and time.time() - left >= MARKER_HOURS * 3600:
+        runstate.close_batch(run)
+        asked = approvals.reset_run_approvals(run) or asked
+    return asked
 
 
 def _dispatch(
@@ -766,9 +798,10 @@ def _log_run_summary(root, run, lines):
         pass
 
 
-def marker_stop(project: str | Path, reset: bool = False) -> None:
+def marker_stop(project: str | Path, reset: bool = False) -> Path | None:
     """The run marker removed, the run it names keeping its call trace and summary. `reset` (`qa-mem marker stop`, a
-    batch ended by hand): that run's approvals go back to pending (approvals.reset_run_approvals)."""
+    batch ended by hand): that run's approvals go back to pending (approvals.reset_run_approvals), and its folder is
+    returned when any did; None otherwise."""
     from . import approvals
 
     root = core.qa_out_of(project_dir(project))
@@ -782,8 +815,9 @@ def marker_stop(project: str | Path, reset: bool = False) -> None:
     if reset and run and run.run.is_dir():
         from . import runstate
 
-        approvals.reset_run_approvals(run.run)
         runstate.close_batch(run.run)
+        return run.run if approvals.reset_run_approvals(run.run) else None
+    return None
 
 
 def _remove_tree(top):

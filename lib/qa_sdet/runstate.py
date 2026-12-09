@@ -302,13 +302,19 @@ def _sibling_states(run_dir):
 BATCH_LEASE_SECONDS = 1800  # how long teardown --no-index keeps a folder protected from mid-batch archiving
 
 
-def batch_active(run_dir: str | Path) -> bool:
-    """Whether `run_dir` is between pages of an active batch (`teardown --no-index` ran recently and did not abort)."""
+def batch_opened(run_dir: str | Path) -> float | None:
+    """When `teardown --no-index` left `run_dir` between pages of a batch that nothing has ended since, or None."""
     na = results.load_json(run_folder.next_action(run_dir), [])
     if not isinstance(na, dict) or na.get("batch_open") is not True:
-        return False
+        return None
     at = na.get("at")
-    return isinstance(at, (int, float)) and not isinstance(at, bool) and time.time() - at < BATCH_LEASE_SECONDS
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+
+
+def batch_active(run_dir: str | Path) -> bool:
+    """Whether `run_dir` is between pages of an active batch (`teardown --no-index` ran recently and did not abort)."""
+    at = batch_opened(run_dir)
+    return at is not None and time.time() - at < BATCH_LEASE_SECONDS
 
 
 def close_batch(run_dir: str | Path) -> None:

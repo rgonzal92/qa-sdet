@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1286,6 +1287,59 @@ class Dispatch(Base):
             self.assertEqual(code, 2)
             self.assertIn("is closed but was never torn down", err)
             self.assertIn(f"qa-mem teardown '{self.proj}' '{other}' 'zones'", err)
+
+    def test_a_batch_that_never_ended_has_its_approvals_asked_again(self):
+        """Found by the audit: approvals went back to pending only where a batch of pages ends (ADR 0007), so a session
+        that stopped mid-batch left them decided, and the next day's --resume passed the gate with them. A marker that
+        expired, or a batch `teardown --no-index` left open longer ago than a marker lives, is such a batch: dispatch
+        ends it and refuses once, and runs when the user has decided again."""
+        from qa_sdet import ops, runstate, workspace
+
+        plan_of = lambda d: json.loads(run_folder.plan(d).read_text())
+        decided = {"reviewed": True, "items": []}
+        decide = lambda: run_folder.plan(self.run_dir).write_text(
+            json.dumps({**plan_of(self.run_dir), "approvals": decided})
+        )
+        old = time.time() - workspace.MARKER_HOURS * 3600 - 60
+        # the session stopped with its explorer: this folder's marker expired
+        ops.marker_start(self.proj, t=old, run_dir=self.run_dir, slug="list")
+        code, _, err = self.dispatch("/list?a=1")
+        self.assertEqual(code, 2)
+        self.assertIn("never reached its end", err)
+        self.assertFalse(plan_of(self.run_dir)["approvals"]["reviewed"])
+        self.assertFalse((self.home / ".active").exists())  # ended, as `qa-mem marker stop` ends one
+        code, _, err = self.dispatch("/list?a=1")
+        self.assertEqual(code, 2)  # still pending: the gate's own refusal from here on
+        self.assertNotIn("never reached its end", err)
+        decide()
+        self.assertEqual(self.dispatch("/list?a=1")[0], 0)
+        # it stopped between two pages: teardown --no-index left the batch open
+        ops.marker_stop(self.proj)
+        run_folder.next_action(self.run_dir).write_text(json.dumps({"batch_open": True, "at": old}))
+        code, _, err = self.dispatch("/list?a=2")
+        self.assertEqual(code, 2)
+        self.assertIn("never reached its end", err)
+        self.assertFalse(plan_of(self.run_dir)["approvals"]["reviewed"])
+        self.assertFalse(json.loads(run_folder.next_action(self.run_dir).read_text())["batch_open"])
+        decide()
+        self.assertEqual(self.dispatch("/list?a=2")[0], 0)
+        # a batch left open a minute ago is this session's: its approvals stand
+        ops.marker_stop(self.proj)
+        run_folder.next_action(self.run_dir).write_text(json.dumps({"batch_open": True, "at": time.time() - 60}))
+        self.assertEqual(self.dispatch("/list?a=1")[0], 0)
+        self.assertTrue(plan_of(self.run_dir)["approvals"]["reviewed"])
+        self.assertTrue(runstate.batch_active(self.run_dir))
+        # another folder's batch is ended too, before this dispatch takes its marker over; this folder's run goes on
+        other = self.rundir("PROJ-9", plan={"kind": "ticket", "tickets": [], "cases": [], "approvals": decided})
+        ops.marker_stop(self.proj)
+        ops.marker_start(self.proj, t=old, run_dir=other, slug="zones")
+        self.assertEqual(self.dispatch("/list?a=1")[0], 0)
+        self.assertFalse(plan_of(other)["approvals"]["reviewed"])
+        self.assertTrue(plan_of(self.run_dir)["approvals"]["reviewed"])
+        # a precheck asks for no approval: it is never refused for them, and they are pending when it is done
+        ops.marker_start(self.proj, t=old, run_dir=self.run_dir, slug="list")
+        self.assertNotIn("never reached its end", self.dispatch("/list?a=1", "--mode", "precheck")[2])
+        self.assertFalse(plan_of(self.run_dir)["approvals"]["reviewed"])
 
     def test_refusals(self):
         self.assertEqual(cli("dispatch", str(self.proj), "--route", "/x")[0], 2)  # not a run folder
