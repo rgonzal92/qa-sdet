@@ -8,12 +8,12 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit
+
+# subprocess, tempfile and urllib.parse load in the one function each that uses them: every qa-mem call paid about
+# 7 ms for them (#207)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true); importing typing costs every call ~5 ms
 if TYPE_CHECKING:  # NOSONAR
@@ -586,6 +586,8 @@ def reset_section_hosts() -> None:
 def norm_route(r: object) -> str:
     """'/form.html', 'http://host/form.html?x=1', '/form.html/' -> '/form.html'. Keeps SPA hash routes (#/..., #!/...);
     a section route on a host route sectionHosts lists keeps its titles, lower case, a space as `-` (ADR 0015)."""
+    from urllib.parse import urlsplit
+
     r = str(r or "").strip()
     if not r:
         return ""
@@ -649,6 +651,8 @@ def route_key(r: object) -> tuple[str, str]:
     /#/list?a=1 and /#/list?a=2, an SPA hash route's query. A section route has none in its fragment: a `?` there is
     a tree title's own (norm_route keeps it). Query pairs are canonicalized (sorted, decoded and re-encoded) so
     reordered or differently percent-encoded params name one page."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit
+
     r = str(r or "").strip()
     page = norm_route(r)
     try:
@@ -723,6 +727,8 @@ def allowed_hosts(cfg: object) -> set[str]:
 def url_allowed(url: object, hosts: Iterable[str]) -> bool:
     """An http(s) URL on one of `hosts` (or under one), refused wherever the guard's host_ok refuses: a backslash,
     user@host or a %-escaped host, which browsers resolve to another host than urlsplit reads."""
+    from urllib.parse import urlsplit
+
     url = as_text(url).strip()
     if "\\" in url or "@" in re.split(r"[/?#]", url.split("://", 1)[-1])[0]:
         return False
@@ -746,6 +752,8 @@ def jira_base_url(v: object) -> str:
     """The config's `jiraBaseUrl` as REPORT.md links a ticket under it: an http(s) URL with a host, no credentials,
     whitespace, backslash, quote, bracket or parenthesis, its trailing `/` and `/browse` dropped; '' when it is not one
     (doctor names it)."""
+    from urllib.parse import urlsplit
+
     if not isinstance(v, str) or not v or _JIRA_BASE_BAD_RE.search(v):
         return ""
     try:
@@ -997,6 +1005,8 @@ def git(repo: str | Path, *args: str, timeout: float = 30) -> str | None:
     """git output (text) or None. Paths stay unquoted (core.quotePath=false) so non-ASCII names round-trip, and a
     diff names its files from the top-level unless the call asks `--relative` (diff.relative=false: with the user's
     own set, a ticket's change in a folder of a larger repository read as outside the folder)."""
+    import subprocess
+
     try:
         r = subprocess.run(
             ["git", "-c", "core.quotePath=false", "-c", "diff.relative=false", "-C", str(repo), *args],
@@ -1034,6 +1044,8 @@ def strs(obj: object, key: str) -> list[str]:
 def write(path: str | Path, text: str | bytes) -> None:
     """Atomic write via a fresh temp file (O_EXCL): a planted `.<name>.tmp` link can't redirect it outside its folder.
     Text as UTF-8 (a lone surrogate in Jira or page text replaced); bytes as they are (a path that isn't UTF-8)."""
+    import tempfile
+
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:

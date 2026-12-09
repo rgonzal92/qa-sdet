@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, run_folder, usage, workspace
+from . import core, usage  # run_folder and workspace too, in the handlers that use them (#207)
 
 
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -26,6 +26,8 @@ def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    from . import run_folder
+
     o = usage.parse("bug-match", args)
     if len(o["_"]) < 2:
         return usage.error(cmd)
@@ -323,6 +325,8 @@ def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    from . import run_folder
+
     o = usage.parse("dispatch", args)
     if len(o["_"]) != 1 or not o.get("--route") or ("--mode" in o and run_folder.mode(o["--mode"]) is None):
         return usage.error(cmd)
@@ -376,6 +380,8 @@ def cmd_bugs(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    from . import workspace
+
     o = usage.parse("bug-status", args)
     pos = o["_"]
     if len(pos) not in (2, 3) or (len(pos) == 3 and "--jira" in o):
@@ -471,6 +477,8 @@ def cmd_ingest(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_trace_save(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    from . import workspace
+
     o = usage.parse("trace-save", args)
     if o.get("--stdin"):
         if len(o["_"]) != 1:

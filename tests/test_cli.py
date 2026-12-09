@@ -427,6 +427,28 @@ class Launcher(unittest.TestCase):
         for skipped in ("cards", "codemap", "gaps", "ingest", "locators", "memory", "scrub", "trace_memory"):
             self.assertNotIn(f"'qa_sdet.{skipped}'", r.stdout)
 
+    def test_where_and_questions_load_no_module_they_do_not_use(self):
+        """#207: every call loaded subprocess, tempfile and urllib, and `where` run_folder and workspace; `questions`
+        jira and shutil too, and compiled every redaction pattern. A pattern compiles when it is first used. (The
+        card's readers `questions` loads read run_folder; pathlib loads urllib.parse on Python 3.12.)"""
+        code = (
+            "import sys, pathlib; parse = 'urllib.parse' in sys.modules; sys.path.insert(0, sys.argv[1]); "
+            "from qa_sdet import cli; assert cli.main([sys.argv[2]]) == 0; from qa_sdet import scrub; "
+            "unused = ('subprocess', 'tempfile', 'shutil', 'qa_sdet.jira') + (() if parse else ('urllib.parse',)) + "
+            "(('qa_sdet.run_folder', 'qa_sdet.workspace') if sys.argv[2] == 'where' else ()); "
+            "print(sorted(m for m in sys.modules if m in unused), type(scrub._TOKEN_RE).__name__, file=sys.stderr)"
+        )
+        for command in ("where", "questions"):
+            with self.subTest(command):
+                r = subprocess.run(
+                    [sys.executable, "-I", "-c", code, str(ROOT / "lib"), command],
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.split("\n")[-2], "[] _Lazy")
+
 
 if __name__ == "__main__":
     unittest.main()

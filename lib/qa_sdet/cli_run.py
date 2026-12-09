@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, run_folder, usage, workspace
+from . import core, usage  # run_folder and workspace too, in the handlers that use them (#207)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -17,7 +17,7 @@ if TYPE_CHECKING:  # NOSONAR
 
 
 def cmd_rundir(args: list[str]) -> int | None:
-    from . import ops
+    from . import ops, workspace
 
     o = usage.parse("rundir", args)
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--route", "--label")) != 1:
@@ -162,6 +162,7 @@ def cmd_console_card(args: list[str]) -> int | None:
 
 
 def cmd_report(args: list[str]) -> int | None:
+    from . import run_folder
 
     o = usage.parse("report", args)
     if len(o["_"]) != 1:
@@ -190,6 +191,7 @@ def cmd_report(args: list[str]) -> int | None:
 
 
 def cmd_body_check(args: list[str]) -> int | None:
+    from . import run_folder
 
     o = usage.parse("body-check", args)
     pos, want = o["_"], 1 if o.get("--all") else 2  # the run folder, and without --all the request's number
@@ -282,6 +284,8 @@ def cmd_precheck_block(args: list[str]) -> int | None:
 
 
 def cmd_precheck_plans(args: list[str]) -> int | None:
+    from . import run_folder
+
     o = usage.parse("precheck-plans", args)
     if len(o["_"]) != 1:
         raise core.BadInput(f"usage: qa-mem precheck-plans {usage.COMMANDS['precheck-plans']}")
@@ -377,7 +381,7 @@ def cmd_run_cases(args: list[str]) -> int | None:
 
 
 def cmd_dup_check(args: list[str]) -> int | None:
-    from . import jira_dups
+    from . import jira_dups, run_folder
 
     o = usage.parse("dup-check", args)
     pos, bad = o["_"], f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}"
@@ -452,6 +456,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
 
 
 def cmd_audit_bugs(args: list[str]) -> int | None:
+    from . import run_folder
 
     if len(args) != 1:
         raise core.BadInput(f"usage: qa-mem audit-bugs {usage.COMMANDS['audit-bugs']}")
@@ -469,7 +474,7 @@ def cmd_audit_bugs(args: list[str]) -> int | None:
 
 
 def cmd_plan_find(args: list[str]) -> int | None:
-    from . import runstate
+    from . import runstate, workspace
 
     o = usage.parse("plan-find", args)
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--run")) != 1:
@@ -482,7 +487,7 @@ def cmd_plan_find(args: list[str]) -> int | None:
 def cmd_plan_lint(args: list[str]) -> int | None:
     """A run folder's plan lint before its run approvals are asked (references/run-setup.md, Run approvals): its test
     data, needed approvals, the dispatch gate's refusals and every warning, read only and with no memory DB made."""
-    from . import plan_file, plan_lint
+    from . import plan_file, plan_lint, run_folder
 
     o = usage.parse("plan-lint", args)
     if len(o["_"]) != 1:
@@ -583,7 +588,7 @@ def cmd_consumers(args: list[str]) -> int | None:
 
 
 def cmd_trace_out(args: list[str]) -> int | None:
-    from . import trace
+    from . import trace, workspace
 
     o = usage.parse("trace-out", args)
     if len(o["_"]) != 1 or ("--keys" in o) == ("--label" in o) or ("--title" in o and "--keys" not in o):

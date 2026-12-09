@@ -24,8 +24,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
-# the rest load in the commands that use them (start-up time)
-from . import core, run_folder, usage, workspace
+# the rest load in the commands that use them (start-up time); run_folder and workspace only in the hook's (#207)
+from . import core, usage
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -64,6 +64,8 @@ def _tee_stderr():
 def _run_marker(roots):
     """The active run marker (in the project's qa-out) that names an explorer's run (run_dir and slug, from dispatch), or
     None."""
+    from . import workspace
+
     for root in roots:
         m = workspace.live_marker(core.qa_out_of(root))
         if m and m.get("run_dir") and m.get("slug"):
@@ -212,6 +214,8 @@ def _own_run(marker: JsonObj, hin: JsonObj) -> JsonObj:
     brief (ops.dispatch). The marker names the newest dispatch, so an explorer resumed after the next page was
     dispatched was checked on that page (found live). A brief outside the marker's qa-out folder, or none: the
     marker's own."""
+    from . import run_folder
+
     raw = hin.get("brief")
     raw_brief = raw.strip() if isinstance(raw, str) else ""
     said = (
@@ -235,6 +239,7 @@ def _run_ctx(marker: JsonObj | None) -> JsonObj:
     marker's; {} without a run folder."""
     if not marker or not marker.get("run_dir"):
         return {}
+    from . import run_folder
 
     slug = str(marker.get("slug") or "")
     rid = (run_folder.brief_fields(marker["run_dir"], slug).run_id if slug else None) or marker.get("run_id")

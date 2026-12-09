@@ -9,7 +9,10 @@ import os
 import re
 import sqlite3
 
-from . import bug_memory, cards, codemap, core, jira, scrub, trace_memory, workspace
+from . import bug_memory, cards, codemap, core, scrub, trace_memory, workspace
+
+# jira (with subprocess and shutil) loads in bug-sync, its one reader here: `questions`, `search` and `card` paid for it
+# (#207)
 
 
 def pattern_tag(raw):
@@ -535,6 +538,8 @@ BUG_SYNC_WORKERS = 6
 def _view_resolution(acli, key):
     """A done item's resolution, read with jira's view (acli rejects `resolution` on `search`): '' when it has none,
     None when it couldn't be read (acli failed or timed out, an error reply even on exit 0, odd output)."""
+    from . import jira
+
     data, err = jira.view_workitem(acli, key, "resolution", timeout=20)
     if err:
         return None
@@ -545,6 +550,8 @@ def _view_resolution(acli, key):
 def _view_resolutions(keys):
     """{key: _view_resolution} of the done items a search gave no resolution, read at once and before the write lock
     (acli takes up to 20 s each); all None without acli."""
+    from . import jira
+
     acli = jira.acli_path() if keys else None
     if not acli:
         return dict.fromkeys(keys)
@@ -595,6 +602,8 @@ def bug_sync(con, data):
     -> FIXED; any other resolution, a rejected status, or a status of the team's own with no resolution -> triage. A
     FIXED or REGRESSED bug whose item is open again -> FILED (bug_memory.refile); while its item stays closed, it keeps
     its status. Jira's error JSON (acli can exit 0 with it) is an error, even beside an empty list."""
+    from . import jira
+
     if soft := jira.search_error(data):
         raise core.BadInput(f"bug-sync: the Jira search returned an error ({soft})")
     if not jira.has_items(data):
