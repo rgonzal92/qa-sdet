@@ -366,7 +366,14 @@ def _needed(rep: Report):
         disp_id(c["id"]) for c in rep.folder.cases if c["status"] == "FAIL" and disp_id(c["id"]) not in explained
     ]:
         out.append(f"Find out why {_and(unexplained)} failed, then retest {'it' if len(unexplained) == 1 else 'them'}.")
-    blocking = [x.id for x in open_qs if x.rank == 0] + [x.id for x in rep.questions if x.case is not None]
+    # the open blocking questions, the ones a test waits on whatever their rank (#184) and the tests' own, in order
+    waited = {results.asked_by(c, rep.questions) for c in rep.folder.cases if c["status"] == "QUESTION"}
+    blocking = [
+        x.id
+        for x in rep.questions
+        if x.case is not None
+        or (x.question is not None and not x.question["resolved"] and (x.rank == 0 or x.id in waited))
+    ]
     out += [f"Answer {_and(blocking)}."] if blocking else []
     by_reason: dict[str, list[str]] = {}
     for c in rep.folder.cases:
@@ -527,8 +534,9 @@ def result_cell(c):
 
 
 def _actual(rep: Report, c):
-    """A test's Actual: what it saw, plain (report_blocks.actual_said), an unclear one sent to its question."""
-    qid = next((e.id for e in rep.questions if e.case is not None and e.case["id"] == c["id"]), "")
+    """A test's Actual: what it saw, plain (report_blocks.actual_said), an unclear one sent to the question it waits
+    on (results.asked_by: its own, or the open one it asks, #184)."""
+    qid = results.asked_by(c, rep.questions) if c["status"] == "QUESTION" else ""
     said = actual_said(c, qid)
     same = lambda s: re.sub(r"\W+", " ", s).strip().lower()
     expected = sentence(plan_file.text(c.get("expected")))  # without its source (#188)

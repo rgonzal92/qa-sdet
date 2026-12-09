@@ -3565,6 +3565,32 @@ class ExcludedAndOmittedAcs(Rendering):
 class ReportReadsAsDecided(Rendering):
     """What REPORT.md and JIRA.md say of a test, a criterion and a question is what results decided of it."""
 
+    def test_a_question_a_test_waits_on_is_answered_first_and_named_in_its_row(self):
+        """#184: a test waiting on an open HIGH or LOW question blocks its ticket: What to do next asks for the answer,
+        and the test's Actual names the question (once: a note that names it already is not told it again)."""
+        plan = {
+            **PLAN1,
+            "tickets": [{**PLAN1["tickets"][0], "acs": [{"id": "AC-1", "text": "Saves 0-130"}]}],
+            "cases": [
+                PLAN1["cases"][0],
+                {**PLAN1["cases"][0], "id": "TC-4", "title": "Zero"},
+                {**PLAN1["cases"][0], "id": "TC-5", "title": "Zero again"},
+            ],
+            "questions": ["Q1 [LOW] Is zero a valid speed?"],
+        }
+        cases = [
+            {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+            {"id": "TC-4", "status": "QUESTION", "notes": "Zero was accepted; waiting on Q1"},
+            {"id": "TC-5", "status": "QUESTION", "notes": "Is zero a valid speed?"},  # by its words, no id
+        ]
+        _, r = self.render_run([("form", {**RUN1, "cases": cases, "questions": []})], plan=plan)
+        self.assertIn("\n**BLOCKED** · 1 of 3 tests passed", r)
+        self.assertIn("Answer Q1.\n", section(r, "What to do next"))
+        tests = section(r, "Tests")
+        self.assertEqual(row(tests, "TC-4")[3], "Zero was accepted; waiting on Q1.")
+        self.assertEqual(row(tests, "TC-5")[3], "Is zero a valid speed? See Q1.")
+        self.assertIn("❓ **AC-1** Saves 0-130. Unclear: see Q1.\n", section(r, "Acceptance criteria"))
+
     def test_a_failed_test_of_an_excluded_criterion_fails_it(self):
         """#185: an excluded AC whose test ran and failed is Not Met in REPORT.md and JIRA.md, its exclusion beside it;
         a passing test of an excluded AC still reads Not tested (ExcludedAndOmittedAcs)."""

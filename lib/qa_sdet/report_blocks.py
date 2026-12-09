@@ -778,11 +778,9 @@ def blocked_said(c):
 def actual_said(c, qid=""):
     """What a case saw, plain (REPORT.md's Actual): a pass or failure its `actual` (a failure with its bugs); a blocked
     case its reason (blocked_said); a case not run, that the run ended first; an unclear one, its note and the question
-    it waits on (`qid`, the report's id for it)."""
-    st, note = (
-        c.get("status"),
-        _upper_first(sentence(plan_file.text(c.get("actual")) or plan_file.text(c.get("notes")))),
-    )
+    it waits on (`qid`, the report's id for it), unless the note names it already."""
+    text = plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
+    st, note = c.get("status"), _upper_first(sentence(text))
     if st == "FAIL":
         bugs = ", ".join(sorted(results.case_bugs(c)))
         return " ".join(x for x in (note, f"({bugs})" if bugs else "") if x)
@@ -791,7 +789,8 @@ def actual_said(c, qid=""):
     if st == "NOT_RUN":
         return " ".join(x for x in ("The run ended before this test.", note) if x)
     if st == "QUESTION":
-        return " ".join(x for x in (note, f"See {qid}." if qid else "") if x)
+        told = qid and re.search(rf"(?i)\b{re.escape(qid)}\b", note)
+        return " ".join(x for x in (note, f"See {qid}." if qid and not told else "") if x)
     return note
 
 
