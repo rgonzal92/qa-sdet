@@ -338,9 +338,9 @@ export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.Pro
   }
 }
 
-/** Whether posttooluse.py has anything to do with a tool result (pi/index.ts tool_result): a failure of bash, write or
- * edit (logged), a QA subagent's write or edit (lint, code map), a write or edit of a file in qa-out (lint, plan), a
- * bash call during a live run (the call trace); never outside a project with qa-out, unless a QA subagent's. */
+/** Whether posttooluse.py has anything to do with a tool result (pi/handlers.ts tool_result): a failure of bash,
+ * write or edit (logged), a QA subagent's write or edit (lint, code map), a write or edit of a file in qa-out (lint,
+ * plan), a bash call during a live run (the call trace); never outside a project with qa-out, unless a QA subagent's. */
 export function shouldRunPostToolUse(
   event: { toolName: string; input: Record<string, unknown>; isError: boolean },
   cwd: string,
@@ -519,27 +519,6 @@ export async function runPreToolUse(
   }
 }
 
-/** What Pi does with the guard's decision. Claude Code's own permission check decides what the guard leaves undecided
- * (a subshell, a heredoc, a curl); Pi has none, so an undecided subagent call (a read too) is refused (#38, ADR 0017),
- * and the main session's runs at once. A hold stays a confirmation. */
-export function guardAction(decision: PreToolDecision, toolName: string, isSubagent: boolean): "block" | "confirm" | "allow" {
-  if (decision.decision === "deny") return "block";
-  if (decision.decision === "ask") return "confirm";
-  if (decision.decision === "undecided" && isSubagent) return "block";
-  return "allow";
-}
-
-/** Why Pi blocks or confirms a call: the guard's reason, or for a call it left undecided, that it can't check it. */
-export function guardHint(decision: PreToolDecision, toolName: string, agentType: string): string {
-  if (decision.reason) return decision.reason;
-  if (decision.decision === "ask") return "qa-sdet guard asks before this call";
-  if (decision.decision !== "undecided") return "Blocked by qa-sdet guard";
-  return (
-    `qa-sdet guard can't check this ${agentType || "subagent"} ${toolName} call, and Pi has no permission check of ` +
-    "its own: write it as plain commands the guard reads (references/run-setup.md, Quoting)"
-  );
-}
-
 export async function runPostToolUse(
   pluginRoot: string,
   payload: NormalizedHookInput,
@@ -593,35 +572,6 @@ export function resultTextBytes(content: ReadonlyArray<{ type: string; text?: st
   return n;
 }
 
-/** The PostToolUse hook's input for a Pi tool result: a failed one is PostToolUseFailure with what it printed as its
- * error (posttooluse.py logs a QA agent's failed bash, write or edit as tool_fail). A bash result carries its size
- * (`responseBytes`, resultTextBytes) as response_bytes: the call trace's rb for a browser call, never the text. */
-export function postToolHookInput(params: {
-  toolName: string;
-  input: Record<string, unknown>;
-  toolCallId?: string;
-  cwd: string;
-  agentType: string;
-  isError: boolean;
-  errorText: string;
-  responseBytes?: number;
-  hasErrorBanner?: boolean;
-  pageUrl?: string;
-}): NormalizedHookInput {
-  const { isError, errorText, responseBytes, hasErrorBanner, pageUrl, ...call } = params;
-  const out = normalizeToolCall({
-    ...call,
-    hookEventName: isError ? "PostToolUseFailure" : "PostToolUse",
-    error: isError ? errorText : undefined,
-  });
-  if (call.toolName === "bash" && Number.isSafeInteger(responseBytes) && (responseBytes as number) >= 0) {
-    out.response_bytes = responseBytes;
-  }
-  if (call.toolName === "bash" && hasErrorBanner === true) out.has_error_banner = true;
-  if (call.toolName === "bash" && typeof pageUrl === "string" && pageUrl) out.page_url = pageUrl;
-  return out;
-}
-
 export async function runDenied(
   pluginRoot: string,
   payload: NormalizedHookInput & { reason: string },
@@ -630,12 +580,6 @@ export async function runDenied(
   const script = path.join(pluginRoot, "hooks", "denied.py");
   const denial = { ...payload, layer: "pi" }; // Pi's own confirmation refused it, not Claude Code's check
   await runPython([script], JSON.stringify(denial), payload.cwd, buildHookEnv(pluginRoot, payload.cwd, env), 10_000);
-}
-
-/** Claude Code's SubagentStop: a QA subagent that settles runs it; the main session has no Stop hook (its runs are saved
- * by teardown, a plan.json as it is written), so a main-session turn starts no Python. */
-export function runsStopHook(isSubagent: boolean, outcome: string): boolean {
-  return isSubagent && outcome !== "aborted";
 }
 
 export async function runIngestPending(
@@ -1032,19 +976,6 @@ export function patchSkillRead<T extends { type: string; text?: string }>(
       ? { ...block, text: rewriteSkillText({ skillName: parts[0], skillDir, cwd, body: block.text }) }
       : block,
   );
-}
-
-/** What agent_before_settle returns after `qa-mem ingest`: the stop check's message (exit 2) sends the agent back for
- * one more turn, once per run; otherwise nothing. */
-export function stopBounce<E>(
-  res: { code: number; stderr: string },
-  bouncedThisRun: boolean,
-  entries: E[],
-): { entries: (E | Record<string, unknown>)[]; continue: true } | undefined {
-  const msg = res.stderr.trim();
-  if (res.code !== 2 || bouncedThisRun || !msg) return undefined;
-  const bounce = { type: "custom_message", customType: "qa-sdet-stop-bounce", content: msg, display: false };
-  return { entries: [...entries, bounce], continue: true };
 }
 
 export interface RpcUiRequest {

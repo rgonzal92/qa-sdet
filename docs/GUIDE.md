@@ -799,7 +799,7 @@ pi install /any/folder/qa-sdet
 To update: `pi update --extensions` (or `/reload` inside Pi after pulling a local clone).
 
 1. Sign in to GitHub Copilot in Pi with `/login github-copilot` (or export `COPILOT_GITHUB_TOKEN`), then pick any Copilot model via `/model` (Claude, GPT, Gemini, Grok, MAI-Code, Kimi, or org/enterprise models).
-2. Run `/qa-setup` (all 11 commands work as `/qa-*`, `/skill:qa-*`, and `/qa-sdet:qa-*`). Pi skips Claude Code's `~/.claude/settings.json` allow rules because `pi/index.ts` enforces the hooks itself: `hooks/pretooluse.py` on every call that may be QA work (a call outside it, as `guard_paths.in_scope` reads it, starts no Python; anything unclear runs the guard), `hooks/posttooluse.py` on a failure, a QA subagent's write or edit, a file in `qa-out/` or a Bash call during a live run, and `qa-mem ingest` when a QA subagent stops (no hook on a main-session turn).
+2. Run `/qa-setup` (all 11 commands work as `/qa-*`, `/skill:qa-*`, and `/qa-sdet:qa-*`). Pi skips Claude Code's `~/.claude/settings.json` allow rules because `pi/handlers.ts` enforces the hooks itself: `hooks/pretooluse.py` on every call that may be QA work (a call outside it, as `guard_paths.in_scope` reads it, starts no Python; anything unclear runs the guard), `hooks/posttooluse.py` on a failure, a QA subagent's write or edit, a file in `qa-out/` or a Bash call during a live run, and `qa-mem ingest` when a QA subagent stops (no hook on a main-session turn).
 
 > **Upgrading from 0.3.0:** a pre-0.4 memory DB is refused with its file path. Move it aside; `qa-mem` creates a new DB and `/qa-sdet:qa-init` maps the code again.
 

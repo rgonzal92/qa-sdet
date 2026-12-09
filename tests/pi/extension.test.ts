@@ -1,5 +1,6 @@
-// The Pi extension's orchestration decisions (pi/index.ts, pi/subagent.ts), tested through the helpers they call in
-// pi/bridge.ts: index.ts and subagent.ts import Pi's own packages, which CI does not install (zero npm dependencies).
+// The helpers in pi/bridge.ts that pi/handlers.ts and pi/subagent.ts call: a SKILL.md read, an explorer's UI request,
+// a failed subagent. index.ts and subagent.ts import Pi's own packages, which CI does not install (zero npm
+// dependencies); the event handlers themselves are tested in handlers.test.ts.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -8,8 +9,6 @@ import { fileURLToPath } from "node:url";
 import {
   handleRpcUiRequest,
   patchSkillRead,
-  runsStopHook,
-  stopBounce,
   subagentFailureNotice,
   type UiContext,
 } from "../../pi/bridge.ts";
@@ -90,27 +89,6 @@ describe("an explorer's UI request forwarded over RPC", () => {
   });
 });
 
-describe("the stop check's bounce", () => {
-  const entries = [{ type: "message" }];
-
-  it("sends the agent back once, with what the stop check asks, when it exits 2", () => {
-    const out = stopBounce({ code: 2, stderr: "  record stop_reason \n" }, false, entries);
-    assert.deepEqual(out, {
-      entries: [
-        ...entries,
-        { type: "custom_message", customType: "qa-sdet-stop-bounce", content: "record stop_reason", display: false },
-      ],
-      continue: true,
-    });
-  });
-
-  it("never bounces twice in one run, on success, or with nothing to say", () => {
-    assert.equal(stopBounce({ code: 2, stderr: "again" }, true, entries), undefined);
-    assert.equal(stopBounce({ code: 0, stderr: "" }, false, entries), undefined);
-    assert.equal(stopBounce({ code: 2, stderr: "   " }, false, entries), undefined);
-  });
-});
-
 describe("a subagent that did not complete", () => {
   it("is a pi_subagent_failed notice with its status, model, turns and why; a completed one is none", () => {
     const base = { role: "qa-explorer" as const, model: "github-copilot/claude-haiku-4.5", turns: 7, stderr: "" };
@@ -125,14 +103,5 @@ describe("a subagent that did not complete", () => {
     const quiet = subagentFailureNotice({ ...base, status: "aborted", stderr: `${"x".repeat(300)}` });
     assert.equal(quiet?.detail, "x".repeat(200)); // no message of its own: the start of what it printed
     assert.equal(subagentFailureNotice({ ...base, status: "completed", errorMessage: "" }), null);
-  });
-});
-
-describe("the stop hook in Pi", () => {
-  it("runs for a QA subagent that settles, never for the main session (no Stop hook: teardown ingests)", () => {
-    assert.equal(runsStopHook(true, "completed"), true);
-    assert.equal(runsStopHook(true, "aborted"), false);
-    assert.equal(runsStopHook(false, "completed"), false);
-    assert.equal(runsStopHook(false, "aborted"), false);
   });
 });

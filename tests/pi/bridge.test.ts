@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   SKILL_NAMES,
@@ -13,8 +12,6 @@ import {
   createUsageAccumulator,
   expandSkill,
   findQaOut,
-  guardAction,
-  guardHint,
   handleRpcUiRequest,
   isQaWorkLikely,
   logPluginEvent,
@@ -22,7 +19,6 @@ import {
   parsePromptField,
   parseSlashAlias,
   prependBinToPath,
-  postToolHookInput,
   readPiConfig,
   resultHasErrorBanner,
   resultPageUrl,
@@ -39,35 +35,7 @@ import {
   type NormalizedHookInput,
   type PiModelRef,
 } from "../../pi/bridge.ts";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-
-function makeTempEnv(): { dir: string; env: NodeJS.ProcessEnv; cleanup: () => void } {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-sdet-pi-test-")));
-  const cfgPath = path.join(dir, "config.json");
-  fs.writeFileSync(
-    cfgPath,
-    JSON.stringify({
-      app: "demo",
-      qaBaseUrl: "https://qa.example.com",
-      allowedHosts: ["qa.example.com"],
-      ssoHost: "sso.example.com",
-    }),
-  );
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HOME: dir,
-    QA_SDET_CONFIG: cfgPath,
-    QA_SDET_DATA: path.join(dir, "data"),
-    PATH: prependBinToPath(ROOT, process.env.PATH),
-  };
-  delete env.CLAUDE_PROJECT_DIR;
-  return {
-    dir,
-    env,
-    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
-  };
-}
+import { ROOT, fakePluginRoot, makeTempEnv, piGuard, pluginLog } from "./support.ts";
 
 describe("prependBinToPath", () => {
   it("prepends plugin bin once without duplicating", () => {
@@ -168,14 +136,8 @@ describe("live Python hook integration", () => {
         path.join(proj, "qa-out", ".active"),
         JSON.stringify({ expires: Date.now() / 1000 + 3600, run_dir: run, slug: "form", mode: "explore" }),
       );
-      const act = async (toolName: string, input: Record<string, unknown>) => {
-        const res = await runPreToolUse(
-          ROOT,
-          normalizeToolCall({ toolName, input, cwd: proj, agentType: "qa-explorer" }),
-          env,
-        );
-        return { decision: res.decision, action: guardAction(res, toolName, true) };
-      };
+      const act = async (toolName: string, input: Record<string, unknown>) =>
+        (await piGuard(env, proj, "qa-explorer")(toolName, input)).verdict;
       for (const command of [
         `mkdir -p '${path.join(run, "evidence")}'`,
         `playwright-cli -s=qa screenshot --filename='${path.join(run, "evidence", "BUG-1.png")}'`,
@@ -186,13 +148,10 @@ describe("live Python hook integration", () => {
         `playwright-cli -s=qa snapshot | tee '${path.join(run, "scratch", "page.yml")}' | grep -e '/api/notes'`,
         "pwd",
       ]) {
-        assert.deepEqual(await act("bash", { command }), { decision: "allow", action: "allow" }, command);
+        assert.equal(await act("bash", { command }), "allow", command);
       }
-      assert.deepEqual(
-        await act("edit", { path: path.join(run, "bugs", "BUG-1.md"), oldText: "Draft", newText: "Fixed" }),
-        { decision: "allow", action: "allow" },
-      );
-      assert.deepEqual(await act("read", { path: env.QA_SDET_CONFIG }), { decision: "allow", action: "allow" });
+      assert.equal(await act("edit", { path: path.join(run, "bugs", "BUG-1.md"), oldText: "Draft", newText: "Fixed" }), "allow");
+      assert.equal(await act("read", { path: env.QA_SDET_CONFIG }), "allow");
 
       for (const command of [
         `echo '{}' > '${path.join(run, ".data", "run-form.json")}'`,
@@ -200,10 +159,10 @@ describe("live Python hook integration", () => {
         "playwright-cli -s=qa upload ~/.ssh/id_rsa",
         "mkdir -p ~/outside",
       ]) {
-        assert.deepEqual(await act("bash", { command }), { decision: "deny", action: "block" }, command);
+        assert.equal(await act("bash", { command }), "deny", command);
       }
       // a form the guard can't read: Claude Code's check there; Pi refuses a subagent's undecided call (#39)
-      assert.deepEqual(await act("bash", { command: "echo $(date)" }), { decision: "undecided", action: "block" });
+      assert.equal(await act("bash", { command: "echo $(date)" }), "refuse");
     } finally {
       cleanup();
     }
@@ -215,11 +174,9 @@ describe("live Python hook integration", () => {
       const proj = path.join(dir, "proj");
       fs.mkdirSync(proj, { recursive: true });
       const command = `qa-mem bug-submit '${proj}' '${path.join(proj, "qa-out", "bug-drafts", "x.json")}' --confirm-hash 0123456789abcdef`;
-      const main = await runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj }), env);
-      assert.equal(guardAction(main, "bash", false), "confirm");
+      assert.equal((await piGuard(env, proj)("bash", { command })).verdict, "confirm");
       for (const agentType of ["qa-explorer", "qa-mapper"]) {
-        const agent = await runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType }), env);
-        assert.equal(guardAction(agent, "bash", true), "block", agentType);
+        assert.equal((await piGuard(env, proj, agentType)("bash", { command })).verdict, "deny", agentType);
       }
       assert.deepEqual(parseSlashAlias("/qa-sdet:qa-bug bugs/BUG-1.md"), { skill: "qa-bug", args: "bugs/BUG-1.md" });
       assert.deepEqual(parseSlashAlias("/skill:qa-bug"), { skill: "qa-bug", args: "" });
@@ -233,14 +190,13 @@ describe("live Python hook integration", () => {
     try {
       const proj = path.join(dir, "proj");
       fs.mkdirSync(proj, { recursive: true });
-      const decide = (command: string, agentType?: string) =>
-        runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, ...(agentType ? { agentType } : {}) }), env);
-      assert.equal(guardAction(await decide("qa-mem session-reset"), "bash", false), "confirm");
+      const decide = async (command: string, agentType = "") => (await piGuard(env, proj, agentType)("bash", { command })).verdict;
+      assert.equal(await decide("qa-mem session-reset"), "confirm");
       for (const command of ["qa-mem login-finish", "qa-mem session-close"]) {
-        assert.equal(guardAction(await decide(command), "bash", false), "allow", command);
+        assert.equal(await decide(command), "allow", command);
       }
       for (const command of ["qa-mem login-finish", "qa-mem session-close", "qa-mem session-reset"]) {
-        assert.equal(guardAction(await decide(command, "qa-explorer"), "bash", true), "block", command);
+        assert.equal(await decide(command, "qa-explorer"), "deny", command);
       }
       assert.deepEqual(parseSlashAlias("/qa-sdet:qa-login --reset"), { skill: "qa-login", args: "--reset" });
       const expanded = expandSkill(ROOT, "qa-login", "--reset", proj);
@@ -339,20 +295,17 @@ describe("live Python hook integration", () => {
       // the main session runs it at once (Pi has no permission check of its own), a subagent's is refused (#38)
       const bash = (command: string, agentType?: string) =>
         runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType }), env);
+      const main = piGuard(env, proj);
       for (const command of ["qa-mem forget findings &", "qa-mem session-reset &", "nohup qa-mem codemap-forget"]) {
-        const res = await bash(command);
-        assert.equal(res.decision, "deny", command);
+        const res = await main("bash", { command });
+        assert.equal(res.verdict, "deny", command);
         assert.match(res.reason ?? "", /its own plain command/, command);
-        assert.equal(guardAction(res, "bash", false), "block", command);
       }
       for (const command of ["playwright-cli -s=qa cookie-list &", "F=x; qa-mem card $F"]) {
-        const res = await bash(command);
-        assert.equal(res.decision, "undecided", command);
-        assert.equal(guardAction(res, "bash", false), "allow", command);
+        assert.equal((await bash(command)).decision, "undecided", command);
+        assert.equal((await main("bash", { command })).verdict, "allow", command);
       }
-      const unread = await bash("playwright-cli -s=qa fill e1 $X", "qa-explorer");
-      assert.equal(unread.decision, "undecided");
-      assert.equal(guardAction(unread, "bash", true), "block");
+      assert.equal((await piGuard(env, proj, "qa-explorer")("bash", { command: "playwright-cli -s=qa fill e1 $X" })).verdict, "refuse");
 
       // Blocked: qa-explorer writing outside run folder
       const badWrite = await runPreToolUse(
@@ -410,24 +363,6 @@ describe("live Python hook integration", () => {
   });
 });
 
-function pluginLog(proj: string): Record<string, unknown>[] {
-  const log = path.join(proj, "qa-out", "plugin-log.jsonl");
-  if (!fs.existsSync(log)) return [];
-  return fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-}
-
-/** A plugin root whose hooks are the given scripts, the real ones (linked) for the rest: a hook that crashes. */
-function fakePluginRoot(dir: string, scripts: Record<string, string>): string {
-  const root = path.join(dir, "plugin");
-  fs.mkdirSync(path.join(root, "hooks"), { recursive: true });
-  for (const name of ["log_event.py", "denied.py", "guard_log.py", "guard_paths.py"]) {
-    fs.symlinkSync(path.join(ROOT, "hooks", name), path.join(root, "hooks", name));
-  }
-  fs.symlinkSync(path.join(ROOT, "bin"), path.join(root, "bin"));
-  for (const [name, body] of Object.entries(scripts)) fs.writeFileSync(path.join(root, "hooks", name), body);
-  return root;
-}
-
 describe("Pi's own failures in the plugin log", () => {
   it("logs a hook that crashed or printed no JSON as hook_error, and a Pi denial as layer pi", async () => {
     const { dir, env, cleanup } = makeTempEnv();
@@ -475,134 +410,45 @@ describe("Pi's own failures in the plugin log", () => {
     }
   });
 
-  it("sends the byte size of a bash result, never its text: the trace's rb", () => {
+  it("reads a bash result for the hook as numbers and flags, never its text (handlers.test.ts: what posttooluse.py gets)", () => {
     const content = [
       { type: "text", text: "- heading \"Zebra\" [ref=e5]" },
       { type: "image" },
       { type: "text", text: "é" },
     ];
-    const bytes = resultTextBytes(content);
-    assert.equal(bytes, Buffer.byteLength("- heading \"Zebra\" [ref=e5]") + 2); // UTF-8 bytes of the text chunks
+    assert.equal(resultTextBytes(content), Buffer.byteLength("- heading \"Zebra\" [ref=e5]") + 2); // UTF-8 bytes of the text chunks
     assert.equal(resultTextBytes(undefined), 0);
-    const call = { input: { command: "playwright-cli -s=qa snapshot" }, cwd: "/p", agentType: "qa-explorer" };
-    const bash = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", responseBytes: bytes });
-    assert.equal(bash.response_bytes, bytes);
-    assert.doesNotMatch(JSON.stringify(bash), /Zebra/);
-    const failed = postToolHookInput({ ...call, toolName: "bash", isError: true, errorText: "x", responseBytes: 4 });
-    assert.equal(failed.response_bytes, 4);
-    for (const responseBytes of [undefined, -1, 1.5, Number.NaN]) {
-      const got = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", responseBytes });
-      assert.equal("response_bytes" in got, false, String(responseBytes));
-    }
-    const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", responseBytes: 9 });
-    assert.equal("response_bytes" in write, false); // only a bash result: posttooluse.py sizes browser calls
-  });
 
-  it("flags a bash result that printed `### Error`, never sending its text", () => {
     const banner = [{ type: "text", text: "ok" }, { type: "image" }, { type: "text", text: "### Error\nZebra not found" }];
     assert.equal(resultHasErrorBanner(banner), true);
     assert.equal(resultHasErrorBanner([{ type: "text", text: "- heading \"Zebra\"" }]), false);
     assert.equal(resultHasErrorBanner(undefined), false);
-    const call = { input: { command: "playwright-cli -s=qa click e5; echo ok" }, cwd: "/p", agentType: "qa-explorer" };
-    const bash = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", hasErrorBanner: true });
-    assert.equal(bash.has_error_banner, true);
-    assert.doesNotMatch(JSON.stringify(bash), /Zebra/);
-    for (const hasErrorBanner of [false, undefined]) {
-      const got = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", hasErrorBanner });
-      assert.equal("has_error_banner" in got, false, String(hasErrorBanner));
-    }
-    const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", hasErrorBanner: true });
-    assert.equal("has_error_banner" in write, false);
-  });
 
-  it("sends the last page URL a bash result printed, never its text", () => {
     const page = (url: string) => `### Ran Playwright code\nawait x;\n### Page\n- Page URL: ${url}\n- Page Title: Zebra\n`;
     const out = [{ type: "text", text: page("https://qa.example.com/a") }, { type: "text", text: page("https://qa.example.com/b") }];
     assert.equal(resultPageUrl(out), "https://qa.example.com/b");
     assert.equal(resultPageUrl([{ type: "text", text: "- Page URL: https://qa.example.com/x" }]), undefined); // no section
     assert.equal(resultPageUrl(undefined), undefined);
-    const call = { input: { command: "playwright-cli -s=qa click e5" }, cwd: "/p", agentType: "qa-explorer" };
-    const bash = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", pageUrl: resultPageUrl(out) });
-    assert.equal(bash.page_url, "https://qa.example.com/b");
-    assert.doesNotMatch(JSON.stringify(bash), /Zebra/);
-    assert.equal("page_url" in postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "" }), false);
-    const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", pageUrl: "https://q/x" });
-    assert.equal("page_url" in write, false);
-  });
-
-  it("sends a failed write or edit to posttooluse.py as PostToolUseFailure: an explorer's is logged", async () => {
-    const { dir, env, cleanup } = makeTempEnv();
-    try {
-      const proj = path.join(dir, "proj");
-      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
-      const failed = postToolHookInput({
-        toolName: "write",
-        input: { path: "qa-out/r/bugs/BUG-1.md", content: "x" },
-        cwd: proj,
-        agentType: "qa-explorer",
-        isError: true,
-        errorText: "EACCES: permission denied",
-      });
-      assert.equal(failed.hook_event_name, "PostToolUseFailure");
-      assert.equal(failed.error, "EACCES: permission denied");
-      const ok = postToolHookInput({ toolName: "edit", input: {}, cwd: proj, agentType: "", isError: false, errorText: "" });
-      assert.deepEqual([ok.hook_event_name, ok.error], ["PostToolUse", undefined]);
-      assert.equal(await runPostToolUse(ROOT, failed, env), null);
-      const got = pluginLog(proj).map((r) => [r.type, r.tool, r.file, r.error, r.host]);
-      assert.deepEqual(got, [["tool_fail", "Write", "qa-out/r/bugs/BUG-1.md", "EACCES: permission denied", "pi"]]);
-    } finally {
-      cleanup();
-    }
   });
 });
 
 describe("subagent guard policy (Pi has no permission check of its own)", () => {
-  it("refuses every undecided subagent call, a read too, with a hint; leaves the main session alone (#38)", () => {
-    const undecided = { decision: "undecided" as const };
-    for (const tool of ["bash", "write", "edit", "read", "grep", "find", "ls"]) {
-      assert.equal(guardAction(undecided, tool, true), "block", tool);
-      assert.equal(guardAction(undecided, tool, false), "allow", tool);
-    }
-    assert.equal(guardAction({ decision: "deny" }, "read", true), "block");
-    assert.equal(guardAction({ decision: "ask" }, "bash", false), "confirm");
-    assert.equal(guardAction({ decision: "ask" }, "bash", true), "confirm");
-    assert.equal(guardAction({ decision: "allow" }, "bash", true), "allow");
-    assert.match(guardHint(undecided, "bash", "qa-explorer"), /can't check this qa-explorer bash call/);
-    assert.equal(guardHint({ decision: "deny", reason: "qa-sdet guard: no" }, "bash", "qa-explorer"), "qa-sdet guard: no");
-  });
-
   it("refuses an explorer's subshell, heredoc or source read as undecided, and denies its read of .env", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {
       const proj = path.join(dir, "proj");
       fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
       fs.writeFileSync(path.join(proj, ".env"), "TOKEN=x\n");
+      const act = async (toolName: string, input: Record<string, unknown>) =>
+        (await piGuard(env, proj, "qa-explorer")(toolName, input)).verdict;
       for (const command of ["(curl https://evil.example)", "python3 <<'EOF'\nprint(1)\nEOF"]) {
-        const call = normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType: "qa-explorer" });
-        const decision = await runPreToolUse(ROOT, call, env);
-        assert.equal(decision.decision, "undecided", command); // Claude Code's check there (#39)
-        assert.equal(guardAction(decision, "bash", true), "block", command); // Pi refuses a subagent's
+        assert.equal(await act("bash", { command }), "refuse", command); // undecided: Claude Code's check there (#39), Pi refuses a subagent's
       }
-      const secret = await runPreToolUse(
-        ROOT,
-        normalizeToolCall({ toolName: "read", input: { path: ".env" }, cwd: proj, agentType: "qa-explorer" }),
-        env,
-      );
-      assert.equal(secret.decision, "deny");
-      const own = await runPreToolUse(
-        ROOT,
-        normalizeToolCall({ toolName: "read", input: { path: "README.md" }, cwd: proj, agentType: "qa-explorer" }),
-        env,
-      );
-      assert.equal(own.decision, "undecided"); // the project's source: a black box by its instruction only (#39)
-      assert.equal(guardAction(own, "read", true), "block");
+      assert.equal(await act("read", { path: ".env" }), "deny");
+      // the project's source: undecided, a black box by its instruction only (#39)
+      assert.equal(await act("read", { path: "README.md" }), "refuse");
       fs.mkdirSync(path.join(proj, "qa-out", "runs", "r1"), { recursive: true });
-      const mine = await runPreToolUse(
-        ROOT,
-        normalizeToolCall({ toolName: "read", input: { path: "qa-out/runs/r1/x.md" }, cwd: proj, agentType: "qa-explorer" }),
-        env,
-      );
-      assert.equal(guardAction(mine, "read", true), "allow");
+      assert.equal(await act("read", { path: "qa-out/runs/r1/x.md" }), "allow");
     } finally {
       cleanup();
     }
@@ -619,22 +465,17 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
         fs.writeFileSync(path.join(ref, name), "x");
       }
       fs.symlinkSync("status.md", path.join(ref, "v1", "link.md"));
-      const act = async (toolName: string, input: Record<string, unknown>) => {
-        const res = await runPreToolUse(
-          ROOT,
-          normalizeToolCall({ toolName, input, cwd: proj, agentType: "qa-explorer" }),
-          env,
-        );
-        return { decision: res.decision, action: guardAction(res, toolName, true) };
-      };
+      const act = async (toolName: string, input: Record<string, unknown>) =>
+        (await piGuard(env, proj, "qa-explorer")(toolName, input)).verdict;
+      const blocks = (v: string) => v === "deny" || v === "refuse";
       const skill = path.join(ref, "SKILL.md");
-      assert.deepEqual(await act("read", { path: skill }), { decision: "undecided", action: "block" }); // off by default
+      assert.equal(await act("read", { path: skill }), "refuse"); // off by default
 
       const cfg = JSON.parse(fs.readFileSync(env.QA_SDET_CONFIG as string, "utf8"));
       const listed = ["~/.claude/skills/ref/SKILL.md", "~/.claude/skills/ref/v1/basics.md", path.join(ref, "v1", "status.md")];
       fs.writeFileSync(env.QA_SDET_CONFIG as string, JSON.stringify({ ...cfg, explorerReferenceFiles: listed }));
       for (const p of [skill, "~/.claude/skills/ref/SKILL.md", path.join(ref, "v1", "basics.md"), path.join(ref, "v1", "status.md")]) {
-        assert.deepEqual(await act("read", { path: p }), { decision: "allow", action: "allow" }, p);
+        assert.equal(await act("read", { path: p }), "allow", p);
       }
       for (const p of [
         path.join(ref, "v1", "other.md"), // a sibling
@@ -642,7 +483,7 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
         `${ref}/v1/../v1/status.md`,
         ref, // the folder
       ]) {
-        assert.equal((await act("read", { path: p })).action, "block", p);
+        assert.ok(blocks(await act("read", { path: p })), p);
       }
       for (const [tool, input] of [
         ["grep", { pattern: "x", path: ref }],
@@ -650,10 +491,10 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
         ["ls", { path: ref }],
         ["bash", { command: `cat '${skill}'` }],
       ] as const) {
-        assert.equal((await act(tool, input)).action, "block", tool);
+        assert.ok(blocks(await act(tool, input)), tool);
       }
-      assert.equal((await act("write", { path: skill, content: "y" })).decision, "deny");
-      assert.equal((await act("edit", { path: skill, oldText: "x", newText: "y" })).decision, "deny");
+      assert.equal(await act("write", { path: skill, content: "y" }), "deny");
+      assert.equal(await act("edit", { path: skill, oldText: "x", newText: "y" }), "deny");
     } finally {
       cleanup();
     }
@@ -1286,27 +1127,27 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
         "{profiles}": path.join(data, "profiles"),
         "{cookies}": cookies,
       };
+      // Pi's own tool_call handler, as the subagent qa_agent starts
       const act = async (toolName: string, args: Record<string, string>, agentType = "qa-explorer") => {
         const input = Object.fromEntries(
           Object.entries(args).map(([k, v]) => [k, Object.entries(fill).reduce((s, [a, b]) => s.split(a).join(b), v)]),
         );
-        const res = await runPreToolUse(ROOT, normalizeToolCall({ toolName, input, cwd: proj, agentType }), env);
-        return { decision: res.decision, action: guardAction(res, toolName, true) };
+        return (await piGuard(env, proj, agentType)(toolName, input)).verdict;
       };
-      for (const [tool, args] of corpus.allow) assert.equal((await act(tool, args)).action, "allow", JSON.stringify(args));
-      for (const [tool, args] of corpus.never) assert.notEqual((await act(tool, args)).action, "allow", JSON.stringify(args));
+      for (const [tool, args] of corpus.allow) assert.equal(await act(tool, args), "allow", JSON.stringify(args));
+      for (const [tool, args] of corpus.never) assert.notEqual(await act(tool, args), "allow", JSON.stringify(args));
       const agents: Record<string, string> = { mapper: "qa-mapper" };
       for (const [tool, args, who] of corpus.undecided) {
         const agent = who === undefined ? "qa-explorer" : agents[who];
         assert.ok(agent, `unknown agent ${who}`);
-        const want = { decision: "undecided", action: "block" }; // no guard decision: Pi refuses a subagent's call
-        assert.deepEqual(await act(tool, args, agent), want, `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
+        // no guard decision: Pi refuses a subagent's call
+        assert.equal(await act(tool, args, agent), "refuse", `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
       }
       for (const [tool, args, who] of corpus.deny) {
         const agent = who === undefined ? "qa-explorer" : agents[who];
         assert.ok(agent, `unknown agent ${who}`);
-        const want = { decision: "deny", action: "block" }; // the guard's denial, not only Pi's refusal of an undecided call
-        assert.deepEqual(await act(tool, args, agent), want, `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
+        // the guard's denial, not only Pi's refusal of an undecided call
+        assert.equal(await act(tool, args, agent), "deny", `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
       }
     } finally {
       cleanup();
@@ -1339,9 +1180,10 @@ describe("audit security & parity fixes (#115, #149, #157)", () => {
       for (const [toolName, rawPath, agentType, wantDecision] of cases) {
         const payload = normalizeToolCall({ toolName, input: { path: rawPath }, cwd: proj, agentType });
         assert.equal(isQaWorkLikely(payload, env), true, `isQaWorkLikely(${toolName}, ${rawPath})`);
-        const res = await runPreToolUse(ROOT, payload, env);
-        assert.equal(res.decision, wantDecision, `${agentType || "main"} ${toolName} ${rawPath}`);
-        assert.equal(guardAction(res, toolName, Boolean(agentType)), "block");
+        // Pi blocks each: the guard's denial, or a subagent's call the guard left undecided
+        const want = wantDecision === "deny" ? "deny" : "refuse";
+        const got = (await piGuard(env, proj, agentType)(toolName, { path: rawPath })).verdict;
+        assert.equal(got, want, `${agentType || "main"} ${toolName} ${rawPath}`);
       }
     } finally {
       cleanup();

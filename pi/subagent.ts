@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +11,6 @@ import {
   discoverSubagents,
   logPluginEvent,
   mapConcurrent,
-  parsePromptField,
   prependBinToPath,
   readQaConfig,
   resolveSubagentModel,
@@ -23,6 +21,7 @@ import {
   type SubagentRole,
   type SubagentUsage,
 } from "./bridge.ts";
+import { subagentEnv } from "./handlers.ts";
 
 const MAX_MAPPER_CONCURRENCY = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
@@ -88,24 +87,13 @@ function truncateText(text: string, maxBytes = DEFAULT_MAX_BYTES): string {
 }
 
 function childEnv(pluginRoot: string, cwd: string, role: SubagentRole, task: string, thinking?: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
+  return {
     ...process.env,
-    QA_SDET_SUBAGENT_EFFORT: thinking ?? "", // its agent_usage event says the effort it ran at
     PATH: prependBinToPath(pluginRoot, process.env.PATH),
     CLAUDE_PROJECT_DIR: cwd,
     QA_SDET_HOST: "pi",
-    QA_SDET_SUBAGENT: "1",
-    QA_SDET_AGENT_TYPE: role,
-    QA_SDET_AGENT_ID: crypto.randomUUID(),
+    ...subagentEnv({ role, task, effort: thinking }), // who it is: the handlers in its own process read it back
   };
-  if (role === "qa-explorer") {
-    const brief = parsePromptField(task, "brief");
-    if (brief) env.QA_SDET_BRIEF = brief;
-  } else {
-    const out = parsePromptField(task, "out");
-    if (out) env.QA_SDET_MAPPER_OUT = out;
-  }
-  return env;
 }
 
 type RegistryModel = { provider: string; id: string; reasoning?: boolean; input?: unknown; thinkingLevelMap?: unknown };
