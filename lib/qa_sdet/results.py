@@ -1562,17 +1562,19 @@ def set_aside_evidence(run_dir: str | Path, case_ids: list[str], all_ids: Iterab
     case, owned by a given case and not a longer sibling id: run_folder.image_owner)
     moved into the data folder's prior-evidence/ (run_folder.prior_evidence), over an older attempt's there: the
     report and the stop check find a case's images by name, and an earlier attempt's are no evidence of this one. A
-    case held back is not given, so its images stay."""
+    case held back is not given, so its images stay. A link in the place of prior-evidence/ or the data folder, or a
+    file in the place of prior-evidence/, is never followed or written over: the images stay where they are (found by
+    audit: a linked prior-evidence/ took a case's image out of the run folder, over a file outside it)."""
     ev, aside = run_folder.evidence_dir(run_dir), run_folder.prior_evidence(run_dir)
     given = [c for c in case_ids if c]
-    if not given or not ev.is_dir() or ev.is_symlink():
+    if not given or not ev.is_dir() or ev.is_symlink() or not _aside_safe(run_dir, aside):
         return
     given_low = {c.lower() for c in given}
     all_owners = tuple(dict.fromkeys([*given, *(all_ids if all_ids is not None else _plan_case_ids(run_dir))]))
     owned = lambda name: (o := run_folder.image_owner(name, all_owners)) is not None and o.lower() in given_low
     found = [p for p in ev.iterdir() if owned(p.name)]
     lent = {p.name for p in found if _lent(p, aside)}  # carry_prior put them back: that result is still the one kept
-    if aside.is_dir() and not aside.is_symlink():  # an older attempt's images of a result no longer kept
+    if aside.is_dir():  # an older attempt's images of a result no longer kept
         for q in aside.iterdir():
             if q.name not in lent and owned(q.name):
                 q.unlink(missing_ok=True)
@@ -1580,26 +1582,76 @@ def set_aside_evidence(run_dir: str | Path, case_ids: list[str], all_ids: Iterab
         aside.mkdir(exist_ok=True)
     for p in found:
         if p.name in lent:
-            p.unlink()  # its copy aside is the same file
+            p.unlink()  # its copy aside is the same file, or the same image copied
         else:
             os.replace(p, aside / p.name)
 
 
+def _aside_safe(run_dir: str | Path, aside: Path) -> bool:
+    """Whether prior-evidence/ may be read and written: neither it nor the data folder is a link, and it is a folder
+    or not there yet."""
+    return (
+        not run_folder.data(run_dir).is_symlink() and not aside.is_symlink() and (aside.is_dir() or not aside.exists())
+    )
+
+
 def _lent(p: Path, aside: Path) -> bool:
-    """Whether evidence image `p` is the very file kept aside under its name (put back by carry_prior, linked)."""
+    """Whether evidence image `p` is the very image kept aside under its name, put back by carry_prior (_lend): the
+    same file, or, on a disk with no hard links, its copy (the same size, time and bytes; a new image has its own
+    time)."""
+    q = aside / p.name
+    with contextlib.suppress(OSError):
+        if os.path.samefile(p, q):
+            return True
+        if p.is_symlink() or q.is_symlink():
+            return False
+        a, b = p.stat(), q.stat()
+        return a.st_size == b.st_size and a.st_mtime_ns == b.st_mtime_ns and p.read_bytes() == q.read_bytes()
+    return False
+
+
+def _lend(q: Path, p: Path) -> None:
+    """Evidence image `p` as image `q` kept aside, which stays there for the next dispatch: linked, else (a disk with
+    no hard links) copied with its time, so _lent knows it (found by audit: with no link, the kept result's only image
+    stayed aside, and the next dispatch giving the case removed it). Nothing is written over a file at `p`, no link is
+    followed, and a copy that fails leaves nothing; best effort."""
     try:
-        return os.path.samefile(p, aside / p.name)
+        os.link(q, p)
+        return
+    except FileExistsError:
+        return
     except OSError:
-        return False
+        pass
+    import shutil  # only a disk with no hard links needs it
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        src = os.open(q, os.O_RDONLY | nofollow)
+    except OSError:
+        return
+    with os.fdopen(src, "rb") as image:
+        try:
+            dst = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+        except OSError:
+            return  # one there now: this attempt's
+        try:
+            with os.fdopen(dst, "wb") as out:
+                shutil.copyfileobj(image, out)
+        except OSError:
+            p.unlink(missing_ok=True)  # a part of an image is no image
+            return
+    with contextlib.suppress(OSError):
+        shutil.copystat(q, p, follow_symlinks=False)
 
 
 def _put_back(run_dir: str | Path, kept: set[str], ran: set[str]) -> None:
     """carry_prior's images of the cases given again (set_aside_evidence moved them aside): a case whose earlier result
-    it keeps gets that attempt's images back, linked from prior-evidence/ (the copy there stays for the next dispatch),
-    each under a name this attempt left free; a case run again since gives back any it got, so only this attempt's
-    images show. The stop hook merges while its explorer may go on: a case it runs after is a case run again."""
+    it keeps gets that attempt's images back from prior-evidence/ (_lend: linked or copied, the image there stays for
+    the next dispatch), each under a name this attempt left free; a case run again since gives back any it got, so
+    only this attempt's images show. The stop hook merges while its explorer may go on: a case it runs after is a case
+    run again."""
     ev, aside = run_folder.evidence_dir(run_dir), run_folder.prior_evidence(run_dir)
-    if not (kept or ran) or not aside.is_dir() or aside.is_symlink() or not ev.is_dir() or ev.is_symlink():
+    if not (kept or ran) or not aside.is_dir() or not _aside_safe(run_dir, aside) or not ev.is_dir() or ev.is_symlink():
         return
     all_owners = tuple(dict.fromkeys([*kept, *ran, *_plan_case_ids(run_dir)]))
     kept_low, ran_low = {c.lower() for c in kept}, {c.lower() for c in ran}
@@ -1607,9 +1659,7 @@ def _put_back(run_dir: str | Path, kept: set[str], ran: set[str]) -> None:
         p = ev / q.name
         owner = (run_folder.image_owner(q.name, all_owners) or "").lower()
         if owner in kept_low and not p.exists() and not p.is_symlink():
-            # no link on this disk: the kept result shows no image, never a wrong one
-            with contextlib.suppress(OSError):
-                os.link(q, p)
+            _lend(q, p)
         elif owner in ran_low and _lent(p, aside):
             p.unlink()
 

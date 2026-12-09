@@ -1090,6 +1090,74 @@ class CarryPrior(Rendering):
         self.assertEqual(self.listed(d, "TC-1"), [])
         self.assertEqual((run_folder.prior_evidence(d) / "TC-1.png").read_bytes(), b"earlier TC-1.png")
 
+    def no_link(self):
+        """A disk with no hard links: os.link fails as it does on such a filesystem."""
+        import errno
+        import os
+
+        return mock.patch.object(os, "link", side_effect=OSError(errno.EPERM, "Operation not permitted"))
+
+    def test_with_no_hard_links_a_kept_result_gets_a_copy_of_its_image(self):
+        """Found by audit: where os.link fails, a kept result's image stayed only in prior-evidence/ (the run file
+        still citing evidence/TC-1.png), and the next dispatch giving the case removed it from there too."""
+        fail = {"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9", "evidence": "evidence/TC-1.png"}
+        f = self.earlier(["TC-1"], cases=[fail])
+        d, aside = f.parent.parent, run_folder.prior_evidence(f.parent.parent)
+        self.images(d, "TC-1.png")
+        not_reached = [{"id": "TC-1", "status": "NOT_RUN", "notes": "not reached"}]
+        with self.no_link():
+            for _ in range(3):  # dispatched again and again, its earlier FAIL the result kept each time
+                results.set_aside_evidence(d, ["TC-1"])  # the dispatch
+                self.assertEqual(self.listed(d, "TC-1"), [])
+                self.assertEqual((aside / "TC-1.png").read_bytes(), b"earlier TC-1.png")
+                doc = self.merged(f, cases=not_reached)
+                self.assertEqual(doc["cases"][0]["status"], "FAIL")
+                self.assertEqual((d / "evidence/TC-1.png").read_bytes(), b"earlier TC-1.png")
+                self.assertEqual(results.evidence_gaps(doc["cases"], d), [])
+                prior = {"given": ["TC-1"], "ran": "2026-11-20", "run": doc}
+                run_folder.prior(d, "form").write_text(json.dumps(prior))
+
+    def test_with_no_hard_links_a_copy_put_back_goes_again_once_the_case_runs(self):
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
+        d = f.parent.parent
+        self.images(d, "TC-1.png")
+        with self.no_link():
+            results.set_aside_evidence(d, ["TC-1"])
+            f.write_text(json.dumps({**RUN1, "run_id": "r2", "status": "INCOMPLETE", "cases": []}))
+            results.carry_prior(d, "form", keep=True)  # the stop hook: TC-1 not reached yet
+            self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1.png"])
+            self.images(d, "TC-1-new.png", data=b"this attempt's")  # the explorer, sent back, runs TC-1
+            self.merged(f, cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
+        self.assertEqual(self.listed(d, "TC-1"), ["evidence/TC-1-new.png"])
+        self.assertEqual((run_folder.prior_evidence(d) / "TC-1.png").read_bytes(), b"earlier TC-1.png")
+
+    def test_a_linked_or_planted_prior_evidence_folder_is_never_followed(self):
+        """Found by audit: mkdir(exist_ok) and os.replace followed a linked prior-evidence/, moving a case's image out
+        of the run folder over a file outside it. A link there, or a file in its place, leaves the images where they
+        are; so does a linked data folder."""
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "PROJ-9"}])
+        d = f.parent.parent
+        aside, data = run_folder.prior_evidence(d), run_folder.data(d)
+        self.images(d, "TC-1.png")
+        outside = self.t / "outside"
+        outside.mkdir()
+        (outside / "TC-1.png").write_bytes(b"not the run's")
+        aside.symlink_to(outside)
+        results.set_aside_evidence(d, ["TC-1"])
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["TC-1.png"])
+        self.assertEqual((outside / "TC-1.png").read_bytes(), b"not the run's")
+        self.assertEqual((d / "evidence/TC-1.png").read_bytes(), b"earlier TC-1.png")
+        aside.unlink()
+        aside.write_text("planted")
+        results.set_aside_evidence(d, ["TC-1"])  # no folder made over it, nothing raised
+        self.assertEqual((aside.read_text(), (d / "evidence/TC-1.png").read_bytes()), ("planted", b"earlier TC-1.png"))
+        aside.unlink()
+        data.rename(self.t / "data-elsewhere")
+        data.symlink_to(self.t / "data-elsewhere")
+        results.set_aside_evidence(d, ["TC-1"])
+        self.assertFalse((self.t / "data-elsewhere/prior-evidence").exists())
+        self.assertEqual((d / "evidence/TC-1.png").read_bytes(), b"earlier TC-1.png")
+
     def test_123_sibling_hyphenated_case_ids_do_not_collide_on_evidence(self):
         """#123: TC-1-2.png / TC-1-2-after.png and sibling TC-1-a.png must not belong to TC-1 or be moved aside with it."""
         d = self.rundir("t123", plan={"cases": [{"id": "TC-1"}, {"id": "TC-1-2"}, {"id": "TC-1-a"}]})
