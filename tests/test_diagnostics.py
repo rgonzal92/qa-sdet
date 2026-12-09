@@ -479,6 +479,42 @@ class Dedup(unittest.TestCase):
         self.assertEqual([e["ts"][17:19] for e in kept], ["10", "20", "30", "40"])
         self.assertEqual(dg.analyze(events).deduped_tool_fails, 1)
 
+    def test_dedup_tool_fails_buckets_by_cmd_and_parses_epochs_linearly(self):
+        from unittest import mock
+
+        cmds = ("case", "record", "finish", "card", "report")
+        events = []
+        for i in range(100):
+            c = cmds[i % len(cmds)]
+            sec = i * 5
+            events.append(ev("tool_fail", sec=sec, cmd=f"qa-mem {c} /r --slug s{i}", run="r", slug=f"s{i}"))
+            events.append(ev("cli_error", sec=sec + 1, cmd=c, run="r", slug=f"s{i}"))
+        # extra edge cases: duplicate within 2s (only 1 cli_error matches), slug mismatch, malformed ts, unhashable cmd
+        events.extend(
+            [
+                ev("tool_fail", sec=600, cmd="qa-mem case /r --slug a", run="r", slug="a"),
+                ev("tool_fail", sec=601, cmd="qa-mem case /r --slug a", run="r", slug="a"),
+                ev("cli_error", sec=600, cmd="case", run="r", slug="a"),
+                ev("tool_fail", sec=610, cmd="qa-mem case /r --slug a", run="r", slug="a"),
+                ev("cli_error", sec=610, cmd="case", run="r", slug="b"),
+                {"ts": "not-a-date", "v": V, "type": "tool_fail", "cmd": "qa-mem case /r"},
+                {"ts": "2026-12-01T10:15:00Z", "v": V, "type": "cli_error", "cmd": ["unhashable"]},
+            ]
+        )
+        orig = dg._epoch
+        calls = 0
+
+        def spy(e):
+            nonlocal calls
+            calls += 1
+            return orig(e)
+
+        with mock.patch.object(dg, "_epoch", side_effect=spy):
+            kept, shadowed = dg.dedup_tool_fails(events)
+        self.assertEqual(shadowed, 101)
+        self.assertEqual(len(kept), 3)  # second sec=601 twin, slug-mismatch sec=610, malformed ts
+        self.assertLessEqual(calls, len(events))
+
 
 class Runs(unittest.TestCase):
     def test_events_join_their_run_by_run_id_or_run_and_slug(self):

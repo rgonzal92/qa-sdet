@@ -447,6 +447,7 @@ def _close(session, env, cfg=None):
 
 PROC = Path("/proc")  # where a hung browser's processes are found (tests point it at a fake one)
 STOP_GRACE = 3.0  # seconds a SIGTERM gets to let the browser write its cookies and storage before SIGKILL
+KILL_GRACE = 1.0  # seconds to wait for /proc/<pid> teardown after SIGKILL
 
 
 def _profile_pids(profile: Path) -> list[int]:
@@ -483,14 +484,23 @@ def _force_stop_profile(profile: Path) -> bool:
         time.sleep(0.1)
         pids = [p for p in pids if (PROC / str(p)).exists()]
     still = set(_profile_pids(profile)) if pids else set()  # a pid freed and reused meanwhile is someone else's
+    killed_pids = []
     for pid in pids:
         if pid in still:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
-    return not [p for p in pids if (PROC / str(p)).exists()]
+            killed_pids.append(pid)
+    pids = [p for p in killed_pids if (PROC / str(p)).exists()]
+    if pids:
+        end = time.monotonic() + KILL_GRACE
+        while pids and time.monotonic() < end:
+            time.sleep(0.05)
+            pids = [p for p in pids if (PROC / str(p)).exists()]
+    return not pids
 
 
 CLOSE_SECONDS = 60
+OPEN_SECONDS = 90
 
 
 def close_qa_safely(cfg=None, reason="") -> str:
@@ -499,17 +509,22 @@ def close_qa_safely(cfg=None, reason="") -> str:
     from . import plugin_log  # ops sits below this module
 
     cfg = _cfg(cfg)
-    open_stamp().unlink(missing_ok=True)
     was_open = session_open("qa")
-    ok, why = pw(["close"], CLOSE_SECONDS)
-    if not ok and "timed out" in why:
-        killed = _force_stop_profile(profile_dir(cfg))
-        plugin_log.notice(None, "browser_close_hung", {"killed": killed, "targeted": True})
-        said = "browser close hung: stopped" if killed else "browser close hung; could not stop it"
-    else:
-        if session_open("qa"):  # opened from another workspace
+    try:
+        ok, why = pw(["close"], CLOSE_SECONDS)
+        hung = not ok and "timed out" in why
+        if not hung and session_open("qa"):  # opened from another workspace
+            was_open = True
             _close("qa", pw_env(), cfg)
-        said = "browser closed" if ok or was_open else "no browser open"
+            hung = os.name != "nt" and session_open("qa")
+        if hung:
+            killed = _force_stop_profile(profile_dir(cfg))
+            plugin_log.notice(None, "browser_close_hung", {"killed": killed, "targeted": True})
+            said = "browser close hung: stopped" if killed else "browser close hung; could not stop it"
+        else:
+            said = "browser closed" if ok or was_open else "no browser open"
+    finally:
+        open_stamp().unlink(missing_ok=True)
     if reason and said != "no browser open":
         plugin_log.notice(None, "session_closed", {"reason": reason})
     return said
@@ -536,9 +551,12 @@ def _open_locked(cfg, url, session, headed, settle, user_agent):
         try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
             # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't
             # write
-            r = pw_run(browser_cmd(session, headed, url, browser, profile, idle), env)  # NOSONAR
+            r = pw_run(browser_cmd(session, headed, url, browser, profile, idle), env, OPEN_SECONDS)  # NOSONAR
         except OSError as e:
             print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
+            return 2, None
+        except subprocess.TimeoutExpired:
+            print(f"browser tool failed: playwright-cli open timed out after {OPEN_SECONDS}s", file=sys.stderr)
             return 2, None
         if closed or "browser is already in use" not in f"{r.stderr}\n{r.stdout}".lower():
             break
@@ -1134,7 +1152,7 @@ def session_check(record=False, read_build=False, keep_open=False):
         for attempt in range(2):
             if attempt or not warm_start(cfg, base_url, env):
                 if session_open("qa"):
-                    close_qa(env, cfg)
+                    close_qa_safely(cfg)
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc = browser_open(base_url, settle=None if keep_open else 0)
                 if rc:
@@ -1261,7 +1279,7 @@ def start_page(cfg, hosts, url, settle=None, looks=()):
     for attempt in range(2):
         if attempt or settle is not None or not warm_start(cfg, url, env):
             if session_open("qa"):
-                close_qa(env, cfg)
+                close_qa_safely(cfg)
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 rc = browser_open(url, settle=settle)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -327,7 +328,7 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
         mutation = {"mutation": True, "query": False}.get(_body_kinds(h.raw).get(index, ""))
     is_rpc = bool(RPC_PATH.search(path))
     is_write_method = line is not None and line.group(2) in probe.API_WRITES
-    rpc_unknown = is_rpc and mutation is None and not op and is_write_method
+    rpc_unknown = is_rpc and mutation is None and is_write_method
     write = (bool(mutation) or rpc_unknown) if is_rpc else is_write_method
     no_body = text is None or (not text.strip() and 200 <= status < 300 and status not in (204, 205))
     findings = None if no_body else [scrub.redact(f) for f in body_verdict(text, path, status, write)]
@@ -472,24 +473,27 @@ def save_signals(run_dir: Path, slug: str, triaged: Triage | None = None) -> lis
     )
 
 
-def _sweep_one(index: str, path: str, url: str, deadline: float) -> tuple[str, str, bool | None, str]:
+def _sweep_one(index: str, path: str, url: str, deadline: float | None) -> tuple[str, str, bool | None, str]:
     """Read one call's request and response bodies from the browser (no shared-state mutation, no file unlink).
     Returns (status, op, mutation, raw_body): status is 'skipped' when `deadline` expired before starting, 'ok' when
     settled unread (credential operation) or response-body succeeded, or 'unread' when response-body failed."""
-    if time.monotonic() >= deadline:
+    if deadline is not None and time.monotonic() >= deadline:
         return "skipped", "", None, ""
+    timeout = lambda: (
+        SWEEP_CALL_SECONDS if deadline is None else max(1.0, min(SWEEP_CALL_SECONDS, deadline - time.monotonic()))
+    )
     op: str = ""
     mutation: bool | None = None
     body: str = "{}"  # (a sign-in or profile operation is settled as an empty answer, unread)
     if RPC_PATH.search(path):
-        ok, sent = session.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
+        ok, sent = session.pw(["--raw", "request-body", index], timeout())
         op, mutation = _gql_operation(sent) if ok else ("", None)
         said, kind = (
             _url_operation(url) if url and (not op or mutation is None) else ("", None)
         )  # a GET: the URL says it
         op, mutation = op or said, kind if mutation is None else mutation
     if not probe.credential_call(path, op):
-        ok, body = session.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
+        ok, body = session.pw(["--raw", "response-body", index], timeout())
         if not ok:
             return "unread", op, mutation, body
     return "ok", op, mutation, body
@@ -605,17 +609,20 @@ def _sent_url(url):
 
 
 def _probes(run_dir, slug):
-    """The requests `qa-mem api-probe` sent in this run ([method, url, status]), and the URLs of those that failed."""
-    probes = []  # [method, url, status] of the requests `qa-mem api-probe` sent (probe._note_probe): the explorer's own
+    """The requests `qa-mem api-probe` sent in this run (Counter of (method, url, status)), and the URLs of those that
+    failed."""
+    probes: Counter[tuple[str, str, str]] = Counter()
+    probe_failed: set[str] = set()
     for line in results.read_text(run_folder.browser_file(run_dir, slug, "probes")).splitlines():
         try:
             p = json.loads(line)
-            probes.append([str(p["method"]), scrub.redact(str(p["url"])), str(p["status"])])
+            method, url, status = str(p["method"]), _sent_url(_redacted(str(p["url"]))), str(p["status"])
         except (ValueError, KeyError, TypeError):
             continue
-    # the console names these too, as the browser sent them
-    probe_failed = {_sent_url(url) for _, url, status in probes if status == "FAILED"}
-    return [[m, _sent_url(url), status] for m, url, status in probes], probe_failed
+        probes[(method, url, status)] += 1
+        if status == "FAILED":  # the console names these too, as the browser sent them
+            probe_failed.add(url)
+    return probes, probe_failed
 
 
 CONSOLE_SOURCE = re.compile(r"\s+@\s+(\S*)$")  # the end of a [LEVEL] message: " @ <source>:<line>"
@@ -654,9 +661,9 @@ def console_errors(text):
 
 
 def _redacted(text):
-    """A signal log's text as triage reads it: secrets masked as the file scrub masks a log (scrub.redact_evidence,
-    then the values JSON keys name), so a triage made before the scrub shows none."""
-    return scrub.redact_json_text(scrub.redact_evidence(text))
+    """A signal log's text as triage reads it: secrets masked as the file scrub masks a log (scrub.redact_evidence
+    already runs redact and redact_json_text), so a triage made before the scrub shows none."""
+    return scrub.redact_evidence(text)
 
 
 def _console_errors(run_dir, slug, probe_failed, found):
@@ -731,9 +738,13 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
             observed.update(_observed(method, path, url, code, names.get(index), hosts))
         shape = core.mask_ids(path) or path
         refused = code.startswith("4")  # the server said no: the call changed nothing
-        if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
-            probes.remove([method, _sent_url(url), code])
-            continue
+        if probes:
+            probe_key = (method, _sent_url(url), code)
+            if probes[probe_key]:  # one log line for each probe: the page's own calls stay
+                probes[probe_key] -= 1
+                if not probes[probe_key]:
+                    del probes[probe_key]
+                continue
         if hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts):
             third += code == "FAILED" or int(code) >= 400
             continue
@@ -780,7 +791,7 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
         elif notes:
             found.setdefault(f"{method} {shown} → {code}{notes}", [(method, shown), 0, index])[1] += 1
         elif index not in checked and index not in gone and not otel:
-            seen_2xx.append((method, path, shape, index))
+            seen_2xx.append((method, path, shape, index, op_name))
     for (method, shape, q), (n, index) in calls.items():
         if n >= STORM_CALLS:
             loop_path = f"{shape}?{q}" if q else shape
@@ -801,18 +812,22 @@ def triage_signals(run_dir, slug, run, hosts=None, log=None) -> Triage:
         else w.lower() in named or json.dumps(w, ensure_ascii=False)[1:-1].lower() in named
     )
     rank = lambda c: 0 if RPC_PATH.search(c[1]) else 1
-    suspects = {}
-    for method, path, shape, index in sorted(
+    suspects: dict[tuple[str, str], str] = {}
+    for method, path, shape, index, _op in sorted(
         (
             c
             for c in seen_2xx
-            if (RPC_PATH.search(c[1]) or c[0] in probe.API_WRITES)
-            and not probe.credential_call(c[1], names.get(c[3], ""))
+            if (RPC_PATH.search(c[1]) or c[0] in probe.API_WRITES) and not probe.credential_call(c[1], c[4])
         ),
         key=rank,
     ):
-        if (method, shape) not in checked_shapes and not explained((method, path)):
-            suspects.setdefault((method, shape), index)
+        key = (method, shape)
+        if key in checked_shapes or key in suspects:
+            continue
+        if not explained((method, path)):
+            suspects[key] = index
+            if len(suspects) >= SUSPECT_200_SHOWN:
+                break
     return Triage(
         app=[(key, n, index) for key, (what, n, index) in found.items() if not explained(what)],
         third_party=third,

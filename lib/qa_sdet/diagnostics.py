@@ -167,26 +167,36 @@ def _epoch(e: JsonObj) -> float | None:
         return None
 
 
-def _mirrors(fail: JsonObj, error: JsonObj) -> bool:
-    """Whether a cli_error is the failed `qa-mem` call a tool_fail logged (its command, within DEDUP_SECONDS, of
-    the same run and page when both name them)."""
-    cmd = str(fail.get("cmd") or "")
-    m = _BARE_QA_MEM.match(cmd)
-    t, u = _epoch(fail), _epoch(error)
-    if not m or _CHAINED.search(cmd) or error.get("cmd") != m.group(1) or t is None or u is None:
-        return False
-    same = all(not (fail.get(k) and error.get(k)) or fail[k] == error[k] for k in ("run", "slug"))
-    return same and abs(t - u) <= DEDUP_SECONDS
-
-
 def dedup_tool_fails(events: list[JsonObj]) -> tuple[list[JsonObj], int]:
     """(the tool_fail events, without each that mirrors a cli_error, how many went). A failing `qa-mem` call is logged
     twice, by usage.log_cli_error and by the PostToolUseFailure hook (which also sees calls that never reached qa-mem);
-    each cli_error stands for one tool_fail."""
-    errors = [e for e in events if e.get("type") == "cli_error"]
-    kept, used = [], set()
+    each cli_error stands for one tool_fail (same command, within DEDUP_SECONDS, and same run/slug when both name
+    them)."""
+    by_cmd: dict[str, list[tuple[int, float, JsonObj]]] = defaultdict(list)
+    for i, c in enumerate(e for e in events if e.get("type") == "cli_error"):
+        cmd_name = c.get("cmd")
+        if isinstance(cmd_name, str) and (u := _epoch(c)) is not None:
+            by_cmd[cmd_name].append((i, u, c))
+    kept: list[JsonObj] = []
+    used: set[int] = set()
     for e in (x for x in events if x.get("type") == "tool_fail"):
-        twin = next((i for i, c in enumerate(errors) if i not in used and _mirrors(e, c)), None)
+        cmd = str(e.get("cmd") or "")
+        m = _BARE_QA_MEM.match(cmd)
+        if not m or _CHAINED.search(cmd) or not (bucket := by_cmd.get(m.group(1))) or (t := _epoch(e)) is None:
+            kept.append(e)
+            continue
+        run, slug = e.get("run"), e.get("slug")
+        twin = next(
+            (
+                i
+                for i, u, c in bucket
+                if i not in used
+                and abs(t - u) <= DEDUP_SECONDS
+                and (not (run and c.get("run")) or run == c["run"])
+                and (not (slug and c.get("slug")) or slug == c["slug"])
+            ),
+            None,
+        )
         if twin is None:
             kept.append(e)
         else:

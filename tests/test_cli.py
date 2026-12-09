@@ -362,6 +362,33 @@ class Launcher(unittest.TestCase):
         for loaded in ("report", "doctor", "ops", "scan"):
             self.assertNotIn(f"qa_sdet.{loaded}'", r.stdout)
 
+    def test_cli_run_and_cli_memory_handlers_are_disjoint_and_cover_commands(self):
+        from qa_sdet import cli as cli_entry
+        from qa_sdet import cli_memory, cli_run
+
+        self.assertEqual(set(cli_run.HANDLERS) & set(cli_memory.HANDLERS), set())
+        self.assertEqual(set(cli_run.HANDLERS) & set(cli_entry.HOOK_COMMANDS), set())
+        self.assertEqual(set(cli_memory.HANDLERS) & set(cli_entry.HOOK_COMMANDS), set())
+        self.assertNotIn("codemap-scan", cli_memory.HANDLERS)
+        self.assertEqual(
+            set(cli_run.HANDLERS) | set(cli_memory.HANDLERS) | set(cli_entry.HOOK_COMMANDS),
+            set(usage.COMMANDS),
+        )
+
+    def test_cli_memory_loads_only_the_modules_its_command_uses(self):
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); from qa_sdet import cli; "
+            "assert cli.main(['bugs']) == 0; "
+            "print(sorted(m for m in sys.modules if m.startswith('qa_sdet.')))"
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", code, str(ROOT / "lib")], env=self.env, capture_output=True, text=True
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("'qa_sdet.bug_memory'", r.stdout)
+        for skipped in ("cards", "codemap", "gaps", "ingest", "locators", "memory", "scrub", "trace_memory"):
+            self.assertNotIn(f"'qa_sdet.{skipped}'", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

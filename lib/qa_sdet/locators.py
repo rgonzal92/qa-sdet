@@ -441,15 +441,17 @@ def with_auto_locators(con, run, src):
     code, moved = _code_pages(con), False
     out = run
     pages = {core.norm_route(core.as_text(pg.get("route"))): pg for pg in core.dicts(out, "pages")}
+    by_bare: dict[str, dict[str, list[JsonObj]]] = {}
     for rec in recs:
         moved = moved or (isinstance(rec, dict) and "route_hint" in rec)  # a guess before the first hint keeps its page
         loc = canonical_locator(core.as_text(rec.get("locator")) if isinstance(rec, dict) else "")
         where = _auto_route(con, {**rec, "locator": loc}, code, moved) if loc else None
         if not where or locator_issue(loc):
             continue
-        page = pages.get(where[0])
+        route = where[0]
+        page = pages.get(route)
         if page is None:
-            page = pages[where[0]] = {"route": where[0]}
+            page = pages[route] = {"route": route}
             if not isinstance(
                 out.get("pages"), list
             ):  # `"pages": null` is no page (check_run): found by the code audit
@@ -458,21 +460,28 @@ def with_auto_locators(con, run, src):
         if not isinstance(page.get("locators"), list):
             page["locators"] = []
         have = page["locators"]
+        idx = by_bare.get(route)
+        if idx is None:
+            idx = by_bare[route] = {}
+            for x in core.dicts(page, "locators"):
+                idx.setdefault(bare_locator(canonical_locator(core.as_text(x.get("locator")))), []).append(x)
+        bare_loc = bare_locator(loc)
         top = rec.get("top") is True and FRAME_MARK not in loc
         twin = next(
             (
                 x
-                for x in core.dicts(page, "locators")
-                if bare_locator(c := canonical_locator(core.as_text(x.get("locator")))) == bare_locator(loc)
-                and (c == loc if top else not x.get("top") or c == loc)
+                for x in idx.get(bare_loc, ())
+                if (not top and not x.get("top")) or canonical_locator(core.as_text(x.get("locator"))) == loc
             ),
             None,
         )
         if twin is None:
             name = where[1] or _synth_name(loc)
-            have.append(
+            entry: JsonObj = (
                 {"name": name + TOP_NOTE, "locator": loc, "top": True} if top else {"name": name, "locator": loc}
             )
+            have.append(entry)
+            idx.setdefault(bare_loc, []).append(entry)
         elif top and not twin.get("top"):  # proven outside the frame: kept beside a framed twin, under its own name
             twin["top"], twin["name"] = True, core.as_text(twin.get("name")) + TOP_NOTE
         elif FRAME_MARK in loc and FRAME_MARK not in core.as_text(twin.get("locator")):

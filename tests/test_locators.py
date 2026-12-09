@@ -579,6 +579,53 @@ class AutoLocators(MemBase):
         self.side({"route": "/zones", "locator": "getByTestId('x')", "source": "evidence", "exact": True})
         self.assertNotEqual(ingest._logs_stamp(self.f), stamp)
 
+    def test_with_auto_locators_indexes_by_bare_locator_preserving_merge_and_frame_upgrade(self):
+        from unittest import mock
+
+        frame = "locator('#app').contentFrame()."
+        close = "getByRole('button', { name: 'Close' })"
+        run = {
+            "run_id": "r1",
+            "build": "1.0",
+            "pages": [
+                {
+                    "route": "/zones",
+                    "locators": [
+                        {"name": "Existing", "locator": "getByLabel('Speed limit')"},
+                        {"name": "Shell Close", "locator": close},
+                    ],
+                }
+            ],
+        }
+        lines = [
+            {"route": "/zones", "locator": frame + "getByLabel('Speed limit')", "source": "run-cases", "exact": True},
+            {"route": "/zones", "locator": close, "source": "run-cases", "exact": True, "top": True},
+            {"route": "/zones", "locator": frame + close, "source": "run-cases", "exact": True},
+            *(
+                {"route": "/zones", "locator": f"getByTestId('item-{i}')", "source": "run-cases", "exact": True}
+                for i in range(200)
+            ),
+        ]
+        self.side(*lines)
+        orig = locators.bare_locator
+        calls = 0
+
+        def spy(s):
+            nonlocal calls
+            calls += 1
+            return orig(s)
+
+        with mock.patch.object(locators, "bare_locator", side_effect=spy):
+            merged = locators.with_auto_locators(self.con, run, self.f)
+        by_name = {x["name"]: x for x in merged["pages"][0]["locators"]}
+        self.assertEqual(by_name["Existing"]["locator"], frame + "getByLabel('Speed limit')")
+        self.assertEqual(by_name["Shell Close (outside the frame)"]["locator"], close)
+        self.assertTrue(by_name["Shell Close (outside the frame)"]["top"])
+        self.assertEqual(by_name["Close button"]["locator"], frame + close)
+        self.assertEqual(len(by_name), 203)
+        # O(N) bare_locator calls (constant per sidecar line), nowhere near O(N^2) ~40,000
+        self.assertLess(calls, len(lines) * 6 + 10)
+
 
 class Memory(MemBase):
     """locators' own interface to memory: save, mark_stale, cap_page and the fresh read every card shares."""

@@ -209,7 +209,15 @@ class Refusals(RunCasesBase):
         self.refused({"TC-1": [["check", "e12"]]}, "ref")
         self.refused({"TC-1": [["uncheck", "f1e4"]]}, "ref")
         self.refused({"TC-1": [["select", "e12", "Deleted"]]}, "ref")
+        # extraneous flags on select/check/uncheck/hover are rejected at parse time and cannot shift a ref past MAY CHANGE
+        self.refused({"TC-1": [["select", "--modifiers", "Shift", "e12", "Active"]]}, "select takes")
+        self.refused({"TC-1": [["select", "--modifiers=Shift", "e12", "Active"]]}, "select takes")
+        self.refused({"TC-1": [["select", "--regex", "e12", "Active"]]}, "select takes")
+        self.refused({"TC-1": [["check", "--modifiers", "Shift", "e12"]]}, "check takes")
+        self.refused({"TC-1": [["uncheck", "--regex", "e12"]]}, "uncheck takes")
+        self.refused({"TC-1": [["hover", "--max-results", "5", "#x"]]}, "hover takes")
         self.assertEqual(self.run_cases({"TC-1": [["select", "getByLabel('Zone')", "e1"]]})[0], 0)
+        self.assertEqual(self.run_cases({"TC-1": [["dblclick", "getByText('Row 1')", "--modifiers", "Shift"]]})[0], 0)
         self.refused({"TC-1": [["press", "Tab"]], "TC-2": [["press", "Tab"]]}, "one case")
         save = ["click", "getByRole('button', { name: 'Save' })"]
         # a targeted type may name its field by ref: it types only into an editable field, never presses a button
@@ -267,6 +275,13 @@ class Refusals(RunCasesBase):
             ["keydown"],
             ["keyup", "Shift", "a"],
             ["keydown", "Shift", "--submit"],
+            ["select", "#a"],
+            ["select", "#a", "b", "c"],
+            ["check"],
+            ["check", "#a", "#b"],
+            ["uncheck"],
+            ["hover"],
+            ["hover", "#a", "#b"],
         ):
             with self.subTest(step=step):
                 self.refused({"TC-1": [step]}, "TC-1 step 1")

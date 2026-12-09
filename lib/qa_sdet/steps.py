@@ -60,6 +60,10 @@ WORDS = {
     "mousewheel": ((2,), set()),
     "keydown": ((1,), set()),
     "keyup": ((1,), set()),
+    "select": ((2,), set()),
+    "check": ((1,), set()),
+    "uncheck": ((1,), set()),
+    "hover": ((1,), set()),
 }
 NO_FILL = (
     'fill sets a whole value without pressing a key, so a field that reacts to keys hides its bug: type it, ["type", '
@@ -430,6 +434,10 @@ def _step_words(step: list, where: str) -> None:
             "type": '["type", "<text>"] or ["type", "<locator>", "<text>"], with --submit, and --append after a locator',
             "drag": '["drag", "<locator>", "<locator of where it drops>"]',
             "mousewheel": '["mousewheel", "<dx>", "<dy>"] (pixels)',
+            "select": '["select", "<locator>", "<value>"]',
+            "check": '["check", "<locator>"]',
+            "uncheck": '["uncheck", "<locator>"]',
+            "hover": '["hover", "<locator>"]',
         }.get(verb, f'["{verb}", "<key>"]')
         raise core.BadInput(f"{where}: {verb} takes {shape}")
     if append and len(words) == 1:

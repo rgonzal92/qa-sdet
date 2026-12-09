@@ -619,6 +619,7 @@ class TargetedClose(Base):
             hung as browser,
             mock.patch.object(session, "PROC", root),
             mock.patch.object(session, "STOP_GRACE", 0.3),
+            mock.patch.object(session, "KILL_GRACE", 0.1),
             mock.patch("os.kill", side_effect=kill),
             mock.patch("subprocess.run") as run,
         ):
@@ -654,6 +655,153 @@ class TargetedClose(Base):
         ):
             session._close("qa", session.pw_env())
         self.assertEqual([c.kwargs.get("cwd") for c in run.call_args_list], [None, str(ws)])
+
+    def test_close_qa_safely_keeps_open_stamp_for_workspace_fallback_and_unlinks_after(self):
+        self.config(**SESSION_CFG)
+        session.ensure_profile_dir()
+        ws = self.t / "other-ws"
+        ws.mkdir()
+        session.open_stamp().write_text(json.dumps({"cwd": str(ws)}))
+        is_open = True
+
+        def run(cmd, **kw):
+            nonlocal is_open
+            if kw.get("cwd") == str(ws):
+                is_open = False
+                return done(0)
+            return done(1, err="not open")
+
+        with (
+            mock.patch.object(session, "session_open", side_effect=lambda n: n == "qa" and is_open),
+            mock.patch.object(subprocess, "run", side_effect=run) as mrun,
+        ):
+            said = session.close_qa_safely()
+        self.assertEqual(said, "browser closed")
+        self.assertIn(str(ws), [c.kwargs.get("cwd") for c in mrun.call_args_list])
+        self.assertFalse(session.open_stamp().exists())
+
+    def test_close_qa_safely_force_stops_when_fallback_close_leaves_session_open(self):
+        self.config(**SESSION_CFG)
+        session.ensure_profile_dir()
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        session.open_stamp().write_text(json.dumps({"cwd": str(self.t)}))
+        with (
+            mock.patch.object(session, "session_open", return_value=True),
+            mock.patch.object(subprocess, "run", return_value=done(1, err="not open")),
+            mock.patch.object(session, "_force_stop_profile", return_value=True) as stop,
+        ):
+            said = session.close_qa_safely(reason="manual")
+        self.assertEqual(said, "browser close hung: stopped")
+        stop.assert_called_once_with(session.profile_dir(core.config()))
+        self.assertFalse(session.open_stamp().exists())
+        kinds = [(n["kind"], n.get("killed")) for n in notices(self.home)]
+        self.assertIn(("browser_close_hung", True), kinds)
+        self.assertIn(("session_closed", None), kinds)
+
+    def test_force_stop_profile_polls_briefly_for_proc_teardown_after_sigkill(self):
+        import signal
+
+        self.config(**SESSION_CFG)
+        profile = session.profile_dir()
+        root = self.fake_proc({201: ["chrome", f"--user-data-dir={profile}"]})
+        killed_sig = []
+        sleeps = []
+
+        def fake_kill(pid, sig):
+            killed_sig.append((pid, sig))
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            if (201, signal.SIGKILL) in killed_sig and len([s for s in sleeps if s == 0.05]) >= 2:
+                if (root / "201" / "cmdline").exists():
+                    (root / "201" / "cmdline").unlink()
+                if (root / "201").exists():
+                    (root / "201").rmdir()
+
+        clock = [0.0]
+
+        def monotonic():
+            clock[0] += 0.2
+            return clock[0]
+
+        with (
+            mock.patch.object(session, "PROC", root),
+            mock.patch.object(session, "STOP_GRACE", 0.3),
+            mock.patch.object(session, "KILL_GRACE", 1.0),
+            mock.patch("os.kill", side_effect=fake_kill),
+            mock.patch("time.sleep", side_effect=fake_sleep),
+            mock.patch("time.monotonic", side_effect=monotonic),
+        ):
+            stopped = session._force_stop_profile(profile)
+        self.assertTrue(stopped)
+        self.assertEqual(killed_sig, [(201, signal.SIGTERM), (201, signal.SIGKILL)])
+
+    def test_open_locked_uses_timeout_and_releases_lock_on_timeout_expired(self):
+        self.config(**SESSION_CFG)
+        with mock.patch.object(
+            subprocess, "run", side_effect=subprocess.TimeoutExpired("playwright-cli", session.OPEN_SECONDS)
+        ) as mrun:
+            code, _, err = cli("browser-open")
+        self.assertEqual(code, 2)
+        self.assertIn("timed out", err)
+        self.assertEqual(mrun.call_args.kwargs["timeout"], session.OPEN_SECONDS)
+        with session.profile_lock(core.config(), timeout=0.1):
+            pass
+
+    def test_session_check_and_start_page_recover_hung_warm_browser_via_close_qa_safely(self):
+        self.config(**SESSION_CFG)
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        signed_in = done(0, out='{"host":"qa.example.com","status":200}')
+
+        def make_env(seq):
+            qa_open = [True]
+            it = iter(seq)
+
+            def run(cmd, **kw):
+                r = next(it)
+                if isinstance(r, Exception):
+                    raise r
+                if cmd[-2:] == ["-s=qa", "close"] and r.returncode == 0:
+                    qa_open[0] = False
+                elif "-s=qa" in cmd and "open" in cmd and r.returncode == 0:
+                    qa_open[0] = True
+                return r
+
+            def force_stop(profile):
+                qa_open[0] = False
+                return True
+
+            return qa_open, run, force_stop
+
+        # start_page recovers when closing a failed warm browser hangs
+        qa_open, run, force_stop = make_env(
+            [subprocess.TimeoutExpired("playwright-cli", 60), opened, signed_in, done(0, out="1.0\n"), NO_HITS]
+        )
+        with (
+            mock.patch.object(session, "warm_start", return_value=False),
+            mock.patch.object(session, "session_open", side_effect=lambda n: n == "qa" and qa_open[0]),
+            mock.patch.object(session, "_force_stop_profile", side_effect=force_stop) as stop,
+            mock.patch.object(subprocess, "run", side_effect=run),
+        ):
+            code, out, err = cli("page-start", "https://qa.example.com/app/form")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["status"], "ok")
+        stop.assert_called_once()
+
+        # session_check recovers when closing a failed warm browser hangs
+        qa_open, run, force_stop = make_env(
+            [subprocess.TimeoutExpired("playwright-cli", 60), opened, signed_in, done(0)]
+        )
+        with (
+            mock.patch.object(session, "warm_start", return_value=False),
+            mock.patch.object(session, "session_open", side_effect=lambda n: n == "qa" and qa_open[0]),
+            mock.patch.object(session, "_force_stop_profile", side_effect=force_stop) as stop2,
+            mock.patch.object(subprocess, "run", side_effect=run),
+        ):
+            code, out, err = cli("session-check")
+        self.assertEqual((code, out.strip()), (0, "ok"), err)
+        stop2.assert_called_once()
 
 
 class SessionCheck(Base):
@@ -1415,9 +1563,22 @@ class WarmStart(Base):
     def start(self, seq, stamp=None, is_open=True):
         if stamp is not None:
             session.open_stamp().write_text(json.dumps(stamp))
+        opened = {"qa"} if is_open else set()
+        it = iter(seq)
+
+        def run(cmd, **kw):
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            if cmd[-2:] == ["-s=qa", "close"] and r.returncode == 0:
+                opened.discard("qa")
+            elif "-s=qa" in cmd and "open" in cmd and r.returncode == 0:
+                opened.add("qa")
+            return r
+
         with (
-            mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
-            mock.patch.object(session, "session_open", side_effect=lambda name: is_open and name == "qa"),
+            mock.patch.object(subprocess, "run", side_effect=run) as mrun,
+            mock.patch.object(session, "session_open", side_effect=lambda name: name in opened),
         ):
             code, out, err = cli("page-start", self.URL)
         return code, json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
@@ -1579,9 +1740,22 @@ class AuthStates(Base):
             session.open_stamp().write_text(json.dumps(
                 {"browser": "chrome", "settle": None, "headed": False, "profile_key": session.profile_key(core.config())}
             ))  # fmt: skip
+        opened = {"qa"} if warm else set()
+        it = iter(seq)
+
+        def run(cmd, **kw):
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            if cmd[-2:] == ["-s=qa", "close"] and r.returncode == 0:
+                opened.discard("qa")
+            elif "-s=qa" in cmd and "open" in cmd and r.returncode == 0:
+                opened.add("qa")
+            return r
+
         with (
-            mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
-            mock.patch.object(session, "session_open", side_effect=lambda n: warm and n == "qa"),
+            mock.patch.object(subprocess, "run", side_effect=run) as mrun,
+            mock.patch.object(session, "session_open", side_effect=lambda n: n in opened),
             mock.patch.object(session, "warm_start", return_value=warm),
         ):
             code, out, err = cli("page-start", self.URL)

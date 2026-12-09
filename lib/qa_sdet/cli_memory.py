@@ -10,21 +10,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import (
-    bug_memory,
-    cards,
-    codemap,
-    core,
-    gaps,
-    ingest,
-    locators,
-    memory,
-    run_folder,
-    scrub,
-    trace_memory,
-    usage,
-    workspace,
-)
+from . import core, run_folder, usage, workspace
 
 
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -33,6 +19,8 @@ def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("card", args)
     if not o["_"]:
         return usage.error(cmd)
+    from . import cards
+
     print(cards.card(con, " ".join(o["_"]), o.get("--focus"), o.get("--ids", False)))
     return 0
 
@@ -41,6 +29,7 @@ def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("bug-match", args)
     if len(o["_"]) < 2:
         return usage.error(cmd)
+    from . import memory
 
     live = run_folder.live_run()  # the explorer's run: its next draft's number
     print(memory.bug_match(con, o["_"][0], " ".join(o["_"][1:]), o.get("--endpoint"), run_dir=live and live.run))
@@ -51,6 +40,8 @@ def cmd_history(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("history", args)
     if len(o["_"]) > 1:
         return usage.error(cmd)
+    from . import gaps
+
     print(gaps.history(con, o["_"][0] if o["_"] else None, usage.count(o, "--builds") or 5, o.get("--json", False)))
     return 0
 
@@ -59,6 +50,8 @@ def cmd_hotspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("hotspots", args)
     if o["_"]:
         return usage.error(cmd)
+    from . import gaps
+
     print(gaps.hotspots(con, usage.count(o, "--top") or 10, o.get("--json", False)))
     return 0
 
@@ -70,6 +63,8 @@ def cmd_signals(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     status = str(o.get("--status") or "ACTIVE").upper()
     if len(o["_"]) > 1 or status not in ("ACTIVE", "IGNORED", "ALL"):
         return usage.error(cmd)
+    from . import memory
+
     print(memory.signals(con, o["_"][0] if o["_"] else None, status))
     return 0
 
@@ -88,6 +83,8 @@ def _signal_set(con: sqlite3.Connection, action: str, args: list[str]) -> int:
     """`qa-mem signals ignore|unignore <id>`: a signal reports leave out, or count again."""
     if len(args) != 1 or (sid := _parse_id(args[0])) is None:
         return usage.error("signals")
+    from . import memory
+
     if not memory.set_signal(con, sid, "IGNORED" if action == "ignore" else "ACTIVE"):
         print(f"no signal #{sid} (qa-mem signals lists them)")
         return 1
@@ -99,6 +96,8 @@ def cmd_patterns(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("patterns", args)
     if o["_"]:
         return usage.error(cmd)
+    from . import memory
+
     print(
         memory.patterns(con, max(2, usage.count(o, "--min-pages")) if "--min-pages" in o else 2, o.get("--json", False))
     )
@@ -108,6 +107,8 @@ def cmd_patterns(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_questions(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) > 1 or (args and args[0] not in ("open", "resolved", "all")):
         return usage.error(cmd)
+    from . import memory
+
     print(memory.questions(con, args[0] if args else "open"))
     return 0
 
@@ -117,6 +118,8 @@ def cmd_answer(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     words = o["_"]
     if len(words) < 2 or (qid := _parse_id(words[0])) is None:
         return usage.error(cmd)
+    from . import memory
+
     if not memory.answer(con, qid, " ".join(words[1:]), o.get("--tenant")):
         print(f"no question #{qid} (qa-mem questions lists them)")
         return 1
@@ -129,6 +132,8 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("remember", args)
     if len(o["_"]) < 3:
         return usage.error(cmd)
+    from . import memory
+
     try:
         fid = memory.remember(
             con,
@@ -154,6 +159,8 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("forget", args)
     if o["_"] == ["findings"] and not o.get("--force"):
+        from . import memory
+
         backup, removed = memory.forget_findings(con)
         if backup is None:
             print("nothing to forget: memory holds no finding")
@@ -170,6 +177,15 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         or (o["_"][0] != "page" and _parse_id(o["_"][1]) is None)
     ):
         return usage.error(cmd)
+    if o["_"][0] == "trace":
+        from . import trace_memory
+
+        tid = int(o["_"][1].lstrip("#"))
+        trow = trace_memory.forget_trace(con, tid)
+        print(f"forgot trace #{tid}: {trow['title']}" if trow else "no such trace (qa-mem traces lists them)")
+        return 0 if trow else 1
+    from . import memory
+
     if o["_"][0] == "question":
         qid = int(o["_"][1].lstrip("#"))
         q = memory.forget_question(con, qid)
@@ -179,11 +195,6 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             else "no such question (qa-mem questions all lists them)"
         )
         return 0 if q else 1
-    if o["_"][0] == "trace":
-        tid = int(o["_"][1].lstrip("#"))
-        trow = trace_memory.forget_trace(con, tid)
-        print(f"forgot trace #{tid}: {trow['title']}" if trow else "no such trace (qa-mem traces lists them)")
-        return 0 if trow else 1
     if o["_"][0] == "fact":
         fid = int(o["_"][1].lstrip("#"))
         row = memory.forget_fact(con, fid)
@@ -199,6 +210,8 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_code(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    from . import codemap
+
     o = usage.parse("code", args)
     if o.get("--repos") and (o["_"] or "--kind" in o):
         raise core.BadOption("--repos takes no route or --kind")
@@ -214,6 +227,8 @@ def cmd_code(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_codemap_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not args:
         return usage.error(cmd)
+    from . import codemap
+
     n = codemap.codemap_forget(con, " ".join(args))
     if n is None:
         print(
@@ -260,12 +275,8 @@ def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return 2
     from . import plugin_log, scan
 
-    if o.get("--dry-run"):
-        out = o.get("--out") or core.qa_out_of(plugin_log.resolve_project()) / "init"
-        print(json.dumps(scan.codemap_preview(con, paths, out, o.get("--full", False)), indent=1))
-    else:
-        out = o.get("--out") or core.ensure_qa_out(plugin_log.resolve_project()) / "init"  # the init map
-        print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
+    out = o.get("--out") or core.ensure_qa_out(plugin_log.resolve_project()) / "init"  # the init map
+    print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
     return 0
 
 
@@ -273,6 +284,8 @@ def cmd_blindspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("blindspots", args)
     if len(o["_"]) > 1:
         raise core.BadOption("blindspots takes at most one route")
+    from . import gaps
+
     print(gaps.blindspots(con, o["_"][0] if o["_"] else None, o.get("--json", False)))
     return 0
 
@@ -286,6 +299,8 @@ def cmd_gaps(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         top = usage.count(o, "--top")
         if top < 1:
             raise core.BadInput("--top must be a whole number >= 1")
+    from . import gaps
+
     print(gaps.gaps(con, changed_only=o.get("--changed", False), top=top, as_json=o.get("--json", False)))
     return 0
 
@@ -293,6 +308,8 @@ def cmd_gaps(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) > 1:
         return usage.error(cmd)
+    from . import locators
+
     print(locators.listing(con, args[0] if args else ""))
     return 0
 
@@ -331,6 +348,8 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_search(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not args:
         return usage.error(cmd)
+    from . import memory
+
     print(memory.search(con, " ".join(args)))
     return 0
 
@@ -342,6 +361,8 @@ def cmd_bugs(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if status != "ALL" and status not in core.STATUSES:
         print(f"unknown status '{args[0]}'; use one of {sorted(core.STATUSES)} or ALL")
         return 2
+    from . import bug_memory
+
     print(bug_memory.listing(con, status))
     return 0
 
@@ -361,6 +382,8 @@ def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not re.fullmatch(r"[0-9a-f]{4,12}", prefix) or status not in core.STATUSES:
         print(f"need a hex hash prefix (4-12 chars) and a status in {sorted(core.STATUSES)}")
         return 2
+    from . import bug_memory
+
     if jira_key is not None and status not in bug_memory.SYNCED_STATUSES:
         raise core.BadInput(
             f"bug-status: a Jira key belongs to {', '.join(bug_memory.SYNCED_STATUSES)} (not {status}; bug-sync ignores {status})"
@@ -375,6 +398,8 @@ def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if o["_"]:
         raise core.BadOption("bug-sync takes no positional arguments")
     if o.get("--jql"):
+        from . import bug_memory
+
         jql = bug_memory.sync_jql(con)
         if jql:
             print(jql)
@@ -385,6 +410,8 @@ def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         data = json.loads(sys.stdin.read())
     except (OSError, ValueError, RecursionError) as e:
         raise core.BadInput(f"bug-sync: can't read Jira JSON ({e})") from e
+    from . import memory
+
     print(memory.bug_sync(con, data))
     return 0
 
@@ -416,6 +443,8 @@ def cmd_prep(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_ingest(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) != 1:
         return usage.error(cmd)
+    from . import ingest, scrub
+
     # Same scrubbing as the hook path, so secrets stay out of the DB and hashes match `qa-mem hash`.
     try:
         ingest.ingest(
@@ -450,6 +479,8 @@ def cmd_trace_save(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         raise core.BadInput(f"trace-save: invalid JSON ({e})") from e
     if not isinstance(data, dict):
         raise core.BadInput("trace-save: payload must be a JSON object")
+    from . import codemap, scrub, trace_memory
+
     clean = scrub.redact_json(data)
     cfg = core.config()
     fallbacks = [str(proj), *core.strs(cfg, "sourcePaths"), *(r for r, _, _ in codemap.codemap_repos(con))]
@@ -465,6 +496,8 @@ def cmd_traces(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("traces", args)
     if len(o["_"]) > 1:
         return usage.error(cmd)
+    from . import trace_memory
+
     print(trace_memory.list_traces(con, o["_"][0] if o["_"] else None, as_json=o.get("--json", False)))
     return 0
 
@@ -476,6 +509,8 @@ def cmd_stale(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if build == core.UNKNOWN:
         print("give the deployed build, e.g. qa-mem stale 1.43.0")
         return 2
+    from . import memory
+
     memory.set_build(con, build)
     print(f"current build set to {build}; older knowledge marked stale")
     return 0
@@ -494,7 +529,6 @@ HANDLERS = {  # the commands that open the memory DB
     "forget": cmd_forget,
     "code": cmd_code,
     "codemap-forget": cmd_codemap_forget,
-    "codemap-scan": cmd_codemap_scan,
     "blindspots": cmd_blindspots,
     "gaps": cmd_gaps,
     "locators": cmd_locators,

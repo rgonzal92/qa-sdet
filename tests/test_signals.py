@@ -367,6 +367,90 @@ class Signals(Rendering):
         ]
         self.assertEqual(keys, ["POST /graphql#SaveNote → 200 [error body: errors: Too long]"])
 
+    def test_persisted_graphql_post_records_unknown_kind_and_tracks_write(self):
+        """Apollo persisted GraphQL POSTs carry operationName with mutation=None: check_body records kind='unknown' so
+        they leave unread_rpc and count as writes."""
+        apq = '{"operationName": "DeleteZone", "variables": {}, "extensions": {"persistedQuery": {"version": 1}}}'
+        d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [200] OK\n")
+        signals.check_body(d, "form", "1", '{"data": {"deleteZone": true}}', *signals._gql_operation(apq))
+        bodies = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
+        self.assertEqual((bodies["ops"]["1"], bodies["kinds"]["1"]), ("DeleteZone", "unknown"))
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(t.unread_rpc, 0)
+        self.assertEqual(t.writes, [("POST /graphql#DeleteZone", 1)])
+        self.assertEqual(t.changing, [("POST /graphql#DeleteZone", 1)])
+
+    def test_get_graphql_credential_op_stays_out_of_suspect_200(self):
+        d = self.triage_dir(
+            "1. [GET] http://localhost:8765/graphql?operationName=GetCurrentUser&extensions=%7B%7D => [200] OK\n"
+            "2. [GET] http://localhost:8765/graphql?operationName=GetZones&extensions=%7B%7D => [200] OK\n"
+        )
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(t.suspect_200, [("GET /graphql", "2")])
+
+    def test_suspect_200_dedups_and_stops_at_cap_before_explained(self):
+        lines = []
+        idx = 1
+        for n in range(signals.SUSPECT_200_SHOWN + 5):
+            for _ in range(3):
+                lines.append(f"{idx}. [POST] http://localhost:8765/api/item-{n}/save => [200] OK\n")
+                idx += 1
+        d = self.triage_dir("".join(lines))
+        orig = signals._names_request
+        calls = 0
+
+        def spy(*a, **kw):
+            nonlocal calls
+            calls += 1
+            return orig(*a, **kw)
+
+        with mock.patch.object(signals, "_names_request", side_effect=spy):
+            t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(len(t.suspect_200), signals.SUSPECT_200_SHOWN)
+        self.assertEqual(calls, signals.SUSPECT_200_SHOWN)
+
+    def test_probes_with_evidence_secret_query_params_are_excluded_by_counter(self):
+        urls = [
+            "http://localhost:8765/api/verify?otp=123456",
+            "http://localhost:8765/api/check?pin=9876",
+            "http://localhost:8765/api/session?credentials=demo",
+            "http://localhost:8765/api/auth?tokens=sample",
+        ]
+        # Each probe occurs once, plus one extra non-probe occurrence of the first URL
+        log = "".join(f"{i}. [GET] {u} => [500] Internal\n" for i, u in enumerate([*urls, urls[0]], 1))
+        d = self.triage_dir(log)
+        run_folder.browser_file(d, "form", "probes").write_text(
+            "".join(json.dumps({"method": "GET", "url": u, "status": 500}) + "\n" for u in urls)
+        )
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual([(k, n) for k, n, _ in t.app], [("GET /api/verify → 500", 1)])
+
+    def test_sweep_one_clamps_pw_timeout_to_remaining_deadline(self):
+        seen = []
+
+        def fake_pw(args, timeout):
+            seen.append((args[1], timeout))
+            if args[1] == "request-body":
+                return True, '{"operationName": "Notes", "query": "query Notes { id }"}'
+            return True, '{"data": {"id": 1}}'
+
+        with (
+            mock.patch.object(signals.session, "pw", side_effect=fake_pw),
+            mock.patch.object(signals.time, "monotonic", return_value=100.0),
+        ):
+            st, op, mut, _ = signals._sweep_one("1", "/graphql", "http://localhost/graphql", 102.5)
+        self.assertEqual((st, op, mut), ("ok", "Notes", False))
+        self.assertEqual(seen, [("request-body", 2.5), ("response-body", 2.5)])
+
+        seen.clear()
+        with (
+            mock.patch.object(signals.session, "pw", side_effect=fake_pw),
+            mock.patch.object(signals.time, "monotonic", return_value=100.0),
+        ):
+            signals._sweep_one("1", "/api/zones", "http://localhost/api/zones", 100.2)
+            signals._sweep_one("1", "/api/zones", "http://localhost/api/zones", None)
+        self.assertEqual(seen, [("response-body", 1.0), ("response-body", signals.SWEEP_CALL_SECONDS)])
+
     def test_a_probe_is_known_by_the_url_the_browser_sent(self):
         """The browser logs a probe's URL normalized (host in lower case, non-ASCII and spaces %-escaped): still its own."""
         for given in (
@@ -1498,8 +1582,10 @@ class ConsoleErrors(unittest.TestCase):
     triage and `qa-mem console-card` share."""
 
     def test_triage_reads_a_log_as_its_file_scrub_writes_it(self):  # #69: a secret name's value outside a URL too
-        log = "[ERROR] login failed password=hunter2 @ :1\n"
-        self.assertEqual(signals._redacted(log), "[ERROR] login failed password=[REDACTED] @ :1\n")
+        log = '[ERROR] login failed password=hunter2 {"api_key": "k-demo-123"} @ :1\n'
+        self.assertEqual(
+            signals._redacted(log), '[ERROR] login failed password=[REDACTED] {"api_key": "[REDACTED]"} @ :1\n'
+        )
 
     def test_errors_with_their_source_and_nothing_else(self):
         """A [ERROR] line's source is its ` @ <source>:<line>` end; a page error (an uncaught exception, no [LEVEL]) has
