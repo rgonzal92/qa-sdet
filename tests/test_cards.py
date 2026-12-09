@@ -900,6 +900,28 @@ class States(MemBase):
         self.assertEqual(json.loads(gaps.gaps(self.con, as_json=True))["pages"][0]["unvisited_states"], 1)
 
 
+class FactRestatement(MemBase):
+    """Issue #223: a restatement collapses to the freshest, a focus word or none. With one, the on-focus facts came in
+    search-rank order and the first seen won: a stale older wording stood in for the fresh one a later run confirmed."""
+
+    def test_the_fresh_restatement_is_shown_with_a_focus_word_too(self):
+        with self.con:
+            self.con.execute("INSERT INTO pages(route, build) VALUES('/zones', '2.0')")
+            for fid, text, stale, build, ts in (
+                (1, "Save is disabled until a zone name is entered", 1, "1.0", "2026-01-01T00:00:00Z"),
+                (2, "The Save button is disabled until a zone name is entered", 0, "2.0", "2026-12-01T00:00:00Z"),
+            ):
+                self.con.execute(
+                    "INSERT INTO facts(id,page,kind,text,stale,build,ts) VALUES(?,'/zones','rule',?,?,?,?)",
+                    (fid, text, stale, build, ts),
+                )
+        fresh = "- [rule] The Save button is disabled until a zone name is entered #2\n"
+        for focus in (None, "save"):
+            c = cards.card(self.con, "/zones", focus=focus, ids=True) + "\n"
+            self.assertIn(fresh, c, focus)
+            self.assertNotIn("#1", c, focus)
+
+
 class TenantScope(MemBase):
     """#29, ADR 0016: with a last tenant known, a card shows the rows for every tenant plus that tenant's, and hides
     other tenants' before its caps count; with none known it shows every row, a scoped one labelled."""

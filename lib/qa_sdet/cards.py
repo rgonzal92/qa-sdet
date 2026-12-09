@@ -92,7 +92,7 @@ def _card_facts(con, group, focus_words, ids, deployed):
     # ticket-stated ones before plain notes: 15 recent notes must not push the page's rules off the card
     on_focus = (
         con.execute(
-            "SELECT f.id,f.kind,f.text,f.stale,f.source,f.scope,f.build FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
+            "SELECT f.id,f.kind,f.text,f.stale,f.source,f.scope,f.build,f.ts FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
             f"WHERE facts_fts MATCH ? AND f.page IN ({_in(group)}){where} ORDER BY rank LIMIT 15",
             (fts_query([[w] for w in focus_words], []), *group, *args),
         ).fetchall()
@@ -100,28 +100,39 @@ def _card_facts(con, group, focus_words, ids, deployed):
         else []
     )
     pinned = con.execute(
-        f"SELECT id,kind,text,stale,source,scope,build FROM facts f WHERE pinned=1 AND page IN ({_in(group)}, '*')"
+        f"SELECT id,kind,text,stale,source,scope,build,ts FROM facts f WHERE pinned=1 AND page IN ({_in(group)}, '*')"
         f"{where} ORDER BY ts DESC LIMIT 10",
         (*group, *args),
     ).fetchall()  # the user's own (qa-mem remember), app-wide ones included
     rest = con.execute(  # the page's own and the app-wide build-scoped ones (`*` is every page)
-        f"SELECT id,kind,text,stale,source,scope,build FROM facts f WHERE page IN ({_in(group)}, '*'){where} ORDER BY stale, "
+        f"SELECT id,kind,text,stale,source,scope,build,ts FROM facts f WHERE page IN ({_in(group)}, '*'){where} ORDER BY stale, "
         "CASE WHEN kind IN ('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN "
         "('','observed') THEN 0 ELSE 1 END, ts DESC LIMIT 60",
         (*group, *args),
     ).fetchall()
     pinned_ids = {x["id"] for x in pinned}
+    is_stale = lambda f: f["id"] not in pinned_ids and bool(f["stale"] or (deployed and f["build"] != deployed))
+    # which of two restatements stays: a pinned one, then a fresh one, then the newer (found by the memory audit: the
+    # focus's rank order kept a stale wording over the fresh one a later run confirmed)
+    fresher = lambda f: (f["id"] in pinned_ids, not is_stale(f), f["ts"] or "")
     for f in list({x["id"]: x for x in pinned + on_focus + rest}.values()):
         words = set(core.norm(f["text"]).split())
         # Runs restate facts with a word more or less; show only the freshest of those. A swapped word is another
         # statement ('Name field …' and 'Email field …'), and so is an added number, 'not' or 'only'.
-        if any(
-            k == (f["kind"], f["scope"])  # one text for two tenants is two statements
-            and (words <= w or w <= words)
-            and len(words & w) >= 0.8 * max(len(words | w), 1)
-            and not any(x in NOT_A_RESTATEMENT or any(c.isdigit() for c in x) for x in words ^ w)
-            for k, w in seen
-        ):
+        same = next(
+            (
+                n
+                for n, (k, w) in enumerate(seen)
+                if k == (f["kind"], f["scope"])  # one text for two tenants is two statements
+                and (words <= w or w <= words)
+                and len(words & w) >= 0.8 * max(len(words | w), 1)
+                and not any(x in NOT_A_RESTATEMENT or any(c.isdigit() for c in x) for x in words ^ w)
+            ),
+            None,
+        )
+        if same is not None:
+            if fresher(f) > fresher(facts[same]):
+                seen[same], facts[same] = ((f["kind"], f["scope"]), words), f
             continue
         seen.append(((f["kind"], f["scope"]), words))
         facts.append(f)
@@ -135,7 +146,7 @@ def _card_facts(con, group, focus_words, ids, deployed):
             + f" {scope_label(f['scope'])}{f['text']}"
             + (f" (from {f['source']})" if f["source"] and f["source"].lower() not in ("observed", "user") else "")
             + (f" #{f['id']}" if ids else "")
-            + (" *" if f["id"] not in pinned_ids and (f["stale"] or (deployed and f["build"] != deployed)) else "")
+            + (" *" if is_stale(f) else "")
             for f in facts
         ]
     return out
