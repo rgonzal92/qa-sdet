@@ -794,7 +794,7 @@ class PluginLogAnonymizerAndExport(Base):
         home = core.ensure_qa_out(self.proj)
         plan = {"impact_map": [{"id": "IMP-1", "route": "/depots", "component": "DepotGrid and NorthStore.getTitles (sections 4-1)",
                                 "covering_cases": [], "exclusion_reason": "x"}]}  # fmt: skip
-        note = "qa-sdet: plan.json: " + " ".join(w + "." for w in impact_map.read(plan).warnings)
+        note = "qa-sdet: plan.json: " + " ".join(i.text + "." for i in impact_map.read(plan).lint)
         for _ in range(2):  # twice: the Diagnostic Findings quote it too
             pl.append_event(home, "nudge", {"agent": "main", "kind": "file_lint", "file_kind": "plan", "detail": note})
         md = digest.export_digest(self.proj, preview=True)["markdown"]

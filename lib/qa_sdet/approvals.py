@@ -1,9 +1,10 @@
 """Run approvals (ADR 0007), the one reader of plan.json's `approvals` and its legacy `may_change`: the needed
 approvals planning recorded and the user's decision on each (`read`, an `ApprovalItem` each), and what they say for one
-dispatch (`for_cases`, a `Scoped`): the gate's refusals (ADR 0013), the brief's MAY CHANGE, APPROVED SCOPE and DECLINED
-APPROVALS lines. One rule scopes all four: an item covers a dispatch when it names one of its given cases, or names no
-case and one of its routes (an exploration's write on its page), or names neither. Its edits of an item take the raw
-plan plan_file's one writer (`edit`) gives. Imports core, plan_file and workspace only."""
+dispatch (`for_cases`, a `Scoped`): the gate's refusals (ADR 0013, each a plan_file.LintItem), the brief's MAY CHANGE,
+APPROVED SCOPE and DECLINED APPROVALS lines. One rule scopes all four: an item covers a dispatch when it names one of its
+given cases, or names no case and one of its routes (an exploration's write on its page), or names neither. The plan
+lint's refusals are the whole plan's but the decisions the run asks the user for (`standing_refusals`). Its edits of an
+item take the raw plan plan_file's one writer (`edit`) gives. Imports core, plan_file and workspace only."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ if TYPE_CHECKING:  # NOSONAR
     from pathlib import Path
 
     from .contracts import JsonObj
+    from .plan_file import LintItem
     from .safety_rules import RuleKinds
 
 
@@ -193,7 +195,7 @@ class PlanApprovals:
 class Scoped:
     """What a plan's run approvals say for one dispatch's given cases (for_cases): every list in the order written."""
 
-    refusals: list[str]  # the dispatch gate's (ADR 0013's fourth refusal), each a phrase it names
+    refusals: list[LintItem]  # the dispatch gate's (ADR 0013's fourth refusal), each one it names
     may_change: list[str]  # the legacy `may_change` lines, then the approved data-change and operational items' lines
     scope: list[str]  # the approved target-scope items' lines (legacy non-read-only or view-ban only)
     declined: list[str]  # the declined items' lines, each after the cases it blocks
@@ -457,10 +459,7 @@ def for_cases(
     `dropped`, omitted from refusals/scope/declined) unless qa-rules.md (`rules`, safety_rules.read) explicitly
     forbids viewing (ADR 0007)."""
     a = read(plan)
-    mine = _mine(a.items, None if given_ids is None else set(given_ids), list(routes))
-    dropped = tuple(i for i in mine if is_read_only_target_scope(i, plan, rules))
-    dropped_ids = {id(i) for i in dropped}
-    active = [i for i in mine if id(i) not in dropped_ids]
+    active, dropped = _active(plan, a, given_ids, routes, rules)
     return Scoped(
         refusals=_refusals(a, active),
         may_change=_changes(plan, active)[:MAY_CHANGE_LINES],
@@ -472,6 +471,25 @@ def for_cases(
         ],
         dropped=dropped,
     )
+
+
+def standing_refusals(plan: JsonObj, rules: RuleKinds | None = None) -> list[LintItem]:
+    """What the gate refuses some dispatch of the plan for (for_cases of it all), but the decisions the run asks the
+    user for: `reviewed: false` and a `pending` item are planning's normal state, and reset_run_approvals puts a ticket
+    plan back there between runs (ADR 0013, amended 2026-12-07). The plan lint says these; the gate, all."""
+    a = read(plan)
+    return _refusals(a, _active(plan, a, None, (), rules)[0], asked=False)
+
+
+def _active(
+    plan: JsonObj, a: PlanApprovals, given_ids: Iterable[str] | None, routes: Iterable[str], rules: RuleKinds | None
+) -> tuple[list[ApprovalItem], tuple[ApprovalItem, ...]]:
+    """(The items of `a` that cover a dispatch of `given_ids` on `routes` (_mine), the legacy read-only target_scope
+    items among them auto-dropped (ADR 0007)): for_cases' scoping."""
+    mine = _mine(a.items, None if given_ids is None else set(given_ids), list(routes))
+    dropped = tuple(i for i in mine if is_read_only_target_scope(i, plan, rules))
+    dropped_ids = {id(i) for i in dropped}
+    return [i for i in mine if id(i) not in dropped_ids], dropped
 
 
 def _mine(items: list[ApprovalItem], ids: set[str] | None, routes: list[str]) -> list[ApprovalItem]:
@@ -492,32 +510,46 @@ def _changes(plan: JsonObj, mine: list[ApprovalItem]) -> list[str]:
     return list(dict.fromkeys(may_change_lines(plan) + writes))
 
 
-def _refusals(a: PlanApprovals, mine: list[ApprovalItem]) -> list[str]:
+def _refusals(a: PlanApprovals, mine: list[ApprovalItem], *, asked: bool = True) -> list[LintItem]:
     """ADR 0013's fourth refusal: no `approvals`, `approvals.reviewed` not true, or an item of the dispatch (`mine`)
     still undecided, or approved with no target, a placeholder target or a parameter left blank. A declined item never
-    refuses: the brief passes it on and its cases block."""
+    refuses: the brief passes it on and its cases block. `asked` False leaves out `reviewed: false` and a `pending` item,
+    the decisions the run asks for (standing_refusals)."""
+    said = lambda text, cases=(): plan_file.LintItem(text, "approval", refuses=True, cases=tuple(cases))
     if not a.present:
-        return [f"`approvals` is missing: the run asks the user about each needed approval and records it ({DOC})"]
+        return [
+            said(f"`approvals` is missing: the run asks the user about each needed approval and records it ({DOC})")
+        ]
     out = []
-    if a.reviewed is not True:
-        out.append(f"`approvals.reviewed` is not true: the run's approval review has not happened ({DOC})")
+    if a.reviewed is not True and (asked or a.reviewed is not False):
+        out.append(said(f"`approvals.reviewed` is not true: the run's approval review has not happened ({DOC})"))
     for i in a.items:
         if i.bad_scope:
             name = f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'})"
             fields = " and ".join(f"`{f}`" for f in i.bad_scope)
-            out.append(f"{name} has malformed {fields}: give a list of strings so dispatch knows which pages it covers")
+            out.append(
+                said(f"{name} has malformed {fields}: give a list of strings so dispatch knows which pages it covers")
+            )
     for i in mine:
         name = f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'})"
         if i.status not in DECIDED:
-            out.append(f"{name} is {i.status or 'undecided'}: ask the user to approve or decline it")
+            if asked or i.status != "pending":
+                out.append(said(f"{name} is {i.status or 'undecided'}: ask the user to approve or decline it", i.cases))
         elif i.status == "approved" and not i.target:
-            out.append(f"{name} is approved with no `target`: name what it acts on")
+            out.append(said(f"{name} is approved with no `target`: name what it acts on", i.cases))
         elif i.status == "approved" and is_placeholder(i.target):
             out.append(
-                f"{name} is approved with placeholder `target` ({core.short(i.target, 40)}): name what it acts on"
+                said(
+                    f"{name} is approved with placeholder `target` ({core.short(i.target, 40)}): name what it acts on",
+                    i.cases,
+                )
             )
         elif i.status == "approved" and i.missing_params:
-            out.append(f"{name} is approved with no value for {', '.join(i.missing_params)}: ask the user for it")
+            out.append(
+                said(
+                    f"{name} is approved with no value for {', '.join(i.missing_params)}: ask the user for it", i.cases
+                )
+            )
     return out
 
 

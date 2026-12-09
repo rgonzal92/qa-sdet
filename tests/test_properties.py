@@ -10,7 +10,7 @@ import unittest
 
 from support import load_hook
 
-from qa_sdet import contracts, core, locators, report_blocks, results, scrub
+from qa_sdet import contracts, core, locators, plan_file, report_blocks, results, scrub
 
 
 class ContractsMatchCode(unittest.TestCase):
@@ -26,6 +26,7 @@ class ContractsMatchCode(unittest.TestCase):
         self.assertEqual(set(typing.get_args(contracts.WalkState)), {"saved", "missing", "unreadable"})
         self.assertEqual(set(typing.get_args(contracts.BugRefKind)), {"draft", "hash", "jira", "none"})
         self.assertEqual(typing.get_args(contracts.BlockReason), core.BLOCK_REASONS)
+        self.assertEqual(typing.get_args(contracts.LintSource), plan_file.LINT_SOURCES)
 
 
 try:

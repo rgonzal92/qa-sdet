@@ -34,8 +34,10 @@ class Scenarios(MemBase):
         return sorted(r["route"] for r in found["routes"])
 
     def quiet(self, plan, run_dir=None):
-        """The plan lint's quality warnings on `plan` in a fresh run folder."""
-        return plan_lint.quality_warnings(plan, run_dir or self.rundir("2026-12-05-PROJ-7", plan=plan))
+        """The plan lint's quality warnings on `plan` in a fresh run folder, as sentences."""
+        return [
+            i.text for i in plan_lint.quality_warnings(plan, run_dir or self.rundir("2026-12-05-PROJ-7", plan=plan))
+        ]
 
     def test_1_a_narrow_ui_change_reaches_one_page_and_plans_no_bloat(self):
         web = git_repo(self.t / "web", {

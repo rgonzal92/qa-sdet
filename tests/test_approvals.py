@@ -61,7 +61,9 @@ class ForCases(unittest.TestCase):
         ):
             with self.subTest(given=given):
                 s = approvals.for_cases(self.PLAN, given)
-                self.assertEqual((s.refusals, s.may_change, s.scope, s.declined), want)
+                said = [r.text for r in s.refusals]
+                self.assertEqual((said, s.may_change, s.scope, s.declined), want)
+                self.assertTrue(all(r.refuses and r.source == "approval" for r in s.refusals), s.refusals)
 
     def test_the_plans_own_refusals_reach_every_dispatch(self):
         for p, want in (
@@ -71,9 +73,22 @@ class ForCases(unittest.TestCase):
             (plan(item("A1", status="ok", cases=["TC-1"])), ["A1 (A1 act) is ok: ask the user"]),
         ):
             with self.subTest(want=want):
-                said = approvals.for_cases(p, ["TC-1"]).refusals
+                said = [r.text for r in approvals.for_cases(p, ["TC-1"]).refusals]
                 self.assertEqual(len(said), len(want), said)
                 self.assertTrue(all(r.startswith(w) for r, w in zip(said, want, strict=True)), said)
+
+    def test_the_plan_lint_leaves_out_only_the_decisions_the_run_asks_for(self):
+        """#163: decided by condition where the refusal is worded, never by its words: `reviewed: false` and a
+        `pending` item; an unreadable `reviewed` and any other undecided status still refuse at write."""
+        items = (item("A1", status="pending", cases=["TC-1"]), item("A2", status="maybe", cases=["TC-2"]),
+                 item("A3", cases=["TC-3"], target=""))  # fmt: skip
+        whole = lambda p: [r.text for r in approvals.for_cases(p, None).refusals]
+        p = plan(*items, reviewed=False)
+        self.assertEqual([r.text for r in approvals.standing_refusals(p)], whole(p)[2:])  # not unreviewed, nor A1
+        p = plan(*items, reviewed="yes")
+        self.assertEqual([r.text for r in approvals.standing_refusals(p)], [whole(p)[0], *whole(p)[2:]])
+        (missing,) = approvals.standing_refusals({"kind": "ticket"})
+        self.assertTrue(missing.text.startswith("`approvals` is missing"), missing.text)
 
     def test_a_long_target_or_parameter_is_not_cut_away(self):
         long = "x" * 250
@@ -140,7 +155,9 @@ class Read(unittest.TestCase):
                 p = plan(item("APR-1", target="zone 12", cases=[]) | bad)
                 scoped = approvals.for_cases(p, ["TC-1"], ["/form"])
                 self.assertEqual(scoped.may_change, [], bad)
-                self.assertTrue(any("malformed" in r for r in scoped.refusals), scoped.refusals)
+                (bad_scope,) = scoped.refusals  # the item covers nothing: its refusal is the plan's own
+                self.assertEqual((bad_scope.cases, bad_scope.refuses), ((), True))
+                self.assertIn("malformed", bad_scope.text)
                 self.assertTrue(approvals.read(p).malformed, bad)
 
     def test_an_item_without_an_id_gets_its_place(self):
@@ -170,9 +187,10 @@ class Targets(unittest.TestCase):
         for v in self.BLANK[1:]:
             with self.subTest(v=v):
                 (said,) = approvals.for_cases(plan(item("A1", cases=["TC-1"], target=v)), ["TC-1"]).refusals
-                self.assertTrue(said.startswith("A1 (A1 act) is approved with placeholder `target`"), said)
+                self.assertEqual(said.cases, ("TC-1",))
+                self.assertTrue(said.text.startswith("A1 (A1 act) is approved with placeholder `target`"), said)
         (said,) = approvals.for_cases(plan(item("A1", cases=["TC-1"], target="")), ["TC-1"]).refusals
-        self.assertEqual(said, "A1 (A1 act) is approved with no `target`: name what it acts on")  # as before
+        self.assertEqual(said.text, "A1 (A1 act) is approved with no `target`: name what it acts on")  # as before
         declined = plan(item("A1", status="declined", cases=["TC-1"], target="TBD"))
         self.assertEqual(approvals.for_cases(declined, ["TC-1"]).refusals, [])
 
@@ -247,9 +265,7 @@ class StepClassifier(unittest.TestCase):
         )
         scoped = approvals.for_cases(p, ["TC-1", "TC-2", "TC-3"])
         self.assertEqual([i.id for i in scoped.dropped], ["A3"])
-        self.assertTrue(any(r.startswith("A1 ") for r in scoped.refusals), scoped.refusals)
-        self.assertTrue(any(r.startswith("A2 ") for r in scoped.refusals), scoped.refusals)
-        self.assertFalse(any(r.startswith("A3 ") for r in scoped.refusals), scoped.refusals)
+        self.assertEqual([r.cases for r in scoped.refusals], [("TC-1",), ("TC-2",)])  # A1 and A2; A3 dropped
 
 
 class OneReader(unittest.TestCase):

@@ -46,6 +46,8 @@ BlockReason = Literal[
     "approval", "declined", "precheck", "setup", "compatibility", "sign-in", "page", "bug", "person", "rule", "other"
 ]
 BugRefKind = Literal["draft", "hash", "jira", "none"]  # what a bug reference names (core.BugRef)
+# what of a plan a plan-lint result is about (plan_file.LintItem), spelled once: plan_file.LINT_SOURCES
+LintSource = Literal["ac", "ac fidelity", "impact", "approval", "rule", "live check", "question", "quality"]
 WalkState = Literal[
     "saved", "missing", "unreadable"
 ]  # a saved walk's state (saved_walk.SavedWalk, impact_map.ImpactMap.walk)

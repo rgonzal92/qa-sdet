@@ -165,7 +165,7 @@ class ImpactIdSpelling(Base):
         }
         m = impact_map.read(plan)
         self.assertEqual((m.locations[0].cases[0]["route"], m.locations[0].status), ("/form", "covered"))
-        self.assertEqual([w for w in m.warnings if "must agree" in w], [])
+        self.assertEqual([i.text for i in m.lint if i.cases], [])  # nothing said of TC-1: the two agree
 
 
 if __name__ == "__main__":

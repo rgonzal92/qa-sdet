@@ -1,8 +1,11 @@
-"""The plan lint and the dispatch gate (ADR 0013), one module: what the PostToolUse hook says when plan.json is
-written (`write_warnings`), what `dispatch` refuses (`gate`) and warns of (`approval_warnings` of its given cases), and
-which plans are gated (`is_gated`), and `qa-mem plan-lint`'s read before the run approvals (`audit_summary`,
-`format_audit`). Each refusal the gate makes is a warning the lint gave at write (tests/test_plan_lint.py pins it).
-The report repeats only the impact map's warnings and `unknown_acs`."""
+"""The plan lint and the dispatch gate (ADR 0013), one module. Each result is a plan_file.LintItem: its sentence,
+whether the gate refuses on it, its source and its cases; a consumer selects by field, never by the words. The plan's
+items, read once (`read`), are what the PostToolUse hook says when plan.json is written (`write_warnings`, each item's
+`sentence`); the gate's refusal set is composed in one place (`refusals`), and `dispatch` refuses on it (`gate`) and
+warns of the approval lint of its given cases (`approval_warnings`); `is_gated` says which plans are gated, and
+`qa-mem plan-lint` reads both before the run approvals (`audit_summary`, `format_audit`). Each refusal the gate makes
+is a warning the lint gave at write (tests/test_plan_lint.py pins it). The report repeats only the impact map's
+warnings and `unknown_acs`."""
 
 from __future__ import annotations
 
@@ -28,7 +31,10 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable
 
-    from .contracts import JsonObj
+    from .contracts import JsonObj, LintSource
+    from .plan_file import LintItem
+
+APPROVAL_LINT = ("approval", "rule")  # the sources approval_warnings says: plan-lint's APPROVAL & RULE WARNINGS
 
 
 def mode_of(plan: JsonObj, routes: Iterable[str] | None = None) -> str:
@@ -59,25 +65,30 @@ def _ticketed(mode: str) -> bool:
 def refusals(
     plan: JsonObj,
     run_dir: str | Path | None,
-    impact: impact_map.ImpactMap | None = None,
     given_ids: Iterable[str] | None = None,
     routes: Iterable[str] = (),
-) -> list[str]:
-    """What the gate refuses a gated plan for: each AC no case of its ticket covers, then the impact map's refusals
-    (an uncovered affected location, a saved-walk route the plan leaves unaccounted, a saved walk that can't be
-    read), then its run approvals not yet decided for the cases given (approvals.for_cases, the answer the brief's
-    MAY CHANGE reads too), then missing, failed or stale live checks (precheck.refusals)."""
-    impact = impact or impact_map.read(plan, None, run_dir)
-    approved = approvals.for_cases(plan, given_ids, routes, rules=safety_rules.read(run_dir))
+    mode: str | None = None,
+    impact: impact_map.ImpactMap | None = None,
+) -> list[LintItem]:
+    """The dispatch gate's refusal set, composed here alone, for a dispatch in `mode` (else mode_of) of the cases
+    `given_ids` (None: every case) on the page `routes` names, each item one that refuses. A gated plan (is_gated):
+    each AC no case of its ticket covers, then the impact map's refusals (an uncovered affected location, a saved-walk
+    route the plan leaves unaccounted, a saved walk that can't be read; `impact`, read here when not given), then its
+    run approvals not yet decided for the cases given (approvals.for_cases, the answer the brief's MAY CHANGE reads
+    too), then missing, failed or stale live checks (precheck.refusals), then a case citing an open question with no
+    assumption. Any other run of a plan with run approvals, or of a plan or ticket plan: its run approvals and live
+    checks alone (ADR 0013, amended 2026-12-06); else none."""
+    gated = is_gated(plan, mode)
+    if not gated and not approvals.present(plan) and plan_file.kind(plan) not in ("plan", "ticket"):
+        return []
+    approved = approvals.for_cases(plan, given_ids, routes, rules=safety_rules.read(run_dir)).refusals
     live = precheck.refusals(plan, run_dir, given_ids) if run_dir is not None else []
+    if not gated:
+        return approved + live
+    impact = impact or impact_map.read(plan, None, run_dir)
+    uncovered = uncovered_said(plan, results.merged_cases(plan, [], []), run_dir)
     unassumed = unassumed_question_refusals(plan, given_ids)
-    return (
-        uncovered_said(plan, results.merged_cases(plan, [], []), run_dir)
-        + impact.refusals
-        + approved.refusals
-        + live
-        + unassumed
-    )
+    return uncovered + [i for i in impact.lint if i.refuses] + approved + live + unassumed
 
 
 CONDITIONAL_RE = re.compile(  # references/planning.md, Cases: no `if … otherwise`
@@ -272,11 +283,12 @@ def _names(test_data: str, noun: str) -> bool:
     return bool(re.search(rf"\b{re.escape(noun)}s?\b", test_data, re.I) or SECOND_WORD_RE.search(test_data))
 
 
-def _rule_warnings(case: CaseRead, kinds: safety_rules.RuleKinds) -> tuple[list[str], set[str]]:
+def _rule_warnings(case: CaseRead, kinds: safety_rules.RuleKinds) -> tuple[list[LintItem], set[str]]:
     """What qa-rules.md's kinds of rule (safety_rules.parse) say of a case, and the generic checks a sharper one replaces
     (`write`, `secondary`). A clock window and a banned action are named even under an approval: no approval allows
     what a rule bans, and a window a rule limits is wrong even in an unsaved preview."""
-    out, sharper = [], set()
+    out: list[str] = []
+    sharper: set[str] = set()
     said = " ; ".join(case.steps + case.prereqs)
     if kinds.clock and (m := CLOCK_RE.search(said)) and not windows.is_non_due_saved_record_change(said):
         out.append(
@@ -311,13 +323,24 @@ def _rule_warnings(case: CaseRead, kinds: safety_rules.RuleKinds) -> tuple[list[
             f"{case.id} picks {' '.join(m.group(0).lower().split())}, and a safety rule (qa-rules.md{_cited(kinds, 'one target')}) keeps actions on "
             f"a default target: name it in its ticket's `test_data`, or add {kind_hint} naming {case.id}"
         )
-    return out, sharper
+    return _of(case.id, "rule", out), sharper
 
 
-def _case_warnings_of(case: CaseRead, kinds: safety_rules.RuleKinds) -> list[str]:
+def _of(cid: str, source: LintSource, said: list[str]) -> list[LintItem]:
+    """Sentences about the case `cid` ('' for none), as items of `source`."""
+    return [plan_file.LintItem(x, source, cases=(cid,) if cid else ()) for x in said]
+
+
+def _one(cid: object, source: LintSource, said: str) -> LintItem:
+    """A sentence about the case whose id is `cid` (none: about no case), as an item of `source`."""
+    return _of(core.as_text(cid).strip(), source, [said])[0]
+
+
+def _case_warnings_of(case: CaseRead, kinds: safety_rules.RuleKinds) -> list[LintItem]:
     """The approval lint's warnings for one case: what it changes or picks that no needed approval or test data names,
     a conditional step or a passive wait, an unverified precondition with no fallback decided, and its rules' kinds."""
-    out, sharper = _rule_warnings(case, kinds)
+    ruled, sharper = _rule_warnings(case, kinds)
+    out: list[str] = []
     cid = case.id
     if not case.named and "write" not in sharper:
         cue = _write_cue(case, kinds.allowed)
@@ -385,7 +408,7 @@ def _case_warnings_of(case: CaseRead, kinds: safety_rules.RuleKinds) -> list[str
             f"{cid} acts on {' '.join(m.group(0).lower().split())}, which its ticket's `test_data` doesn't name: add "
             f"it there, or an `operational`/`data_change` needed approval naming {cid} if the rules restrict it"
         )
-    return out
+    return ruled + _of(cid, "approval", out)
 
 
 _FOCUS_STOP_RE = re.compile(
@@ -437,8 +460,8 @@ def _item_warnings(
     cases_with_checks: set[str] | None = None,
     case_texts: dict[str, str] | None = None,
 ) -> list[str]:
-    """What a needed approval's target and parameters say to the plan lint: missing/placeholder/vague target,
-    check-like parameters that belong in `live_checks`, eligible-record fallbacks with no `live_checks`,
+    """What a needed approval's target and parameters say to the plan lint, each a sentence: missing/placeholder/vague
+    target, check-like parameters that belong in `live_checks`, eligible-record fallbacks with no `live_checks`,
     short time windows (< 5 min), and unnecessary window parameters on saved-record changes."""
     out: list[str] = []
     if item.status != "approved" and not item.target:
@@ -492,37 +515,38 @@ def _item_warnings(
 
 def approval_warnings(
     plan: JsonObj, run_dir: str | Path | None = None, given_ids: Iterable[str] | None = None
-) -> list[str]:
-    """The plan lint's run-approval warnings for a plan or ticket plan with cases, or an explore plan with `approvals`:
-    on a ticket or explore plan, what the gate will refuse some dispatch for (approvals.for_cases of the whole plan);
-    on a plan, a missing block or a decision planning made for the user; on all, what the block can't be read as, an
-    item naming an unknown case or none (on an explore plan of several pages: no case and no route), an item with no,
-    a placeholder or a vague target, and each case's own (_case_warnings_of): with `run_dir`, its project's
-    qa-rules.md's kinds of rule too (safety_rules.read). `given_ids`: only those cases and the items naming one of them or
-    none (dispatch's warnings); else the whole plan."""
+) -> list[LintItem]:
+    """The plan lint's run-approval items (APPROVAL_LINT) for a plan or ticket plan with cases, or an explore plan with
+    `approvals`: on a ticket or explore plan, what the gate will refuse some dispatch for (approvals.standing_refusals:
+    the items that refuse); on a plan, a missing block or a decision planning made for the user; on all, what the block
+    can't be read as, an item naming an unknown case or none (on an explore plan of several pages: no case and no
+    route), an item with no, a placeholder or a vague target, and each case's own (_case_warnings_of): with `run_dir`,
+    its project's qa-rules.md's kinds of rule too (safety_rules.read). `given_ids`: only those cases' and the items'
+    naming one of them or none (dispatch's warnings, _in_scope); else the whole plan."""
     kind = plan_file.kind(plan)
     explore = kind == "explore" and approvals.present(plan)
     if not explore and (kind not in ("plan", "ticket") or not impact_map.has_cases(plan)):
         return []
     a = approvals.read(plan)
     rules = safety_rules.read(run_dir)
-    if explore:
-        out = [f"{r}: dispatch refuses its run until the user's decision is recorded" for r in _whole(plan, rules)]
-    elif kind == "ticket":
-        out = [
-            f"{r}: dispatch refuses the plan until the run records the user's decision (qa-plan never sets it)"
-            for r in _whole(plan, rules)
-        ]
+    if explore or kind == "ticket":
+        refused = (
+            "its run until the user's decision is recorded"
+            if explore
+            else "the plan until the run records the user's decision (qa-plan never sets it)"
+        )
+        out = [core.replace(r, refused=refused) for r in approvals.standing_refusals(plan, rules)]
     elif not a.present:
-        out = ['`approvals` is missing: record each needed approval of the cases, `"reviewed": false` and every item '
-               '`"status": "pending"` (references/planning.md, Needed approvals)']  # fmt: skip
+        out = _of("", "approval", ['`approvals` is missing: record each needed approval of the cases, `"reviewed": '
+                                   'false` and every item `"status": "pending"` (references/planning.md, Needed '
+                                   'approvals)'])  # fmt: skip
     else:
         decided = [i.id for i in a.items if i.status in approvals.DECIDED]
-        out = [
+        out = _of("", "approval", [
             f"{what}: planning never approves; the run asks the user (leave `reviewed` false and every item pending)"
             for what in (["`approvals.reviewed` is true"] if a.reviewed else []) + [f"{x} is decided" for x in decided]
-        ]
-    out += [f"`approvals`: {m}" if m.startswith("`") else m for m in a.malformed]
+        ])  # fmt: skip
+    out += _of("", "approval", [f"`approvals`: {m}" if m.startswith("`") else m for m in a.malformed])
     cases = plan_file.entries(plan, "cases")
     have = {workspace.flat(c.get("id")) for c in cases}
     cases_with_checks = {workspace.flat(c.get("id")) for c in cases if _has_valid_live_checks(c)}
@@ -536,50 +560,40 @@ def approval_warnings(
     } | {
         core.norm_route(t) for t in plan_file.targets(plan)
     }  # found by audit: a batch with no case yet has its targets
-    want = None if given_ids is None else set(given_ids)
-    for i in a.items if want is None else [i for i in a.items if not i.cases or want & set(i.cases)]:
-        out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
+    for i in a.items:
+        said = [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
         if not explore:
-            out += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
+            said += [f"{i.id} names no case: list the cases that need it"] if not i.cases else []
         elif not i.cases and not i.routes and len(pages) > 1:
-            out.append(f"{i.id} names no case or route: on a plan of several pages it reaches every page's brief")
+            said.append(f"{i.id} names no case or route: on a plan of several pages it reaches every page's brief")
         if approvals.is_read_only_target_scope(i, plan, rules):
-            out.append(
+            said.append(
                 f"{i.id} uses retired `target_scope` for read-only cases ({', '.join(i.cases) or 'all'}): reads need "
                 "no approval (dispatch auto-drops this item; remove it from `approvals.items`)"
             )
-            continue
-        out += _item_warnings(i, cases_with_checks, case_texts)
+        else:
+            said += _item_warnings(i, cases_with_checks, case_texts)
+        out += [plan_file.LintItem(x, "approval", cases=tuple(i.cases)) for x in said]
     tickets = plan_file.tickets(plan)
     for c in cases:
         case = _case_read(c, a.items, tickets)
-        if not case.id or (want is not None and case.id not in want):
+        if not case.id:
             continue
         out += _case_warnings_of(case, rules)
         for name in dict.fromkeys(FIXTURE_RE.findall(plan_file.text(c.get("prerequisites")))):
             tok = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
             if any(tok.search(step) and _CREATE_STEP_RE.search(step) for step in case.steps):
-                out.append(
+                out += _of(case.id, "approval", [
                     f"{case.id} lists {name} under `prerequisites` and creates it in its steps: prerequisites are what "
                     "exists before the case; drop it there"
-                )
-    return out
+                ])  # fmt: skip
+    return out if given_ids is None else [i for i in out if _in_scope(i, set(given_ids))]
 
 
-def _whole(plan: JsonObj, rules: safety_rules.RuleKinds | None = None) -> list[str]:
-    """What the gate refuses some dispatch of the plan for, on its run approvals (approvals.for_cases of it all),
-    leaving out `reviewed: false` and `pending` items: reset_run_approvals puts a ticket plan back into that state
-    between runs, and Stage 3's `qa-mem plan-lint` and `dispatch` gate enforce it (ADR 0013)."""
-    a = approvals.read(plan)
-    pending = {
-        f"{i.id} ({core.short(i.summary, 60) or i.kind or '?'}) is pending:" for i in a.items if i.status == "pending"
-    }
-    return [
-        r
-        for r in approvals.for_cases(plan, None, rules=rules).refusals
-        if not (a.reviewed is False and r.startswith("`approvals.reviewed` is not true:"))
-        and not any(r.startswith(p) for p in pending)
-    ]
+def _in_scope(item: LintItem, ids: set[str]) -> bool:
+    """Whether an approval-lint item is one of a dispatch of the cases `ids`: a case's of them, a needed approval's
+    naming one of them or none, and the plan's own (its refusals stay the whole plan's: what some dispatch refuses)."""
+    return item.refuses or not item.cases or bool(ids & set(item.cases))
 
 
 def gate(
@@ -595,54 +609,65 @@ def gate(
         raise core.BadInput(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
         )
-    if not _ticketed(mode) and (approvals.present(plan) or plan_file.kind(plan) in ("plan", "ticket")):
-        said = approvals.for_cases(plan, given_ids, routes, rules=safety_rules.read(run)).refusals + precheck.refusals(
-            plan, run, given_ids
-        )
-        if said:
-            raise core.BadInput(
-                f"dispatch: {run_folder.plan(run)} is not reconciled: record the user's decision on each needed "
-                f"approval and live precheck of this page ({approvals.DOC}), then dispatch again:\n"
-                + "\n".join(f"- {g}" for g in said)
-            )
+    m = impact_map.read(plan, None, run) if is_gated(plan, mode) else None
+    said = [i.text for i in refusals(plan, run, given_ids, routes, mode, m)]
+    if not said:
         return
-    if not is_gated(plan, mode):
-        return
-    m = impact_map.read(plan, None, run)
-    gaps = refusals(plan, run, m, given_ids, routes)
-    if gaps:
+    if m is None:
         raise core.BadInput(
-            f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
-            "source_analysis.ruled_out entry (references/planning.md), and each needed approval the user's decision "
-            f"({approvals.DOC}), then dispatch again:\n"
-            + "\n".join(f"- {g}" for g in gaps)
-            + (
-                f"\nno saved consumer finder output ({run_folder.consumers(run).relative_to(run)}): its routes are not "
-                "checked here, and "
-                "REPORT.md lists the missing output as a discovery gap"
-                if m.unchecked
-                else ""
-            )
+            f"dispatch: {run_folder.plan(run)} is not reconciled: record the user's decision on each needed "
+            f"approval and live precheck of this page ({approvals.DOC}), then dispatch again:\n"
+            + "\n".join(f"- {g}" for g in said)
         )
+    raise core.BadInput(
+        f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
+        "source_analysis.ruled_out entry (references/planning.md), and each needed approval the user's decision "
+        f"({approvals.DOC}), then dispatch again:\n"
+        + "\n".join(f"- {g}" for g in said)
+        + (
+            f"\nno saved consumer finder output ({run_folder.consumers(run).relative_to(run)}): its routes are not "
+            "checked here, and "
+            "REPORT.md lists the missing output as a discovery gap"
+            if m.unchecked
+            else ""
+        )
+    )
 
 
 def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
-    """The plan lint: every warning the PostToolUse hook gives for a plan.json just written in run folder `run_dir`
-    (`doc`, its parsed JSON), each a sentence: the merged cases' problems, a `may_change` the brief can't read or
-    cuts, the impact map's warnings, the plan's shape, what the dispatch gate will refuse, a case naming an AC its
-    ticket lacks, and code names in the words a report shows people."""
-    warnings: list[str] = []
-    cases = results.merged_cases(doc if isinstance(doc, dict) else {}, [], warnings)
+    """The plan lint as the PostToolUse hook says it for a plan.json just written in run folder `run_dir` (`doc`, its
+    parsed JSON): each of its items (read) as a sentence."""
+    return [sentence(i) for i in read(doc, run_dir)]
+
+
+def sentence(item: LintItem) -> str:
+    """A plan-lint item as the plan hook says it: its sentence, then `: dispatch refuses` and what for a refusal the
+    hook words as one (`refused`), then a full stop unless the hook says it as written (`stop`)."""
+    said = item.text + (f": dispatch refuses {item.refused}" if item.refused else "")
+    return said + "." if item.stop else said
+
+
+def read(doc: object, run_dir: str | Path) -> list[LintItem]:
+    """The plan lint's one read of a plan.json written in run folder `run_dir` (`doc`, its parsed JSON), in the order
+    the plan hook says them: the merged cases' problems, a `may_change` the brief can't read or cuts, an exploration's
+    missing targets and page-less `may_change`, the approval lint (approval_warnings), the live checks' shape, the
+    impact map's, the plan's shape, what the dispatch gate will refuse of the ACs and questions, the ACs' fidelity to
+    the ticket, a case naming an AC its ticket lacks, code names in the words a report shows people, and the quality
+    warnings. Its items that refuse are some of the gate's refusals (refusals: all of them, for one dispatch)."""
+    merged: list[str] = []
+    cases = results.merged_cases(doc if isinstance(doc, dict) else {}, [], merged)
+    said = [plan_file.LintItem(w, "quality", stop=False) for w in merged]
     if not isinstance(doc, dict):
-        return warnings
+        return said
+    plain: list[str] = []  # each a sentence that ends itself
     if approvals.may_change_unreadable(doc):  # an approval the tool can't read approves nothing
-        warnings.append(
+        plain.append(
             "`may_change` must be a list of plain lines, one change the user approved each (no `none`, no "
             "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
         )
-    warnings += _may_change_cut(doc)
+    plain += _may_change_cut(doc)
     if plan_file.kind(doc) == "explore" and impact_map.has_cases(doc) and not plan_file.targets(doc):
-        warnings.append(  # found by audit: a plan rewritten without them explored every secondary page whole
+        plain.append(  # found by audit: a plan rewritten without them explored every secondary page whole
             "`targets` names none of this exploration's target pages (a list of their routes, as `qa-mem rundir "
             "--init-explore` wrote it): without it dispatch explores every route of the plan, a secondary page's too, "
             "instead of spot-checking it (ADR 0021)."
@@ -650,32 +675,24 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     # found by review: route scoping (ADR 0007) covers `approvals` items only, and an untraced exploration of several
     # pages still wrote its approved changes as lines, so one page's approval hid an unapproved write on the others
     if plan_file.kind(doc) == "explore" and approvals.may_change_lines(doc):
-        warnings.append(
+        plain.append(
             "`may_change` names no page, so each line reaches every page's brief of this exploration and a change "
             "approved for one page hides an unapproved write on another: write each as an approved `approvals` item "
             f"naming its `routes` ({approvals.DOC})."
         )
-    warnings += [w + "." for w in approval_warnings(doc, run_dir)]
-    warnings += [w + "." for w in precheck.case_lint_warnings(doc)]
+    said += [plan_file.LintItem(w, "quality", stop=False) for w in plain]
+    said += approval_warnings(doc, run_dir)
+    said += precheck.case_lint_warnings(doc)
     impact = impact_map.read(doc, None, run_dir)
-    warnings += [w + "." for w in impact.warnings]
-    warnings += [w + "." for w in plan_shape_warnings(doc)]
+    said += impact.lint
+    said += plan_shape_warnings(doc)
     if is_gated(doc):
-        warnings += [
-            w
-            + (
-                ": dispatch refuses the plan until it has one."
-                if w.endswith("has no case")
-                else ": dispatch refuses the plan until fixed."
-            )
-            for w in uncovered_said(doc, cases, run_dir)
-        ]
-        warnings += [w + "." for w in unassumed_question_refusals(doc)]
-    warnings += [w + "." for w in ac_fidelity_warnings(doc)]
-    warnings += [w + "." for w in unknown_acs(plan_file.tickets(doc), cases)]
-    warnings += [w + "." for w in plain_words_warnings(doc, impact)]
-    warnings += [w + "." for w in quality_warnings(doc, run_dir)]
-    return warnings
+        said += uncovered_said(doc, cases, run_dir)
+        said += unassumed_question_refusals(doc)
+    said += [plan_file.LintItem(w, "ac fidelity") for w in ac_fidelity_warnings(doc)]
+    said += unknown_acs(plan_file.tickets(doc), cases)
+    said += plain_words_warnings(doc, impact)
+    return said + quality_warnings(doc, run_dir)
 
 
 _CREATE_STEP_RE = re.compile(r"(?<!\bno\s)(?<!\bnot\s)\b(?:create|add|new)\b", re.I)
@@ -798,7 +815,8 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     approvals): its tickets' test data, its needed approvals with what each target and parameter lacks, component
     preconditions and compatibility gates, what the dispatch gate refuses, the approval and rule warnings, and the
     plan lint's other warnings. `case_ids`: only those cases, their tickets and the items naming one of them or none
-    (the gate's refusals as dispatch of them would make them); the other warnings are the whole plan's."""
+    (the gate's refusals as dispatch of them would make them, approval_warnings' _in_scope); the other warnings are the
+    whole plan's. The plan's items are read once (read): each list is its items of a field."""
     ids = None if case_ids is None else list(case_ids)
     want = None if ids is None else set(ids)
     a = approvals.read(plan)
@@ -808,14 +826,12 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     mine = [t for t in tickets if want is None or plan_file.key(t) in keys or ("" in keys and len(tickets) == 1)]
     rules_text = workspace.read_rules(core.project_of(run_dir))
     rules = safety_rules.parse(rules_text)
-    if is_gated(plan):
-        refused = refusals(plan, run_dir, None, ids)
-    else:
-        refused = (
-            approvals.for_cases(plan, ids, rules=rules).refusals if approvals.present(plan) else []
-        ) + precheck.refusals(plan, run_dir, ids)
+    # the gate's refusals of a dispatch of `ids`; an ungated plan with no run approvals: its live checks' still (the
+    # gate reads none for it: kept as plan-lint always said it)
+    gated = is_gated(plan) or approvals.present(plan)
+    refused = refusals(plan, run_dir, ids) if gated else precheck.refusals(plan, run_dir, ids)
     live_checks = precheck.audit_data(plan, run_dir, ids)
-    whole = approval_warnings(plan, run_dir)
+    items = read(plan, run_dir)
     test_data = {t["key"]: said for t in mine if (said := "; ".join(_test_data_of(t)))}
     scoped_items = [i for i in a.items if want is None or not i.cases or want & set(i.cases)]
     sa = plan.get("source_analysis")
@@ -824,8 +840,6 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
         from . import ingest
 
         trace_status = ingest.plan_trace_status(run_folder.plan(run_dir))
-    fidelity = ac_fidelity_warnings(plan)
-    fidelity_set = set(fidelity)
     return {
         "kind": plan_file.kind(plan),
         "run_dir": str(run_dir),
@@ -856,15 +870,15 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
         "component_checks": _component_checks(plan, cases, test_data, scoped_items, want is not None),
         "live_checks": live_checks,
         "trace_status": trace_status,
-        "gate_refusals": refused,
-        "ac_fidelity": fidelity,
-        "approval_warnings": [w for w in approval_warnings(plan, run_dir, ids) if "dispatch refuses" not in w],
-        "other_warnings": [
-            w
-            for w in write_warnings(plan, run_dir)
-            if w.removesuffix(".") not in whole
-            and w.removesuffix(".") not in fidelity_set
-            and "dispatch refuses" not in w
+        "gate_refusals": [i.text for i in refused],
+        "ac_fidelity": [i.text for i in items if i.source == "ac fidelity"],
+        "approval_warnings": [
+            i.text
+            for i in items
+            if i.source in APPROVAL_LINT and not i.refuses and (want is None or _in_scope(i, want))
+        ],
+        "other_warnings": [  # what the plan hook says beside those, but a refusal it words as one (`refused`)
+            sentence(i) for i in items if i.source not in (*APPROVAL_LINT, "ac fidelity") and not i.refused
         ],
     }
 
@@ -1032,13 +1046,14 @@ def _ticket_of(case: JsonObj) -> str:
     return str(case.get("ticket") or "").strip().upper()
 
 
-def uncovered_said(plan: JsonObj, cases: list[JsonObj], run_dir: str | Path | None = None) -> list[str]:
-    """Each AC no case of its ticket covers (and not validly `excluded`), in the dispatch gate's words; the plan lint
-    says them when plan.json is written."""
+def uncovered_said(plan: JsonObj, cases: list[JsonObj], run_dir: str | Path | None = None) -> list[LintItem]:
+    """Each AC no case of its ticket covers (and not validly `excluded`), a refusal in the dispatch gate's words; the
+    plan lint says them when plan.json is written, with what dispatch refuses until (`refused`)."""
     said = lambda a: core.short(plan_file.text(a.get("text")), 80) or "?"
     rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
     open_qs = plan_file.open_question_nums(plan)
-    out: list[str] = []
+    refusal = lambda text, until: plan_file.LintItem(text, "ac", refuses=True, refused=f"the plan until {until}")
+    out: list[LintItem] = []
     for t in plan_file.tickets(plan):
         mine = [c for c in cases if _ticket_of(c) == plan_file.key(t)]
         covered = {a for c in mine for a in results.case_acs(c)}
@@ -1048,9 +1063,9 @@ def uncovered_said(plan: JsonObj, cases: list[JsonObj], run_dir: str | Path | No
                 continue
             ex = plan_file.ac_exclusion(a)
             if not ex.present:
-                out.append(f"{t['key']} {aid} ({said(a)}) has no case")
+                out.append(refusal(f"{t['key']} {aid} ({said(a)}) has no case", "it has one"))
             elif err := plan_file.exclusion_error(ex, rules, open_qs):
-                out.append(f"{t['key']} {aid} ({said(a)}) has invalid `excluded`: {err}")
+                out.append(refusal(f"{t['key']} {aid} ({said(a)}) has invalid `excluded`: {err}", "fixed"))
     return out
 
 
@@ -1148,10 +1163,10 @@ def _kind_said(plan: JsonObj) -> list[str]:
     return [f"`kind` {said!r} is none of {', '.join(plan_file.KINDS)}: {holds}"]
 
 
-def plan_shape_warnings(plan: JsonObj) -> list[str]:
+def plan_shape_warnings(plan: JsonObj) -> list[LintItem]:
     """The plan lint's warnings for what every check reads past: a `kind` none of plan_file.KINDS (how it is read),
     `tickets` or `cases` that is no list, a ticket with no text key (it gets no verdict), `acs` that is no list, an AC
-    with no id or one its ticket repeats (none is checked as an AC)."""
+    with no id or one its ticket repeats (none is checked as an AC), a multi-ticket plan's case naming no ticket."""
     out = _kind_said(plan)
     out += [f"`{k}` must be a list of objects (references/planning.md)" for k in ("tickets", "cases")
             if k in plan and not isinstance(plan[k], list)]  # fmt: skip
@@ -1182,19 +1197,22 @@ def plan_shape_warnings(plan: JsonObj) -> list[str]:
             elif results.ac_key(aid) in seen:
                 out.append(f"{name} repeats AC id {aid}")
             seen.add(results.ac_key(aid))
+    items = _of("", "quality", out)
     if len(seen_keys) > 1:
         for c in plan_file.entries(plan, "cases"):
-            cid = workspace.flat(c.get("id")) or "a case"
+            cid = workspace.flat(c.get("id"))
             tk = c.get("ticket")
             if not isinstance(tk, str) or not tk.strip():
-                out.append(f"{cid} has no `ticket`: in a multi-ticket plan, name the ticket key it belongs to")
-    return out
+                said = f"{cid or 'a case'} has no `ticket`: in a multi-ticket plan, name the ticket key it belongs to"
+                items += _of(cid, "quality", [said])
+    return items
 
 
-def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[str]:
+def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[LintItem]:
     """A warning for each AC a case (merged_cases', its ticket resolved) names that its ticket doesn't list: that
     case covers nothing. A ticket listing no AC is not checked."""
-    out, cases = [], list(cases)
+    out: list[LintItem] = []
+    cases = list(cases)
     for t in tickets:
         have = {results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)}
         for c in (c for c in cases if have and _ticket_of(c) == plan_file.key(t)):
@@ -1202,9 +1220,8 @@ def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[st
             for raw, k in sorted(results.case_ac_tokens(c), key=lambda p: p[1]):
                 if k not in have and k not in seen_bad:
                     seen_bad.add(k)
-                    out.append(
-                        f"{c['id']} names {raw}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
-                    )
+                    said = f"{c['id']} names {raw}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
+                    out.append(_one(c["id"], "ac", said))
     return out
 
 
@@ -1213,7 +1230,7 @@ def _coded(text: str, rev: list[str]) -> list[str]:
     return list(dict.fromkeys(md.code_names(text) + [h for h in rev if h in text]))
 
 
-def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[str]:
+def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[LintItem]:
     """The plan lint's words check, warnings only: the fields a report shows people (each ticket's `overview`, each
     affected location's `area`, `component` and `expected`, each ruled-out route's `reason`, the discovery gaps a
     key of impact_map.GAP_SOURCES names: `inaccessible_areas`, `uncertain_areas`) holding a code name (md.code_names)
@@ -1225,7 +1242,7 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
         return []
     rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
     rev = md.revision_hashes(plan.get("source_analysis"))
-    out = []
+    out: list[str] = []
     for t in plan_file.tickets(plan):
         overview = plan_file.text(t.get("overview"))
         if not overview and plan_file.kind(plan) in ("analysis", "plan", "ticket"):
@@ -1251,13 +1268,14 @@ def plain_words_warnings(plan: JsonObj, impact: impact_map.ImpactMap) -> list[st
         for n, said in enumerate(impact_map.gap_texts(plan, path), 1):
             if names := _coded(said, rev):
                 out.append(f"{label} area {n} names code ({', '.join(names)}): {rule}")
+    items = _of("", "quality", out)
     if rev:
         for c in plan_file.entries(plan, "cases"):
             cid = core.as_text(c.get("id")) or "a case"
             for field in ("title", "expected"):
                 if hits := [h for h in rev if h in plan_file.text(c.get(field))]:
-                    out.append(f"{cid} {field} names code ({', '.join(hits)}): {rule}")
-    return out
+                    items.append(_one(c.get("id"), "quality", f"{cid} {field} names code ({', '.join(hits)}): {rule}"))
+    return items
 
 
 EVIDENCE = ("Intended", "Source-verified", "Runtime-verified")  # an impact_map entry's labels (feature-trace.md)
@@ -1277,7 +1295,7 @@ def _ids(v: object) -> list[str]:
     return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
 
 
-def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
+def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[LintItem]:
     """The plan lint's quality part, warnings only (the gate never reads them, ADR 0013), each silent on a plan that
     doesn't use what it checks: a gated plan's case with no steps, expected, priority, route or navigation; a case with no title; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
     case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
@@ -1292,14 +1310,14 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
         + _risk_warnings(plan, cases, tickets)
         + _trace_warnings(plan, run_dir, tickets)
         + _duplicates(cases)
-        + [
+        + _of("", "quality", [
             f"{t['key']} is a {t.get('issue_type')}: add `defect_analysis` (root_cause, trigger_conditions, "
             "sibling_paths) and cases for its exact repro, its trigger variations and its sibling paths "
             "(references/planning.md, Defect fix)"
             for t in tickets
             if plan_file.defect_fix(t) and not t.get("defect_analysis")
-        ]
-        + [
+        ])
+        + _of("", "quality", [
             f"{t['key']} is a {t.get('issue_type')}: mark the case that repeats its reported steps "
             f'`"category": "{plan_file.ORIGINAL_REPRO}"`: its Jira comment says whether the defect still reproduces '
             "(references/planning.md, Defect fix)"
@@ -1307,8 +1325,8 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
             if plan_file.defect_fix(t)
             and cases
             and not any(plan_file.original_repro(c) and _owned(c, t, tickets) for c in cases)
-        ]
-    )
+        ])
+    )  # fmt: skip
 
 
 _QID_RE = re.compile(r"\bQ(\d+)\b", re.I)
@@ -1347,7 +1365,7 @@ _ID_PREFIX_RE = re.compile(r"\b(?:TC|AC|IMP|BUG|PROJ|QA|R|Q|V|I)-?\d+\b", re.I)
 _BARE_INT_RE = re.compile(r"\b\d+\b")
 
 
-def unassumed_question_refusals(plan: JsonObj, given_ids: Iterable[str] | None = None) -> list[str]:
+def unassumed_question_refusals(plan: JsonObj, given_ids: Iterable[str] | None = None) -> list[LintItem]:
     """Refuse a case whose `expected` cites an open plan question (`See Q<n>`) with no `assumption` (ADR 0013):
     running it would burn an explorer pass and end QUESTION with no oracle."""
     open_no_assump: set[str] = set()
@@ -1359,7 +1377,7 @@ def unassumed_question_refusals(plan: JsonObj, given_ids: Iterable[str] | None =
     if not open_no_assump:
         return []
     want = None if given_ids is None else {workspace.flat(x) for x in given_ids}
-    out: list[str] = []
+    out: list[LintItem] = []
     for c in plan_file.entries(plan, "cases"):
         cid = workspace.flat(c.get("id"))
         if not cid or (want is not None and cid not in want):
@@ -1368,10 +1386,11 @@ def unassumed_question_refusals(plan: JsonObj, given_ids: Iterable[str] | None =
         cited = list(dict.fromkeys(f"Q{m.group(1)}" for m in _QID_RE.finditer(exp)))
         for qid in cited:
             if qid in open_no_assump:
-                out.append(
+                said = (
                     f"{cid}'s `expected` cites open {qid} which has no `assumption`: add an `assumption` on {qid} "
                     f"(oracle for this run) or resolve {qid} before dispatch"
                 )
+                out.append(plan_file.LintItem(said, "question", refuses=True, cases=(cid,)))
     return out
 
 
@@ -1462,10 +1481,10 @@ def _unsourced_tokens(expected: str, steps_text: str, corpus: str) -> list[str]:
     return found
 
 
-def unsourced_expected_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
+def unsourced_expected_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[LintItem]:
     """Warning-only check (ADR 0013): flag concrete values/limits/formats/messages in `case.expected` not found in
     the ticket or resolved questions (skipping cases with `expected_source`, `(from code)`, or tickets with no text)."""
-    out: list[str] = []
+    out: list[LintItem] = []
     for c in cases:
         cid = workspace.flat(c.get("id")) or "a case"
         exp = plan_file.text(c.get("expected"))
@@ -1476,20 +1495,21 @@ def unsourced_expected_warnings(plan: JsonObj, cases: list[JsonObj], tickets: li
             continue
         steps_text = plan_file.text(c.get("steps"))
         if bad := _unsourced_tokens(exp, steps_text, corpus):
-            out.append(
+            said = (
                 f"{cid}'s `expected` states concrete value(s) ({', '.join(bad[:4])}) not found in the ticket or a "
                 "resolved question: verify against the ticket, cite `expected_source`, or raise a plan question with "
                 "an `assumption` (references/planning.md)"
             )
+            out.append(_one(c.get("id"), "quality", said))
     return out
 
 
 def _ac_exclusion_warnings(
     plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj], run_dir: str | Path
-) -> list[str]:
+) -> list[LintItem]:
     """Contradictions where an AC is both covered by a case and marked `excluded`, plus invalid `excluded` on an
     ungated plan (e.g. an analysis; gated plans already report invalid `excluded` in uncovered_said)."""
-    out: list[str] = []
+    out: list[LintItem] = []
     gated = is_gated(plan)
     rules = workspace.read_rules(core.project_of(run_dir)) if run_dir and not gated else ""
     open_qs = plan_file.open_question_nums(plan) if not gated else set()
@@ -1500,14 +1520,16 @@ def _ac_exclusion_warnings(
             ex = plan_file.ac_exclusion(a)
             if not aid or not ex.present:
                 continue
-            cov = [str(c.get("id") or "?") for c in mine if results.ac_key(aid) in results.case_acs(c)]
-            if cov:
-                out.append(
+            covering = [c for c in mine if results.ac_key(aid) in results.case_acs(c)]
+            if cov := [str(c.get("id") or "?") for c in covering]:
+                said = (
                     f"{t['key']} {aid} is marked `excluded` but is also covered by {', '.join(cov)}: remove either "
                     "`excluded` or the case's `ac`"
                 )
+                ids = tuple(x for c in covering if (x := core.as_text(c.get("id")).strip()))
+                out.append(plan_file.LintItem(said, "ac", cases=ids))
             elif not gated and (err := plan_file.exclusion_error(ex, rules, open_qs)):
-                out.append(f"{t['key']} {aid} has invalid `excluded`: {err}")
+                out.append(plan_file.LintItem(f"{t['key']} {aid} has invalid `excluded`: {err}", "ac"))
     return out
 
 
@@ -1517,25 +1539,26 @@ def _owned(c: JsonObj, t: JsonObj, tickets: list[JsonObj]) -> bool:
     return named == plan_file.key(t) or (not named and len(tickets) == 1)
 
 
-def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
+def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[LintItem]:
     """A gated plan's case missing what the explorer runs it from, a case with no title, and a case tied to nothing. An AC's own route is not
     held against its cases: an AC's route is often where a setting is chosen, and its cases rightly check where the
     setting shows (3 of the 16 fixture-impact plans)."""
-    out = []
+    out: list[LintItem] = []
     explore = plan_file.kind(plan) == "explore"  # its cases are hypotheses from the trace: tied to no AC
     gated = is_gated(plan) or explore
     for c in cases:
         cid = core.as_text(c.get("id")) or "a case"
+        said: list[str] = []
         if gated and (missing := [f for f in CASE_FIELDS if not _filled(c.get(f))]):
-            out.append(
+            said.append(
                 f"{cid} has no {', '.join(missing)}: the explorer runs a case from them (references/planning.md, Cases)"
             )
         if not _filled(c.get("title")):
-            out.append(
+            said.append(
                 f"{cid} has no title: REPORT.md and the Jira comment name it by id alone (references/planning.md, Cases)"
             )
         if gated and not _filled(c.get("navigation")):
-            out.append(
+            said.append(
                 f"{cid} has no navigation: REPORT.md's steps start on its page, so a reader new to the app can't find "
                 "it (references/planning.md, Cases)"
             )
@@ -1543,15 +1566,16 @@ def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
             results.case_acs(c) or _ids(c.get("impact_ids")) or _ids(c.get("risk_ids")) or _filled(c.get("rationale"))
         )
         if not tied and not explore:
-            out.append(
+            said.append(
                 f"{cid} names no AC, impact entry or risk and has no rationale: tie it to one, or say why it is in scope"
             )
+        out += [_one(c.get("id"), "quality", x) for x in said]
     return out
 
 
-def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[str]:
+def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) -> list[LintItem]:
     """Structured risks only (`tickets[].plan.risks` entries with an id): plain-text risks are never read."""
-    out = []
+    out: list[LintItem] = []
     claims = {(workspace.flat(c.get("id")), r) for c in cases for r in _ids(c.get("risk_ids"))}
     known: set[str] = set()
     for t in tickets:
@@ -1572,28 +1596,33 @@ def _risk_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
             named = _ids(r.get("covering_cases"))
             high = core.as_text(r.get("severity")).strip().lower() in ("high", "critical")
             if high and not named and not _filled(r.get("exclusion_reason")) and plan_file.kind(plan) != "analysis":
-                out.append(
-                    f"{t['key']} risk {rid} is {r.get('severity')} and no case covers it: cover it, or give an exclusion_reason"
-                )
+                said = f"{t['key']} risk {rid} is {r.get('severity')} and no case covers it: cover it, or give an exclusion_reason"
+                out.append(plan_file.LintItem(said, "quality"))
             out += [
-                f"risk {rid} names {tc}, whose risk_ids don't list {rid}: the two must agree"
+                _one(tc, "quality", f"risk {rid} names {tc}, whose risk_ids don't list {rid}: the two must agree")
                 for tc in named
                 if (tc, rid) not in mine
             ]
             out += [
-                f"{tc} names risk {rid}, whose covering_cases don't list {tc}: the two must agree"
+                _one(tc, "quality", f"{tc} names risk {rid}, whose covering_cases don't list {tc}: the two must agree")
                 for tc, x in sorted(mine)
                 if x == rid and tc not in named
             ]
     out += [
-        f"{tc} names risk {rid}, which no ticket's plan.risks lists"
+        _one(tc, "quality", f"{tc} names risk {rid}, which no ticket's plan.risks lists")
         for tc, rid in sorted(claims)
         if known and rid not in known
     ]
     return out
 
 
-def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) -> list[str]:
+def _trace_warnings(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) -> list[LintItem]:
+    """An impact_map evidence label that is none, code names in a memory correction, and the saved walk's: a page named
+    by its module route, a walk of another ticket or of an older HEAD."""
+    return _of("", "quality", _trace_said(plan, run_dir, tickets))
+
+
+def _trace_said(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) -> list[str]:
     out = []
     for x in (e for e in plan_file.entries(plan, "impact_map") if "evidence" in e):
         if core.as_text(x.get("evidence")).strip() not in EVIDENCE:
@@ -1669,10 +1698,11 @@ def _module_routes(plan: JsonObj, walked: list[JsonObj], tickets: list[JsonObj])
     return out
 
 
-def _duplicates(cases: list[JsonObj]) -> list[str]:
+def _duplicates(cases: list[JsonObj]) -> list[LintItem]:
     """Cases alike to the letter, written apart: the same route, steps and expected result, or the same route, AC and
     title (never words in common: two boundary values are two cases)."""
-    out, seen = [], {}
+    out: list[LintItem] = []
+    seen: dict[tuple[str, ...], object] = {}
     for c in cases:
         route = core.norm_route(c.get("route"))
         for key in (
@@ -1684,9 +1714,9 @@ def _duplicates(cases: list[JsonObj]) -> list[str]:
             if key is None:
                 continue
             if key in seen and seen[key] != c.get("id"):
-                out.append(
-                    f"{c.get('id')} repeats {seen[key]} ({'the same route, steps and expected result' if key[0] == 'steps' else 'the same route, AC and title'}): merge them"
-                )
+                said = f"{c.get('id')} repeats {seen[key]} ({'the same route, steps and expected result' if key[0] == 'steps' else 'the same route, AC and title'}): merge them"
+                both = (core.as_text(c.get("id")).strip(), core.as_text(seen[key]).strip())
+                out.append(plan_file.LintItem(said, "quality", cases=tuple(x for x in both if x)))
                 break
             seen.setdefault(key, c.get("id"))
     return out

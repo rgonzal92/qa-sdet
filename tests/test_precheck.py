@@ -77,7 +77,7 @@ class PrecheckEvidenceFixtures(MemBase):
             },
         }
         plan = _ticket_plan([{"steps": ["Create zone qa-sdet-zone-1", "Save"]}], items=[apr], reviewed=False)
-        said = [w for w in plan_lint.approval_warnings(plan) if "reads like a live check" in w]
+        said = [i.text for i in plan_lint.approval_warnings(plan) if "reads like a live check" in i.text]
         self.assertEqual(len(said), 1, said)
         self.assertIn("parameter `precondition`", said[0])
 
@@ -110,7 +110,7 @@ class PrecheckEvidenceFixtures(MemBase):
         run = self._make_run("PROJ-901-window", plan_missing)
 
         # 1. plan-lint flags BOTH live-state prerequisite without live_checks AND check-like approval parameter
-        warns = plan_lint.approval_warnings(plan_missing, run)
+        warns = [i.text for i in plan_lint.approval_warnings(plan_missing, run)]
         self.assertTrue(any("prerequisites reference live state" in w and "live_checks" in w for w in warns), warns)
         self.assertTrue(any("APR-1 parameter `check` reads like a live check" in w for w in warns), warns)
 
@@ -173,16 +173,17 @@ class PrecheckEvidenceFixtures(MemBase):
         # Stale: checked >60 min before approved window start -> refused
         raw["checks"][0]["checked_at"] = "2026-12-08T13:00:00Z"
         run_folder.precheck(run).write_text(json.dumps(raw))
-        stale_before = precheck.refusals(plan, run, ["TC-1"], now=now_in_window)
-        self.assertEqual(len(stale_before), 1)
-        self.assertIn("more than 60 min before approved window", stale_before[0])
+        (stale_before,) = precheck.refusals(plan, run, ["TC-1"], now=now_in_window)
+        self.assertEqual(
+            (stale_before.source, stale_before.refuses, stale_before.cases), ("live check", True, ("TC-1",))
+        )
+        self.assertIn("more than 60 min before approved window", stale_before.text)
 
         # Stale: approved window already ended -> refused
         raw["checks"][0]["checked_at"] = "2026-12-08T14:18:00Z"
         run_folder.precheck(run).write_text(json.dumps(raw))
-        stale_after = precheck.refusals(plan, run, ["TC-1"], now=datetime(2026, 12, 8, 14, 40, tzinfo=UTC))
-        self.assertEqual(len(stale_after), 1)
-        self.assertIn("already ended", stale_after[0])
+        (stale_after,) = precheck.refusals(plan, run, ["TC-1"], now=datetime(2026, 12, 8, 14, 40, tzinfo=UTC))
+        self.assertIn("already ended", stale_after.text)
 
     def test_evidence_2_fallback_with_no_eligible_record_and_precheck_block(self):
         """Evidence #2: case needs tenant with license X off + protocol B device, target_scope fallback says
@@ -209,7 +210,7 @@ class PrecheckEvidenceFixtures(MemBase):
         run = self._make_run("PROJ-902-fallback", plan_missing)
 
         # plan-lint flags BOTH live-state prerequisite (license/protocol) AND eligible-record fallback
-        warns = plan_lint.approval_warnings(plan_missing, run)
+        warns = [i.text for i in plan_lint.approval_warnings(plan_missing, run)]
         self.assertTrue(any("prerequisites reference live state" in w for w in warns), warns)
         self.assertTrue(any("APR-1 fallback picks an eligible record" in w and "TC-1" in w for w in warns), warns)
 
@@ -318,7 +319,7 @@ class PrecheckEvidenceFixtures(MemBase):
         )
         run = self._make_run("PROJ-903-implicit", plan_missing)
 
-        warns = plan_lint.approval_warnings(plan_missing, run)
+        warns = [i.text for i in plan_lint.approval_warnings(plan_missing, run)]
         self.assertTrue(any("steps implicitly depend on live data" in w and "live_checks" in w for w in warns), warns)
 
         # Adding a live_check resolves the lint warning
@@ -368,14 +369,12 @@ class PrecheckEvidenceFixtures(MemBase):
         self.assertEqual(precheck.refusals(plan, run, ["TC-1"], now=now, current_build="2.1.0"), [])
 
         # Build changed -> stale refusal
-        bad_build = precheck.refusals(plan, run, ["TC-1"], now=now, current_build="2.2.0")
-        self.assertEqual(len(bad_build), 1)
-        self.assertIn("checked on build 2.1.0, current build is 2.2.0", bad_build[0])
+        (bad_build,) = precheck.refusals(plan, run, ["TC-1"], now=now, current_build="2.2.0")
+        self.assertIn("checked on build 2.1.0, current build is 2.2.0", bad_build.text)
 
         # Older than 4h TTL -> stale refusal
-        bad_ttl = precheck.refusals(plan, run, ["TC-1"], now=now + timedelta(hours=5), current_build="2.1.0")
-        self.assertEqual(len(bad_ttl), 1)
-        self.assertIn("stale", bad_ttl[0])
+        (bad_ttl,) = precheck.refusals(plan, run, ["TC-1"], now=now + timedelta(hours=5), current_build="2.1.0")
+        self.assertIn("stale", bad_ttl.text)
 
         # precheck_override: "accept_blocked" passes gate even on failed check
         precheck.record_check(
@@ -407,10 +406,9 @@ class PrecheckEvidenceFixtures(MemBase):
                 self.assertEqual(ev.state, "missing")
                 self.assertIsNone(ev.result)
                 self.assertIn(f"{field} changed since its precheck was recorded", ev.reason)
-                said = precheck.refusals(edited, run, ["TC-1"], now=now, current_build="2.1.0")
-                self.assertEqual(len(said), 1, said)
-                self.assertIn("has no precheck result", said[0])
-                self.assertIn(f"{field} changed since its precheck was recorded", said[0])
+                (said,) = precheck.refusals(edited, run, ["TC-1"], now=now, current_build="2.1.0")
+                self.assertIn("has no precheck result", said.text)
+                self.assertIn(f"{field} changed since its precheck was recorded", said.text)
         # the same text spelled with other whitespace is the same check (record_check stores it flattened)
         respaced = json.loads(json.dumps(plan))
         respaced["cases"][0]["live_checks"][0]["check"] = "Active  alarm\nexists "
@@ -428,9 +426,11 @@ class PrecheckEvidenceFixtures(MemBase):
             ]
         )
         run = self._make_run("PROJ-905-bad", plan)
-        warns = plan_lint.write_warnings(plan, run)
-        self.assertTrue(any("missing expect" in w for w in warns), warns)
-        self.assertTrue(any("precheck_override" in w for w in warns), warns)
+        live = [i for i in plan_lint.read(plan, run) if i.source == "live check"]
+        self.assertEqual([(i.cases, i.refuses) for i in live], [(("TC-1",), False)] * 2)
+        self.assertIn("missing expect", live[0].text)
+        self.assertIn("precheck_override", live[1].text)
+        self.assertLessEqual({plan_lint.sentence(i) for i in live}, set(plan_lint.write_warnings(plan, run)))
 
 
 if __name__ == "__main__":

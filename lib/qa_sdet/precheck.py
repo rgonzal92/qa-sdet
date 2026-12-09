@@ -4,8 +4,9 @@ only through `qa-mem precheck-record`, `page-start` in precheck mode and the res
 check's recorded result and the resolution plans `precheck-plans` last showed (`save_proposal`; their shape is
 resolution_plans'); coordinator-recorded `BLOCKED (blocked_by: precheck)` cases in `.data/run-precheck.json`
 (`qa-mem precheck-block`); window/TTL/build freshness (`evaluate`, an approved window read by windows), the checks a
-resolution plan is drafted for (`unresolved`) and the dispatch gate's live-check refusals. Imports core, plan_file,
-run_folder, approvals, scrub, windows and workspace."""
+resolution plan is drafted for (`unresolved`), and the plan lint's live-check warnings and the dispatch gate's refusals,
+each a plan_file.LintItem (`case_lint_warnings`, `refusals`). Imports core, plan_file, run_folder, approvals, scrub,
+windows and workspace."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:  # NOSONAR
     from pathlib import Path
 
     from .contracts import JsonObj
+    from .plan_file import LintItem
 
 
 CHECK_STATUSES = ("pass", "fail", "error")
@@ -171,18 +173,20 @@ def plan_checks(
     return out
 
 
-def case_lint_warnings(plan: JsonObj) -> list[str]:
+def case_lint_warnings(plan: JsonObj) -> list[LintItem]:
     """Structural warnings on `cases[].live_checks` and `cases[].precheck_override`."""
-    out: list[str] = []
+    out: list[LintItem] = []
     for lc in plan_checks(plan):
         if lc.malformed:
-            out.append(f"{lc.case_id}: {lc.malformed} (each entry needs `route`, `check` and `expect`)")
+            said = f"{lc.case_id}: {lc.malformed} (each entry needs `route`, `check` and `expect`)"
+            out.append(plan_file.LintItem(said, "live check", cases=(lc.case_id,) if lc.case_id else ()))
     for c in plan_file.entries(plan, "cases"):
-        cid = workspace.flat(c.get("id")) or "a case"
+        cid = workspace.flat(c.get("id"))
         if "precheck_override" in c and c.get("precheck_override") not in (None, ""):
             ov = workspace.flat(c.get("precheck_override")).lower()
             if ov != OVERRIDE_ACCEPT_BLOCKED:
-                out.append(f'{cid}: `precheck_override` must be "{OVERRIDE_ACCEPT_BLOCKED}" or omitted')
+                said = f'{cid or "a case"}: `precheck_override` must be "{OVERRIDE_ACCEPT_BLOCKED}" or omitted'
+                out.append(plan_file.LintItem(said, "live check", cases=(cid,) if cid else ()))
     return out
 
 
@@ -589,7 +593,7 @@ def refusals(
     *,
     now: datetime | None = None,
     current_build: str | None = None,
-) -> list[str]:
+) -> list[LintItem]:
     """Dispatch gate refusals for missing, failed, errored or stale `live_checks` (ADR 0013).
     Cases with `precheck_override: "accept_blocked"` pass; when `given_ids` is None (whole-plan lint), cases already
     recorded `BLOCKED (blocked_by: precheck)` in `.data/run-precheck.json` are excluded from refusals."""
@@ -598,7 +602,7 @@ def refusals(
         return []
     by_case = {workspace.flat(c.get("id")): c for c in plan_file.entries(plan, "cases")}
     already_blocked = blocked_ids(run_dir) if given_ids is None else set()
-    out: list[str] = []
+    out: list[LintItem] = []
     for ev in evals:
         cid = ev.item.case_id
         case = by_case.get(cid, {})
@@ -607,20 +611,21 @@ def refusals(
         label = core.short(ev.item.check, 60) or f"check #{ev.item.index}"
         if ev.state == "missing":
             why = "" if ev.reason == _NO_RESULT else f" ({ev.reason})"
-            out.append(
+            said = (
                 f"{cid} live check #{ev.item.index} ({label}) has no precheck result{why}: run "
                 f"`qa-mem dispatch '{run_dir}' --route '{ev.item.route or '<route>'}' --mode precheck` first"
             )
         elif ev.state == "stale":
-            out.append(
+            said = (
                 f"{cid} live check #{ev.item.index} ({label}) is stale ({ev.reason}): re-run precheck before dispatch"
             )
         else:
-            out.append(
+            said = (
                 f"{cid} live check #{ev.item.index} ({label}) {ev.state}ed ({core.short(ev.reason, 100)}): adjust "
                 f"target/window and re-run precheck, record BLOCKED (`qa-mem precheck-block '{run_dir}' {cid}`), "
                 f'or mark `"precheck_override": "{OVERRIDE_ACCEPT_BLOCKED}"` to run read-only'
             )
+        out.append(plan_file.LintItem(said, "live check", refuses=True, cases=(cid,) if cid else ()))
     return out
 
 

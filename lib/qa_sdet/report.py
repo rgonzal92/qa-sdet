@@ -523,7 +523,7 @@ def judged_read(
     names = run_folder.evidence_names(run_dir)
     audited = audit.audit_bugs(run_dir, d, tri, names) if any(results.entries(r, "bugs") for _, r in d.runs) else {}
     fr = results.folder_results(run_dir, d, core.replace(_checks(d.runs, triaged), evidence=names))
-    fr.warnings.extend(plan_lint.unknown_acs(plan_file.tickets(d.plan), fr.cases))  # such a case covers nothing
+    fr.warnings.extend(i.text for i in plan_lint.unknown_acs(plan_file.tickets(d.plan), fr.cases))  # covers nothing
     return Judged(d=d, states=states, tri=tri, triaged=triaged, changed=changed, audited=audited, fr=fr, evidence=names)
 
 
@@ -639,7 +639,7 @@ def validate_report_artifacts(
         names = md.code_names(said, backticks=False) + [x for x in revision if x in said]
         if names:
             issues.append(f"{name} names code ({', '.join(names)}): write it in the app's words")
-    return issues + rep.impact.warnings
+    return issues + [x.text for x in rep.impact.lint]
 
 
 def render_report_bundle(

@@ -2,8 +2,9 @@
 location's covering cases on its route, its status and the plan's gaps (`read`). The one place that decides whether an
 affected location is covered, whether a case runs on its route and what state the saved walk is in: the plan lint
 (hooks/posttooluse.py), the dispatch gate (ops.dispatch), the brief's Impact focus, REPORT.md and the Jira comment read
-the map and only word it. The cases come in as an argument (before a run, the plan's own): nothing here reads
-`results`."""
+the map and only word it; what it says of the plan is the plan lint's impact part, each finding a plan_file.LintItem
+that marks the gate's refusals (`ImpactMap.lint`). The cases come in as an argument (before a run, the plan's own):
+nothing here reads `results`."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
     from .contracts import JsonObj, LocationStatus, WalkState
+    from .plan_file import LintItem
 
 
 IMP_ID = re.compile(r"IMP-\d+")
@@ -71,8 +73,9 @@ class ImpactMap:
     walk: WalkState  # the saved walk's state: saved, missing or unreadable
     unchecked: bool  # a traced ticket plan whose run folder has no saved walk: nothing cross-checked the trace
     discovery_gaps: list[str]  # each open discovery gap, one plain line in the app's words
-    warnings: list[str]  # the plan lint's impact part, one finding each
-    refusals: list[str]  # the dispatch gate's impact part: each uncovered location, unaccounted route, unreadable walk
+    # the plan lint's impact part, one finding each; the gate refuses on each uncovered location, unaccounted route,
+    # unreadable walk and AC-named exclusion with no valid decision (`refuses`; none of an analysis)
+    lint: list[LintItem]
 
 
 def _sentence(text: str) -> str:
@@ -117,6 +120,10 @@ def _ruled_out_said(plan: JsonObj) -> object:
 
 
 # ---------- each finding's one wording: the lint and the gate say it alike
+def _item(text: str, refuses: bool = False, cases: tuple[str, ...] = ()) -> LintItem:
+    return plan_file.LintItem(text, "impact", refuses=refuses, cases=cases)
+
+
 def _short(v: object, n: int) -> str:
     return core.short(plan_file.text(v), n)
 
@@ -239,68 +246,76 @@ def shown_at(route: JsonObj) -> list[str]:
     return [r for r in (core.norm_route(x) for x in said if isinstance(x, str)) if r] if isinstance(said, list) else []
 
 
-def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
+def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[LintItem]:
     """What is wrong with plan.json's impact_map: a bad or repeated id, a covering case the plan has no case for, one on
     another route than its entry's, a case's impact_ids and an entry's covering_cases that disagree, a `component` that
-    joins several (one affected location each, GLOSSARY), and (not in an analysis) an uncovered location."""
+    joins several (one affected location each, GLOSSARY), and (not in an analysis) an uncovered location, which the
+    gate refuses."""
     items = plan.get("impact_map")
     if items is None:
         return []
     if not isinstance(items, list):
-        return ["`impact_map` must be a list of objects (references/planning.md)"]
+        return [_item("`impact_map` must be a list of objects (references/planning.md)")]
     analysis = plan_file.kind(plan) == "analysis"
     own = _own_cases(plan)
     first = {x.id: x for x in locations}
-    out: list[str] = []
+    out: list[LintItem] = []
     seen: set[str] = set()
     for n, x in enumerate(items, 1):
         iid = str(x.get("id") or "") if isinstance(x, dict) else ""
         if not IMP_ID.fullmatch(iid):
-            out.append(f"impact_map entry {n} needs an id IMP-<n>")
+            out.append(_item(f"impact_map entry {n} needs an id IMP-<n>"))
             continue
         if iid in seen:
-            out.append(f"impact_map repeats id {iid}")
+            out.append(_item(f"impact_map repeats id {iid}"))
         seen.add(iid)
         loc = first[iid] if first[iid].entry is x else _location(x, own, own, False)  # a repeat: linted alike
-        out += [f"{iid} names {tc}, which no case has" for tc in loc.unknown if not analysis]
+        out += [_item(f"{iid} names {tc}, which no case has", cases=(tc,)) for tc in loc.unknown if not analysis]
         for tc in (tc for tc in dict.fromkeys(loc.named) if tc not in loc.unknown):
             if tc in loc.off_route:
                 where = core.keyed_route(own[tc].get("route"))
-                out.append(
+                said = (
                     f"{iid} ({core.keyed_route(x.get('route')) or loc.route}) names {tc}, which "
                     + (f"runs on {where}" if where else "has no route")
                     + ": a case covers an affected location on its route only"
                 )
+                out.append(_item(said, cases=(tc,)))
             if iid not in _impact_ids(own[tc]):
-                out.append(f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree")
+                said = f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree"
+                out.append(_item(said, cases=(tc,)))
         component = plan_file.text(x.get("component"))
         if several_components(component):
-            out.append(
+            said = (
                 f"{iid}{f' ({loc.route})' if loc.route else ''} names several components ({component}): give each one "
                 "that shows the change its own entry; one case may cover them all"
             )
+            out.append(_item(said))
         if not analysis and loc is first[iid] and loc.status == "uncovered":
-            out.append(_uncovered_said(loc))
+            out.append(_item(_uncovered_said(loc), refuses=True))
     for c in plan_file.entries(plan, "cases"):
+        cid = workspace.flat(c.get("id"))  # flat: as _own_cases keys it
+        mine = (cid,) if cid else ()
         for i in _impact_ids(c):
             if i not in seen:
-                out.append(f"{c.get('id')} names {i}, which impact_map does not list")
-            elif workspace.flat(c.get("id")) not in first[i].named:  # flat: as _own_cases keys it
-                out.append(
-                    f"{c.get('id')} names {i}, but {i}'s covering_cases don't list {c.get('id')}: the two must agree"
-                )
+                out.append(_item(f"{c.get('id')} names {i}, which impact_map does not list", cases=mine))
+            elif cid not in first[i].named:
+                said = f"{c.get('id')} names {i}, but {i}'s covering_cases don't list {c.get('id')}: the two must agree"
+                out.append(_item(said, cases=mine))
     return out
 
 
-def _ruled_out_warnings(plan: JsonObj) -> list[str]:
+def _ruled_out_warnings(plan: JsonObj) -> list[LintItem]:
     """A ruled_out list that isn't one, or an entry of it without a route and a reason."""
     said = _ruled_out_said(plan)
     if said is not None and not isinstance(said, list):
         return [
-            "`source_analysis.ruled_out` must be a list of objects with a route and a reason (references/planning.md)"
+            _item(
+                "`source_analysis.ruled_out` must be a list of objects with a route and a reason "
+                "(references/planning.md)"
+            )
         ]
     return [
-        f"source_analysis.ruled_out entry {n} needs a route and a reason"
+        _item(f"source_analysis.ruled_out entry {n} needs a route and a reason")
         for n, x in enumerate(said or [], 1)
         if not _ruled(x)
     ]
@@ -344,18 +359,15 @@ def has_cases(plan: JsonObj) -> bool:
     return plan_file.kind(plan) != "analysis"
 
 
-def _ac_exclusion_checks(
-    plan: JsonObj, locations: list[Location], run_dir: str | Path | None
-) -> tuple[list[str], list[str]]:
+def _ac_exclusion_checks(plan: JsonObj, locations: list[Location], run_dir: str | Path | None) -> list[LintItem]:
     """Item 6 (ADR 0013): an excluded impact_map entry whose area/component is named in an AC's text needs
-    `decided_by` (`user` or `rule`) and `ref`, except a 'shares the same code' inference (warns only; verdict notes
-    list it)."""
+    `decided_by` (`user` or `rule`) and `ref`, else the gate refuses it; a 'shares the same code' inference warns only
+    (verdict notes list it)."""
     if not has_cases(plan):
-        return [], []
+        return []
     rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
     open_qs = plan_file.open_question_nums(plan)
-    warns: list[str] = []
-    refs: list[str] = []
+    out: list[LintItem] = []
     for loc in locations:
         if loc.status != "excluded" or not loc.ac_matches:
             continue
@@ -363,17 +375,16 @@ def _ac_exclusion_checks(
         where = ", ".join(w for w in (_short(loc.entry.get("area"), 60), loc.route) if w) or "?"
         acs_said = ", ".join(loc.ac_matches)
         if not ex.decided_by and loc.shared_code:
-            warns.append(
+            said = (
                 f"{loc.id} ({where}) excludes AC-named location ({acs_said}) by 'shares the same code' inference "
                 f"({_short(ex.reason, 80)}): add a case or a user/rule decision, otherwise the verdict is capped at "
                 "PASS WITH NOTES"
             )
+            out.append(_item(said))
             continue
         if err := plan_file.exclusion_error(ex, rules, open_qs):
-            msg = f"{loc.id} ({where}) is named in {acs_said} and its exclusion {err}"
-            warns.append(msg)
-            refs.append(msg)
-    return warns, refs
+            out.append(_item(f"{loc.id} ({where}) is named in {acs_said} and its exclusion {err}", refuses=True))
+    return out
 
 
 def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path | None = None) -> ImpactMap:
@@ -394,8 +405,7 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     unchecked = traced and bool(tickets) and run_dir is not None and walk == "missing"
     gated = has_cases(plan)  # an analysis has no cases yet: nothing of it is a gap
     uncovered = [x for x in locations if x.status == "uncovered"] if gated else []
-    bad_walk = [_unreadable_said()] if walk == "unreadable" else []
-    ac_warns, ac_refs = _ac_exclusion_checks(plan, locations, run_dir)
+    bad_walk = [_item(_unreadable_said(), refuses=gated)] if walk == "unreadable" else []
     return ImpactMap(
         ran=cases is not None,
         locations=locations,
@@ -405,12 +415,9 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
         walk=walk,
         unchecked=unchecked,
         discovery_gaps=_discovery_gaps(plan, walk, unresolved, unchecked),
-        warnings=_entry_warnings(plan, locations)
-        + ac_warns
+        lint=_entry_warnings(plan, locations)
+        + _ac_exclusion_checks(plan, locations, run_dir)
         + _ruled_out_warnings(plan)
-        + [_route_said(r) for r in unaccounted]
+        + [_item(_route_said(r), refuses=gated) for r in unaccounted]
         + bad_walk,
-        refusals=[_uncovered_said(x) for x in uncovered] + ac_refs + [_route_said(r) for r in unaccounted] + bad_walk
-        if gated
-        else [],
     )

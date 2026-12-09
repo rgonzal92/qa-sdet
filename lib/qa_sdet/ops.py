@@ -526,7 +526,7 @@ def _dispatch(
     dropped = approvals.for_cases(plan, given_ids, aliases, rules=safety_rules.parse(rules_text)).dropped
     # what the gate lets through but the plan lint still names for these cases (a write no approval names, a rule's
     # kind, a conditional step, or unbacked stop conditions in --focus): never a refusal
-    warnings = [w for w in plan_lint.approval_warnings(plan, run, given_ids) if "dispatch refuses" not in w]
+    warnings = [i.text for i in plan_lint.approval_warnings(plan, run, given_ids) if not i.refuses]
     warnings += plan_lint.focus_warnings(order.focus, rules_text)
     brief = run_folder.brief(run, slug)
     said = _read_text(brief)  # the earlier dispatch's: its head names the run id it used, its card's text none

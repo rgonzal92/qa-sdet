@@ -425,7 +425,7 @@ class NoKind(Base):
     def test_the_plan_lint_says_how_it_reads_a_kind_it_does_not_know(self):
         from qa_sdet import plan_lint
 
-        said = lambda plan: [w for w in plan_lint.plan_shape_warnings(plan) if "`kind`" in w]
+        said = lambda plan: [i.text for i in plan_lint.plan_shape_warnings(plan) if "`kind`" in i.text]
         self.assertEqual(said(self.plan()), ["`kind` is missing: read as `plan` (it has cases)"])
         self.assertEqual(said(self.plan(cases=[])), ["`kind` is missing: read as `analysis` (it has no cases)"])
         self.assertEqual(

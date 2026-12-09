@@ -10,6 +10,17 @@ from support import PLAN1, Base, core
 
 from qa_sdet import impact_map, run_folder
 
+
+def warned(m):
+    """The impact map's plan-lint sentences (ImpactMap.lint), as the plan hook and the report's validation say them."""
+    return [i.text for i in m.lint]
+
+
+def refused(m):
+    """The dispatch gate's impact part: the sentences of the map's items that refuse."""
+    return [i.text for i in m.lint if i.refuses]
+
+
 CASES = [
     {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-1", "IMP-3"]},
     {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-2", "route": "/list", "impact_ids": ["IMP-2"]},
@@ -110,7 +121,7 @@ class Coverage(unittest.TestCase):
         impact = [{"id": "IMP-1", "area": "Reports", "route": "/reports", "covering_cases": []}]
         m = impact_map.read(plan(impact, cases=[], kind="analysis"))
         self.assertEqual(m.locations[0].status, "uncovered")
-        self.assertEqual((m.uncovered, m.refusals, m.warnings), ([], [], []))
+        self.assertEqual((m.uncovered, refused(m), warned(m)), ([], [], []))
 
     def test_no_plan_or_no_impact_map_is_an_empty_map(self):
         for p in ("odd", {}, PLAN1, {**PLAN1, "impact_map": "odd"}):
@@ -134,7 +145,7 @@ class PlanLint(unittest.TestCase):
             },
             {"id": "IMP-2", "route": "/zones", "component": "Zone table", "covering_cases": ["TC-1"]},
         ]
-        said = lambda: [w for w in impact_map.read(plan(impact, cases)).warnings if "component" in w]
+        said = lambda: [w for w in warned(impact_map.read(plan(impact, cases))) if "component" in w]
         self.assertEqual(
             said(),
             [
@@ -163,7 +174,7 @@ class PlanLint(unittest.TestCase):
             {"id": "IMP-3", "area": "Limit rule", "covering_cases": ["TC-4"]},  # no route: any case covers it
         ]
         self.assertEqual(
-            impact_map.read(plan(impact, cases)).warnings,
+            warned(impact_map.read(plan(impact, cases))),
             [
                 "IMP-1 names TC-9, which no case has",
                 "IMP-1 (/zones) names TC-1, which runs on /form: a case covers an affected location on its route only",
@@ -185,7 +196,7 @@ class PlanLint(unittest.TestCase):
             {"id": "IMP-2", "area": "Item 4", "route": item(4), "covering_cases": ["TC-2"]},
         ]
         with mock.patch.dict(core._SECTION_HOSTS, {"": frozenset({"/workspace"})}):  # the config's sectionHosts
-            warnings = impact_map.read(plan(impact, cases)).warnings
+            warnings = warned(impact_map.read(plan(impact, cases)))
         self.assertEqual(
             warnings,
             [
@@ -206,7 +217,7 @@ class PlanLint(unittest.TestCase):
             {"id": "IMP-2", "area": "List", "covering_cases": ["TC-2"]},
         ]
         self.assertEqual(
-            impact_map.read(plan(impact, cases)).warnings,
+            warned(impact_map.read(plan(impact, cases))),
             [
                 "IMP-2 names TC-2, but TC-2's impact_ids don't list IMP-2: the two must agree",
                 "TC-1 names IMP-2, but IMP-2's covering_cases don't list TC-1: the two must agree",
@@ -221,19 +232,19 @@ class PlanLint(unittest.TestCase):
             {"area": "No id"},
         ]
         self.assertEqual(
-            impact_map.read(plan(impact, [])).warnings,
+            warned(impact_map.read(plan(impact, []))),
             ["impact_map repeats id IMP-1", "impact_map entry 3 needs an id IMP-<n>"],
         )
         self.assertEqual(
-            impact_map.read(plan("odd", [])).warnings,
+            warned(impact_map.read(plan("odd", []))),
             ["`impact_map` must be a list of objects (references/planning.md)"],
         )
 
     def test_an_old_plan_with_no_impact_map_or_routes_says_nothing(self):
-        self.assertEqual(impact_map.read(PLAN1).warnings, [])
+        self.assertEqual(warned(impact_map.read(PLAN1)), [])
         cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "impact_ids": ["IMP-1"]}]
         impact = [{"id": "IMP-1", "area": "Form", "covering_cases": ["TC-1"]}]
-        self.assertEqual(impact_map.read(plan(impact, cases)).warnings, [])
+        self.assertEqual(warned(impact_map.read(plan(impact, cases))), [])
 
     def test_an_uncovered_entry_reads_the_same_in_the_lint_and_the_gate(self):  # behaviour change 3
         impact = [
@@ -245,8 +256,8 @@ class PlanLint(unittest.TestCase):
             "IMP-1 (Billing, /billing) has no case on its route and no exclusion_reason",
             "IMP-2 (Zones, /zones) has no case on its route and no exclusion_reason",
         ]
-        self.assertEqual(m.refusals, want)
-        self.assertEqual([w for w in m.warnings if "exclusion_reason" in w], want)
+        self.assertEqual(refused(m), want)
+        self.assertLessEqual(set(want), set(warned(m)))  # the lint says each as the gate does
 
 
 class SavedWalk(Base):
@@ -297,13 +308,13 @@ class SavedWalk(Base):
         ruled = [{"route": "/billing/", "reason": "shares only the Button primitive"}]
         m = impact_map.read(self.plan(source_analysis={"summary": "x", "ruled_out": ruled}), None, d)
         self.assertEqual([r["route"] for r in m.unaccounted], ["/reports"])
-        self.assertEqual(m.warnings, [self.unaccounted("/reports", "ReportsPage")])
-        self.assertEqual(m.refusals, m.warnings)
+        self.assertEqual(warned(m), [self.unaccounted("/reports", "ReportsPage")])
+        self.assertEqual(refused(m), warned(m))
         self.assertEqual(m.ruled_out, [{"route": "/billing", "reason": "shares only the Button primitive"}])
         analysis = self.plan(kind="analysis", cases=[], source_analysis={"ruled_out": ruled})
         analysis["impact_map"][0]["covering_cases"] = []
         m = impact_map.read(analysis, None, d)
-        self.assertEqual((m.warnings, m.refusals), ([self.unaccounted("/reports", "ReportsPage")], []))
+        self.assertEqual((warned(m), refused(m)), ([self.unaccounted("/reports", "ReportsPage")], []))
 
     def test_ruling_out_every_other_route_quiets_it(self):
         ruled = [
@@ -311,7 +322,7 @@ class SavedWalk(Base):
             {"route": "/reports", "reason": "imports the layout wrapper, not the label"},
         ]
         m = impact_map.read(self.plan(source_analysis={"ruled_out": ruled}), None, self.folder(self.WALK))
-        self.assertEqual((m.unaccounted, m.warnings, m.refusals), ([], [], []))
+        self.assertEqual((m.unaccounted, warned(m), refused(m)), ([], [], []))
 
     def test_a_route_is_accounted_for_by_a_shell_route_it_is_shown_at(self):  # #59, behaviour change 1
         walk = {
@@ -337,7 +348,7 @@ class SavedWalk(Base):
                 m = impact_map.read(plan, None, d)
                 self.assertEqual(m.unaccounted, [])
         m = impact_map.read(self.plan(source_analysis={"ruled_out": [stats]}), None, d)
-        self.assertEqual(m.refusals, [self.unaccounted("/m/zones", "Zones")])  # its module route, said as before
+        self.assertEqual(refused(m), [self.unaccounted("/m/zones", "Zones")])  # its module route, said as before
 
     def test_a_ruled_out_entry_without_a_route_or_a_reason_rules_nothing_out(self):
         ruled = [
@@ -349,7 +360,7 @@ class SavedWalk(Base):
         m = impact_map.read(self.plan(source_analysis={"ruled_out": ruled}), None, self.folder(self.WALK))
         self.assertEqual(m.ruled_out, [{"route": "/reports", "reason": "imports the layout wrapper, not the label"}])
         self.assertEqual(
-            m.warnings,
+            warned(m),
             [
                 "source_analysis.ruled_out entry 1 needs a route and a reason",
                 "source_analysis.ruled_out entry 2 needs a route and a reason",
@@ -359,7 +370,7 @@ class SavedWalk(Base):
         )
         m = impact_map.read(self.plan(source_analysis={"ruled_out": "/billing"}), None, self.folder(self.WALK))
         self.assertEqual(
-            m.warnings[:1],
+            warned(m)[:1],
             [
                 "`source_analysis.ruled_out` must be a list of objects with a route and a reason (references/planning.md)"
             ],
@@ -380,7 +391,7 @@ class SavedWalk(Base):
         for d in (None, self.folder()):
             with self.subTest(d):
                 m = impact_map.read(self.plan(), None, d)
-                self.assertEqual((m.unaccounted, m.warnings, m.refusals), ([], [], []))
+                self.assertEqual((m.unaccounted, warned(m), refused(m)), ([], [], []))
 
     def test_an_unreadable_walk_is_refused_until_the_finder_runs_again(self):  # behaviour change 2
         for odd in ("{oops", {"routes": "odd"}):
@@ -390,13 +401,13 @@ class SavedWalk(Base):
                     "the consumer finder's saved walk (.data/consumers.json) could not be read: run qa-mem consumers "
                     "again with --save <run folder>"
                 )
-                self.assertEqual((m.refusals, m.warnings), ([said], [said]))
+                self.assertEqual((refused(m), warned(m)), ([said], [said]))
                 self.assertIn(
                     "The automatic dependency search's result could not be read: nothing cross-checked the trace.",
                     m.discovery_gaps,
                 )
         analysis = self.plan(kind="analysis", cases=[])
-        self.assertEqual(impact_map.read(analysis, None, self.folder("{oops")).refusals, [])  # never gated
+        self.assertEqual(refused(impact_map.read(analysis, None, self.folder("{oops"))), [])  # never gated
 
 
 class DiscoveryGaps(Base):

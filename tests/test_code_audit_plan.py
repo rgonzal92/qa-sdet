@@ -66,7 +66,7 @@ class QueryRoutedPages(Base):
         }
         m = impact_map.read(plan)
         self.assertEqual((m.locations[0].off_route, m.locations[0].status), (["TC-1"], "uncovered"))
-        self.assertTrue(m.refusals)
+        self.assertTrue([i for i in m.lint if i.refuses])
 
 
 class CaseIdSpelling(Base):

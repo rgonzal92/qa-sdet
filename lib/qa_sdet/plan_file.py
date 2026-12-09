@@ -3,7 +3,8 @@ for a caller that holds the text), its one write, of the raw file (`edit`), and 
 shares: the plan's kind (`kind`: as written when it is one of KINDS, else what the plan holds), a field written as a
 text or a list of them (`text`, `texts`), memory_corrections and known_bugs as lists (`corrections`, `known_bugs`: no
 other module spells them), the tickets that have a key and a key spelled one way (`tickets`, `key`), and the dict
-entries under a key (`entries`); and the edit that moves cases out of scope (`move_out_of_scope`). Callers pass the
+entries under a key (`entries`); the edit that moves cases out of scope (`move_out_of_scope`); and what the plan lint
+says of a plan, a record each (`LintItem`, its source one of LINT_SOURCES). Callers pass the
 plan object; a field with one reader stays a plain read there. Imports only run_folder and workspace (scrub when it
 reads, safety_rules for a `decided_by: "rule"` exclusion's hard-ban reading)."""
 
@@ -19,11 +20,29 @@ if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
-    from .contracts import JsonObj
+    from .contracts import JsonObj, LintSource
 
 
 KINDS = ("analysis", "plan", "ticket", "explore")  # what a plan's `kind` says (references/planning.md)
 OLDER_EXPLORE = ("map", "locators")  # an older version's explore kinds: read as explore (the run index skips them)
+# the part of a plan a LintItem is about, by the check that says it: an AC no case covers or covers wrongly; the plan's
+# ACs against the ticket's (`ac fidelity`); the impact map (impact_map.read); the run approvals and what the approval
+# lint names of each case (approvals, plan_lint.approval_warnings); the kinds of rule qa-rules.md declares; a case's
+# live checks (precheck); a case citing an open question with no assumption; the rest of the plan's shape and words
+LINT_SOURCES = ("ac", "ac fidelity", "impact", "approval", "rule", "live check", "question", "quality")
+
+
+@core.record
+class LintItem:
+    """One plan-lint result (GLOSSARY: Plan lint, Dispatch gate): a warning, or a refusal the dispatch gate makes (ADR
+    0013). Built by the check that says it; a consumer selects by field, never by the sentence's words."""
+
+    text: str  # the sentence, as its check words it
+    source: LintSource  # what of the plan it is about: one of LINT_SOURCES
+    refuses: bool = False  # the dispatch gate refuses on it when it gates the plan; else a warning only
+    cases: tuple[str, ...] = ()  # the case ids it is about (a needed approval's: the item's cases); () for the plan
+    refused: str = ""  # what the plan hook adds after `dispatch refuses` (`the plan until fixed`); '' adds nothing
+    stop: bool = True  # the plan hook ends it with a full stop; False for a sentence it says as written
 
 
 # ---------- the one read

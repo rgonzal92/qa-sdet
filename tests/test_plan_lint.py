@@ -11,9 +11,14 @@ from support import PLAN, PLAN1, ROOT, Base, cli, core, git, git_repo
 from qa_sdet import approvals, impact_map, md, plan_file, plan_lint, results, run_folder
 
 
+def texts(items):
+    """The sentences of plan-lint items (plan_file.LintItem), as their checks word them."""
+    return [i.text for i in items]
+
+
 def plain_words(plan):
-    """plan_lint.plain_words_warnings on a plan and its impact map, as the plan hook calls it."""
-    return plan_lint.plain_words_warnings(plan, impact_map.read(plan))
+    """plan_lint.plain_words_warnings on a plan and its impact map, as the plan hook calls it: its sentences."""
+    return texts(plan_lint.plain_words_warnings(plan, impact_map.read(plan)))
 
 
 class Gated(unittest.TestCase):
@@ -105,7 +110,9 @@ class ExploreTargets(Base):
                 "parameters": {}, "status": "approved"}  # fmt: skip
         plan = {"kind": "explore", "tickets": [], "cases": [], "targets": ["/a", "/b"],
                 "approvals": {"reviewed": True, "items": [item]}}  # fmt: skip
-        self.assertTrue(any("APR-1 names no case or route" in w for w in plan_lint.approval_warnings(plan)))
+        (said,) = plan_lint.approval_warnings(plan)
+        self.assertEqual((said.source, said.refuses, said.cases), ("approval", False, ()))
+        self.assertTrue(said.text.startswith("APR-1 names no case or route"), said.text)
 
 
 class GateAndLintAgree(Base):
@@ -153,16 +160,16 @@ class GateAndLintAgree(Base):
                     consumers.write_text(walk if isinstance(walk, str) else json.dumps(walk))
                 refused = plan_lint.refusals(plan, self.run_dir)
                 self.assertTrue(refused, what)
-                said = plan_lint.write_warnings(plan, self.run_dir)
-                for r in refused:
-                    self.assertTrue(any(w.startswith(r) for w in said), (r, said))
+                self.assertTrue(all(r.refuses for r in refused), refused)
+                lint = {i.text for i in plan_lint.read(plan, self.run_dir) if i.refuses}
+                self.assertLessEqual({r.text for r in refused}, lint, what)
                 with self.assertRaisesRegex(core.BadInput, "is not reconciled"):
                     plan_lint.gate(plan, self.run_dir, "ticket")
 
     def test_a_reconciled_plan_is_neither_refused_nor_warned_of_a_gap(self):
         self.assertEqual(plan_lint.refusals(self.plan, self.run_dir), [])
         plan_lint.gate(self.plan, self.run_dir, "ticket")
-        self.assertFalse([w for w in plan_lint.write_warnings(self.plan, self.run_dir) if "dispatch refuses" in w])
+        self.assertFalse([i for i in plan_lint.read(self.plan, self.run_dir) if i.refuses])
 
     def test_the_one_exception_is_a_plans_approval_review_which_only_the_run_makes(self):
         """Pending and unreviewed approvals wait for Stage 3 (`qa-mem plan-lint` and the dispatch gate) rather than
@@ -173,12 +180,80 @@ class GateAndLintAgree(Base):
         for kind in ("plan", "ticket"):
             with self.subTest(kind=kind):
                 plan = {**self.plan, "kind": kind, "approvals": {"reviewed": False, "items": [item]}}
-                self.assertFalse([w for w in plan_lint.write_warnings(plan, self.run_dir) if "approv" in w.lower()])
+                said = plan_lint.read(plan, self.run_dir)
+                self.assertFalse([i for i in said if i.source in plan_lint.APPROVAL_LINT], texts(said))
                 refused = plan_lint.refusals(plan, self.run_dir)
-                self.assertEqual(len(refused), 2, refused)  # unreviewed, and APR-1 pending
-                self.assertEqual(plan_lint.audit_summary(plan, self.run_dir)["gate_refusals"], refused)
+                self.assertEqual([r.source for r in refused], ["approval"] * 2)  # unreviewed, and APR-1 pending
+                self.assertEqual(plan_lint.audit_summary(plan, self.run_dir)["gate_refusals"], texts(refused))
                 with self.assertRaisesRegex(core.BadInput, "APR-1"):
                     plan_lint.gate(plan, self.run_dir, "ticket")
+
+
+class Items(Base):
+    """#163: a plan-lint result is a record (plan_file.LintItem): its sentence, whether the dispatch gate refuses on it,
+    what of the plan it is about and its cases. Each consumer selects by field, never by the sentence's words; the plan
+    hook alone words a refusal's `dispatch refuses` clause, from the item's own field."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan = json.loads(json.dumps(PLAN))
+        self.run_dir = self.rundir("2026-11-25-PROJ-1+PROJ-2", plan=self.plan)
+
+    def test_each_item_names_its_source_and_the_plan_hook_says_each_from_its_fields(self):
+        plan = {**self.plan, "cases": [c for c in self.plan["cases"] if c["id"] != "TC-2"], "kind": "plan"}
+        plan["cases"][0] = {**plan["cases"][0], "priority": ""}
+        items = plan_lint.read(plan, self.run_dir)
+        self.assertTrue(items)
+        self.assertTrue(all(isinstance(i, plan_file.LintItem) and i.source in plan_file.LINT_SOURCES for i in items))
+        self.assertEqual(plan_lint.write_warnings(plan, self.run_dir), [plan_lint.sentence(i) for i in items])
+        (ac,) = [i for i in items if i.source == "ac" and i.refuses]  # TC-2 covered PROJ-1's AC-2 alone
+        self.assertEqual((ac.cases, ac.refused), ((), "the plan until it has one"))
+        self.assertEqual(plan_lint.sentence(ac), f"{ac.text}: dispatch refuses the plan until it has one.")
+        tc1 = [i for i in items if "TC-1" in i.cases]
+        self.assertIn("quality", {i.source for i in tc1})  # its missing priority
+        self.assertFalse([i for i in tc1 if i.refuses])
+
+    def test_the_gates_refusals_are_items_that_refuse_and_each_is_one_the_lint_gave(self):
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": []}]
+        q = {"id": "Q1", "text": "Q1: which limit?", "status": "open"}
+        cases = [{**c, "expected": "See Q1"} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        plan = {**self.plan, "impact_map": impact, "questions": [q], "cases": cases}
+        refused = plan_lint.refusals(plan, self.run_dir)
+        self.assertEqual({i.source for i in refused}, {"impact", "question"})
+        self.assertTrue(all(i.refuses for i in refused))
+        (asked,) = [i for i in refused if i.source == "question"]
+        self.assertEqual(asked.cases, ("TC-1",))
+        lint = [i for i in plan_lint.read(plan, self.run_dir) if i.refuses]
+        self.assertEqual([i.text for i in refused], [i.text for i in lint])
+        self.assertEqual([i.refused for i in lint], ["", ""])  # the plan hook says these as plain warnings
+
+    def test_the_plan_lint_leaves_out_the_decisions_the_run_asks_for(self):
+        """ADR 0013 (amended 2026-12-07): `reviewed: false` and a pending item are planning's normal state; the gate
+        refuses on them, the plan hook never says them. Decided where the refusal is worded (approvals), by its
+        condition."""
+        item = {"id": "APR-1", "kind": "data_change", "summary": "Save speed 130", "target": "", "cases": ["TC-1"],
+                "parameters": {}, "status": "pending"}  # fmt: skip
+        plan = {**self.plan, "approvals": {"reviewed": False, "items": [item, {**item, "id": "APR-2",
+                                                                               "status": "approved"}]}}  # fmt: skip
+        gate = approvals.for_cases(plan, None).refusals
+        self.assertEqual(
+            [(i.source, i.refuses, i.cases) for i in gate],
+            [("approval", True, ()), ("approval", True, ("TC-1",)), ("approval", True, ("TC-1",))],
+        )
+        (standing,) = approvals.standing_refusals(plan)
+        self.assertEqual(standing.text, gate[2].text)  # APR-2, approved with no target
+        written = [i for i in plan_lint.read(plan, self.run_dir) if i.refuses]
+        self.assertEqual([(i.text, i.refused) for i in written], [
+            (standing.text, "the plan until the run records the user's decision (qa-plan never sets it)")])  # fmt: skip
+
+    def test_the_impact_maps_items_mark_its_refusals(self):
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-9"]}]
+        m = impact_map.read({**self.plan, "impact_map": impact})
+        self.assertEqual(
+            [(i.source, i.refuses, i.cases) for i in m.lint], [("impact", False, ("TC-9",)), ("impact", True, ())]
+        )
+        analysis = impact_map.read({**self.plan, "kind": "analysis", "impact_map": impact})
+        self.assertFalse([i for i in analysis.lint if i.refuses])  # an analysis is never gated
 
 
 class Approvals(Base):
@@ -197,10 +272,11 @@ class Approvals(Base):
         return {**self.plan, "kind": kind, "approvals": {"reviewed": reviewed, "items": list(items)}}
 
     def approval_warnings(self, plan):
-        """The approval warnings, after checking the plan hook says each as a sentence."""
+        """The approval lint's items, after checking the plan hook says each as a sentence."""
         said = plan_lint.approval_warnings(plan)
         written = plan_lint.write_warnings(plan, self.run_dir)
-        self.assertTrue(all(w + "." in written for w in said), (said, written))
+        self.assertTrue(all(plan_lint.sentence(i) in written for i in said), (texts(said), written))
+        self.assertEqual({i.source for i in said} - set(plan_lint.APPROVAL_LINT), set())
         return said
 
     def test_planning_never_pre_approves(self):
@@ -208,12 +284,12 @@ class Approvals(Base):
             self.with_items(self.item(status="pending"), reviewed=True, kind="plan"),
             self.with_items(self.item(), reviewed=False, kind="plan"),
         ):
-            said = self.approval_warnings(plan)
+            said = texts(self.approval_warnings(plan))
             self.assertTrue(any("planning never approves" in w for w in said), said)
 
     def test_a_plan_without_approvals_is_told_to_record_them(self):
         plan = {k: v for k, v in self.plan.items() if k != "approvals"} | {"kind": "plan"}
-        self.assertTrue(any(w.startswith("`approvals` is missing") for w in self.approval_warnings(plan)))
+        self.assertTrue(any(w.startswith("`approvals` is missing") for w in texts(self.approval_warnings(plan))))
 
     def test_an_explore_run_is_gated_on_its_approvals_alone(self):
         """ADR 0007/0013 (2026-12-06): explore and spot-check runs are gated on run approvals when the plan has them,
@@ -253,10 +329,11 @@ class Approvals(Base):
         ]  # fmt: skip
         plan = self.with_items(self.item(cases=[], status="pending"), reviewed=False, kind="explore")
         plan |= {"cases": cases}
-        said = self.approval_warnings(plan)
+        items = self.approval_warnings(plan)
+        said = texts(items)
         for want in ("APR-1 names no case or route", "TC-1's steps change data"):
             self.assertTrue(any(want in w for w in said), (want, said))
-        self.assertFalse([w for w in said if "`approvals.reviewed` is not true" in w], said)
+        self.assertFalse([i for i in items if i.refuses], said)  # unreviewed and pending: the run asks
         with self.assertRaisesRegex(core.BadInput, "reviewed"):
             plan_lint.gate(plan, self.run_dir, "explore", [], ["/a"])
         written = plan_lint.write_warnings(plan, self.run_dir)
@@ -291,7 +368,7 @@ class Approvals(Base):
             self.item(id="APR-2", status="pending", kind="write", cases=[]),
         ]
         plan = self.with_items(*items, reviewed=False, kind="plan") | {"cases": cases}
-        said = self.approval_warnings(plan)
+        said = texts(self.approval_warnings(plan))
         for want in (
             "TC-1's steps change data",
             "TC-2 lists qa-sdet-zone-2 under `prerequisites` and creates it",
@@ -308,7 +385,7 @@ class Approvals(Base):
             *self.plan["cases"][1:],
         ]
         plan = self.with_items(self.item(status="pending"), reviewed=False, kind="plan") | {"cases": cases}
-        self.assertFalse([w for w in self.approval_warnings(plan) if "TC-1's steps" in w])
+        self.assertFalse([i for i in self.approval_warnings(plan) if i.cases == ("TC-1",)])
 
 
 RULES = """# QA rules
@@ -352,6 +429,10 @@ class ApprovalScope(Base):
             f.write_text(rules)
         return plan_lint.approval_warnings(plan, self.run_dir)
 
+    def said(self, *steps, rules=None, **plan):
+        """The sentences of self.steps(...)'s items."""
+        return texts(self.steps(*steps, rules=rules, **plan))
+
     def steps(self, *steps, rules=None, **plan):
         return self.warned(self.plan({"steps": list(steps)}, **plan), rules)
 
@@ -380,23 +461,23 @@ class ApprovalScope(Base):
             with self.subTest(open_form=step):
                 self.assertEqual(self.steps(step), [])
                 self.assertEqual(self.steps(step, rules=RULES), [])  # rules that say nothing of forms
-                gated = self.steps(step, rules="- Opening edit mode or a create dialog requires approval.")
-                self.assertEqual(len(gated), 1, gated)
-                self.assertIn("(qa-rules.md line 1) allows only with approval (open a create or edit form)", gated[0])
+                (gated,) = self.steps(step, rules="- Opening edit mode or a create dialog requires approval.")
+                self.assertEqual((gated.source, gated.cases), ("rule", ("TC-1",)))
+                self.assertIn("(qa-rules.md line 1) allows only with approval (open a create or edit form)", gated.text)
                 named = self.steps(step, rules="- Opening an edit form needs approval.", items=[self.item()])
                 self.assertEqual(named, [])
-                banned = self.steps(step, rules="- Never enter edit mode or open a create form on a shared record.")
-                self.assertEqual(len(banned), 1, banned)
-                self.assertIn("bans (open a create or edit form): no approval allows it", banned[0])
+                (banned,) = self.steps(step, rules="- Never enter edit mode or open a create form on a shared record.")
+                self.assertEqual(banned.source, "rule")
+                self.assertIn("bans (open a create or edit form): no approval allows it", banned.text)
         # opened and saved is a change as before; picking another record only to open its form is no acting on it
-        self.assertIn("steps change data (", " ".join(self.steps("Open the edit form", "Type 5", "Click Save")))
+        self.assertIn("steps change data (", " ".join(self.said("Open the edit form", "Type 5", "Click Save")))
         # a form no step leaves or saves: the lint says how to make it free, and asks for no approval of it
         for steps in (["Click 'Edit' button", "Type 5"], ["Open the edit form", "Verify Speed limit is disabled"]):
             with self.subTest(unclosed=steps):
-                said = self.steps(*steps)
-                self.assertEqual(len(said), 1, said)
-                self.assertIn("opens a create or edit form (edit) that no step leaves", said[0])
-                self.assertIn("cancels or closes it without saving, which needs no approval", said[0])
+                (said,) = self.steps(*steps)
+                self.assertEqual((said.source, said.refuses, said.cases), ("approval", False, ("TC-1",)))
+                self.assertIn("opens a create or edit form (edit) that no step leaves", said.text)
+                self.assertIn("cancels or closes it without saving, which needs no approval", said.text)
                 for leave in (
                     "Click Cancel",
                     "Close the dialog",
@@ -408,7 +489,7 @@ class ApprovalScope(Base):
         # a step that only sounds like leaving a form is none: the edit stays a change
         for stay in ("Exit maintenance mode", "Close the incident", "Cancel the schedule"):
             with self.subTest(stay=stay):
-                self.assertIn("steps change data (edit)", " ".join(self.steps("Edit the device config", stay)))
+                self.assertIn("steps change data (edit)", " ".join(self.said("Edit the device config", stay)))
         self.assertEqual(
             self.steps("Select an existing receiver", "Open its edit form", "Click Cancel", rules=RULES), []
         )
@@ -431,11 +512,11 @@ class ApprovalScope(Base):
             ("Verify the list, then delete row 2", "delete"),
         ):
             with self.subTest(step):
-                said = self.steps(step)
+                said = self.said(step)
                 self.assertIn(f"TC-1's steps change data ({cue})", " ".join(said))
                 self.assertEqual(self.steps(step, items=[self.item()]), [])
         prereq = {"steps": ["Open the list"], "prerequisites": "Role: editor; Setup: create record qa-sdet-1"}
-        said = self.warned(self.plan(prereq))
+        said = texts(self.warned(self.plan(prereq)))
         self.assertTrue(any(w.startswith("TC-1's prerequisites change data (setup: create)") for w in said), said)
         self.assertEqual(self.warned(self.plan(prereq, items=[self.item()])), [])
 
@@ -443,13 +524,12 @@ class ApprovalScope(Base):
         for step in ("If the Reload button becomes enabled, click Reload", "Click Reload, otherwise skip the step"):
             for items in ((), [self.item()]):
                 with self.subTest(step, items=items):
-                    self.assertTrue(any("conditional step" in w for w in self.steps(step, items=items)))
+                    self.assertTrue(any("conditional step" in w for w in self.said(step, items=items)))
         wait = "Wait for live background subscription update"
-        said = self.steps(wait)
-        self.assertEqual(len(said), 1, said)  # its `update` is not a change
-        self.assertIn("waits for something nothing in the run makes happen", said[0])
+        (said,) = self.steps(wait)  # its `update` is not a change
+        self.assertIn("waits for something nothing in the run makes happen", said.text)
         self.assertEqual(self.steps(wait, items=[self.item()]), [])
-        self.assertFalse([w for w in self.steps("Setup: trigger a test alarm", wait) if "waits for" in w])
+        self.assertFalse([w for w in self.said("Setup: trigger a test alarm", wait) if "waits for" in w])
 
     def test_a_second_record_its_test_data_does_not_name_is_named(self):
         # Issue A2/A4: pure read of a second tenant/device/variant yields NO approval warning
@@ -459,12 +539,12 @@ class ApprovalScope(Base):
         # Acting on a second record still warns unless test_data or an approval names it
         for step in ("Edit another device", "Update the other receiver"):
             with self.subTest(acting=step):
-                said = self.steps(step)
+                said = self.said(step)
                 self.assertTrue(any("which its ticket's `test_data` doesn't name" in w for w in said), said)
                 self.assertFalse(
                     [
                         w
-                        for w in self.steps(step, test_data="device D-1 and another device; receivers R1, R2")
+                        for w in self.said(step, test_data="device D-1 and another device; receivers R1, R2")
                         if "test_data" in w
                     ]
                 )
@@ -474,7 +554,7 @@ class ApprovalScope(Base):
         self.assertTrue(
             any(
                 "which its ticket's `test_data` doesn't name" in w
-                for w in self.steps("Pick another device", rules=view_ban)
+                for w in self.said("Pick another device", rules=view_ban)
             )
         )
         for step in ("Type a word, then pick another word", "Choose another value", "Compare its time with UTC"):
@@ -485,18 +565,18 @@ class ApprovalScope(Base):
         vague = self.item(target="One approved QA receiver")
         plan = self.plan({"steps": ["Open the list"]}, items=[vague])
         self.assertTrue(any(w.startswith("APR-1 has a vague `target` (One approved QA receiver)") for w in
-                            self.warned(plan)))  # fmt: skip
+                            texts(self.warned(plan))))  # fmt: skip
         self.assertEqual(plan_lint.refusals(plan, self.run_dir), [])
         for quiet in (
             vague | {"parameters": {"Fallback": "the first receiver named qa-sdet-*"}},
             vague | {"status": "declined"},
         ):
             with self.subTest(quiet=quiet):
-                said = self.warned(self.plan({"steps": ["Open the list"]}, items=[quiet]))
+                said = texts(self.warned(self.plan({"steps": ["Open the list"]}, items=[quiet])))
                 self.assertFalse([w for w in said if "vague" in w], said)
         placeholder = self.item(target="TBD", status="pending")
         self.assertTrue(any("APR-1 has placeholder `target` (TBD)" in w for w in
-                            self.warned(self.plan({"steps": ["Open the list"]}, items=[placeholder]))))  # fmt: skip
+                            texts(self.warned(self.plan({"steps": ["Open the list"]}, items=[placeholder])))))  # fmt: skip
 
     def test_an_unverified_precondition_is_never_silenced_by_an_approval_and_clears_with_live_checks(self):
         lc = [{"route": "/list", "check": "Group North exists", "expect": "1 matching row"}]
@@ -506,7 +586,9 @@ class ApprovalScope(Base):
             {"steps": ["Open the list", "Read group North (unverified precondition)"]},
         ):
             with self.subTest(case=case):
-                said = lambda *items, c=case: [w for w in self.warned(self.plan(c, items=items)) if "unverified" in w]
+                said = lambda *items, c=case: [
+                    w for w in texts(self.warned(self.plan(c, items=items))) if "unverified" in w
+                ]
                 self.assertEqual(len(said()), 1)
                 # An approval covers the action, never the live state: none of these may silence the warning
                 self.assertEqual(len(said(self.item(kind="target_scope"))), 1)
@@ -519,30 +601,31 @@ class ApprovalScope(Base):
                 self.assertEqual(said(c=case | {"live_checks": lc}), [])
 
     def test_the_project_rules_turn_on_their_own_checks_by_kind(self):
-        window = self.steps("Set 08:00 to 12:00", "Set 13:00 to 17:00 in the unsaved preview", rules=RULES)
-        self.assertEqual([w for w in window if "clock window (08:00 to 12:00)" in w], window)
+        (window,) = self.steps("Set 08:00 to 12:00", "Set 13:00 to 17:00 in the unsaved preview", rules=RULES)
+        self.assertEqual(window.source, "rule")
+        self.assertIn("clock window (08:00 to 12:00)", window.text)
         named = self.steps("Type 08:00 to 17:00", rules=RULES, items=[self.item()])
-        self.assertTrue(any("clock window" in w for w in named), named)  # a window is checked even when approved
+        self.assertEqual([i.source for i in named], ["rule"])  # a window is checked even when approved
         self.assertEqual(self.steps("Type 08:00 to 17:00", rules="- Never export data."), [])  # no window rule
         for step in ("Deactivate receiver qa-sdet-r1", "Send email to ops", "Send SMS", "Sync the device",
                      "Issue live command"):  # fmt: skip
             with self.subTest(step):
-                said = self.steps(step, rules=RULES)
-                self.assertEqual(len(said), 1, said)  # the rule's warning, not the generic one too
-                self.assertIn("allows only with approval", said[0])
+                (said,) = self.steps(step, rules=RULES)  # the rule's warning, not the generic one too
+                self.assertEqual(said.source, "rule")
+                self.assertIn("allows only with approval", said.text)
                 self.assertEqual(self.steps(step, rules=RULES, items=[self.item()]), [])
         for items in ((), [self.item()]):
-            said = self.steps("Export CSV", rules=RULES, items=items)
-            self.assertEqual(len(said), 1, said)
-            self.assertIn("bans (export): no approval allows it", said[0])
+            (said,) = self.steps("Export CSV", rules=RULES, items=items)
+            self.assertEqual(said.source, "rule")
+            self.assertIn("bans (export): no approval allows it", said.text)
         # Issue A2: default-target rule restricts actions, not pure reads (unless explicit view ban)
         self.assertEqual(self.steps("Select an existing receiver", rules=RULES), [])
-        picked = self.steps("Select an existing receiver and edit its name", rules=RULES)
+        picked = self.said("Select an existing receiver and edit its name", rules=RULES)
         self.assertTrue(any("picks an existing receiver" in w for w in picked), picked)
         self.assertFalse(
             [
                 w
-                for w in self.steps(
+                for w in self.said(
                     "Select an existing receiver and edit its name", rules=RULES, test_data="receiver R1"
                 )
                 if "picks" in w
@@ -553,12 +636,12 @@ class ApprovalScope(Base):
         )
         view_ban = RULES + "\n- Do not view other receivers."
         self.assertTrue(
-            any("picks an existing receiver" in w for w in self.steps("Select an existing receiver", rules=view_ban))
+            any("picks an existing receiver" in w for w in self.said("Select an existing receiver", rules=view_ban))
         )
         for step in ("Type 08:00 to 17:00", "Select an existing receiver"):
             self.assertEqual(self.steps(step), [])  # no qa-rules.md: no rule check
         everything = " ".join(
-            self.steps(
+            self.said(
                 "Set 08:00 to 17:00", "Export CSV", "Deactivate receiver R", "Select an existing receiver", rules=RULES
             )
         )
@@ -569,12 +652,12 @@ class ApprovalScope(Base):
         """Found in real use: 6 of the 9 kinds the lint read in one project's qa-rules.md were wrong, and nothing said
         which line a warning came from. Each reading is kept by line (test_safety_rules), so a misread line shows and can
         be reworded."""
-        self.assertIn("a safety rule (qa-rules.md line 3) bans (export)", self.steps("Export CSV", rules=RULES)[0])
+        self.assertIn("a safety rule (qa-rules.md line 3) bans (export)", self.said("Export CSV", rules=RULES)[0])
         more = RULES + "- Texting a customer costs money: an SMS needs approval.\n- Exports need no approval.\n"
-        self.assertIn("(qa-rules.md lines 4, 6) allows only with approval", self.steps("Send SMS", rules=more)[0])
-        window = self.steps("Set 08:00 to 12:00", rules=RULES)
+        self.assertIn("(qa-rules.md lines 4, 6) allows only with approval", self.said("Send SMS", rules=more)[0])
+        window = self.said("Set 08:00 to 12:00", rules=RULES)
         self.assertIn("a safety rule (qa-rules.md line 2) limits time windows", window[0])
-        picked = self.steps("Select an existing receiver and edit its name", rules=RULES)
+        picked = self.said("Select an existing receiver and edit its name", rules=RULES)
         self.assertTrue(any("a safety rule (qa-rules.md line 5) keeps actions" in w for w in picked), picked)
 
     def test_a_rule_that_allows_an_action_without_approval_turns_its_warnings_off(self):
@@ -598,15 +681,15 @@ class ApprovalScope(Base):
                      "- Exports are not allowed without approval.", "- Export is not permitted without approval.",
                      "- Exports may not happen without approval."):  # fmt: skip
             with self.subTest(gate):
-                said = self.steps("Export CSV", rules=gate)
+                said = self.said("Export CSV", rules=gate)
                 self.assertTrue(any("allows only with approval (export)" in w for w in said), said)
-        said = self.steps("Export CSV", "Delete row 2", rules="- Export needs no approval.")
+        said = self.said("Export CSV", "Delete row 2", rules="- Export needs no approval.")
         self.assertIn("TC-1's steps change data (delete)", " ".join(said))  # the case's other changes stay named
         # a waiver spares only an action that changes no data: a write still needs its MAY CHANGE line
         self.assertIn(
-            "steps change data (delete)", " ".join(self.steps("Delete row 2", rules="- Deletes need no approval."))
+            "steps change data (delete)", " ".join(self.said("Delete row 2", rules="- Deletes need no approval."))
         )
-        self.assertIn("TC-1's steps change data (export)", " ".join(self.steps("Export CSV")))  # no rule: still asked
+        self.assertIn("TC-1's steps change data (export)", " ".join(self.said("Export CSV")))  # no rule: still asked
 
     def test_a_rule_about_opening_an_edit_form_is_no_viewing_ban(self):
         """A rule that keeps the run out of an edit or create form limits an action, not reading. Read as a viewing ban
@@ -633,7 +716,7 @@ class ApprovalScope(Base):
                 self.assertEqual(self.steps(ui_step, rules=hard_sync), [])
         for real_sync in ("Sync the device", "Click Sync", "Click 'Sync Now'", "Force Sync", "Resync controller"):
             with self.subTest(real_sync=real_sync):
-                said = self.steps(real_sync, rules=hard_sync)
+                said = self.said(real_sync, rules=hard_sync)
                 self.assertTrue(any("bans (sync)" in w for w in said), (real_sync, said))
 
     def test_saved_record_not_due_needs_no_clock_warning_and_short_window_warns(self):
@@ -660,7 +743,7 @@ class ApprovalScope(Base):
             target="scheduler task qa-sdet-1",
             parameters={"window": "", "cleanup": "permanent delete"},
         )
-        warns_saved = self.steps(
+        warns_saved = self.said(
             "Delete saved scheduler task 'qa-sdet-1' (not due during the run)", rules=RULES, items=[bad_saved]
         )
         self.assertTrue(
@@ -674,7 +757,7 @@ class ApprovalScope(Base):
             target="Device-101",
             parameters={"window": "2026-12-08 14:00-14:03 -06:00", "cleanup": "restore"},
         )
-        warns_short = self.steps("Send quick command to Device-101", rules=RULES, items=[short_live])
+        warns_short = self.said("Send quick command to Device-101", rules=RULES, items=[short_live])
         self.assertTrue(
             any("will likely run out" in w and "widen it to at least 5 min" in w for w in warns_short), warns_short
         )
@@ -685,14 +768,15 @@ class ApprovalScope(Base):
             target="Device-101",
             parameters={"window": "2026-12-08 14:00-14:05 -06:00", "cleanup": "restore"},
         )
-        warns_ok = self.steps("Send quick command to Device-101", rules=RULES, items=[ok_live])
+        warns_ok = self.said("Send quick command to Device-101", rules=RULES, items=[ok_live])
         self.assertEqual([w for w in warns_ok if "will likely run out" in w], [])
 
     def test_given_cases_scope_the_warnings(self):
         plan = self.plan({"steps": ["Delete row 1"]}, {"steps": ["If it shows, click it"]})
         self.assertEqual(len(plan_lint.approval_warnings(plan, self.run_dir)), 2)
         (said,) = plan_lint.approval_warnings(plan, self.run_dir, ["TC-2"])
-        self.assertTrue(said.startswith("TC-2 has a conditional step"), said)
+        self.assertEqual(said.cases, ("TC-2",))
+        self.assertIn("has a conditional step", said.text)
 
 
 class PlanLintCommand(Base):
@@ -866,7 +950,7 @@ class Shape(unittest.TestCase):
             "tickets": [{"acs": [{"id": "AC-1"}, {"text": "x"}, {"id": "ac-1"}]}, {"key": "P-2", "acs": "AC-1"}],
         }
         self.assertEqual(
-            plan_lint.plan_shape_warnings(plan),
+            texts(plan_lint.plan_shape_warnings(plan)),
             [
                 "`cases` must be a list of objects (references/planning.md)",
                 "ticket 1 needs a text `key`: without one it gets no verdict and its ACs are not checked",
@@ -888,7 +972,7 @@ class UnknownAcs(unittest.TestCase):
             {"id": "TC-2", "ac": ["AC-2", "AC-7"]},  # a one-ticket plan: a case naming no ticket is its ticket's
         ]
         plan = {**PLAN1, "cases": cases}
-        said = lambda p: plan_lint.unknown_acs(plan_file.tickets(p), results.merged_cases(p, [], []))
+        said = lambda p: texts(plan_lint.unknown_acs(plan_file.tickets(p), results.merged_cases(p, [], [])))
         self.assertEqual(
             said(plan),
             [
@@ -898,6 +982,9 @@ class UnknownAcs(unittest.TestCase):
         )
         no_acs = {**plan, "tickets": [{**PLAN1["tickets"][0], "acs": []}]}
         self.assertEqual(said(no_acs), [])  # a ticket with no ACs listed: nothing to check against
+        items = plan_lint.unknown_acs(plan_file.tickets(plan), results.merged_cases(plan, [], []))
+        self.assertEqual([(i.source, i.refuses, i.cases) for i in items], [("ac", False, ("TC-1",)),
+                                                                            ("ac", False, ("TC-2",))])  # fmt: skip
 
 
 class PlainWords(unittest.TestCase):
@@ -1086,7 +1173,7 @@ class Quality(Base):
         d = self.rundir("2026-12-05-PROJ-7", plan=plan)
         if walk is not None:
             run_folder.consumers(d).write_text(json.dumps(walk))
-        return plan_lint.quality_warnings(plan, d)
+        return texts(plan_lint.quality_warnings(plan, d))
 
     def test_valid_plans_get_no_quality_warning(self):
         self.assertEqual(self.lint(BVA), [])
@@ -1197,7 +1284,7 @@ class Quality(Base):
         plan["impact_map"][0]["route"] = "/m/zones"
         d = self.rundir("2026-12-05-PROJ-7", plan=plan)
         run_folder.consumers(d).write_text(json.dumps(walk))
-        self.assertFalse([r for r in plan_lint.refusals(plan, d) if "write /traffic/zones" in r])  # nothing refuses
+        self.assertFalse([r for r in plan_lint.refusals(plan, d) if r.source == "quality"])  # nothing of it refuses
 
     def test_the_lint_says_them_once_as_sentences_and_the_gate_never_reads_them(self):
         plan = dict(BVA, cases=[dict(c, priority="") for c in BVA["cases"]])
@@ -1242,7 +1329,7 @@ class Quality(Base):
                 },
             ],
         }
-        w_prereq = [w for w in plan_lint.approval_warnings(no_fp) if "under `prerequisites` and creates it" in w]
+        w_prereq = [w for w in texts(plan_lint.approval_warnings(no_fp)) if "under `prerequisites` and creates it" in w]
         self.assertEqual(len(w_prereq), 1, w_prereq)
         self.assertIn("TC-3 lists qa-sdet-zone-5", w_prereq[0])
 
@@ -1257,7 +1344,7 @@ class Quality(Base):
                 "tickets": [{"key": "PROJ-1"}],
                 "cases": [{"id": cid, "ticket": "PROJ-1", "route": "/z", "steps": steps}],
             }
-            ws = plan_lint.approval_warnings(p)
+            ws = texts(plan_lint.approval_warnings(p))
             self.assertTrue(any("change data" in w for w in ws), (steps, ws))
 
         # #134(2b): generic words 'role' and 'flag' alone must not satisfy a precondition
@@ -1293,7 +1380,7 @@ class Quality(Base):
             "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1", "text": "a"}, {"id": "AC-2", "text": "b"}]}],
             "cases": [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1 and AC-2"}],
         }
-        uac = plan_lint.unknown_acs(plan_file.tickets(p_ac), p_ac["cases"])
+        uac = texts(plan_lint.unknown_acs(plan_file.tickets(p_ac), p_ac["cases"]))
         self.assertEqual(len(uac), 1)
         self.assertIn("TC-1 names AC-1 and AC-2", uac[0])
         self.assertNotIn("AC-1ANDAC-2", uac[0])
@@ -1304,7 +1391,7 @@ class Quality(Base):
             "tickets": [{"key": "PROJ-1"}, {"key": "proj-1"}, {"key": "PROJ-2"}],
             "cases": [{"id": "TC-1", "route": "/zones"}],
         }
-        sw = plan_lint.plan_shape_warnings(p_dup)
+        sw = texts(plan_lint.plan_shape_warnings(p_dup))
         self.assertTrue(any("repeats proj-1" in w for w in sw), sw)
         self.assertTrue(any("TC-1 has no `ticket`" in w for w in sw), sw)
 
@@ -1396,7 +1483,7 @@ class AcExclusionsAndFidelity(Base):
         )
         self.assertEqual(plan_lint.refusals(p_rule, d), [])
         plan_lint.gate(p_rule, d, "ticket")
-        self.assertFalse([w for w in plan_lint.write_warnings(p_rule, d) if "dispatch refuses" in w])
+        self.assertFalse([i for i in plan_lint.read(p_rule, d) if i.refuses])
 
         # 2) decided_by: "user" with resolved Q1
         p_q = self._base_plan(
@@ -1507,10 +1594,10 @@ class AcExclusionsAndFidelity(Base):
                     questions=qs,
                 )
                 refs = plan_lint.refusals(plan, d)
-                self.assertTrue(any(want in r for r in refs), (label, refs))
-                warns = plan_lint.write_warnings(plan, d)
-                for r in refs:
-                    self.assertTrue(any(w.startswith(r) for w in warns), (r, warns))
+                (ac,) = [r for r in refs if r.source == "ac"]
+                self.assertIn(want, ac.text, label)
+                lint = {i.text for i in plan_lint.read(plan, d) if i.refuses}
+                self.assertLessEqual({r.text for r in refs}, lint, label)
                 with self.assertRaises(core.BadInput):
                     plan_lint.gate(plan, d, "ticket")
 
@@ -1535,8 +1622,9 @@ class AcExclusionsAndFidelity(Base):
             ],
             acs=[{"id": "AC-1", "text": "Devices list exports.", "route": "/devices"}],
         )
-        said = [w for w in plan_lint.approval_warnings(exporting, d) if "bans (export)" in w]
-        self.assertTrue(said and "make it an out_of_scope item" in said[0], said)
+        (said,) = [i.text for i in plan_lint.approval_warnings(exporting, d) if i.source == "rule"]
+        self.assertIn("bans (export)", said)
+        self.assertIn("make it an out_of_scope item", said)
         excluded = self._base_plan(
             acs=[
                 {"id": "AC-1", "text": "Devices list shows the current group badge.", "route": "/devices"},
@@ -1563,8 +1651,9 @@ class AcExclusionsAndFidelity(Base):
                 }
             ]
         )
-        warns = plan_lint.write_warnings(plan, d)
-        self.assertTrue(any("marked `excluded` but is also covered by TC-1" in w for w in warns), warns)
+        (said,) = [i for i in plan_lint.read(plan, d) if i.source == "ac"]
+        self.assertEqual((said.refuses, said.cases), (False, ("TC-1",)))
+        self.assertIn("marked `excluded` but is also covered by TC-1", said.text)
 
     def test_jira_extract_ticket_acs_and_fidelity_lint_missing_and_trimmed(self):
         from qa_sdet import jira
@@ -1651,10 +1740,10 @@ class AcExclusionsAndFidelity(Base):
         ]
         p_plain = self._base_plan(acs=acs, impact_map_entries=imp_plain)
         refs = plan_lint.refusals(p_plain, d)
-        self.assertTrue(any("IMP-1" in r and "AC-1" in r and "decided_by" in r for r in refs), refs)
-        warns = plan_lint.write_warnings(p_plain, d)
-        for r in refs:
-            self.assertTrue(any(w.startswith(r) for w in warns), (r, warns))
+        (imp,) = [r for r in refs if r.source == "impact" and "AC-1" in r.text]
+        self.assertTrue(imp.text.startswith("IMP-1") and "decided_by" in imp.text, imp.text)
+        lint = {i.text for i in plan_lint.read(p_plain, d) if i.refuses}
+        self.assertLessEqual({r.text for r in refs}, lint)
         with self.assertRaises(core.BadInput):
             plan_lint.gate(p_plain, d, "ticket")
 
@@ -1701,8 +1790,9 @@ class AcExclusionsAndFidelity(Base):
         p_shared = self._base_plan(acs=acs, impact_map_entries=imp_shared)
         self.assertEqual(plan_lint.refusals(p_shared, d), [])
         plan_lint.gate(p_shared, d, "ticket")
-        sw = plan_lint.write_warnings(p_shared, d)
-        self.assertTrue(any("IMP-1" in w and "shares the same code" in w for w in sw), sw)
+        (shared,) = [i for i in plan_lint.read(p_shared, d) if i.source == "impact" and "AC-1" in i.text]
+        self.assertFalse(shared.refuses)
+        self.assertTrue(shared.text.startswith("IMP-1") and "shares the same code" in shared.text, shared.text)
 
         # 5) Non-AC area or generic single UI noun ("List") keeps legacy plain exclusion_reason compatibility
         imp_other = [
@@ -1889,10 +1979,11 @@ class IssueBAssumptionAndUnsourced(Base):
         }
         plan_no_a = self._plan([case], questions=[{"text": "Q1 [HIGH] Should -1 be rejected?"}])
         d = self.rundir("2026-12-08-PROJ-810", plan=plan_no_a)
-        refs = plan_lint.refusals(plan_no_a, d)
-        self.assertTrue(any("cites open Q1 which has no `assumption`" in r for r in refs), refs)
-        warns = plan_lint.write_warnings(plan_no_a, d)
-        self.assertTrue(any("cites open Q1 which has no `assumption`" in w for w in warns), warns)
+        (ref,) = plan_lint.refusals(plan_no_a, d)
+        self.assertEqual((ref.source, ref.cases), ("question", ("TC-1",)))
+        self.assertIn("cites open Q1 which has no `assumption`", ref.text)
+        lint = [i for i in plan_lint.read(plan_no_a, d) if i.source == "question"]
+        self.assertEqual([(i.text, i.refuses) for i in lint], [(ref.text, True)])
         with self.assertRaises(core.BadInput):
             plan_lint.gate(plan_no_a, d, "ticket", ["TC-1"])
 
@@ -1928,7 +2019,7 @@ class IssueBAssumptionAndUnsourced(Base):
                     ]
                 )
                 d = self.rundir("2026-12-08-PROJ-810-u", plan=plan)
-                warns = plan_lint.quality_warnings(plan, d)
+                warns = texts(plan_lint.quality_warnings(plan, d))
                 self.assertTrue(any("states concrete value(s)" in w for w in warns), (label, warns))
                 # Warning-only: never blocks dispatch
                 self.assertEqual(plan_lint.refusals(plan, d), [])
@@ -1958,7 +2049,7 @@ class IssueBAssumptionAndUnsourced(Base):
                 }
                 plan = self._plan([case], questions=qs, acs=ac_with_limit)
                 d = self.rundir("2026-12-08-PROJ-810-ok", plan=plan)
-                warns = [w for w in plan_lint.quality_warnings(plan, d) if "concrete value" in w]
+                warns = [w for w in texts(plan_lint.quality_warnings(plan, d)) if "concrete value" in w]
                 self.assertEqual(warns, [], (label, warns))
 
     def test_plan_lint_and_approvals_agree_on_chained_writes_exports_and_quoted_titles(self):
@@ -1975,9 +2066,9 @@ class IssueBAssumptionAndUnsourced(Base):
         plan = self._plan(cases)
         d = self.rundir("2026-12-08-PROJ-810-classifier", plan=plan)
         warns = plan_lint.approval_warnings(plan, d)
-        self.assertTrue(any("TC-1's steps change data" in w for w in warns), warns)
-        self.assertTrue(any("TC-2's steps change data" in w for w in warns), warns)
-        self.assertFalse(any("TC-3" in w for w in warns), warns)
+        self.assertEqual({i.cases for i in warns}, {("TC-1",), ("TC-2",)}, texts(warns))  # none of TC-3
+        for cid in ("TC-1", "TC-2"):
+            self.assertTrue(any(w.startswith(f"{cid}'s steps change data") for w in texts(warns)), texts(warns))
         self.assertFalse(approvals.case_is_read_only(cases[0]))
         self.assertFalse(approvals.case_is_read_only(cases[1]))
         self.assertTrue(approvals.case_is_read_only(cases[2]))
