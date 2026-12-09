@@ -73,6 +73,18 @@ def load(run: str | Path) -> JsonObj:
     return plan if isinstance(plan, dict) else {}
 
 
+def ticket_keys(run: str | Path) -> list[str] | None:
+    """The keys of the run folder's plan tickets (`tickets`, `key`), read without the scrub: a key only compared, never
+    shown, so a folder of other tickets is passed over before its scrubbed read (#181). None for a plan that is
+    missing or unreadable."""
+    try:
+        # not a vulnerability (S2083): the path is run_folder's name for the plan inside the run folder
+        plan = json.loads(run_folder.plan(run).read_text(encoding="utf-8-sig"))  # NOSONAR
+    except (OSError, ValueError, RecursionError):
+        return None
+    return [key(t) for t in tickets(plan)]
+
+
 # ---------- the one write
 def edit(run: str | Path, change: Callable[[JsonObj], bool], *, new: bool = False) -> bool:
     """plan.json's one write, every writer's: under the run folder's lock (workspace.qa_out_lock), the file read raw,

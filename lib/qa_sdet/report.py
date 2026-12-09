@@ -703,6 +703,96 @@ def run_summary(run_dir: str | Path, got: Judged | None = None) -> tuple[str, st
     return _run_date(run_dir, plan), kind, verdicts, len(fr.bugs), label
 
 
+INDEX_RACY_NS = 2 * 10**9  # a file written this close to a render may change again within one tick of its file
+# system's clock, its size the same (a status word for another): the row read from it is read again next time
+
+
+def _index_code() -> list[object]:
+    """What a kept index row was worked out by: this qa-sdet's code (where it is, its modules' newest time and how many
+    there are) and the config (its time and size)."""
+    here = Path(__file__).parent
+    mods = [f.stat().st_mtime_ns for f in here.glob("*.py")]
+    try:
+        cfg = core.CONFIG.stat()
+        said = [cfg.st_mtime_ns, cfg.st_size]
+    except OSError:
+        said = []
+    return [str(here), max(mods, default=0), len(mods), *said]
+
+
+def _index_files(p: Path) -> list[list[str | int]] | None:
+    """[name, time in ns, size] of each file a folder's index row is read from (plan.json and its run files:
+    results.load_run's); a missing one as [name, 0, -1]. None when one can't be looked at."""
+    out: list[list[str | int]] = []
+    for f in (run_folder.plan(p), *run_folder.run_files(p)):
+        try:
+            st = f.stat()
+        except FileNotFoundError:
+            out.append([f.name, 0, -1])
+            continue
+        except OSError:
+            return None
+        out.append([f.name, st.st_mtime_ns, st.st_size])
+    return out
+
+
+def _index_row(row: object) -> bool:
+    """Whether a kept row has run_summary's shape: (date, kind, verdict text, bug count, label)."""
+    types = (str, str, str, int, str)
+    return (
+        isinstance(row, list)
+        and len(row) == len(types)
+        and all(isinstance(x, t) and not isinstance(x, bool) for x, t in zip(row, types, strict=True))
+    )
+
+
+class _IndexCache:
+    """qa-out/README.md's rows between renders (#181): each folder's run_summary, kept with _index_files of the files
+    it was read from, in qa-sdet's data folder beside the memory DB (the guard keeps every agent from writing there),
+    never in qa-out, where an explorer writes. A row is worked out again when one of its files changed, another code
+    or config kept it, or one was written within INDEX_RACY_NS of the render that read it (it is not kept)."""
+
+    def __init__(self, qa_out: Path) -> None:
+        import hashlib
+        import time
+
+        tag = hashlib.sha256(str(qa_out.resolve()).encode()).hexdigest()[:24]
+        self.file = core.DATA_DIR / "index-cache" / f"{tag}.json"
+        self.code = _index_code()
+        self.now = time.time_ns()
+        try:
+            had = json.loads(self.file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            had = None
+        ok = isinstance(had, dict) and had.get("code") == self.code and isinstance(had.get("rows"), dict)
+        self.had: dict[str, object] = had["rows"] if ok else {}
+        self.rows: dict[str, object] = {}  # what this render keeps: the rows it read or worked out, no gone folder's
+
+    def summary(self, p: Path, got: Judged | None) -> tuple[str, str, str, int, str]:
+        """run_summary of folder `p` (`got`: its judged read, the caller's: worked out from it, never the kept row)."""
+        key, files = str(p.resolve()), _index_files(p)
+        hit = self.had.get(key) if got is None else None
+        if isinstance(hit, dict) and files is not None and hit.get("files") == files and _index_row(hit.get("row")):
+            self.rows[key] = hit
+            date, kind, verdicts, n, label = hit["row"]
+            return date, kind, verdicts, n, label
+        row = run_summary(p, got)
+        if files is not None and all(self.now - int(f[1]) >= INDEX_RACY_NS for f in files):
+            self.rows[key] = {"files": files, "row": list(row)}
+        return row
+
+    def save(self) -> None:
+        """The rows kept, written when they changed; a cache: the index is right without it, so a write that fails is
+        let go."""
+        if self.rows == self.had:
+            return
+        try:
+            self.file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            core.write(self.file, json.dumps({"code": self.code, "rows": self.rows}, ensure_ascii=False))
+        except OSError:
+            pass
+
+
 def render_index(qa_out, judged=None):
     """qa-out/README.md: every ticket's (in tickets/, or an older one at qa-out's top) and plan's folder with a
     REPORT.md or a plan, newest first, each linked by its path in qa-out (an explore folder an older version left in
@@ -718,10 +808,11 @@ def render_index(qa_out, judged=None):
         (results.mtime(x) for x in (p, p / "REPORT.md", run_folder.plan(p)) if x.exists()), default=0.0
     )
     rows = []
+    cache = _IndexCache(qa_out)
     for p in runs:
         n: int | str  # the bug count, or "?" for a folder that can't be read
         try:
-            date, kind, verdicts, n, label = run_summary(p, (judged or {}).get(p.resolve()))
+            date, kind, verdicts, n, label = cache.summary(p, (judged or {}).get(p.resolve()))
             ts = when(p)
         except Exception as e:  # one odd folder must not break the index  # noqa: BLE001 - the error is shown, not swallowed
             m = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
@@ -731,6 +822,7 @@ def render_index(qa_out, judged=None):
             continue
         name = md.one_line(label).replace("[", "\\[").replace("]", "\\]")
         rows.append(((date, ts), md.row(date, md.Raw(f"[{name}]({_index_link(qa_out, p)})"), kind, verdicts, n)))
+    cache.save()
     rows.sort(key=lambda x: x[0], reverse=True)
     return (
         "\n".join(

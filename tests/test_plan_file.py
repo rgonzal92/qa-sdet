@@ -3,6 +3,7 @@ list, and each behaviour change the rules made, through the command that shows i
 
 import json
 import unittest
+from unittest import mock
 
 from support import PLAN1, Base, cli
 
@@ -298,6 +299,30 @@ class Read(Base):
         self.assertEqual(plan_file.parse(json.dumps({"steps": [TOKEN]})), {"steps": ["Authorization: [REDACTED]"]})
         with self.assertRaises(ValueError):
             plan_file.parse("{")
+
+    def test_ticket_keys_are_the_plans_tickets_keys_read_without_the_scrub(self):
+        """#181: plan-find and the inbox skip a folder of other tickets on its keys alone, before the scrubbed read."""
+        d = self.rundir("2026-11-23-PROJ-1")
+        f = run_folder.plan(d)
+        tickets = [{"key": " proj-2 "}, {"key": "PROJ-1"}, {"key": ""}, {"key": 3}, {"key": "PROJ-2"}, "PROJ-9"]
+        for body, want in (
+            (json.dumps({"tickets": tickets, "note": TOKEN}), ["PROJ-2", "PROJ-1"]),
+            (json.dumps({"tickets": []}), []),
+            ("{", None),
+            ("[]", []),
+            (None, None),
+        ):
+            if body is None:
+                f.unlink()
+            else:
+                f.write_text(body, encoding="utf-8")
+            self.assertEqual(plan_file.ticket_keys(d), want, body)
+            if want is not None:
+                self.assertEqual(want, [plan_file.key(t) for t in plan_file.tickets(plan_file.load(d))])
+        with mock.patch("qa_sdet.scrub.redact_json") as scrubbed:
+            f.write_text(json.dumps({"tickets": tickets}), encoding="utf-8")
+            plan_file.ticket_keys(d)
+        scrubbed.assert_not_called()
 
     def test_no_module_but_plan_file_parses_plan_json(self):
         import re

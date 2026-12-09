@@ -188,6 +188,9 @@ def qa_verdicts_by_key(qa_out, keys):
     dirs = plan_folders(qa_out)
     found = {}
     for p in dirs:
+        named = plan_file.ticket_keys(p)  # its keys first: a folder of other tickets is never read whole (#181)
+        if named and not any(k in keys and k not in found for k in named):
+            continue
         d = results.load_run(p)
         tickets = plan_file.tickets(d.plan)
         matching = [t for t in tickets if plan_file.key(t) in keys and plan_file.key(t) not in found]
@@ -261,6 +264,8 @@ def plan_find(project, keys=None, run_dir=None):
     dirs = plan_folders(qa_out)
     reusable, latest = (st if st and reusable_kind(st) else None), None
     for p in dirs:
+        if set(plan_file.ticket_keys(p) or ()) != want:  # neither reusable nor latest: never read whole (#181)
+            continue
         other = _run_state(p)
         if not other:
             continue

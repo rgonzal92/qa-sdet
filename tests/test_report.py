@@ -6,6 +6,7 @@ import json
 import os
 import re
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -673,6 +674,42 @@ class Report(Base):
         run_folder.plan(d).write_text("[]")
         self.assertIn("PROJ-1 ⛔ BLOCKED", row_of())
         self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", row_of())
+
+    def test_the_index_reads_again_only_the_folders_whose_files_changed(self):
+        """#181: every report re-read and re-scrubbed every folder for its index row. A row is kept, outside qa-out,
+        by its plan's and run files' names, times and sizes; one written too recently to tell apart is never kept."""
+        qa_out = self.proj / "qa-out"
+        a = self.rundir("2026-11-20-PROJ-1", plan=PLAN, runs=[("form", RUN_FORM)])
+        b = self.rundir("2026-11-21-PROJ-3", plan={**PLAN, "tickets": [{**PLAN["tickets"][0], "key": "PROJ-3"}]})
+        old = time.time() - 3600
+        for f in (run_folder.plan(a), run_folder.run_file(a, "form"), run_folder.plan(b)):
+            os.utime(f, (old, old))
+        real, read = results.load_run, []
+
+        def render():
+            read.clear()
+            with mock.patch.object(results, "load_run", side_effect=lambda p: read.append(p.name) or real(p)):
+                return report.render_index(qa_out)
+
+        first = render()
+        self.assertEqual(sorted(read), [a.name, b.name])
+        self.assertEqual((render(), read), (first, []))  # nothing changed: nothing read
+        self.assertFalse(
+            [p for p in qa_out.rglob("*") if "cache" in p.name]
+        )  # never in qa-out: an explorer writes there
+        run = {**RUN_FORM, "cases": [{**c, "status": "PASS"} for c in RUN_FORM["cases"]], "bugs": []}
+        run_folder.run_file(a, "form").write_text(json.dumps(run))
+        os.utime(run_folder.run_file(a, "form"), (old + 1, old + 1))
+        changed = render()
+        self.assertEqual(read, [a.name])
+        self.assertNotEqual(changed, first)
+        self.assertEqual(changed, report.render_index(qa_out))
+        run_folder.plan(b).write_text(run_folder.plan(b).read_text())  # written now: may change again unseen
+        render()
+        self.assertEqual((render(), read), (changed, [b.name]))
+        with mock.patch.object(report, "_index_code", return_value=["another version"]):
+            render()  # another qa-sdet reads every folder again
+        self.assertEqual(sorted(read), [a.name, b.name])
 
     def test_index_newest_first(self):
         a = self.rundir("2026-11-20-PROJ-1", plan=PLAN, runs=[("form", RUN_FORM)])

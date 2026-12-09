@@ -73,6 +73,20 @@ class PlanFindAndRetest(Rendering):
         self.assertEqual((st["incomplete_routes"], st["can_resume"]), ([], False))
         self.assertEqual(st["completed_routes"], ["/form", "/list"])
 
+    def test_plan_find_and_the_inbox_read_only_the_folders_of_the_tickets_asked(self):
+        """#181: each read and scrubbed every folder before comparing its tickets with the keys asked."""
+        for n in range(1, 6):
+            self.rundir(f"tickets/PROJ-{n}", plan={**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": f"PROJ-{n}"}]})
+        broken = self.rundir("tickets/PROJ-7", plan=PLAN1, runs=[("form", RUN1)])
+        run_folder.plan(broken).write_text("{")  # no keys to read: read whole, as before (BLOCKED)
+        real, read = results.load_run, []
+        with mock.patch.object(results, "load_run", side_effect=lambda p: read.append(p.name) or real(p)):
+            self.assertIsNone(runstate.plan_find(self.proj, ["PROJ-9999"])["latest_run"])
+            self.assertEqual(read, [])
+            states = runstate.qa_verdicts_by_key(self.home, {"PROJ-2", "PROJ-7"})
+        self.assertEqual(sorted(read), ["PROJ-2", "PROJ-7"])
+        self.assertEqual(states, {"PROJ-2": "NOT STARTED", "PROJ-7": "BLOCKED"})
+
     def test_retest_reruns_passes_the_prior_verdict_did_not_trust(self):
         # a partial retest turned a run that ended BLOCKED, or a route's CONFIRMED HIGH bug, into "passed on prior build"
         case = lambda cid, t, route: {"id": cid, "ticket": t, "ac": "AC-1", "title": cid, "route": route}
