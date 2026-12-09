@@ -295,7 +295,10 @@ def head(rep: Report):
     else:
         n = len(rep.folder.bugs)
         cases = all_cases(rep)
-        first = [f"**{outcome}**", *([_passed(cases)] if cases else []), plural(n, "bug") if n else "no bugs"]
+        ac_tested = sum(rep.info[t["key"]].verdict.acs_tested for t in rep.tickets)
+        ac_total = sum(rep.info[t["key"]].verdict.acs_total for t in rep.tickets)
+        ac_bit = [f"Tested {ac_tested} of {ac_total} ticket ACs"] if ac_total else []
+        first = [f"**{outcome}**", *([_passed(cases)] if cases else []), *ac_bit, plural(n, "bug") if n else "no bugs"]
     url, browser = env_parts(rep.folder.plan, rep.runs)
     env = [
         f"Build {build_text(rep)}" if rep.runs else "",
@@ -374,6 +377,9 @@ def _needed(rep: Report):
                 out.append(f"Give {_and(r.ids)} their own ids in the plan: their results can't be told apart.")
         if no_id := sum(r.gap == "no id" for r in v.acs):
             out.append(f"Give {key}'s {criteria(no_id)} an id, so a test can cover {'it' if no_id == 1 else 'them'}.")
+        for ac in v.acs:
+            if ac.omitted:
+                out.append(f"Add {disp_id(ac.id)} to {key}'s test plan (omitted from the plan).")
         if v.drift:
             out.append(f"Update the plan to {key}'s changed requirements, then retest it.")
     return list(dict.fromkeys(out))
@@ -504,7 +510,11 @@ def tests_section(rep: Report, t):
     if unrun(rep):
         return [x for c in cases for x in _case_block(rep, c)]
     said = _passed(cases) if cases else "no tests"
-    blocks = [f"**{rep.info[t['key']].verdict.qa_status}** · {said}"] if rep.multi and t is not None else []
+    blocks: list[str] = []
+    if rep.multi and t is not None:
+        v = rep.info[t["key"]].verdict
+        ac_part = f" · Tested {v.acs_tested} of {v.acs_total} ticket ACs" if v.acs_total else ""
+        blocks = [f"**{v.qa_status}** · {said}{ac_part}"]
     if not cases:
         return blocks
     blocks += [md.paragraph(LEGEND)] if any(c["status"] in ("FAIL", "BLOCKED") for c in cases) else []
@@ -613,6 +623,10 @@ def not_covered(rep: Report):
     out += [f"Not done on purpose (safety): {x}" for cat, x in items if cat == "safety"]
     out += [f"{NOT_TESTED_SAID[cat]}: {x}" for cat, x in items if cat in NOT_TESTED_SAID]
     out += [f"{a} has no case." for a in reason_ids(rep, "uncovered ac")]
+    for r in rep.reasons:
+        if r.kind == "excluded ac" and r.ids:
+            why = f": {sentence(r.detail)}" if r.detail else "."
+            out.append(f"{r.ids[0]} not tested{why}")
     if rep.kind == "analysis":  # no tests by design: what each would check is the analysis's result
         out += [
             f"{tag(t)}{' '.join(x for x in (disp_id(results.ac_id(a)), plan_file.text(a.get('text'))) if x)}: no test yet."

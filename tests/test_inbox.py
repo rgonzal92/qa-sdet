@@ -1921,7 +1921,7 @@ class Traceability(Rendering):
             "requirements changed: description changed in Jira since 2026-11-20\n\n",
             self.handoff(d),
         )
-        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · no bugs\n", r)
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 2 of 2 ticket ACs · no bugs\n", r)
         self.assertEqual(
             section(r, "What to do next").strip(),
             "1. Update the plan to PROJ-1's changed requirements, then retest it.",

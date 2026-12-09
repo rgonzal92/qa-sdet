@@ -7,7 +7,20 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import approvals, bug_memory, core, jira, md, plan_file, results, run_folder, runstate, ticket_change, workspace
+from . import (
+    approvals,
+    bug_memory,
+    core,
+    jira,
+    md,
+    plan_file,
+    plan_lint,
+    results,
+    run_folder,
+    runstate,
+    ticket_change,
+    workspace,
+)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -491,7 +504,13 @@ def _with_drift(state, tickets, ac_field=""):
             drift[t["key"]] = {"fields_changed": True, "prior_captured_at": old.get("captured_at")}
     lr = state.get("latest_run")
     lr = runstate.drifted_retest(lr, drift) if drift and lr else lr
-    return {**state, "latest_run": lr, "drift": drift}
+    live_sources = {
+        str(t["key"]).upper(): (t.get("source_ac_ids") or [], t.get("source_acs") or {})
+        for t in tickets
+        if isinstance(t, dict) and t.get("key") and (t.get("source_ac_ids") or t.get("source_acs"))
+    }
+    fidelity = plan_lint.ac_fidelity_by_ticket(plan, live_sources) if isinstance(plan, dict) and plan else {}
+    return {**state, "latest_run": lr, "drift": drift, "ac_fidelity": fidelity}
 
 
 # what a ticket run needs from the config (references/run-setup.md, Config)
@@ -607,6 +626,8 @@ def prep(con, project, key_args, *, query="", repos=(), workspaces=()):
                         else {}
                     ),
                     "source_snapshot": t["source_snapshot"],
+                    **({"source_ac_ids": t["source_ac_ids"]} if t.get("source_ac_ids") else {}),
+                    **({"source_acs": t["source_acs"]} if t.get("source_acs") else {}),
                 }
                 for t in tickets
                 if t.get("source_snapshot")

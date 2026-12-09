@@ -161,6 +161,87 @@ def ticket_fingerprint(fields, ac_field="", legacy=False):
     return hashlib.sha1("\n".join(same(x) for x in parts + fixes).encode(), usedforsecurity=False).hexdigest()
 
 
+_AC_DEF_RE = re.compile(
+    r"^\s*(?:[-*•+]\s*|\|\s*)?(?:\*{1,2}|_{1,2})?\s*(AC-(\d+))\s*[:.)–—-]?\s*(?:\*{1,2}|_{1,2})?"
+    r"(?:\s*[:.)–—-]\s*|\s*\|\s*|\s+|$)(.*)$",
+    re.I,
+)
+_AC_BARE_RE = re.compile(r"\bAC-(\d+)\b", re.I)
+_AC_SECTION_END_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+|\*{1,2})?(?:out\s+of\s+scope|non[- ]goals?|technical\s+notes?|dev(?:elopment)?\s+notes?|"
+    r"implementation\s+notes?|notes?|references?|dependencies|assumptions?|open\s+questions?|background|"
+    r"context|design|testing\s+notes?|qa\s+notes?|attachments?)\s*(?:\*{1,2})?\s*:?\s*$",
+    re.I,
+)
+_MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+\S")
+_CONT_INDENT_RE = re.compile(r"^\s{2,}\S")
+
+
+def _parse_ac_blocks(raw: str) -> tuple[list[str], dict[str, str]]:
+    """Extract line/bullet/bold/table-start `AC-<n>` definitions and their text from one Jira field."""
+    ids: list[str] = []
+    texts: dict[str, list[str]] = {}
+    cur: str | None = None
+    lines = raw.splitlines()
+    for i, line in enumerate(lines):
+        if m := _AC_DEF_RE.match(line):
+            aid = f"AC-{m.group(2)}"
+            body = m.group(3).strip().rstrip("|").strip()
+            if aid not in texts:
+                ids.append(aid)
+                texts[aid] = [body] if body else []
+                cur = aid
+            else:
+                cur = None  # repeated definition: keep the first
+            continue
+        if cur is None:
+            continue
+        if not line.strip():
+            # blank line ends the current AC once it has text, unless the next non-blank line is indented
+            nxt = next((ln for ln in lines[i + 1 :] if ln.strip()), "")
+            if texts[cur] and not (nxt and _CONT_INDENT_RE.match(nxt) and not _AC_DEF_RE.match(nxt)):
+                cur = None
+            continue
+        if _AC_SECTION_END_RE.match(line) or (_MD_HEADING_RE.match(line) and not _AC_BARE_RE.search(line)):
+            cur = None
+            continue
+        part = line.strip().rstrip("|").strip()
+        if part:
+            texts[cur].append(part)
+    joined = {aid: " ".join(" ".join(parts).split()) for aid, parts in texts.items() if parts}
+    return ids, joined
+
+
+def extract_ticket_acs(fields, ac_field=""):
+    """(ordered AC ids, {AC-ID: verbatim text}) extracted from `jiraAcField` (first) and `description` (`AC-\\d+`).
+    Prefers line/bullet/bold/table-start AC definitions for text; falls back to bare `AC-\\d+` mentions for IDs only
+    when no line-start definitions exist."""
+    if not isinstance(fields, dict):
+        return [], {}
+    field_text = lambda v: adf_text(v) if isinstance(v, dict) else v if isinstance(v, str) else ""
+    sources = [
+        s
+        for s in (field_text(fields.get(ac_field)) if ac_field else "", field_text(fields.get("description")))
+        if s.strip()
+    ]
+    ids: list[str] = []
+    texts: dict[str, str] = {}
+    for src in sources:
+        got_ids, got_texts = _parse_ac_blocks(src)
+        for aid in got_ids:
+            if aid not in ids:
+                ids.append(aid)
+            if aid not in texts and aid in got_texts:
+                texts[aid] = got_texts[aid]
+    if not ids:
+        for src in sources:
+            for m in _AC_BARE_RE.finditer(src):
+                aid = f"AC-{m.group(1)}"
+                if aid not in ids:
+                    ids.append(aid)
+    return ids, texts
+
+
 # an acli error that says it is not signed in, not that the ticket is wrong
 # whole words, and never the value Jira quotes back: its error for a project key that holds AUTH or is the word
 # (`The value 'OAUTH' does not exist`, `The value 'AUTH' ...`) is no sign-in failure
@@ -453,6 +534,11 @@ def tickets(acli, keys, ac_field):
                 "fields_sha1": ticket_fingerprint(item["fields"], ac_field),
                 "captured_at": core.now(),
             }
+            src_ids, src_texts = extract_ticket_acs(item["fields"], ac_field)
+            if src_ids:
+                item["source_ac_ids"] = src_ids
+            if src_texts:
+                item["source_acs"] = src_texts
         if err:
             item["error"] = err
         if comm_err:

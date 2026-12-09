@@ -67,9 +67,11 @@ class Sample(Rendering):
         # the title, then the result line (as the Jira comment's QA Status says it), then where it ran
         self.assertTrue(r1.startswith("# PROJ-1 — Speed limit form\n\n"), r1)
         self.assertIn(
-            "\n**FAILED** · 1 of 2 tests passed · 1 bug\n\nBuild 1.42 · https://qa.example · Chrome · 2026-11-23\n", r1
+            "\n**FAILED** · 1 of 2 tests passed · Tested 2 of 2 ticket ACs · 1 bug\n\n"
+            "Build 1.42 · https://qa.example · Chrome · 2026-11-23\n",
+            r1,
         )
-        self.assertIn("\n**BLOCKED** · 1 of 2 tests passed · 1 bug\n", r2)
+        self.assertIn("\n**BLOCKED** · 1 of 2 tests passed · Tested 1 of 1 ticket ACs · 1 bug\n", r2)
         self.assertEqual(section(r1, "What to do next").strip(), "1. Fix BUG-1 (Speed accepts 131), then retest TC-2.")
         # one row per test: its result, why it did not pass and its screenshot; the legend over a failure
         tests = section(r1, "Tests")
@@ -123,7 +125,8 @@ class Sample(Rendering):
         c1, c2 = ((d / "JIRA.md").read_text() for d in (d1, d2))
         self.assertEqual(
             c1,
-            "**QA Status: FAIL** ❌\n\n"
+            "**QA Status: FAIL** ❌\n"
+            "Tested 2 of 2 ticket ACs\n\n"
             "**Build (latest releases)**\n\n"
             "- Latest releases could not be verified (no release metadata supplied).\n\n"
             "**Acceptance Criteria**\n\n"
@@ -137,7 +140,8 @@ class Sample(Rendering):
         )
         self.assertEqual(
             c2,
-            "**QA Status: BLOCKED** ⚠️\n\n"
+            "**QA Status: BLOCKED** ⚠️\n"
+            "Tested 1 of 1 ticket ACs\n\n"
             "**Build (latest releases)**\n\n"
             "- Latest releases could not be verified (no release metadata supplied).\n\n"
             "**Acceptance Criteria**\n\n"

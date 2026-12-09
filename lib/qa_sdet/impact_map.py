@@ -54,6 +54,9 @@ class Location:
     off_route: list[str]  # the named ids whose case runs on another route: they cover nothing
     excluded: str  # its exclusion_reason on one line; '' for none
     status: LocationStatus  # before a run covered, excluded or uncovered; after one all but covered
+    ac_matches: tuple[str, ...] = ()  # AC ids whose text names this entry's area or component
+    named_acs: tuple[str, ...] = ()  # explicit AC ids in the entry plus ac_matches (for verdict notes)
+    shared_code: bool = False  # exclusion_reason relies on a "shares the same code" inference
 
 
 @core.record
@@ -153,13 +156,17 @@ def _own_cases(plan: JsonObj) -> dict[str, JsonObj]:
     return {workspace.flat(c.get("id")): c for c in reversed(plan_file.entries(plan, "cases"))}  # as the merge keys it
 
 
-def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ran: bool) -> Location:
+def _location(
+    x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ran: bool, acs: list[JsonObj] | None = None
+) -> Location:
     """Impact_map entry `x` (an IMP-<n> id) as a Location. Membership is the plan's (`own`): an id no plan case has
     covers nothing; a case's route and (after a run) its result are `by_id`'s."""
     route, named = core.norm_route(x.get("route")), _named(x)
     known = [i for i in dict.fromkeys(named) if i in own]
     on = [by_id[i] for i in known if _on_route(x.get("route"), by_id[i])]
-    excluded = plan_file.text(x.get("exclusion_reason"))
+    ex = plan_file.impact_exclusion(x)
+    excluded = ex.reason
+    ac_list = acs or []
     return Location(
         entry=x,
         id=str(x["id"]),
@@ -170,10 +177,13 @@ def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ra
         off_route=[i for i in known if not _on_route(x.get("route"), by_id[i])],
         excluded=excluded,
         status=_status(on, excluded, ran),
+        ac_matches=tuple(plan_file.impact_ac_text_matches(x, ac_list)),
+        named_acs=tuple(plan_file.impact_named_acs(x, ac_list)),
+        shared_code=bool(excluded and plan_file.is_shared_code_reason(excluded)),
     )
 
 
-def _locations(plan: JsonObj, cases: list[JsonObj] | None) -> list[Location]:
+def _locations(plan: JsonObj, cases: list[JsonObj] | None, acs: list[JsonObj] | None = None) -> list[Location]:
     """One Location per IMP-<n> id, its first entry's; a case's route and result are the given case's, else the
     plan's."""
     own = _own_cases(plan)
@@ -182,7 +192,7 @@ def _locations(plan: JsonObj, cases: list[JsonObj] | None) -> list[Location]:
     for x in plan_file.entries(plan, "impact_map"):
         iid = str(x.get("id") or "")
         if IMP_ID.fullmatch(iid) and iid not in out:
-            out[iid] = _location(x, own, by_id, cases is not None)
+            out[iid] = _location(x, own, by_id, cases is not None, acs)
     return list(out.values())
 
 
@@ -334,12 +344,45 @@ def has_cases(plan: JsonObj) -> bool:
     return plan_file.kind(plan) != "analysis"
 
 
+def _ac_exclusion_checks(
+    plan: JsonObj, locations: list[Location], run_dir: str | Path | None
+) -> tuple[list[str], list[str]]:
+    """Item 6 (ADR 0013): an excluded impact_map entry whose area/component is named in an AC's text needs
+    `decided_by` (`user` or `rule`) and `ref`, except a 'shares the same code' inference (warns only; verdict notes
+    list it)."""
+    if not has_cases(plan):
+        return [], []
+    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
+    open_qs = plan_file.open_question_nums(plan)
+    warns: list[str] = []
+    refs: list[str] = []
+    for loc in locations:
+        if loc.status != "excluded" or not loc.ac_matches:
+            continue
+        ex = plan_file.impact_exclusion(loc.entry)
+        where = ", ".join(w for w in (_short(loc.entry.get("area"), 60), loc.route) if w) or "?"
+        acs_said = ", ".join(loc.ac_matches)
+        if not ex.decided_by and loc.shared_code:
+            warns.append(
+                f"{loc.id} ({where}) excludes AC-named location ({acs_said}) by 'shares the same code' inference "
+                f"({_short(ex.reason, 80)}): add a case or a user/rule decision, otherwise the verdict is capped at "
+                "PASS WITH NOTES"
+            )
+            continue
+        if err := plan_file.exclusion_error(ex, rules, open_qs):
+            msg = f"{loc.id} ({where}) is named in {acs_said} and its exclusion {err}"
+            warns.append(msg)
+            refs.append(msg)
+    return warns, refs
+
+
 def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path | None = None) -> ImpactMap:
     """The impact map of `plan`: before a run (`cases` None) from the plan's own cases; after one, `cases` are the
     merged cases with their results (a pass kept from an earlier build among them). `run_dir`, the run folder, holds the
     saved walk; without it no route is checked."""
     plan = plan if isinstance(plan, dict) else {}
-    locations = _locations(plan, cases)
+    all_acs = [a for t in plan_file.tickets(plan) for a in plan_file.entries(t, "acs")]
+    locations = _locations(plan, cases, all_acs)
     ruled = _ruled_out(plan)
     saved = saved_walk.read(run_dir, plan_file.targets(plan))
     walk, routes, unresolved = saved.state, saved.routes, saved.unresolved
@@ -352,6 +395,7 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
     gated = has_cases(plan)  # an analysis has no cases yet: nothing of it is a gap
     uncovered = [x for x in locations if x.status == "uncovered"] if gated else []
     bad_walk = [_unreadable_said()] if walk == "unreadable" else []
+    ac_warns, ac_refs = _ac_exclusion_checks(plan, locations, run_dir)
     return ImpactMap(
         ran=cases is not None,
         locations=locations,
@@ -362,10 +406,11 @@ def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path 
         unchecked=unchecked,
         discovery_gaps=_discovery_gaps(plan, walk, unresolved, unchecked),
         warnings=_entry_warnings(plan, locations)
+        + ac_warns
         + _ruled_out_warnings(plan)
         + [_route_said(r) for r in unaccounted]
         + bad_walk,
-        refusals=[_uncovered_said(x) for x in uncovered] + [_route_said(r) for r in unaccounted] + bad_walk
+        refusals=[_uncovered_said(x) for x in uncovered] + ac_refs + [_route_said(r) for r in unaccounted] + bad_walk
         if gated
         else [],
     )

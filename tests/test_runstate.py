@@ -110,7 +110,10 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(prior)
         self.assertIn("\n- PROJ-1: ❌ FAIL — ", report.render_handoff(prior))
-        self.assertIn("\n## Tests: PROJ-1\n\n**FAILED** · 4 of 5 tests passed\n", (prior / "REPORT.md").read_text())
+        self.assertIn(
+            "\n## Tests: PROJ-1\n\n**FAILED** · 4 of 5 tests passed · Tested 1 of 1 ticket ACs\n",
+            (prior / "REPORT.md").read_text(),
+        )
         lr = json.loads(cli("plan-find", str(self.proj), "--run", str(prior))[1])["latest_run"]
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-1", "TC-2", "TC-5"])
         self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-3", "TC-4", "TC-6"])
@@ -206,7 +209,9 @@ class PlanFindAndRetest(Rendering):
         for asked in ("No screenshot", "Add ", "evidence/"):  # a pass needs no image (changed 2026-12-02)
             self.assertNotIn(asked, checks)
         self.assertTrue(
-            (d / "JIRA-PROJ-2.md").read_text().startswith("**QA Status: PASS** ✅\n\n**Build (latest releases)**\n")
+            (d / "JIRA-PROJ-2.md")
+            .read_text()
+            .startswith("**QA Status: PASS** ✅\nTested 1 of 1 ticket ACs\n\n**Build (latest releases)**\n")
         )
 
     def test_partial_retest_verdict_is_pass_with_notes_and_honest_draft(self):

@@ -781,11 +781,14 @@ def ac_note(r: results.AcResult):
             f"{', '.join(r.questions)} ({ids(r.asked)} inconclusive)" if r.questions else f"{ids(r.asked)} inconclusive"
         )
     if r.status == "Not Verified":
+        if r.excluded_reason:
+            return f"not tested: {r.excluded_reason}"
         return {"no id": "no id, so no case can cover it"}.get(r.gap, r.gap) or stuck
     gaps = [
         f"{ids(r.prior)} passed on an earlier build only" if r.prior else "",
         stuck,
         "requirements changed" if r.drift else "",
+        f"not tested: {r.excluded_reason}" if r.excluded_reason else "",
         ", ".join(f"{results.bug_in_line(b)} ({severity(b)})" for b in r.bugs),
     ]
     return "; ".join(x for x in gaps if x)

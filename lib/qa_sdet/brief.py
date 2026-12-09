@@ -487,9 +487,14 @@ def _brief_cases(job: Job):
 
             # found live: an explorer given one case checked three more AC of its ticket, all listed alike
             own = {(_flat(c.get("ticket")).upper(), a) for c in cases for a in results.case_acs(c)}
-            line = lambda k, a: f"- {k} {_flat(a.get('id'))}: {plan_file.text(a.get('text'))}"
-            mine = [line(k, a) for k, a in acs if (k.upper(), results.ac_key(_flat(a.get("id")))) in own]
-            rest = [line(k, a) for k, a in acs if line(k, a) not in mine]
+
+            def _ac_line(k: str, a: JsonObj) -> str:
+                ex = plan_file.ac_exclusion(a)
+                tail = f" (excluded — do not test: {ex.reason or 'excluded'})" if ex.present else ""
+                return f"- {k} {_flat(a.get('id'))}: {plan_file.text(a.get('text'))}{tail}"
+
+            mine = [_ac_line(k, a) for k, a in acs if (k.upper(), results.ac_key(_flat(a.get("id")))) in own]
+            rest = [_ac_line(k, a) for k, a in acs if _ac_line(k, a) not in mine]
             if mine:
                 out += ["", "## Acceptance criteria your cases check", *mine]
             if rest:

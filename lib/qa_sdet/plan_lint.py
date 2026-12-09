@@ -56,7 +56,7 @@ def refusals(
     MAY CHANGE reads too)."""
     impact = impact or impact_map.read(plan, None, run_dir)
     approved = approvals.for_cases(plan, given_ids, routes)
-    return uncovered_said(plan, results.merged_cases(plan, [], [])) + impact.refusals + approved.refusals
+    return uncovered_said(plan, results.merged_cases(plan, [], []), run_dir) + impact.refusals + approved.refusals
 
 
 QUOTED = r"(?:'[^'\n]{1,80}'|\"[^\"\n]{1,80}\")"  # a title or label a step quotes
@@ -186,7 +186,7 @@ SECOND_WORD_RE = re.compile(r"\b(?:second|two|compare\w*|variants?)\b", re.I)  #
 FIXTURE_RE = re.compile(r"qa-sdet-[\w-]*\w")
 # qa-rules.md read by kind (ADR 0007): each check below runs only when a rule line declares its kind, and a warning
 # names that kind, never the rule's words (they would reach the plugin log)
-RULE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#+)\s*")
+RULE_BULLET_RE = plan_file.RULE_BULLET_RE
 WINDOW_RE = re.compile(r"\b(?:window|interval|time\s*range|duration|time\s*slot)s?\b", re.I)
 LIMIT_RE = re.compile(
     r"\b(?:earliest|shortest|fastest|nearest|soonest|minimum|minimal|limit\w*|only|must|never|do\s+not|don'?t|avoid"
@@ -202,13 +202,9 @@ UI_SYNC_LABEL_RE = re.compile(
     rf"(?<!\w)(?:(?!\b(?:{_SYNC_VERBS})\b)[A-Z][A-Za-z0-9-]*\s+Sync\b"
     rf"|\bSync\s+(?!\b(?:{_SYNC_ACT_NEXT})\b)[A-Z][A-Za-z0-9-]*)"
 )
-BAN_RE = re.compile(r"\b(?:never|do\s+not|don'?t|forbid\w*|prohibit\w*|must\s+not|cannot|can'?t|ban(?:ned)?)\b", re.I)
-APPROVAL_RE = re.compile(r"\bapprov\w*|\bexplicit\s+permission\b|\bask\s+(?:the\s+)?user\b", re.I)
-# Conditional/gating clause on a prohibition (`never X unless ...`, `do not X without ...`): gated, not a hard ban
-CONDITIONAL_RULE_RE = re.compile(
-    r"\b(?:unless|without|except\s+(?:with|when|if|for)|only\s+(?:with|when|if|after|under|for))\b",
-    re.I,
-)
+BAN_RE = plan_file.BAN_RE
+APPROVAL_RE = plan_file.APPROVAL_RE
+CONDITIONAL_RULE_RE = plan_file.CONDITIONAL_RULE_RE
 ONE_TARGET_RE = re.compile(
     r"\b(?:only|single|one|dedicated|default|approved)\s+(?:\w+\s+){0,2}?(?:device|target|record|receiver|controller"
     r"|unit|tenant|site)s?\b|\btarget\s*scope\b|\bbeyond\s+the\s+default\b|\bother\s+(?:device|record|target|receiver"
@@ -605,7 +601,16 @@ def write_warnings(doc: object, run_dir: str | Path) -> list[str]:
     warnings += [w + "." for w in impact.warnings]
     warnings += [w + "." for w in plan_shape_warnings(doc)]
     if is_gated(doc):
-        warnings += [w + ": dispatch refuses the plan until it has one." for w in uncovered_said(doc, cases)]
+        warnings += [
+            w
+            + (
+                ": dispatch refuses the plan until it has one."
+                if w.endswith("has no case")
+                else ": dispatch refuses the plan until fixed."
+            )
+            for w in uncovered_said(doc, cases, run_dir)
+        ]
+    warnings += [w + "." for w in ac_fidelity_warnings(doc)]
     warnings += [w + "." for w in unknown_acs(plan_file.tickets(doc), cases)]
     warnings += [w + "." for w in plain_words_warnings(doc, impact)]
     warnings += [w + "." for w in quality_warnings(doc, run_dir)]
@@ -735,6 +740,8 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
         from . import ingest
 
         trace_status = ingest.plan_trace_status(run_folder.plan(run_dir))
+    fidelity = ac_fidelity_warnings(plan)
+    fidelity_set = set(fidelity)
     return {
         "kind": plan_file.kind(plan),
         "run_dir": str(run_dir),
@@ -763,9 +770,14 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
         "component_checks": _component_checks(plan, cases, test_data, scoped_items, want is not None),
         "trace_status": trace_status,
         "gate_refusals": refused,
+        "ac_fidelity": fidelity,
         "approval_warnings": [w for w in approval_warnings(plan, run_dir, ids) if "dispatch refuses" not in w],
         "other_warnings": [
-            w for w in write_warnings(plan, run_dir) if w.removesuffix(".") not in whole and "dispatch refuses" not in w
+            w
+            for w in write_warnings(plan, run_dir)
+            if w.removesuffix(".") not in whole
+            and w.removesuffix(".") not in fidelity_set
+            and "dispatch refuses" not in w
         ],
     }
 
@@ -813,6 +825,7 @@ def format_audit(summary: JsonObj) -> str:
         out += ["", f"TRACE MEMORY: {ts['detail']}"]
     parts = (
         ("DISPATCH GATE REFUSALS:", summary["gate_refusals"]),
+        ("AC FIDELITY WARNINGS:", summary.get("ac_fidelity") or []),
         ("APPROVAL & RULE WARNINGS:", summary["approval_warnings"]),
         ("OTHER LINT WARNINGS:", summary["other_warnings"]),
     )
@@ -890,15 +903,106 @@ def _ticket_of(case: JsonObj) -> str:
     return str(case.get("ticket") or "").strip().upper()
 
 
-def uncovered_said(plan: JsonObj, cases: list[JsonObj]) -> list[str]:
-    """Each AC no case of its ticket covers, in the dispatch gate's words; the plan lint says them when plan.json is
-    written."""
+def uncovered_said(plan: JsonObj, cases: list[JsonObj], run_dir: str | Path | None = None) -> list[str]:
+    """Each AC no case of its ticket covers (and not validly `excluded`), in the dispatch gate's words; the plan lint
+    says them when plan.json is written."""
     said = lambda a: core.short(plan_file.text(a.get("text")), 80) or "?"
-    return [
-        f"{t['key']} {results.ac_id(a)} ({said(a)}) has no case"
-        for t in plan_file.tickets(plan)
-        for a in results.uncovered_acs(t, [c for c in cases if _ticket_of(c) == plan_file.key(t)])
-    ]
+    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
+    open_qs = plan_file.open_question_nums(plan)
+    out: list[str] = []
+    for t in plan_file.tickets(plan):
+        mine = [c for c in cases if _ticket_of(c) == plan_file.key(t)]
+        covered = {a for c in mine for a in results.case_acs(c)}
+        for a in plan_file.entries(t, "acs"):
+            aid = results.ac_id(a)
+            if not aid or results.ac_key(aid) in covered:
+                continue
+            ex = plan_file.ac_exclusion(a)
+            if not ex.present:
+                out.append(f"{t['key']} {aid} ({said(a)}) has no case")
+            elif err := plan_file.exclusion_error(ex, rules, open_qs):
+                out.append(f"{t['key']} {aid} ({said(a)}) has invalid `excluded`: {err}")
+    return out
+
+
+_AC_STOP = frozenset(
+    "a an the to of in is are be been being was were for and or nor but that with on as by at from this "
+    "these those it its they them their should must will can may shall would could when if then than into "
+    "onto upon per any all each both such also have has had do does did".split()
+)
+_AC_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_'-]*")
+_AC_MIN_WORDS = 5
+_AC_DROP_THRESHOLD = 0.20
+
+
+def _dropped_phrases(source_text: str, plan_text: str) -> tuple[float, int, int, list[str]]:
+    """Compare content words of `source_text` (ticket AC) vs `plan_text` (plan AC). Returns (ratio, dropped_count,
+    total_content_words, dropped_phrases); phrases is [] when total < _AC_MIN_WORDS or ratio <= _AC_DROP_THRESHOLD."""
+    src_tokens = [(m.group(0), m.group(0).lower()) for m in _AC_WORD_RE.finditer(source_text)]
+    content = [i for i, (_, low) in enumerate(src_tokens) if low not in _AC_STOP and len(low) >= 2]
+    if len(content) < _AC_MIN_WORDS:
+        return 0.0, 0, len(content), []
+    plan_words = {m.group(0).lower() for m in _AC_WORD_RE.finditer(plan_text)}
+    plan_stems = plan_words | {w.rstrip("s") for w in plan_words if len(w) > 3}
+    kept = lambda low: low in plan_words or (len(low) > 3 and low.rstrip("s") in plan_stems)
+    dropped = [i for i in content if not kept(src_tokens[i][1])]
+    ratio = len(dropped) / len(content)
+    if ratio <= _AC_DROP_THRESHOLD:
+        return ratio, len(dropped), len(content), []
+    kept_content = set(content) - set(dropped)
+    runs: list[tuple[int, int]] = []
+    for idx in dropped:
+        if runs and not any(k in kept_content for k in range(runs[-1][1] + 1, idx)):
+            runs[-1] = (runs[-1][0], idx)
+        else:
+            runs.append((idx, idx))
+    phrases = [core.short(" ".join(src_tokens[i][0] for i in range(a, b + 1)), 60) for a, b in runs]
+    return ratio, len(dropped), len(content), phrases
+
+
+def ac_fidelity_by_ticket(
+    plan: JsonObj, live_sources: dict[str, tuple[list[str], dict[str, str]]] | None = None
+) -> dict[str, list[str]]:
+    """Per-ticket AC fidelity warnings: missing ticket AC ids (`source_ac_ids`; excluded counts as present) and plan
+    ACs that trim >20% of the ticket AC's content words, listing the dropped phrases. `live_sources` ({KEY: (ids,
+    texts)}) lets prep compare existing folders against live Jira even before `source_ac_ids` was stored."""
+    live = live_sources or {}
+    by_ticket: dict[str, list[str]] = {}
+    for t in plan_file.tickets(plan):
+        k = plan_file.key(t)
+        src_ids, src_texts = live.get(k) or (plan_file.source_ac_ids(t), plan_file.source_acs(t))
+        if not src_ids and not src_texts:
+            continue
+        plan_by_id = {results.ac_key(aid): a for a in plan_file.entries(t, "acs") if (aid := results.ac_id(a))}
+        warns: list[str] = []
+        if missing := [aid for aid in src_ids if results.ac_key(aid) not in plan_by_id]:
+            warns.append(
+                f"{t['key']} omits ticket AC{'s' * (len(missing) != 1)} {', '.join(missing)} from `acs`: keep every "
+                "numbered ticket AC (add cases, or mark `excluded` only for a user decision or hard ban)"
+            )
+        for aid, src_text in src_texts.items():
+            a = plan_by_id.get(results.ac_key(aid))
+            if a is None:
+                continue
+            ratio, dropped_n, total_n, phrases = _dropped_phrases(src_text, plan_file.text(a.get("text")))
+            if phrases:
+                shown = ", ".join(f'"{p}"' for p in phrases[:5]) + (
+                    f" (+{len(phrases) - 5} more)" if len(phrases) > 5 else ""
+                )
+                warns.append(
+                    f"{t['key']} {aid} trims {round(ratio * 100)}% of the ticket AC's words "
+                    f"({dropped_n}/{total_n} dropped: {shown}): keep the ticket AC text verbatim (references/jira.md)"
+                )
+        if warns:
+            by_ticket[t["key"]] = warns
+    return by_ticket
+
+
+def ac_fidelity_warnings(
+    plan: JsonObj, live_sources: dict[str, tuple[list[str], dict[str, str]]] | None = None
+) -> list[str]:
+    """Flattened AC fidelity warnings across all tickets of `plan` (ac_fidelity_by_ticket)."""
+    return [w for ws in ac_fidelity_by_ticket(plan, live_sources).values() for w in ws]
 
 
 def _kind_said(plan: JsonObj) -> list[str]:
@@ -1054,6 +1158,7 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     tickets = plan_file.tickets(plan)
     return (
         _case_warnings(plan, cases, tickets)
+        + _ac_exclusion_warnings(plan, cases, tickets, run_dir)
         + _risk_warnings(plan, cases, tickets)
         + _trace_warnings(plan, run_dir, tickets)
         + _duplicates(cases)
@@ -1074,6 +1179,33 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
             and not any(plan_file.original_repro(c) and _owned(c, t, tickets) for c in cases)
         ]
     )
+
+
+def _ac_exclusion_warnings(
+    plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj], run_dir: str | Path
+) -> list[str]:
+    """Contradictions where an AC is both covered by a case and marked `excluded`, plus invalid `excluded` on an
+    ungated plan (e.g. an analysis; gated plans already report invalid `excluded` in uncovered_said)."""
+    out: list[str] = []
+    gated = is_gated(plan)
+    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir and not gated else ""
+    open_qs = plan_file.open_question_nums(plan) if not gated else set()
+    for t in tickets:
+        mine = [c for c in cases if _owned(c, t, tickets)]
+        for a in plan_file.entries(t, "acs"):
+            aid = results.ac_id(a)
+            ex = plan_file.ac_exclusion(a)
+            if not aid or not ex.present:
+                continue
+            cov = [str(c.get("id") or "?") for c in mine if results.ac_key(aid) in results.case_acs(c)]
+            if cov:
+                out.append(
+                    f"{t['key']} {aid} is marked `excluded` but is also covered by {', '.join(cov)}: remove either "
+                    "`excluded` or the case's `ac`"
+                )
+            elif not gated and (err := plan_file.exclusion_error(ex, rules, open_qs)):
+                out.append(f"{t['key']} {aid} has invalid `excluded`: {err}")
+    return out
 
 
 def _owned(c: JsonObj, t: JsonObj, tickets: list[JsonObj]) -> bool:

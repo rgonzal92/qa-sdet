@@ -92,11 +92,13 @@ CASE_SYMBOL = {"PASS": "✅", "FAIL": "❌", "BLOCKED": "⚠️", "QUESTION": "�
 
 
 def _qa_status(v: results.TicketVerdict) -> str:
-    """`**QA Status: PASS** ✅`, `**QA Status: FAIL** ❌`, or the preserved non-final label and icon (`BLOCKED` ⚠️)."""
+    """`**QA Status: PASS** ✅`, `**QA Status: FAIL** ❌`, or the preserved non-final label and icon (`BLOCKED` ⚠️),
+    with `Tested X of Y ticket ACs` on the line below whenever the ticket has ACs."""
     raw = plan_file.text(v.qa_status)
     label = STATUS_LABEL.get(raw, raw)
     sym = STATUS_SYMBOL.get(raw) or STATUS_SYMBOL.get(label, "")
-    return f"**QA Status: {md.jira_text(label)}** {sym}" if sym else f"**QA Status: {md.jira_text(label)}**"
+    head = f"**QA Status: {md.jira_text(label)}** {sym}" if sym else f"**QA Status: {md.jira_text(label)}**"
+    return f"{head}\nTested {v.acs_tested} of {v.acs_total} ticket ACs" if v.acs_total else head
 
 
 # ---------- 2. Build (latest releases)
@@ -167,7 +169,10 @@ def _releases(raw: object, ticket_key: str) -> str:
 
 # ---------- 3. Acceptance Criteria
 def _ac_symbol(r: results.AcResult) -> str:
-    """An AC status's symbol: met ✅; not met ❌; never reached ⏭️ (no case, or its cases not run); else ⚠️."""
+    """An AC status's symbol: excluded/omitted/partially-excluded ⚠️; met ✅; not met ❌; never reached ⏭️ (no case,
+    or its cases not run); else ⚠️."""
+    if r.excluded_reason:
+        return "⚠️"
     if r.status == "Met":
         return "✅"
     if r.status == "Not Met":
@@ -178,8 +183,12 @@ def _ac_symbol(r: results.AcResult) -> str:
 
 
 def _ac_head(r: results.AcResult) -> str:
-    """`AC-1 <plain-language summary>`: preserves AC ID and requirement summary without duplicate verdict text."""
-    return " ".join(x for x in (plan_file.text(r.id), plan_file.text(r.ac.get("text")).rstrip(".")) if x) or "(no text)"
+    """`AC-1 <plain-language summary>`: preserves AC ID and requirement summary without duplicate verdict text;
+    appends `— not tested: <reason>` for excluded, omitted or partially-excluded ACs."""
+    base = " ".join(x for x in (plan_file.text(r.id), plan_file.text(r.ac.get("text")).rstrip(".")) if x) or "(no text)"
+    if r.excluded_reason:
+        return f"{base} — not tested: {plan_file.text(r.excluded_reason).rstrip('.')}"
+    return base
 
 
 def _acceptance_criteria(i: TicketResult) -> str:
@@ -480,12 +489,14 @@ def plan_comment(t: JsonObj, i: TicketResult) -> str:
     """A ticket's `JIRA.md` before a run: `Not tested yet — test plan ready`, how many cases cover how many of its
     ACs and affected locations (each covered place named, each one left without a case said), and the blocking and high
     questions to answer before testing. No verdict, no result."""
-    n_ac, items = len(results.entries(t, "acs")), i.verdict.locations
+    n_ac, items = i.verdict.acs_total or len(results.entries(t, "acs")), i.verdict.locations
     uncovered = next((r.ids for r in i.verdict.caveats if r.kind == "uncovered ac"), [])
+    excluded = [r for r in i.verdict.acs if r.excluded_reason]
     covered = [x.entry for x in items if x.status == "covered"]
     n = len(i.mine + i.prior)
+    covered_acs = max(0, n_ac - len(uncovered) - sum(1 for r in excluded if not r.cases))
     said = [
-        report_blocks.cover_said(n, n_ac, n_ac - len(uncovered), len(items), len(covered))
+        report_blocks.cover_said(n, n_ac, covered_acs, len(items), len(covered))
         + (f": {_places(covered)}." if covered else ".")
         if n
         else "No cases are planned yet."
@@ -493,6 +504,7 @@ def plan_comment(t: JsonObj, i: TicketResult) -> str:
     left = [report_blocks.disp_id(a) for a in uncovered]
     left += [report_blocks.place(x.entry) for x in items if x.status == "uncovered"]
     said += [f"No case yet: {'; '.join(left)}."] if left and n else []
+    said += [f"Excluded: {report_blocks.disp_id(r.id)}: {sentence(r.excluded_reason)}" for r in excluded]
     said += [
         f"Left out: {report_blocks.place(x.entry)}: {sentence(x.excluded)}" for x in items if x.status == "excluded"
     ]

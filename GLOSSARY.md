@@ -14,6 +14,10 @@ _Avoid_: story, issue
 One requirement the ticket states, numbered per ticket, tied to the page where checking it starts.
 _Avoid_: requirement, criterion
 
+**Excluded AC**:
+An acceptance criterion intentionally not tested by any case, with a recorded reason, whether a user or a hard ban decided it, and a reference to that decision or rule. The dispatch gate accepts it, but it caps the ticket's verdict.
+_Avoid_: dropped AC, skipped AC, out-of-scope AC
+
 **Plan**:
 What QA intends to test for one or more tickets: their ACs, questions, impact map and cases. A plan has grown as far as an analysis (no cases), a plan (cases, nothing run) or a tested ticket.
 
@@ -73,11 +77,11 @@ A route the consumer finder reached that the plan places outside the change's ef
 _Avoid_: excluded route, ignored route
 
 **Plan lint**:
-The warnings qa-sdet gives while a plan is written, about its cases, needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
+The warnings qa-sdet gives while a plan is written, about its cases, AC fidelity (missing ticket AC ids and trimmed AC text), needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
 _Avoid_: plan check, plan validation
 
 **Dispatch gate**:
-The check that refuses to start a ticket's run while its plan leaves an acceptance criterion, an affected location, a route the consumer finder reached or a needed approval unaccounted for.
+The check that refuses to start a ticket's run while its plan leaves an acceptance criterion (neither covered by a case nor a valid excluded AC), an affected location (or an AC-named excluded location without a valid decision and reference), a route the consumer finder reached or a needed approval unaccounted for.
 _Avoid_: preflight, plan gate
 
 **Feature Guide**:
@@ -258,7 +262,7 @@ The decision on one ticket after its tests: PASS, PASS WITH NOTES, FAIL, BLOCKED
 _Avoid_: result, status
 
 **QA Status**:
-The label stakeholders read for a ticket's verdict, in the report and the Jira comment alike: PASSED, FAILED or BLOCKED. PASSED only when every acceptance criterion was verified and nothing is left open; a failure of the ticket's own makes it FAILED, even beside blocked cases; an unclear or changed requirement, an acceptance criterion no case covers, or a case that could not run makes it BLOCKED. A defect found beside the ticket's change is listed, never counted against it. A folder where nothing has run yet has no QA Status: it reads Not tested yet (a plan) or Not planned yet (an analysis).
+The label stakeholders read for a ticket's verdict, in the report and the Jira comment alike: PASSED, FAILED or BLOCKED. PASSED only when every acceptance criterion was verified and nothing is left open; a failure of the ticket's own makes it FAILED, even beside blocked cases; an unclear or changed requirement, an acceptance criterion no case covers, an excluded or omitted acceptance criterion, an out-of-scope or impact exclusion naming an acceptance criterion, or a case that could not run makes it BLOCKED. A defect found beside the ticket's change is listed, never counted against it. A folder where nothing has run yet has no QA Status: it reads Not tested yet (a plan) or Not planned yet (an analysis).
 _Avoid_: outcome (for a ticket)
 
 **Outcome**:
@@ -266,7 +270,7 @@ The label for an exploration, which has no verdict: Passed, Partially Passed, Fa
 _Avoid_: QA Status (for an exploration)
 
 **Caveat**:
-Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, an open discovery gap, or an inconclusive case no open question explains. Each is decided once, with the verdict.
+Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, an excluded or omitted acceptance criterion (or an out-of-scope or impact exclusion naming one), an open discovery gap, or an inconclusive case no open question explains. Each is decided once, with the verdict.
 _Avoid_: limit, limitation
 
 **AC status**:

@@ -1079,3 +1079,506 @@ class Quality(Base):
         sw = plan_lint.plan_shape_warnings(p_dup)
         self.assertTrue(any("repeats proj-1" in w for w in sw), sw)
         self.assertTrue(any("TC-1 has no `ticket`" in w for w in sw), sw)
+
+
+class AcExclusionsAndFidelity(Base):
+    """Items 2, 5, 6, 7 and the 9-AC fixture: excluded ACs at the dispatch gate, AC extraction & fidelity lint,
+    AC-named impact_map exclusions vs 'shares the same code', and prep AC fidelity checks without drift."""
+
+    RULES = (
+        "# Project safety rules\n"
+        "- Never delete shared tenants or alter production billing settings.\n"
+        "- Do not move a device into another group without explicit user approval.\n"
+        "- Viewing another tenant read-only requires explicit user approval.\n"
+        "- Do not run live device commands unless the user approves the exact time window.\n"
+    )
+
+    NINE_AC_DESCRIPTION = (
+        "Overview of the device group badge change.\n\n"
+        "Acceptance Criteria:\n"
+        "- AC-1: Devices list shows the current group badge for each device.\n"
+        "- AC-2: Device detail header shows the same group badge and tooltip.\n"
+        "- AC-3: Filtering the devices list by group name shows only matching devices.\n"
+        "- AC-4: Clearing the group filter restores every device in the default tenant.\n"
+        "- AC-5: Moving the test device into a temporary group updates its group badge immediately.\n"
+        "- AC-6: Moving the test device back to its original group restores the previous group badge.\n"
+        "- AC-7: Viewing another tenant read-only displays that tenant's own group badges with no leak.\n"
+        "- AC-8: Cross-screen consistency check confirms the temporary group badge matches on Devices list and Group detail.\n"
+        "- AC-9: Exporting the filtered device table after a temporary group move includes the updated group column.\n\n"
+        "Out of Scope:\n"
+        "- Historical audit log retention policy.\n"
+    )
+
+    def _with_rules(self, name: str = "tickets/PROJ-900-device-groups") -> Path:
+        (self.proj / "qa-rules.md").write_text(self.RULES)
+        return self.rundir(name)
+
+    def _base_plan(self, acs=None, cases=None, questions=None, impact_map_entries=None, **ticket_extra):
+        ticket = {
+            "key": "PROJ-900",
+            "summary": "Device group badge",
+            "overview": "Shows the device group badge across device screens.",
+            "acs": acs
+            if acs is not None
+            else [
+                {"id": "AC-1", "text": "Devices list shows the current group badge.", "route": "/devices"},
+                {"id": "AC-2", "text": "Delete shared tenants option is blocked.", "route": "/devices"},
+            ],
+            **ticket_extra,
+        }
+        return {
+            "kind": "ticket",
+            "tickets": [ticket],
+            "cases": cases
+            if cases is not None
+            else [
+                {
+                    "id": "TC-1",
+                    "ticket": "PROJ-900",
+                    "ac": "AC-1",
+                    "title": "Devices list shows group badge",
+                    "route": "/devices",
+                    "priority": "P1",
+                    "steps": ["Open /devices"],
+                    "expected": "Group badge shown",
+                }
+            ],
+            "questions": questions or [],
+            "impact_map": impact_map_entries or [],
+            "approvals": {"reviewed": True, "items": []},
+        }
+
+    def test_ac_excluded_valid_user_and_hard_ban_rule_pass_dispatch_gate(self):
+        d = self._with_rules()
+        # 1) decided_by: "rule" quoting an actual hard ban in qa-rules.md
+        p_rule = self._base_plan(
+            acs=[
+                {"id": "AC-1", "text": "Devices list shows the current group badge.", "route": "/devices"},
+                {
+                    "id": "AC-2",
+                    "text": "Deleting a shared tenant removes its devices.",
+                    "route": "/devices",
+                    "excluded": {
+                        "reason": "Hard ban forbids deleting shared tenants",
+                        "decided_by": "rule",
+                        "ref": "Never delete shared tenants or alter production billing settings.",
+                    },
+                },
+            ]
+        )
+        self.assertEqual(plan_lint.refusals(p_rule, d), [])
+        plan_lint.gate(p_rule, d, "ticket")
+        self.assertFalse([w for w in plan_lint.write_warnings(p_rule, d) if "dispatch refuses" in w])
+
+        # 2) decided_by: "user" with resolved Q1
+        p_q = self._base_plan(
+            acs=[
+                {"id": "AC-1", "text": "Devices list shows the current group badge.", "route": "/devices"},
+                {
+                    "id": "AC-2",
+                    "text": "Legacy export check.",
+                    "route": "/devices",
+                    "excluded": {
+                        "reason": "User waived legacy export for this release",
+                        "decided_by": "user",
+                        "ref": "Q1",
+                    },
+                },
+            ],
+            questions=[{"text": "Q1 [HIGH] Include legacy export?", "status": "resolved", "answer": "Skip it"}],
+        )
+        self.assertEqual(plan_lint.refusals(p_q, d), [])
+        plan_lint.gate(p_q, d, "ticket")
+
+        # 3) decided_by: "user" with session confirmation ref (no Qn needed)
+        p_chat = self._base_plan(
+            acs=[
+                {"id": "AC-1", "text": "Devices list shows the current group badge.", "route": "/devices"},
+                {
+                    "id": "AC-2",
+                    "text": "Cross-tenant check.",
+                    "route": "/devices",
+                    "excluded": {
+                        "reason": "User deferred cross-tenant check",
+                        "decided_by": "user",
+                        "ref": "user confirmed in session",
+                    },
+                },
+            ]
+        )
+        self.assertEqual(plan_lint.refusals(p_chat, d), [])
+
+    def test_ac_excluded_invalid_forms_and_approval_rules_are_refused_and_warned(self):
+        d = self._with_rules()
+        bad_cases = (
+            ("non-object excluded", "not needed", [], "must be an object"),
+            ("missing reason", {"decided_by": "user", "ref": "user confirmed"}, [], "non-empty `reason`"),
+            ("bad decided_by", {"reason": "skip", "decided_by": "planner", "ref": "Q1"}, [], "`decided_by` must be"),
+            ("missing ref", {"reason": "skip", "decided_by": "user"}, [], "needs a `ref`"),
+            (
+                "approval-gated rule quoted directly",
+                {
+                    "reason": "Requires approval",
+                    "decided_by": "rule",
+                    "ref": "Viewing another tenant read-only requires explicit user approval.",
+                },
+                [],
+                "approval-gated or conditional rule",
+            ),
+            (
+                "conditional prohibition rule",
+                {
+                    "reason": "Needs approval",
+                    "decided_by": "rule",
+                    "ref": "Do not move a device into another group without explicit user approval.",
+                },
+                [],
+                "approval-gated or conditional rule",
+            ),
+            (
+                "cherry-picked prefix of approval-gated rule in qa-rules.md",
+                {
+                    "reason": "Device moves",
+                    "decided_by": "rule",
+                    "ref": "Do not move a device into another group",
+                },
+                [],
+                "matches an approval-gated rule in qa-rules.md",
+            ),
+            (
+                "non-prohibition text",
+                {"reason": "Out of scope", "decided_by": "rule", "ref": "Temporary QA records only"},
+                [],
+                "does not quote a hard-ban",
+            ),
+            (
+                "made-up rule not in qa-rules.md",
+                {"reason": "Not allowed", "decided_by": "rule", "ref": "Never test cross-screen consistency"},
+                [],
+                "does not match a hard-ban rule in qa-rules.md",
+            ),
+            (
+                "user ref citing open Q1",
+                {"reason": "Waiting on answer", "decided_by": "user", "ref": "Q1"},
+                ["Q1 [BLOCKING] Should AC-2 be tested?"],
+                "Q1, which is still open",
+            ),
+        )
+        for label, excluded, qs, want in bad_cases:
+            with self.subTest(label):
+                plan = self._base_plan(
+                    acs=[
+                        {"id": "AC-1", "text": "Devices list shows the current group badge.", "route": "/devices"},
+                        {
+                            "id": "AC-2",
+                            "text": "Move device to temporary group.",
+                            "route": "/devices",
+                            "excluded": excluded,
+                        },
+                    ],
+                    questions=qs,
+                )
+                refs = plan_lint.refusals(plan, d)
+                self.assertTrue(any(want in r for r in refs), (label, refs))
+                warns = plan_lint.write_warnings(plan, d)
+                for r in refs:
+                    self.assertTrue(any(w.startswith(r) for w in warns), (r, warns))
+                with self.assertRaises(core.BadInput):
+                    plan_lint.gate(plan, d, "ticket")
+
+    def test_ac_both_covered_and_excluded_gets_contradiction_warning(self):
+        d = self._with_rules()
+        plan = self._base_plan(
+            acs=[
+                {
+                    "id": "AC-1",
+                    "text": "Devices list shows the current group badge.",
+                    "route": "/devices",
+                    "excluded": {"reason": "User skipped", "decided_by": "user", "ref": "user confirmed"},
+                }
+            ]
+        )
+        warns = plan_lint.write_warnings(plan, d)
+        self.assertTrue(any("marked `excluded` but is also covered by TC-1" in w for w in warns), warns)
+
+    def test_jira_extract_ticket_acs_and_fidelity_lint_missing_and_trimmed(self):
+        from qa_sdet import jira
+
+        ids, texts = jira.extract_ticket_acs({"description": self.NINE_AC_DESCRIPTION})
+        self.assertEqual(ids, [f"AC-{n}" for n in range(1, 10)])
+        self.assertEqual(len(texts), 9)
+        self.assertIn("temporary group", texts["AC-5"])
+        self.assertNotIn("Historical audit log", texts["AC-9"])  # Out of Scope stopped AC-9
+
+        # jiraAcField takes precedence over description, and bare AC-n fallback works with no line starts
+        ac_ids, ac_texts = jira.extract_ticket_acs(
+            {
+                "customfield_101": "**AC-1:** Custom field text wins.\n**AC-2:** Second custom AC.",
+                "description": "AC-1: Old description text.\nAC-3: Extra AC in description.",
+            },
+            "customfield_101",
+        )
+        self.assertEqual(ac_ids, ["AC-1", "AC-2", "AC-3"])
+        self.assertEqual(ac_texts["AC-1"], "Custom field text wins.")
+        bare_ids, bare_texts = jira.extract_ticket_acs({"description": "Covers AC-1, AC-2 and AC-4 only."})
+        self.assertEqual((bare_ids, bare_texts), (["AC-1", "AC-2", "AC-4"], {}))
+        self.assertEqual(
+            jira.extract_ticket_acs({"description": "1. Plain numbered list.\n2. No AC prefix."}), ([], {})
+        )
+        _, sep_texts = jira.extract_ticket_acs({"description": "- AC-1: First rule.\n\n- Unrelated trailing note."})
+        self.assertEqual(sep_texts, {"AC-1": "First rule."})
+
+        # Fidelity warnings: missing IDs (excluded counts as present) + >20% dropped words with dropped phrases
+        d = self._with_rules()
+        plan = self._base_plan(
+            acs=[
+                {"id": "AC-1", "text": texts["AC-1"], "route": "/devices"},  # verbatim: quiet
+                {
+                    "id": "AC-5",
+                    "text": "Moving the test device",  # trimmed >20% of content words
+                    "route": "/devices",
+                },
+                {
+                    "id": "AC-6",
+                    "text": texts["AC-6"],
+                    "route": "/devices",
+                    "excluded": {
+                        "reason": "User deferred",
+                        "decided_by": "user",
+                        "ref": "user confirmed",
+                    },  # excluded counts as present!
+                },
+            ],
+            source_ac_ids=["AC-1", "AC-2", "AC-5", "AC-6"],
+            source_acs={k: texts[k] for k in ("AC-1", "AC-2", "AC-5", "AC-6")},
+        )
+        warns = plan_lint.ac_fidelity_warnings(plan)
+        self.assertTrue(any("omits ticket AC AC-2" in w for w in warns), warns)
+        self.assertFalse(any("AC-6" in w for w in warns), warns)  # excluded counts as present
+        trim = [w for w in warns if "AC-5 trims" in w]
+        self.assertEqual(len(trim), 1, warns)
+        self.assertIn("temporary group updates", trim[0])
+        self.assertFalse(any("AC-1 trims" in w for w in warns), warns)
+        # plan-lint audit_summary surfaces AC FIDELITY WARNINGS
+        summary = plan_lint.audit_summary(plan, d)
+        self.assertEqual(summary["ac_fidelity"], warns)
+        self.assertIn("AC FIDELITY WARNINGS:", plan_lint.format_audit(summary))
+
+    def test_impact_map_ac_named_exclusion_requires_decided_by_except_shares_same_code(self):
+        d = self._with_rules()
+        acs = [
+            {
+                "id": "AC-1",
+                "text": "Verify the Devices list and Group detail both show the new group badge.",
+                "route": "/devices",
+            }
+        ]
+        # 1) Plain exclusion_reason on AC-named area ("Group detail") -> refused by dispatch gate & warned at write
+        imp_plain = [
+            {
+                "id": "IMP-1",
+                "area": "Group detail",
+                "component": "Group badge",
+                "route": "/groups",
+                "covering_cases": [],
+                "exclusion_reason": "Skipped to save time",
+            }
+        ]
+        p_plain = self._base_plan(acs=acs, impact_map_entries=imp_plain)
+        refs = plan_lint.refusals(p_plain, d)
+        self.assertTrue(any("IMP-1" in r and "AC-1" in r and "decided_by" in r for r in refs), refs)
+        warns = plan_lint.write_warnings(p_plain, d)
+        for r in refs:
+            self.assertTrue(any(w.startswith(r) for w in warns), (r, warns))
+        with self.assertRaises(core.BadInput):
+            plan_lint.gate(p_plain, d, "ticket")
+
+        # 2) Valid decided_by: "user" + ref (sibling fields OR nested `excluded` alias) -> accepted
+        imp_user = [{**imp_plain[0], "decided_by": "user", "ref": "user confirmed in session"}]
+        self.assertEqual(plan_lint.refusals(self._base_plan(acs=acs, impact_map_entries=imp_user), d), [])
+        imp_nested = [
+            {
+                "id": "IMP-1",
+                "area": "Group detail",
+                "component": "Group badge",
+                "route": "/groups",
+                "covering_cases": [],
+                "excluded": {
+                    "reason": "Hard ban forbids touching shared tenants",
+                    "decided_by": "rule",
+                    "ref": "Never delete shared tenants or alter production billing settings.",
+                },
+            }
+        ]
+        self.assertEqual(plan_lint.refusals(self._base_plan(acs=acs, impact_map_entries=imp_nested), d), [])
+
+        # 3) decided_by: "rule" citing approval-gated rule -> refused
+        imp_bad_rule = [
+            {
+                **imp_plain[0],
+                "decided_by": "rule",
+                "ref": "Viewing another tenant read-only requires explicit user approval.",
+            }
+        ]
+        self.assertTrue(plan_lint.refusals(self._base_plan(acs=acs, impact_map_entries=imp_bad_rule), d))
+
+        # 4) "shares the same code" inference without decided_by -> warns ONLY, NOT refused
+        imp_shared = [
+            {
+                "id": "IMP-1",
+                "area": "Group detail",
+                "component": "Group badge",
+                "route": "/groups",
+                "covering_cases": [],
+                "exclusion_reason": "Shares the same code as Devices list badge",
+            }
+        ]
+        p_shared = self._base_plan(acs=acs, impact_map_entries=imp_shared)
+        self.assertEqual(plan_lint.refusals(p_shared, d), [])
+        plan_lint.gate(p_shared, d, "ticket")
+        sw = plan_lint.write_warnings(p_shared, d)
+        self.assertTrue(any("IMP-1" in w and "shares the same code" in w for w in sw), sw)
+
+        # 5) Non-AC area or generic single UI noun ("List") keeps legacy plain exclusion_reason compatibility
+        imp_other = [
+            {
+                "id": "IMP-2",
+                "area": "Nightly billing export",
+                "component": "List",
+                "route": "/billing",
+                "covering_cases": [],
+                "exclusion_reason": "Needs nightly job",
+            }
+        ]
+        self.assertEqual(plan_lint.refusals(self._base_plan(acs=acs, impact_map_entries=imp_other), d), [])
+
+    def test_nine_ac_fixture_prep_and_retest_fidelity_without_drift(self):
+        """Done when #1 + Item 7: a 9-AC ticket with 5 approval-gated ACs extracts all 9 IDs in prep, plans to 9 ACs
+        with original IDs and 5 pending approvals, and re-checks fidelity on --retest/--all even without drift."""
+        from qa_sdet import inbox, jira
+
+        self.config(jiraKeyPrefix="PROJ", jiraProject="PROJ", qaBaseUrl="https://qa.example", browser="chrome")
+        (self.proj / "qa-rules.md").write_text(self.RULES)
+        fields = {
+            "summary": "Device group badge",
+            "description": self.NINE_AC_DESCRIPTION,
+            "issuetype": {"name": "Story"},
+            "fixVersions": [],
+            "labels": [],
+            "components": [],
+            "issuelinks": [],
+        }
+
+        def fake_acli(argv, timeout=30):
+            payload = {"key": "PROJ-900", "fields": fields} if "view" in argv else {"comments": []}
+            return mock.Mock(returncode=0, stdout=json.dumps(payload), stderr="")
+
+        with (
+            mock.patch.object(jira, "acli_path", return_value="/usr/bin/acli"),
+            mock.patch.object(jira, "acli_run", side_effect=fake_acli),
+        ):
+            con = core.connect()
+            try:
+                bundle = inbox.prep(con, self.proj, ["PROJ-900"])
+            finally:
+                con.close()
+
+        skel_t = bundle["plan_skeleton"]["tickets"][0]
+        self.assertEqual(skel_t["source_ac_ids"], [f"AC-{n}" for n in range(1, 10)])
+        self.assertEqual(len(skel_t["source_acs"]), 9)
+
+        # Proper 9-AC plan preserving original IDs AC-1..AC-9, 5 approval-gated ACs as cases + pending approvals
+        d = self.rundir("tickets/PROJ-900-device-group-badge")
+        good_plan = {
+            "kind": "plan",
+            "tickets": [
+                {
+                    "key": "PROJ-900",
+                    "summary": "Device group badge",
+                    "overview": "Shows the device group badge across device screens.",
+                    "source_snapshot": skel_t["source_snapshot"],
+                    "source_ac_ids": skel_t["source_ac_ids"],
+                    "source_acs": skel_t["source_acs"],
+                    "acs": [
+                        {"id": aid, "text": skel_t["source_acs"][aid], "route": "/devices"}
+                        for aid in skel_t["source_ac_ids"]
+                    ],
+                }
+            ],
+            "cases": [
+                {
+                    "id": f"TC-{n}",
+                    "ticket": "PROJ-900",
+                    "ac": f"AC-{n}",
+                    "title": f"Verify AC-{n}",
+                    "route": "/devices",
+                    "priority": "P1",
+                    "steps": [f"Check AC-{n} on /devices"],
+                    "expected": skel_t["source_acs"][f"AC-{n}"],
+                }
+                for n in range(1, 10)
+            ],
+            "approvals": {
+                "reviewed": False,
+                "items": [
+                    {
+                        "id": f"APR-{i}",
+                        "kind": "target_scope" if ac_n == 7 else "data_change",
+                        "summary": f"Approval for AC-{ac_n}",
+                        "target": f"qa-sdet-device-{ac_n}",
+                        "cases": [f"TC-{ac_n}"],
+                        "parameters": {"cleanup": "restore original group"},
+                        "rule": "approval-gated rule",
+                        "status": "pending",
+                    }
+                    for i, ac_n in enumerate((5, 6, 7, 8, 9), 1)
+                ],
+            },
+        }
+        self.assertEqual(plan_lint.ac_fidelity_warnings(good_plan), [])
+        self.assertEqual(plan_lint.uncovered_said(good_plan, good_plan["cases"], d), [])
+        self.assertEqual(len(good_plan["tickets"][0]["acs"]), 9)
+        self.assertEqual(len(good_plan["approvals"]["items"]), 5)
+
+        # Item 7: existing tested folder that dropped 5 ACs (no drift, and no source_ac_ids stored in old plan.json)
+        old_broken_plan = {
+            "kind": "ticket",
+            "tickets": [
+                {
+                    "key": "PROJ-900",
+                    "summary": "Device group badge",
+                    "source_snapshot": skel_t["source_snapshot"],  # identical snapshot -> drift == {}
+                    "acs": [
+                        {"id": f"AC-{n}", "text": skel_t["source_acs"][f"AC-{n}"], "route": "/devices"}
+                        for n in range(1, 5)
+                    ],
+                }
+            ],
+            "cases": good_plan["cases"][:4],
+            "approvals": {"reviewed": True, "items": []},
+        }
+        run_folder.plan(d).write_text(json.dumps(old_broken_plan))
+        run_folder.run_file(d, "devices").write_text(
+            json.dumps(
+                {
+                    "target": "/devices",
+                    "status": "COMPLETED",
+                    "build": "1.42",
+                    "cases": [{"id": f"TC-{n}", "status": "PASS"} for n in range(1, 5)],
+                }
+            )
+        )
+        with (
+            mock.patch.object(jira, "acli_path", return_value="/usr/bin/acli"),
+            mock.patch.object(jira, "acli_run", side_effect=fake_acli),
+        ):
+            con = core.connect()
+            try:
+                retest_bundle = inbox.prep(con, self.proj, ["PROJ-900"])
+            finally:
+                con.close()
+
+        self.assertEqual(retest_bundle["plan_state"]["drift"], {})  # no drift!
+        fidelity = retest_bundle["plan_state"]["ac_fidelity"]
+        self.assertIn("PROJ-900", fidelity)
+        self.assertTrue(any("AC-5, AC-6, AC-7, AC-8, AC-9" in w for w in fidelity["PROJ-900"]), fidelity)

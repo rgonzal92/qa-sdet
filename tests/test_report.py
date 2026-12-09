@@ -71,8 +71,10 @@ class Report(Base):
         )
         self.assertIn("1. Fix BUG-1 (Speed accepts 131), then retest TC-2.\n", section(r, "What to do next"))
         one, two = r.split("## Tests: PROJ-1")[1].split("## Tests: PROJ-2")
-        self.assertTrue(one.startswith("\n\n**FAILED** · 1 of 2 tests passed\n\n"), one)  # each ticket's QA Status
-        self.assertTrue(two.startswith("\n\n**BLOCKED** · 1 of 2 tests passed\n\n"), two)
+        self.assertTrue(
+            one.startswith("\n\n**FAILED** · 1 of 2 tests passed · Tested 2 of 2 ticket ACs\n\n"), one
+        )  # each ticket's QA Status
+        self.assertTrue(two.startswith("\n\n**BLOCKED** · 1 of 2 tests passed · Tested 1 of 1 ticket ACs\n\n"), two)
         self.assertEqual(row(one, "TC-1"), ["TC-1 Save 130 (AC-1)", "✅ Passed", "", ""])
         self.assertEqual(row(one, "TC-2"), ["TC-2 Reject 131 (AC-2)", "❌ Failed", "131 saved. (BUG-1)", ""])
         self.assertEqual(row(two, "TC-4")[1:3], ["❓ Unclear", "Unclear what should happen: see Q2."])
@@ -823,7 +825,7 @@ class Layout(Rendering):
         self.assertEqual(
             r.split("\n\n")[1:3],
             [
-                "**PASSED** · 2 of 2 tests passed · no bugs",
+                "**PASSED** · 2 of 2 tests passed · Tested 2 of 2 ticket ACs · no bugs",
                 "Build 1.42 (Release-A-3.5.0, Release-B-3.5.0) · https://qa.example · Chrome · 2026-11-23",
             ],
         )
@@ -837,7 +839,8 @@ class Layout(Rendering):
         self.assertNotIn("| Ticket", h)  # one ticket: no table
         self.assertEqual(
             (d / "JIRA.md").read_text(),
-            "**QA Status: PASS** ✅\n\n"
+            "**QA Status: PASS** ✅\n"
+            "Tested 2 of 2 ticket ACs\n\n"
             "**Build (latest releases)**\n\n"
             "- Latest releases could not be verified (no release metadata supplied).\n\n"
             "**Acceptance Criteria**\n\n"
@@ -999,7 +1002,7 @@ class Layout(Rendering):
         self.assertEqual(row(cases, "TC-3")[1:], ["⛔ Blocked", "No zone.", ""])  # no reason recorded: its note
         self.assertEqual(row(cases, "TC-10")[1:], ["❌ Failed", "", ""])  # a failure that said nothing: no words
         self.assertNotIn("### ", cases)  # no step blocks after a run
-        self.assertIn("\n**FAILED** · 2 of 5 tests passed · no bugs\n", r)
+        self.assertIn("\n**FAILED** · 2 of 5 tests passed · Tested 0 of 2 ticket ACs · no bugs\n", r)
 
     def test_case_images_link_for_pass_and_fail_multi_screenshot_and_evidence_error(self):
         """PASS and FAIL cases link every non-empty screenshot (single or multi-slug), render evidence_error clearly,
@@ -1786,7 +1789,7 @@ class Details(Rendering):
                 # an empty file (an interrupted video, log or spec) is nothing to attach, as an empty image is not
                 self.assertIn(f"\n# attach (look at images and videos first): {d / 'evidence/BUG-1.png'}\n", h)
                 r = (d / "REPORT.md").read_text()
-                self.assertIn("\n**PASSED** · 2 of 2 tests passed · 1 bug\n", r)
+                self.assertIn("\n**PASSED** · 2 of 2 tests passed · Tested 2 of 2 ticket ACs · 1 bug\n", r)
                 self.assertNotIn("## What to do next", r)  # no ticket's sign-off waits on it
 
     def test_the_handoff_attaches_the_image_the_bug_names_and_links_no_empty_file(self):
@@ -2235,7 +2238,7 @@ class Traceability(Rendering):
             "- ✅ AC-1 rule 1\n- ❌ AC-2 rule 2\n- ⚠️ AC-3 rule 3\n- ⏭️ AC-4 rule 4\n- ⚠️ AC-5 rule 5\n- ⚠️ AC-6 rule 6\n",
             (d / "JIRA.md").read_text(),
         )
-        self.assertIn("\n**FAILED** · 3 of 6 tests passed · no bugs\n", r)
+        self.assertIn("\n**FAILED** · 3 of 6 tests passed · Tested 3 of 6 ticket ACs · no bugs\n", r)
         tests = section(r, "Tests")
         self.assertEqual([row(tests, f"TC-{n}")[0] for n in (3, 4)], ["TC-3 t3 (AC-3)", "TC-4 t4 (AC-3)"])
         self.assertIn("- AC-4 has no case.\n", section(r, "Not checked"))
@@ -2247,7 +2250,7 @@ class Traceability(Rendering):
         kept = {"id": "TC-1", "status": "PASS", "build": "1.40"}  # carry_prior kept it: a --retest ran TC-2 only
         _, r = self.render_run([("form", {**RUN1, "cases": [kept, RUN1["cases"][1]]})], plan=PLAN1_ANSWERED)
         self.assertEqual(row(section(r, "Tests"), "TC-1")[1:3], ["✅ Passed (build 1.40)", ""])
-        self.assertIn("\n**PASSED** · 2 of 2 tests passed · no bugs\n", r)
+        self.assertIn("\n**PASSED** · 2 of 2 tests passed · Tested 2 of 2 ticket ACs · no bugs\n", r)
         self.assertIn("- TC-1 passed on build 1.40 and was not re-run on this build.\n", section(r, "Not checked"))
 
     def test_an_exploration_has_no_traceability(self):
@@ -2320,7 +2323,7 @@ class ResultsColumns(Rendering):
         words = ["✅ Passed", "❌ Failed", "⛔ Blocked", "Not run", "❓ Unclear", "❓ Unclear", "Not run"]
         self.assertEqual([row(res, f"TC-{n}")[1] for n in range(1, 8)], words)
         self.assertEqual(words, [report_sections.RESULT_CELL[x] for x in core.CASE_STATUSES] + words[5:])
-        self.assertIn("\n**FAILED** · 1 of 7 tests passed · no bugs\n", r)
+        self.assertIn("\n**FAILED** · 1 of 7 tests passed · Tested 0 of 2 ticket ACs · no bugs\n", r)
         comment = (d / "JIRA.md").read_text()
         symbols = ["✅", "❌", "⚠️", "⏭️", "⚠️", "⚠️", "⏭️"]
         for n, symbol in enumerate(symbols, 1):  # every one, the pass too
@@ -2989,7 +2992,7 @@ class DiscoveryGaps(Rendering):
 
     def test_an_open_gap_is_listed_and_leaves_the_result_alone(self):
         r = self.render({"uncertain_areas": ["the cache's time to live"]})
-        self.assertIn("\n**PASSED** · 2 of 2 tests passed · no bugs\n", r)
+        self.assertIn("\n**PASSED** · 2 of 2 tests passed · Tested 2 of 2 ticket ACs · no bugs\n", r)
         self.assertIn("- Could not confirm: Uncertain: the cache's time to live.\n", section(r, "Not checked"))
 
     def test_a_plan_with_no_gap_keeps_its_confidence_and_lists_none(self):
@@ -3060,3 +3063,195 @@ class DiscoveryGaps(Rendering):
         d, _ = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
         run_folder.consumers(d).write_text(json.dumps({"routes": [{"route": "/reports", "component": "Reports"}]}))
         self.assertIn("- the consumer finder reached /reports (Reports), which is neither", self.handoff(d))
+
+
+class ExcludedAndOmittedAcs(Rendering):
+    """Items 2, 4, 5, 6 in verdicts, REPORT.md, JIRA.md and explorer briefs: excluded ACs, out_of_scope/impact
+    exclusions naming an AC, 'shares the same code' inferences and omitted source_ac_ids never yield PASS."""
+
+    def test_excluded_ac_dispatches_but_caps_verdict_and_renders_warnings_and_counts(self):
+        from qa_sdet import brief, plan_lint
+
+        (self.proj / "qa-rules.md").write_text("- Never delete shared tenants.\n")
+        plan = {
+            **PLAN1_ANSWERED,
+            "tickets": [
+                {
+                    **PLAN1_ANSWERED["tickets"][0],
+                    "source_ac_ids": ["AC-1", "AC-2", "AC-3"],
+                    "acs": [
+                        {"id": "AC-1", "text": "Saves 0-130", "route": "/form"},
+                        {"id": "AC-2", "text": "Rejects 131", "route": "/form"},
+                        {
+                            "id": "AC-3",
+                            "text": "Deleting a shared tenant clears its limits",
+                            "route": "/form",
+                            "excluded": {
+                                "reason": "Forbidden by hard ban on shared tenants",
+                                "decided_by": "rule",
+                                "ref": "Never delete shared tenants.",
+                            },
+                        },
+                    ],
+                }
+            ],
+            "approvals": {"reviewed": True, "items": []},
+        }
+        d = self.rundir("2026-12-08-PROJ-1", plan=plan, runs=[("form", RUN1)])
+        # Dispatches cleanly (valid excluded AC)
+        plan_lint.gate(plan, d, "ticket")
+        # Brief labels excluded AC so explorer does not test it
+        con = core.connect()
+        try:
+            job = brief.Job(
+                con=con,
+                cfg={},
+                plan=plan,
+                run=d,
+                order=brief.Order(),
+                mode="ticket",
+                page="/form",
+                routes=("/form",),
+                target="https://qa.example/form",
+                slug="form",
+                used=[],
+                run_id="ticket-form-20261208-0000",
+                earlier=None,
+                done={},
+                given=plan["cases"],
+                held=[],
+            )
+            brief_text = "\n".join(brief.lines(job))
+        finally:
+            con.close()
+        self.assertIn(
+            "AC-3: Deleting a shared tenant clears its limits (excluded — do not test: Forbidden by hard ban",
+            brief_text,
+        )
+
+        # Verdict is PASS WITH NOTES (never PASS), QA Status is BLOCKED
+        report.write_report(d)
+        self.assertEqual(report_invariants.written(d), [])
+        r = (d / "REPORT.md").read_text()
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 2 of 3 ticket ACs · no bugs\n", r)
+        self.assertIn("- AC-3 not tested: Forbidden by hard ban on shared tenants.\n", section(r, "Not checked"))
+        self.assertNotIn("AC-3", section(r, "What to do next") or "")  # intentionally excluded: no TODO
+        j = (d / "JIRA.md").read_text()
+        self.assertTrue(j.startswith("**QA Status: BLOCKED** ⚠️\nTested 2 of 3 ticket ACs\n\n"), j)
+        self.assertIn(
+            "- ⚠️ AC-3 Deleting a shared tenant clears its limits — not tested: Forbidden by hard ban on shared tenants\n",
+            j,
+        )
+        h = self.handoff(d)
+        self.assertIn("⚠️ PASS WITH NOTES", h)
+        self.assertIn("AC-3 not tested: Forbidden by hard ban on shared tenants", h)
+
+    def test_out_of_scope_naming_ac_caps_verdict_and_marks_jira_warning(self):
+        plan = {
+            **PLAN1_ANSWERED,
+            "tickets": [
+                {
+                    **PLAN1_ANSWERED["tickets"][0],
+                    "plan": {"out_of_scope": ["AC-2: server-side 500 rejection (needs --faults)"]},
+                }
+            ],
+        }
+        d, r = self.render_run([("form", RUN1)], plan=plan)
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 1 of 2 ticket ACs · no bugs\n", r)
+        self.assertIn("- AC-2 not tested: server-side 500 rejection (needs --faults).\n", section(r, "Not checked"))
+        j = (d / "JIRA.md").read_text()
+        self.assertTrue(j.startswith("**QA Status: BLOCKED** ⚠️\nTested 1 of 2 ticket ACs\n\n"), j)
+        self.assertIn("- ⚠️ AC-2 Rejects 131 — not tested: server-side 500 rejection (needs --faults)\n", j)
+        self.assertIn("AC-2 not tested: server-side 500 rejection (needs --faults)", self.handoff(d))
+
+    def test_impact_exclusion_naming_ac_and_shares_same_code_cap_verdict(self):
+        # 1) Impact exclusion naming AC-2 directly
+        imp_named = [
+            {
+                "id": "IMP-1",
+                "area": "Reports",
+                "route": "/reports",
+                "covering_cases": [],
+                "exclusion_reason": "AC-2 reports banner skipped for now",
+            }
+        ]
+        d1, r1 = self.render_run([("form", RUN1)], plan={**PLAN1_ANSWERED, "impact_map": imp_named})
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 1 of 2 ticket ACs · no bugs\n", r1)
+        self.assertIn("- AC-2 not tested: AC-2 reports banner skipped for now.\n", section(r1, "Not checked"))
+        self.assertIn(
+            "- ⚠️ AC-2 Rejects 131 — not tested: AC-2 reports banner skipped for now\n", (d1 / "JIRA.md").read_text()
+        )
+
+        # 2) Item 6: AC-named area excluded by "shares the same code" inference -> verdict note lists it
+        plan_shared = {
+            **PLAN1_ANSWERED,
+            "tickets": [
+                {
+                    **PLAN1_ANSWERED["tickets"][0],
+                    "acs": [
+                        {"id": "AC-1", "text": "Saves 0-130 on Speed form", "route": "/form"},
+                        {"id": "AC-2", "text": "Rejects 131 and updates Group detail badge", "route": "/form"},
+                    ],
+                }
+            ],
+            "impact_map": [
+                {
+                    "id": "IMP-1",
+                    "area": "Group detail",
+                    "component": "Limit badge",
+                    "route": "/groups",
+                    "covering_cases": [],
+                    "exclusion_reason": "Shares the same code as Speed form badge",
+                }
+            ],
+        }
+        d2, r2 = self.render_run([("form", RUN1)], plan=plan_shared)
+        self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 1 of 2 ticket ACs · no bugs\n", r2)
+        self.assertIn("AC-2 not tested: Shares the same code as Speed form badge", self.handoff(d2))
+        self.assertIn(
+            "- ⚠️ AC-2 Rejects 131 and updates Group detail badge — not tested: Shares the same code as Speed form badge\n",
+            (d2 / "JIRA.md").read_text(),
+        )
+        # Also verify judged=False (run index / inbox) agrees with judged=True!
+        fr_unjudged = results.folder_results(d2, results.load_run(d2), judged=False)
+        self.assertEqual(fr_unjudged.tickets["PROJ-1"].v, "PASS WITH NOTES")
+        self.assertEqual(fr_unjudged.tickets["PROJ-1"].qa_status, "BLOCKED")
+
+    def test_omitted_source_ac_ids_never_pass_and_count_in_total_ticket_acs(self):
+        """Reproduces the v0.82.1 regression: 9 numbered ticket ACs, planner kept only 4 and moved 5 out of scope."""
+        plan = {
+            "kind": "ticket",
+            "title": "PROJ-900",
+            "created": "2026-12-08T00:00:00Z",
+            "env": {"url": "https://qa.example", "browser": "chrome"},
+            "tickets": [
+                {
+                    "key": "PROJ-900",
+                    "summary": "Device group badge",
+                    "source_ac_ids": [f"AC-{n}" for n in range(1, 10)],
+                    "acs": [{"id": f"AC-{n}", "text": f"Requirement {n}", "route": "/devices"} for n in range(1, 5)],
+                    "plan": {"out_of_scope": ["AC-5: moving test device into temporary group"]},
+                }
+            ],
+            "cases": [
+                {"id": f"TC-{n}", "ticket": "PROJ-900", "ac": f"AC-{n}", "title": f"Check {n}", "route": "/devices"}
+                for n in range(1, 5)
+            ],
+        }
+        run = {
+            "target": "/devices",
+            "status": "COMPLETED",
+            "build": "1.42",
+            "cases": [{"id": f"TC-{n}", "status": "PASS"} for n in range(1, 5)],
+        }
+        d, r = self.render_run([("devices", run)], plan=plan)
+        self.assertIn("\n**BLOCKED** · 4 of 4 tests passed · Tested 4 of 9 ticket ACs · no bugs\n", r)
+        self.assertIn("Add AC-5 to PROJ-900's test plan (omitted from the plan).", section(r, "What to do next"))
+        self.assertIn("Add AC-9 to PROJ-900's test plan (omitted from the plan).", section(r, "What to do next"))
+        self.assertIn("- AC-5 not tested: moving test device into temporary group.\n", section(r, "Not checked"))
+        self.assertIn("- AC-6 not tested: omitted from test plan.\n", section(r, "Not checked"))
+        j = (d / "JIRA.md").read_text()
+        self.assertTrue(j.startswith("**QA Status: BLOCKED** ⚠️\nTested 4 of 9 ticket ACs\n\n"), j)
+        self.assertIn("- ⚠️ AC-5 — not tested: moving test device into temporary group\n", j)
+        self.assertIn("- ⚠️ AC-6 — not tested: omitted from test plan\n", j)
+        self.assertIn("⚠️ PASS WITH NOTES", self.handoff(d))

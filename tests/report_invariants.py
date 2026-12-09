@@ -79,6 +79,8 @@ def _check_cases(text, found):
 
 # an AC status (results.AC_STATUSES) -> expected symbol in JIRA.md's Acceptance Criteria
 def _ac_symbol(r):
+    if r.excluded_reason:
+        return "⚠️"
     if r.status == "Met":
         return "✅"
     if r.status == "Not Met":
@@ -140,6 +142,7 @@ def _check_questions(rep, found, drafts):
 CAVEAT_SAID = {
     "prior": ("Not checked", "- {} passed on build"),
     "uncovered ac": ("Not checked", "- {} has no case."),
+    "excluded ac": ("Not checked", "- {} not tested"),
     "no evidence": ("Not checked", "- {} has no screenshot."),
     "unknown build": ("Not checked", "- The build under test is unknown"),
     "partly unknown build": ("", ""),  # the handoff's check before posting

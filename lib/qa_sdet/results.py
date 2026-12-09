@@ -622,10 +622,68 @@ def case_acs(c):
 
 
 def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
-    """`ticket`'s ACs with an id that none of `cases` (its own) covers: the report's uncovered ACs and the dispatch
-    gate's (ops.dispatch)."""
+    """`ticket`'s ACs with an id that none of `cases` (its own) covers and that are not validly `excluded`: the
+    report's uncovered ACs and the dispatch gate's (ops.dispatch)."""
     covered = {a for c in cases for a in case_acs(c)}
-    return [a for a in entries(ticket, "acs") if ac_id(a) and ac_key(ac_id(a)) not in covered]
+    out = []
+    for a in entries(ticket, "acs"):
+        if not (aid := ac_id(a)) or ac_key(aid) in covered:
+            continue
+        ex = plan_file.ac_exclusion(a)
+        if ex.present and not plan_file.exclusion_error(ex):
+            continue
+        out.append(a)
+    return out
+
+
+_OOS_PREFIX_RE = re.compile(r"^\s*AC-\d+\s*[:.)–—-]\s*", re.I)
+
+
+def _strip_ac_prefix(aid: str, line: str) -> str:
+    """Drop a redundant leading `AC-5: ` from an out_of_scope line so `AC-5 not tested: <reason>` reads cleanly."""
+    cleaned = _OOS_PREFIX_RE.sub("", line, 1).strip() if re.match(rf"^\s*{re.escape(aid)}\b", line, re.I) else line
+    return cleaned or line
+
+
+def excluded_acs(
+    ticket: JsonObj,
+    locations: Sequence[Location] = (),
+    impact_entries: Sequence[JsonObj] = (),
+) -> list[tuple[str, str, str, bool]]:
+    """[(display AC id, ac_key, reason, omitted)] for each ticket AC not tested because it is `excluded`, named in
+    `plan.out_of_scope`, named or area/component-matched in an excluded `impact_map` entry (including 'shares the same
+    code'), or listed in `source_ac_ids` yet omitted from `plan.acs`. Deduplicated by ac_key, first reason wins."""
+    plan_acs = entries(ticket, "acs")
+    by_key = {ac_key(aid): aid for a in plan_acs if (aid := ac_id(a))}
+    seen: set[str] = set()
+    out: list[tuple[str, str, str, bool]] = []
+
+    def add(raw_id: str, reason: str) -> None:
+        k = ac_key(raw_id)
+        if not k or k in seen:
+            return
+        seen.add(k)
+        disp = by_key.get(k, " ".join(raw_id.split()))
+        out.append((disp, k, " ".join(reason.split()) or "excluded", k not in by_key))
+
+    for a in plan_acs:
+        if (aid := ac_id(a)) and (ex := plan_file.ac_exclusion(a)).present:
+            add(aid, ex.reason or "excluded")
+    for aid, line in plan_file.out_of_scope_acs(ticket):
+        add(aid, _strip_ac_prefix(aid, line))
+    for loc in locations:
+        if loc.status == "excluded" and loc.named_acs:
+            for aid in loc.named_acs:
+                add(aid, loc.excluded)
+    if not locations and impact_entries:
+        for entry in impact_entries:
+            if not entry.get("covering_cases") and (ex := plan_file.impact_exclusion(entry)).reason:
+                for aid in plan_file.impact_named_acs(entry, plan_acs):
+                    add(aid, ex.reason)
+    for aid in plan_file.source_ac_ids(ticket):
+        if ac_key(aid) not in by_key:
+            add(aid, "omitted from test plan")
+    return out
 
 
 def _blocked_runs(cases, runs):
@@ -736,6 +794,7 @@ class Testing:
     checks: Checks | None = None  # what the report read beside the run files (signals, the audit); None: nothing
     no_evidence: frozenset[str] = frozenset()  # executed cases with no image nor error note (evidence_gaps)
     planned: bool = True  # the plan has cases (not an analysis): an AC no case covers is a caveat
+    impact_entries: Sequence[JsonObj] = ()  # raw plan impact_map entries when `impact` is None (judged=False)
 
 
 def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]:
@@ -864,6 +923,11 @@ def verdict(
             for b in its_bugs
         ]
         + [f"{a} has no test case" for a in (caveat["uncovered ac"].ids if "uncovered ac" in caveat else [])]
+        + [
+            f"{r.ids[0]} not tested: {r.detail}" if r.detail else f"{r.ids[0]} not tested"
+            for r in reasons
+            if r.kind == "excluded ac" and r.ids
+        ]
         + (
             [f"{no_id} AC{'s' * (no_id != 1)} with no id: no test case can cover {'it' if no_id == 1 else 'them'}"]
             if no_id
@@ -902,6 +966,7 @@ CAVEATS = (
     "no evidence",
     "severe signal",
     "uncovered ac",
+    "excluded ac",
     "discovery gap",
     "unexplained question",
 )
@@ -951,6 +1016,8 @@ class AcResult:
     prior: list[str]  # Partially Met: its cases that passed on an earlier build only
     stuck: list[tuple[str, str]]  # (case, result) of its cases blocked or not run (Not Verified: every one)
     drift: bool  # Partially Met: its ticket's requirements changed
+    excluded_reason: str = ""  # why this AC was not tested (ac.excluded, out_of_scope, excluded impact, or omitted)
+    omitted: bool = False  # True when the AC came from source_ac_ids / out_of_scope and was missing from plan.acs
 
 
 @core.record
@@ -974,6 +1041,7 @@ class Scope:
     uncovered: list[str]  # its ACs with an id no case covers (`S-1 / AC-2` beside other tickets); none in an analysis
     drift: list[str]  # the tickets whose requirements changed after the plan
     unexplained: list[str]  # its inconclusive cases no open question is about
+    excluded: tuple[tuple[str, str], ...] = ()  # ((AC label, reason), ...) for excluded, out_of_scope, or omitted ACs
 
 
 def question_said(q: JsonObj) -> str:
@@ -1094,6 +1162,7 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
     elif core.UNKNOWN in map(core.norm_build, s.builds):
         out.append(Reason("partly unknown build", [], ", ".join(known)))  # its detail: the builds that are known
     out += [Reason("uncovered ac", s.uncovered)] if s.uncovered else []
+    out += [Reason("excluded ac", [label], why) for label, why in s.excluded]
     if gaps := [str(c["id"]) for c in s.cases if str(c["id"]) in testing.no_evidence]:
         out.append(Reason("no evidence", gaps))
     if testing.impact is not None and testing.impact.discovery_gaps:
@@ -1107,7 +1176,9 @@ def ac_label(t: JsonObj, a: JsonObj, multi: bool) -> str:
     return (f"{t['key']} / " if multi else "") + " ".join(ac_id(a).split())
 
 
-def _ac_result(ac: JsonObj, s: Scope, bugs: list[JsonObj], testing: Testing) -> AcResult:
+def _ac_result(
+    ac: JsonObj, s: Scope, bugs: list[JsonObj], testing: Testing, excl_by_key: dict[str, str] | None = None
+) -> AcResult:
     """One AC's status: Not Met, Requires Clarification, Not Verified, Partially Met or Met (docs/GUIDE.md), first
     match wins, and what decided it."""
     aid = ac_id(ac)
@@ -1116,13 +1187,15 @@ def _ac_result(ac: JsonObj, s: Scope, bugs: list[JsonObj], testing: Testing) -> 
         out.gap = "no id"
         return out
     key = ac_key(aid)
+    excl = (excl_by_key or {}).get(key, "")
+    out.excluded_reason = excl
     covering = [c for c in s.cases + s.prior if key in case_acs(c)]
     out.cases = [str(c["id"]) for c in covering]
     if not testing.started:
-        out.gap = "not run yet" if covering else "no case yet"
+        out.gap = "excluded" if excl and not covering else "not run yet" if covering else "no case yet"
         return out
     if not covering:
-        out.gap = "no case"
+        out.gap = "excluded" if excl else "no case"
         return out
     now = [c for c in covering if not c.get("prior")]
     linked = [b for b in bugs if bug_cases(b, covering)]
@@ -1148,7 +1221,7 @@ def _ac_result(ac: JsonObj, s: Scope, bugs: list[JsonObj], testing: Testing) -> 
     out.prior = [str(c["id"]) for c in covering if c.get("prior")]
     out.stuck = [(str(c["id"]), str(c["status"])) for c in now if c.get("status") in ("BLOCKED", "NOT_RUN")]
     out.drift, out.bugs = bool(s.drift), linked
-    out.status = "Partially Met" if out.prior or out.stuck or out.drift or out.bugs else "Met"
+    out.status = "Partially Met" if out.prior or out.stuck or out.drift or out.bugs or out.excluded_reason else "Met"
     return out
 
 
@@ -1192,6 +1265,8 @@ class TicketVerdict:
     drift: Reason | None  # its requirements changed after the plan (drift_of); None when not
     runs: list[str]  # the run files that tested it (tested_runs)
     builds: list[str]  # the builds of those runs, else of every run, else of its passes kept from an earlier build
+    acs_tested: int = 0  # ticket ACs cleanly exercised (PASS/FAIL, no BLOCKED/NOT_RUN, not excluded/omitted)
+    acs_total: int = 0  # unique ticket ACs across plan.acs union source_ac_ids / out_of_scope / excluded impact
 
 
 def kept(c: JsonObj) -> JsonObj:
@@ -1199,14 +1274,24 @@ def kept(c: JsonObj) -> JsonObj:
     return {**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True}
 
 
+def _ticket_excluded(ticket: JsonObj, cases: list[JsonObj], testing: Testing) -> list[tuple[str, str, str, bool]]:
+    """excluded_acs() for one ticket using its scoped impact_map locations (or raw impact_entries when unjudged)."""
+    key = ticket["key"]
+    locs = _locations_of(key, testing, cases) if testing.impact is not None else ()
+    raw = () if testing.impact is not None else testing.impact_entries
+    return excluded_acs(ticket, locs, raw)
+
+
 def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> Scope:
     """What one ticket's caveats are read from: its own cases, passes, bugs, the runs that tested it and their builds
-    (else every run's, else its kept passes'), its open blocking questions, its ACs no case covers."""
+    (else every run's, else its kept passes'), its open blocking questions, its ACs no case covers, and its excluded
+    or omitted ACs."""
     t = ticket if isinstance(ticket, dict) else {"key": ticket}
     key = t["key"]
     mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
     prior = [c for c in testing.prior_passed if c.get("ticket") == key]
     ran = tested_runs(key, cases, testing.runs)
+    excl = _ticket_excluded(t, cases, testing) if testing.planned else []
     return Scope(
         cases=mine,
         prior=list(map(kept, prior)),
@@ -1219,13 +1304,36 @@ def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonOb
         uncovered=[" ".join(ac_id(a).split()) for a in uncovered_acs(t, mine + prior)] if testing.planned else [],
         drift=[key] if drift_of(t) else [],
         unexplained=[str(q.case["id"]) for q in testing.asked if q.case is not None and key in q.tickets],
+        excluded=tuple((disp, why) for disp, _, why, _ in excl),
     )
+
+
+def _acs_tested_count(acs: list[JsonObj], covering_cases: list[JsonObj], excl_keys: set[str], started: bool) -> int:
+    """Count of ticket ACs cleanly exercised: >=1 executed PASS/FAIL case, no BLOCKED/NOT_RUN covering case, and not
+    excluded, out_of_scope, or impact-excluded."""
+    if not started:
+        return 0
+    tested = 0
+    for ac in acs:
+        aid = ac_id(ac)
+        if not aid or ac_key(aid) in excl_keys:
+            continue
+        k = ac_key(aid)
+        cov = [c for c in covering_cases if k in case_acs(c)]
+        if (
+            cov
+            and any(c.get("status") in ("PASS", "FAIL") for c in cov)
+            and not any(c.get("status") in ("BLOCKED", "NOT_RUN") for c in cov)
+        ):
+            tested += 1
+    return tested
 
 
 def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
     """One ticket's TicketVerdict: verdict() and what follows from it. Its QA Status: FAIL is FAILED; PASS WITH NOTES
     is BLOCKED while a requirement is unverified (an open blocking question, an inconclusive case, an AC with no case
-    or no id, changed requirements), else PASSED with its notes; BLOCKED, and NOT STARTED, are BLOCKED."""
+    or no id, an excluded or omitted AC, an out-of-scope or impact exclusion naming an AC, changed requirements), else
+    PASSED with its notes; BLOCKED, and NOT STARTED, are BLOCKED."""
     key = ticket["key"]
     scope = _ticket_scope(ticket, cases, bugs, testing)
     reasons = _reasons(scope, testing)
@@ -1233,9 +1341,38 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
     mine, prior, blocking, its_bugs = scope.cases, scope.prior, scope.blocking, scope.bugs
     unsure = bool(blocking) or any(c.get("status") == "QUESTION" for c in mine)
     acs = ticket_acs(ticket)
-    unverified = unsure or bool(scope.uncovered) or bool(scope.drift) or not all(map(ac_id, acs))
+    excl_list = _ticket_excluded(ticket, cases, testing)
+    excl_by_key = {k: reason for _, k, reason, _ in excl_list}
+    unverified = (
+        unsure or bool(scope.uncovered) or bool(scope.excluded) or bool(scope.drift) or not all(map(ac_id, acs))
+    )
     passed = v == "PASS" or (v == "PASS WITH NOTES" and not unverified)
     qa_status = "FAILED" if v == "FAIL" else "PASSED" if passed else "BLOCKED"
+    ac_results: list[AcResult] = []
+    if testing.impact is not None:
+        ac_results = [_ac_result(ac, scope, bugs, testing, excl_by_key) for ac in acs]
+        for disp, _, reason, omitted in excl_list:
+            if omitted:
+                ac_results.append(
+                    AcResult(
+                        {"id": disp, "text": ""},
+                        disp,
+                        "Not Verified",
+                        [],
+                        "omitted",
+                        [],
+                        [],
+                        [],
+                        [],
+                        [],
+                        [],
+                        False,
+                        excluded_reason=reason,
+                        omitted=True,
+                    )
+                )
+    acs_total = len(acs) + sum(1 for _, _, _, omitted in excl_list if omitted)
+    acs_tested = _acs_tested_count(acs, mine + prior, set(excl_by_key), testing.started)
     return TicketVerdict(
         v=v,
         why=why,
@@ -1246,13 +1383,15 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
         blocked=blocked_reasons(key, cases, testing) if v in ("BLOCKED", "FAIL") else [],
         bugs=its_bugs,
         prior=prior,
-        acs=[_ac_result(ac, scope, bugs, testing) for ac in acs] if testing.impact is not None else [],
+        acs=ac_results,
         caveats=[r for r in reasons if r.kind in CAVEATS],
         locations=_locations_of(key, testing, cases),
         gaps=list(testing.impact.discovery_gaps) if testing.impact is not None else [],
         drift=drift_of(ticket),
         runs=[name for name, _ in scope.runs],
         builds=scope.builds,
+        acs_tested=acs_tested,
+        acs_total=acs_total,
     )
 
 
@@ -1335,6 +1474,11 @@ def _folder_scope(plan_ts: list[JsonObj], cases: list[JsonObj], bugs: list[JsonO
         else [],
         drift=[t["key"] for t in plan_ts if drift_of(t)],
         unexplained=[str(q.case["id"]) for q in entries if q.case is not None],
+        excluded=tuple(
+            ((f"{t['key']} / " if multi else "") + disp, why)
+            for t in plan_ts
+            for disp, _, why, _ in (_ticket_excluded(t, cases, testing) if testing.planned else [])
+        ),
     )
 
 
@@ -1365,6 +1509,7 @@ def testing_of(
         checks=checks,
         no_evidence=frozenset(evidence_gaps(own, run_dir, checks.evidence if checks else None)),
         planned=plan_file.kind(plan) != "analysis",
+        impact_entries=plan_file.entries(plan, "impact_map"),
     )
 
 

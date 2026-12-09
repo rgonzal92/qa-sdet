@@ -273,7 +273,7 @@ class JiraDraft(Rendering):
         draft = (d / "JIRA.md").read_text()
         self.assertRegex(
             draft,
-            r"\A\*\*QA Status: PASS\*\* ✅\n\n"
+            r"\A\*\*QA Status: PASS\*\* ✅\nTested 2 of 2 ticket ACs\n\n"
             r"\*\*Build \(latest releases\)\*\*\n\n(?:- [^\n]+\n)+\n"
             r"\*\*Acceptance Criteria\*\*\n\n(?:- [^\n]+\n)+\n"
             r"\*\*Test Cases / Results\*\*\n\n(?:- [^\n]+\n)+\Z",
@@ -291,7 +291,10 @@ class JiraDraft(Rendering):
         report.write_report(d)
         rep, draft = (d / "REPORT.md").read_text(), (d / "JIRA.md").read_text()
         self.assertIn("Build 1.42 ·", rep)
-        self.assertTrue(draft.startswith("**QA Status: BLOCKED** ⚠️\n\n**Build (latest releases)**\n"), draft)
+        self.assertTrue(
+            draft.startswith("**QA Status: BLOCKED** ⚠️\nTested 2 of 2 ticket ACs\n\n**Build (latest releases)**\n"),
+            draft,
+        )
         self.assertIn("Latest releases could not be verified (no release metadata supplied).", draft)
         for absent in ("1.42", "Release-A", "<"):
             self.assertNotIn(absent, draft)
@@ -592,7 +595,8 @@ class JiraTemplate(Rendering):
         got = self.comment([("form", run)], releases=FICTIONAL_RELEASES)
         self.assertEqual(
             got,
-            "**QA Status: PASS** ✅\n\n"
+            "**QA Status: PASS** ✅\n"
+            "Tested 2 of 2 ticket ACs\n\n"
             "**Build (latest releases)**\n\n"
             "- Product Alpha: [v2.4.0](https://releases.example.test/product-alpha/releases/tag/v2.4.0)\n"
             "- Product Beta: [beta_2026.12.1](https://releases.example.test/product-beta/releases/tag/beta_2026.12.1)\n\n"
@@ -628,7 +632,8 @@ class JiraTemplate(Rendering):
         got = self.comment([("form", {**RUN1, "cases": [failed, PASS2], "bugs": [STILL]})], DEFECT, files)
         self.assertEqual(
             got,
-            "**QA Status: FAIL** ❌\n\n"
+            "**QA Status: FAIL** ❌\n"
+            "Tested 1 of 1 ticket ACs\n\n"
             "**Build (latest releases)**\n\n"
             "- Latest releases could not be verified (no release metadata supplied).\n\n"
             "**Acceptance Criteria**\n\n"
@@ -675,7 +680,8 @@ class JiraTemplate(Rendering):
         got = self.comment([("form", run)], plan)
         self.assertEqual(
             got,
-            "**QA Status: BLOCKED** ⚠️\n\n"
+            "**QA Status: BLOCKED** ⚠️\n"
+            "Tested 0 of 1 ticket ACs\n\n"
             "**Build (latest releases)**\n\n"
             "- Latest releases could not be verified (no release metadata supplied).\n\n"
             "**Acceptance Criteria**\n\n"

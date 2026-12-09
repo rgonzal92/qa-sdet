@@ -31,6 +31,7 @@ ReasonKind = Literal[
     "unknown build",
     "partly unknown build",
     "uncovered ac",
+    "excluded ac",
     "drift",
     "no evidence",
     "discovery gap",
