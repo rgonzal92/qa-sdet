@@ -1,6 +1,6 @@
 {
   "name": "qa-sdet",
-  "version": "0.97.0",
+  "version": "0.97.1",
   "description": "SDET helper for Claude Code and Pi: Jira test plans, playwright-cli test runs, exploratory bug hunting with annotated evidence, and an auto-updating SQLite memory.",
   "private": true,
   "type": "module",
