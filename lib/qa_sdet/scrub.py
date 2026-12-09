@@ -5,21 +5,40 @@ redact_evidence). Nothing here guesses from prose: a sentence that only names a 
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
 import stat
-import tempfile
 import time
 from pathlib import Path
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from contextlib import AbstractContextManager
     from typing import Any
 
     Held = Callable[[Path], AbstractContextManager[object]]  # a file's write lock (scrub_file)
+
+
+class _Lazy:
+    """A pattern compiled on its first use: compiling them all at import cost every qa-mem call that imports scrub
+    about 9 ms, `questions` too, which scrubs nothing (#207). Each method is looked up once, then read as an attribute."""
+
+    def __init__(self, pattern: str, flags: int = 0) -> None:
+        self._args = (pattern, flags)
+
+    def __getattr__(self, name: str) -> Any:
+        rx = self.__dict__.get("_rx") or re.compile(*self._args)
+        self.__dict__["_rx"] = rx
+        found = self.__dict__[name] = getattr(rx, name)
+        return found
+
+
+def _lazy(pattern: str, flags: int = 0) -> re.Pattern[str]:
+    return _Lazy(pattern, flags)  # type: ignore[return-value]  # a Pattern by every method its readers call
+
 
 # ---------- redaction: secrets must not reach drafts the user files, or the DB ----------
 SECRET_HEADERS = (
@@ -36,17 +55,17 @@ _EXACT_SECRET_WORDS = "pass|otp|pin|tokens|credentials|auth"  # noqa: S105 - pat
 SECRET_NAMES = (
     rf"{SECRET_HEADERS}|{SECRET_KEYS}|{_EXACT_SECRET_WORDS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|bearer"
 )
-SECRET_NAME_RE = re.compile(rf"(?i)^({SECRET_NAMES})$")  # a JSON key or header name (evidence text: NAMED_VALUE_RE)
+SECRET_NAME_RE = _lazy(rf"(?i)^({SECRET_NAMES})$")  # a JSON key or header name (evidence text: NAMED_VALUE_RE)
 # Keys that also appear in non-secret structured records (counts like {"pass": 5, "tokens": 1200}, Fetch credentials)
 _STRING_ONLY_SECRET_KEYS = frozenset({"pass", "tokens", "auth", "credentials"})
 _FETCH_CRED_MODES = frozenset({"include", "same-origin", "omit"})
 # Connection-string prefix detector (ADO.NET / Azure Storage): only lines with a connection-string attribute mask
 # Password=/Pwd=/AccountKey=/SharedAccessKey= in plain redact(), keeping prose rules like "password=Welcome1" intact.
-_CONN_PREFIX_RE = re.compile(
+_CONN_PREFIX_RE = _lazy(
     r"(?i)\b(?:Server|Data Source|Database|Initial Catalog|User Id|Uid|"
     r"DefaultEndpointsProtocol|AccountName|Endpoint|SharedAccessKeyName)\s*="
 )
-_CONN_SECRET_RE = re.compile(
+_CONN_SECRET_RE = _lazy(
     r"(?i)((?:^|;)\s*(?:Password|Pwd|AccountKey|SharedAccessKey)\s*=\s*)(?!\[REDACTED)[^;'\n\"`\s]+"
 )
 
@@ -62,7 +81,7 @@ def _redact_conn_strings(text: str) -> str:
 
 # Known token shapes, one pattern: each starts with its own literal (`eyJ`, `ghp_`, `AKIA`…), so the engine jumps from
 # one to the next; a check in front of each made every one of them try every position (12x slower, CI's 5 s limit)
-_TOKEN_RE = re.compile(
+_TOKEN_RE = _lazy(
     r"(?P<JWT>eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"
     r"|(?P<AWS_KEY>AKIA[0-9A-Z]{16}\b)"
     r"|(?P<GITHUB_TOKEN>gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_[A-Za-z0-9_]{30,})"
@@ -76,7 +95,7 @@ _TOKEN_RE = re.compile(
 )
 # Where a token may start: no word character before it, or a percent escape (`%22`, a URL-encoded JSON quote) or a
 # JSON string's escape (`\n`, `\u0022`) right before it, whose last character is a word's
-_ESCAPE_END = re.compile(r"(?:%[0-9A-Fa-f]{2}|\\[nrtbf]|\\u[0-9A-Fa-f]{4})\Z")
+_ESCAPE_END = _lazy(r"(?:%[0-9A-Fa-f]{2}|\\[nrtbf]|\\u[0-9A-Fa-f]{4})\Z")
 
 
 def _token(m: re.Match[str]) -> str:
@@ -100,48 +119,51 @@ _FORM_SECRET = (
 _HEADER_FLAG = r"\s(?:-H|--header)(?:\s+|=)?"
 _DATA_FLAG = r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|-F|--form(?:-string)?)(?:\s+|=)?"
 
-# Literal tokens: safe to replace anywhere, including inside code and JSON strings.
-LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
-    (_TOKEN_RE, _token),
+# Literal tokens: safe to replace anywhere, including inside code and JSON strings. Each with a text every match of it
+# holds ('' none): a text without it is not read by that rule (#206: a 2 MB run file was read 17 times over)
+LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str], str]] = [
+    (_TOKEN_RE, _token, ""),
     (
-        re.compile(
-            r"(?i)(\baws[ _-]?secret[ _-]?(?:access[ _-]?)?key\s*[:=]\s*['\"]?)(?!\[REDACTED)[A-Za-z0-9/+=]{20,}"
-        ),
+        _lazy(r"(?i)(\baws[ _-]?secret[ _-]?(?:access[ _-]?)?key\s*[:=]\s*['\"]?)(?!\[REDACTED)[A-Za-z0-9/+=]{20,}"),
         r"\1[REDACTED]",
+        "",
     ),
     # a Java app's URL-rewritten session, a parameter of its path segment (`/orders;jsessionid=…`); a placeholder is
     # none, as in a query (`;jsessionid=${sid}` of a repro spec stays runnable)
-    (re.compile(r"(?i)(;jsessionid=)(?!\[REDACTED|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[REDACTED]"),
-    (
-        re.compile(
+    (_lazy(r"(?i)(;jsessionid=)(?!\[REDACTED|<|\$\{|\{|:\w)[^/;?#&\s\"'`]+"), r"\1[REDACTED]", "="),
+    _PRIVATE_KEY := (
+        _lazy(
             r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?"
             r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:\s*[A-Za-z0-9+/=]{16,})*)"
         ),
         "[REDACTED-PRIVATE-KEY]",
+        "-----BEGIN",
     ),
     # a token, not a word: "Bearer acknowledgements" in prose stays; short tokens with digits/symbols (6+ chars) mask;
     # a hyphenated word of lower case ("bearer token-based authentication", #203) is prose
-    (
-        re.compile(
+    _BEARER := (
+        _lazy(
             r"(?i)\b(bearer)(\s+)(?!\[REDACTED|(?-i:[a-z]+(?:-[a-z]+)+)(?![A-Za-z0-9\-._~+/=]))"
             r"(?=[A-Za-z0-9\-._~+/]*[0-9._~+/-])[A-Za-z0-9\-._~+/]{6,}=*"
         ),
         r"\1\2[REDACTED]",
+        "",
     ),
     # user:pass@host (allowing `@` inside the password up to the final `@` before the host), or no user (`redis://:pass@`)
     (
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]*:[^/\s?#\"'`]+@"),
+        _lazy(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]*:[^/\s?#\"'`]+@"),
         r"\1[REDACTED]@",
+        "://",
     ),
     # curl -u / --user credentials, `-uuser:pass` too
-    (re.compile(r"(\s(?:(?:-u|--user)(?:\s+|=)|-u)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[REDACTED]"),
+    (_lazy(r"(\s(?:(?:-u|--user)(?:\s+|=)|-u)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[REDACTED]", "-u"),
     # curl -b / --cookie: the cookies it sends (`-b 'sid=…; theme=dark'`); a cookie jar's file name has no `=`
-    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?')[^'\n]*=[^'\n]*"), r"\1[REDACTED]"),
-    (re.compile(r'(\s(?:-b|--cookie)(?:\s+|=)?")(?:[^"\\\n]|\\.)*=(?:[^"\\\n]|\\.)*'), r"\1[REDACTED]"),
-    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[REDACTED]"),  # curl -b sid=…
+    (_lazy(r"(\s(?:-b|--cookie)(?:\s+|=)?')[^'\n]*=[^'\n]*"), r"\1[REDACTED]", "="),
+    (_lazy(r'(\s(?:-b|--cookie)(?:\s+|=)?")(?:[^"\\\n]|\\.)*=(?:[^"\\\n]|\\.)*'), r"\1[REDACTED]", "="),
+    (_lazy(r"(\s(?:-b|--cookie)(?:\s+|=)?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[REDACTED]", "="),  # curl -b sid=…
     # a fragment's too (`#access_token=…`: an OAuth implicit flow's redirect). Not ?code=: usually an ordinary value (road/segment codes); an OAuth code is single-use and short-lived
     (
-        re.compile(
+        _lazy(
             # a name masked as a JSON key is masked as a parameter too (reset_token, authToken, client_secret)
             rf"(?i)([?&#](?:{SECRET_KEYS}|pass|auth|sig|signature|"
             r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|jwt|bearer|"
@@ -149,40 +171,86 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
             r"(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+"
         ),
         r"\1[REDACTED]",
+        "=",
     ),
     # Leading form-encoded secret pair (`password=hunter2&username=bob`, `client_secret=x&grant_type=...`), at a line's
     # start or a quote's (`--data 'password=…&username=bob'`)
     (
-        re.compile(rf"(?im)(?:^|(?<=['\"]))({_FORM_SECRET}=)(?!\[REDACTED|<|\$\{{|\{{|:\w)[^&\s\"'`#]+(?=&)"),
+        _lazy(rf"(?im)(?:^|(?<=['\"]))({_FORM_SECRET}=)(?!\[REDACTED|<|\$\{{|\{{|:\w)[^&\s\"'`#]+(?=&)"),
         r"\1[REDACTED]",
+        "&",
     ),
     # a form body's first pair after curl's data flag, with no `&` after it (`--data-urlencode 'password=…'`)
     (
-        re.compile(rf"({_DATA_FLAG}['\"]?(?i:{_FORM_SECRET})=)(?!\[REDACTED|<|\$\{{|\{{|:\w)[^&\s\"'`#]+"),
+        _lazy(rf"({_DATA_FLAG}['\"]?(?i:{_FORM_SECRET})=)(?!\[REDACTED|<|\$\{{|\{{|:\w)[^&\s\"'`#]+"),
         r"\1[REDACTED]",
+        "=",
     ),
     # a secret-named header curl sends (`-H 'x-access-token: …'`, `--header "Private-Token: …"`): to its closing quote
     (
-        re.compile(rf"({_HEADER_FLAG}'(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?![ \t]|\[REDACTED)[^'\n]+"),
+        _lazy(rf"({_HEADER_FLAG}'(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?![ \t]|\[REDACTED)[^'\n]+"),
         r"\1[REDACTED]",
+        ":",
     ),
     (
-        re.compile(rf'({_HEADER_FLAG}"(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?![ \t]|\[REDACTED)(?:[^"\\\n]|\\.)+'),
+        _lazy(rf'({_HEADER_FLAG}"(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?![ \t]|\[REDACTED)(?:[^"\\\n]|\\.)+'),
         r"\1[REDACTED]",
+        ":",
     ),
-    (re.compile(rf"({_HEADER_FLAG}(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?!\[REDACTED)[^\s'\"]+"), r"\1[REDACTED]"),
+    (_lazy(rf"({_HEADER_FLAG}(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?!\[REDACTED)[^\s'\"]+"), r"\1[REDACTED]", ":"),
     # `?key=` when the value is credential-shaped (has a digit, uppercase, symbol, or >=12 chars); plain `?key=password` stays
     (
-        re.compile(
+        _lazy(
             r"(?i)([?&#]key=)(?!\[REDACTED|<|\$\{|\{|:\w)"
             r"(?=[^&\s\"'`#]*(?:[0-9_./+=-]|[^&\s\"'`#]{12}))[^&\s\"'`#]+"
         ),
         r"\1[REDACTED]",
+        "=",
     ),
 ]
+# What can match in a text with no `=`, `:`, `<` or `@` (#206): every other rule needs one of them, a header or a
+# secret name its separator, a URL its scheme, a curl flag its pair, so such a string is scrubbed by these alone
+_WITHOUT_SEPARATOR = (LITERAL_REDACTIONS[0], _PRIVATE_KEY, _BEARER)
+_SEPARATORS = ("=", ":", "<", "@")
+# A word every secret, header or key name the named rules read holds (SECRET_NAMES, matched as they are: any case):
+# a line holding none has nothing those rules mask, so they read only the lines that hold one (#206). Searched in the
+# text in lower case, ten times faster than in any case; the long s and the dotless i, which a pattern in any case reads
+# as `s` and `i`, as those. A text whose lower case is longer (a dotted capital I) is searched in any case.
+_NAME_HINT = r"pass|pwd|secret|token|key|sess|otp|pin|cred|auth|cookie|jwt|bearer"
+_NAME_HINT_RE = _lazy(rf"(?i){_NAME_HINT}")
+_NAME_HINT_LOWER_RE = _lazy(_NAME_HINT)
+
+
+def _name_hints(text: str) -> Iterator[re.Match[str]]:
+    low = text.lower().replace("ſ", "s").replace("ı", "i")
+    return _NAME_HINT_LOWER_RE.finditer(low) if len(low) == len(text) else _NAME_HINT_RE.finditer(text)
+
+
+def _on_named_lines(text: str, fn: Callable[[str], str]) -> str:
+    """`fn` (rules whose every match is one line's and names a secret) over the lines of `text` that hold a name hint
+    only, the rest kept as they are: the same text it gives over the whole, at the cost of the lines that may hold one."""
+    out: list[str] = []
+    pos = 0
+    for m in _name_hints(text):
+        if m.start() < pos:
+            continue
+        start = text.rfind("\n", 0, m.start()) + 1
+        end = text.find("\n", m.end())
+        end = len(text) if end < 0 else end
+        out += [text[pos:start], fn(text[start:end])]
+        pos = end
+    return "".join([*out, text[pos:]]) if out else text
+
+
+@functools.lru_cache(maxsize=4096)
+def _secret_name(k: str) -> bool:
+    """SECRET_NAME_RE's word on a JSON key, kept: a request log repeats a few keys thousands of times (#206)."""
+    return bool(SECRET_NAME_RE.match(k))
+
+
 # List-valued headers in JSON/dict text (`"Cookie": ["sid=..."]`): keep valid JSON array syntax
-_HEADER_LIST_RE = re.compile(rf'(?im)(["\']?(?:{SECRET_HEADERS})["\']?[ \t]*:[ \t]*\[)([^\]\n]*)(\])')
-_QUOTED_ITEM_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
+_HEADER_LIST_RE = _lazy(rf'(?im)(["\']?(?:{SECRET_HEADERS})["\']?[ \t]*:[ \t]*\[)([^\]\n]*)(\])')
+_QUOTED_ITEM_RE = _lazy(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
 
 
 def _redact_header_lists(text: str) -> str:
@@ -194,14 +262,12 @@ def _redact_header_lists(text: str) -> str:
 
 
 # `Authorization: <anything>`: quoted values consume up to their closing unescaped quote; plain headers run to EOL/quote
-HEADER_QUOTED_RE = re.compile(
+HEADER_QUOTED_RE = _lazy(
     rf'(?im)\b((?:{SECRET_HEADERS}))\b(["\']?[ \t]*:[ \t]*)(?:("(?:[^"\\\n]|\\.)*")|(\'(?:[^\'\\\n]|\\.)*\')|(\\"(?:[^"\\\n]|\\[^"\n])*\\"))'
 )
 # a plain header up to where its value starts (never at a quote, a bracket or a backslash: the forms above)
-HEADER_RE = re.compile(
-    rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*)(?!\[REDACTED|[\"'\[\\])(?=[^\s\"'\\\[])"
-)
-_QUOTE_RE = re.compile(r"\\[^\n]|[\"'\n]")  # what opens or closes quoted text, and what ends a line
+HEADER_RE = _lazy(rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*)(?!\[REDACTED|[\"'\[\\])(?=[^\s\"'\\\[])")
+_QUOTE_RE = _lazy(r"\\[^\n]|[\"'\n]")  # what opens or closes quoted text, and what ends a line
 _QUOTES = frozenset(('"', "'", '\\"', "\\'"))  # a quote and its escaped form (a quote inside a JSON string) apart
 _LINE_ENDS = frozenset(("\n", "\\n", "\\r"))  # an escaped line break ends a value as a line break does
 
@@ -237,7 +303,7 @@ def _redact_headers(text: str) -> str:
 # or hyphen inside, punctuation after; or a route of lower case, `/zones`), most of them lower case, the first no auth
 # scheme. A token's word is longer or holds a digit, a capital inside, a `=`; a scheme's word (`Bearer abc def`) starts
 # a credential, whatever follows.
-_PROSE_WORD_RE = re.compile(
+_PROSE_WORD_RE = _lazy(
     r"\(?(?:[A-Za-z][a-z]{0,14}(?:[A-Z][a-z]{1,14})*(?:['’-][A-Za-z][a-z]{0,14})*|/[a-z][a-z0-9/:-]{0,60})[.,;:!?)]*"
 )
 _AUTH_SCHEMES = frozenset(
@@ -261,20 +327,20 @@ def _is_prose(value: str) -> bool:
 # Quoted values run to their closing unescaped quote (so multi-word passphrases and escaped quotes don't leak tails).
 _SCHEME = r"(?:bearer|basic|token)[ \t]+"
 _COLON_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]+|[A-Za-z]+(?:\.[A-Za-z]+)+)[.,;:!?)]*(?![^\s\"'`&#,;)}\]])"
-NAMED_QUOTED_RE = re.compile(
+NAMED_QUOTED_RE = _lazy(
     rf"(?i)(?<![\w/-])((?:{SECRET_NAMES})[\"'`*]{{0,2}}(?:[ \t]*=[ \t]*|[ \t]*:\*{{0,2}}[ \t]*))"
     r'(?:("(?:[^"\\\n]|\\.)+")|(\'(?:[^\'\\\n]|\\.)+\')|(`(?:[^`\\\n]|\\.)+`)|(\\"(?:[^"\\\n]|\\[^"\n])+\\"))'
 )
-NAMED_VALUE_RE = re.compile(
+NAMED_VALUE_RE = _lazy(
     rf"(?i)(?<![\w/-])((?:{SECRET_NAMES})[\"'`*]{{0,2}}"
     r"(?:[ \t]*=[ \t]*[\"'`]?|"
     rf"[ \t]*:\*{{0,2}}(?:[ \t]+[\"'`*]{{0,2}}|[\"'`]\*{{0,2}})(?:(?={_SCHEME}[^\s\[])|(?!(?-i:{_COLON_WORD})))))"
     rf"(?!(?:{_SCHEME})?(?:[\[<{{(=>]|\$\{{|:\w))((?:{_SCHEME})?[^\s\"'`&#,;)}}\]*][^\s\"'`&#,;)}}\]]*)"
 )
-XML_SECRET_RE = re.compile(
+XML_SECRET_RE = _lazy(
     rf"(?i)(<(?:[A-Za-z0-9_-]+:)?(?:{SECRET_NAMES})(?:\s[^>]*)?>)(?!\[REDACTED)([^<\n]+)(</(?:[A-Za-z0-9_-]+:)?(?:{SECRET_NAMES})\s*>)"
 )
-MULTIPART_SECRET_RE = re.compile(
+MULTIPART_SECRET_RE = _lazy(
     rf'(?i)(Content-Disposition:[ \t]*form-data[^\n]*\bname="(?:{SECRET_NAMES})"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)(?!\[REDACTED)([^\r\n]+)'
 )
 
@@ -307,33 +373,41 @@ def _redact_header_quoted(m: re.Match[str]) -> str:
 
 
 def redact_literals(text: str) -> str:
-    for pattern, repl in LITERAL_REDACTIONS:
-        text = pattern.sub(repl, text)
-    return _redact_conn_strings(text)
+    for pattern, repl, needs in LITERAL_REDACTIONS:
+        if needs in text:
+            text = pattern.sub(repl, text)
+    return _redact_conn_strings(text) if "=" in text else text
+
+
+def _redact_header_line(line: str) -> str:
+    return _redact_headers(HEADER_QUOTED_RE.sub(_redact_header_quoted, _redact_header_lists(line)))
 
 
 def redact(text: str) -> str:
     """Prose and log text: literal tokens, then the value of an Authorization / Cookie / X-Api-Key style header."""
-    out = _redact_header_lists(redact_literals(text))
-    return _redact_headers(HEADER_QUOTED_RE.sub(_redact_header_quoted, out))
+    return _on_named_lines(redact_literals(text), _redact_header_line)
+
+
+def _redact_named_line(line: str) -> str:
+    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", NAMED_QUOTED_RE.sub(_redact_named_quoted, line))
 
 
 def redact_evidence(text: str) -> str:
     """Evidence and log text (a console card, an evidence label, a network capture, a signal log, the plugin log):
     redact, JSON key/value & HAR header pairs, quoted/unquoted secret names, XML tags and multipart form fields."""
     out = redact_json_text(redact(text))
-    out = XML_SECRET_RE.sub(r"\1[REDACTED]\3", out)
-    out = MULTIPART_SECRET_RE.sub(r"\1[REDACTED]", out)
-    out = NAMED_QUOTED_RE.sub(_redact_named_quoted, out)
-    return NAMED_VALUE_RE.sub(r"\1[REDACTED]", out)
+    if next(_name_hints(out), None):  # an XML tag's or a form field's name: these two may run over lines
+        out = XML_SECRET_RE.sub(r"\1[REDACTED]\3", out)
+        out = MULTIPART_SECRET_RE.sub(r"\1[REDACTED]", out)
+    return _on_named_lines(out, _redact_named_line)
 
 
 # `"key": "value"` (or a number) anywhere in text: a JSON body embedded in a request log, even a truncated one
-JSON_PAIR_RE = re.compile(r'("([^"\\\n]{1,60})"[ \t]*:[ \t]*)("(?:[^"\\\n]|\\.)*"?|-?\d[\w.+-]*)')
+JSON_PAIR_RE = _lazy(r'("([^"\\\n]{1,60})"[ \t]*:[ \t]*)("(?:[^"\\\n]|\\.)*"?|-?\d[\w.+-]*)')
 # Escaped JSON pair inside a JSON string (`\"password\": \"hunter2\"`)
-ESCAPED_JSON_PAIR_RE = re.compile(r'(\\"([^"\\\n]{1,60})\\"[ \t]*:[ \t]*)(\\"(?:[^"\\\n]|\\[^"\n])*\\"|-?\d[\w.+-]*)')
+ESCAPED_JSON_PAIR_RE = _lazy(r'(\\"([^"\\\n]{1,60})\\"[ \t]*:[ \t]*)(\\"(?:[^"\\\n]|\\[^"\n])*\\"|-?\d[\w.+-]*)')
 # HAR/header text objects `{"name": "Cookie", "value": "sid=..."}`
-HAR_TEXT_PAIR_RE = re.compile(
+HAR_TEXT_PAIR_RE = _lazy(
     r'(\{"(?:name|key)"[ \t]*:[ \t]*"([^"\\\n]{1,60})"[ \t]*,[ \t]*"value"[ \t]*:[ \t]*)("(?:[^"\\\n]|\\.)*")'
 )
 
@@ -344,7 +418,7 @@ def redact_json_text(text: str) -> str:
 
     def mask(m: re.Match[str]) -> str:
         k, v = m.group(2), m.group(3)
-        if not SECRET_NAME_RE.match(k) or v in ('""', '"[REDACTED]"'):
+        if not _secret_name(k) or v in ('""', '"[REDACTED]"'):
             return m.group(0)
         if k.lower() in _STRING_ONLY_SECRET_KEYS and not v.startswith('"'):
             return m.group(0)
@@ -356,20 +430,21 @@ def redact_json_text(text: str) -> str:
 
     def mask_esc(m: re.Match[str]) -> str:
         k, v = m.group(2), m.group(3)
-        if not SECRET_NAME_RE.match(k) or v in ('\\"\\"', '\\"[REDACTED]\\"'):
+        if not _secret_name(k) or v in ('\\"\\"', '\\"[REDACTED]\\"'):
             return m.group(0)
         if k.lower() in _STRING_ONLY_SECRET_KEYS and not v.startswith('\\"'):
             return m.group(0)
         return m.group(1) + '\\"[REDACTED]\\"'
 
     def mask_har(m: re.Match[str]) -> str:
-        if not SECRET_NAME_RE.match(m.group(2)) or m.group(3) in ('""', '"[REDACTED]"'):
+        if not _secret_name(m.group(2)) or m.group(3) in ('""', '"[REDACTED]"'):
             return m.group(0)
         return m.group(1) + '"[REDACTED]"'
 
-    out = HAR_TEXT_PAIR_RE.sub(mask_har, text)
-    out = ESCAPED_JSON_PAIR_RE.sub(mask_esc, out)
-    return JSON_PAIR_RE.sub(mask, out)
+    def line(text: str) -> str:  # each pair is one line's, and its key a secret's name
+        return JSON_PAIR_RE.sub(mask, ESCAPED_JSON_PAIR_RE.sub(mask_esc, HAR_TEXT_PAIR_RE.sub(mask_har, text)))
+
+    return _on_named_lines(text, line) if ":" in text else text
 
 
 def _redactable(v: object, key: str = "") -> bool:
@@ -389,7 +464,7 @@ def _redactable(v: object, key: str = "") -> bool:
     return True
 
 
-_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_SURROGATE_RE = _lazy(r"[\ud800-\udfff]")
 
 
 def _redact_json_str(s: str, *, keep_surrogates: bool = False) -> str:
@@ -413,6 +488,11 @@ def _redact_json_str(s: str, *, keep_surrogates: bool = False) -> str:
                 except ValueError:
                     return redact_json_text(redact(s))
             return s
+    if not any(c in s for c in _SEPARATORS):  # most of a run file's texts: three rules can match, not thirty (#206)
+        for pattern, repl, needs in _WITHOUT_SEPARATOR:
+            if needs in s:
+                s = pattern.sub(repl, s)
+        return s
     return redact_json_text(redact(s))
 
 
@@ -487,16 +567,18 @@ BINARY_MEDIA_SUFFIXES = {
 SCRUBBABLE_SUFFIXES = PROSE_SUFFIXES | JSON_SUFFIXES | CODE_SUFFIXES
 
 
-def scrub_file(f: Path, held: Held | None = None) -> None:
+def scrub_file(f: Path, held: Held | None = None) -> str:
     """Redact secrets in the file in place. `held`: the lock a file's write goes under (ingest gives
-    run_folder.write_lock: a run file's, as every writer of it takes); scrub imports no other qa_sdet module."""
+    run_folder.write_lock: a run file's, as every writer of it takes); scrub imports no other qa_sdet module. Returns
+    the sha1 of a JSON file's bytes as it left them clean, else '' (_scrub_file)."""
     with contextlib.ExitStack() as stack:
         if held is not None:
             try:
                 stack.enter_context(held(f))
             except OSError:
-                return  # no lock to take (a link planted in its place): left as it is, never written unlocked
-        _scrub_file(f)
+                return ""  # no lock to take (a link planted in its place): left as it is, never written unlocked
+        return _scrub_file(f)
+    return ""  # an exit the lock's context swallowed: nothing vouched for
 
 
 LENIENT_SUFFIXES = {".txt", ".log"}  # network captures, signal logs: a body's stray byte must not stop the scrub
@@ -528,14 +610,26 @@ def scrubbable(f: Path) -> bool:
     return True
 
 
-def _scrub_file(f: Path) -> None:
+def _sha1(data: bytes) -> str:
+    import hashlib  # here: only a JSON file's scrub says what it left
+
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()
+
+
+def _scrub_file(f: Path) -> str:
+    """The sha1 of a JSON file's bytes as the scrub left them clean (ingest reads those without redacting them again:
+    #206), else ''."""
+    suf, raw = f.suffix.lower(), b""
     try:
         before = f.stat()
-        text = _read(f)
+        if suf in JSON_SUFFIXES:  # its bytes as read: what it leaves unchanged is vouched for by their sha1
+            raw = f.read_bytes()
+            text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")  # as _read gives it
+        else:
+            text = _read(f)
     except (OSError, UnicodeDecodeError):
-        return
+        return ""
     same = lambda a: (a.st_ino, a.st_size, a.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
-    suf = f.suffix.lower()
     if suf in JSON_SUFFIXES:
         repeated: list[bool] = []  # a key written twice: the parsed object holds only its last value
 
@@ -548,7 +642,7 @@ def _scrub_file(f: Path) -> None:
         try:
             obj = json.loads(text, object_pairs_hook=pairs)
         except (ValueError, RecursionError):
-            return  # leave unparseable JSON as is rather than corrupt it (ingest parks it with a message)
+            return ""  # leave unparseable JSON as is rather than corrupt it (ingest parks it with a message)
         clean_obj = redact_json(obj, keep_surrogates=True)
         # a repeated key's earlier value is in the text alone, unseen by the scrub: the file as every reader parses it
         same_text = clean_obj == obj and not repeated
@@ -568,35 +662,43 @@ def _scrub_file(f: Path) -> None:
         clean = redact_evidence(text) if evidence_text else redact(text)
         if suf in {".txt", ".log", ".md"} or evidence_text:  # a bug draft or evidence text may quote a request body too
             clean = redact_json_text(clean)
-    if clean != text:
-        st = f.stat()
-        # write + rename: a hook killed mid-write can't leave a truncated draft; a fresh temp file (O_EXCL), so a
-        # planted .<name>.scrub link can't redirect the write outside qa-out
-        fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f".{f.name}.", suffix=".scrub")
-        try:
-            lenient = suf in LENIENT_SUFFIXES  # its stray bytes back as they were
-            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape" if lenient else "replace") as fh:
-                fh.write(clean)
-            os.chmod(tmp, st.st_mode & 0o7777)
-            os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))  # keep the run's finish time for late-ingest ordering
-            if not same(f.stat()):  # an explorer rewrote it meanwhile: keep its write, the next hook scrubs that
-                Path(tmp).unlink()
-                return
-            os.replace(tmp, f)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+    if clean == text:
+        return _sha1(raw) if suf in JSON_SUFFIXES else ""
+    import tempfile  # here: only a file the scrub changes is written (start-up time of every other call: #207)
+
+    st = f.stat()
+    # write + rename: a hook killed mid-write can't leave a truncated draft; a fresh temp file (O_EXCL), so a
+    # planted .<name>.scrub link can't redirect the write outside qa-out
+    fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f".{f.name}.", suffix=".scrub")
+    lenient = suf in LENIENT_SUFFIXES  # its stray bytes back as they were
+    data = clean.encode("utf-8", errors="surrogateescape" if lenient else "replace")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, st.st_mode & 0o7777)
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))  # keep the run's finish time for late-ingest ordering
+        if not same(f.stat()):  # an explorer rewrote it meanwhile: keep its write, the next hook scrubs that
+            Path(tmp).unlink()
+            return ""
+        os.replace(tmp, f)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return _sha1(data) if suf in JSON_SUFFIXES else ""
 
 
-def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None, held: Held | None = None) -> None:
+def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None, held: Held | None = None) -> set[str]:
     """Scrub text files under root (a project's qa-out) changed since the last scrub (also folders without a run
     file), oldest first,
     for at most `budget` seconds per call: a large backlog (an upgrade, weeks of runs) must not push the Stop hook
     past its timeout, which would leave the stamp unwritten and stall every turn. The stamp is the start time of the
     last complete pass, or "<mtime> <path>" of the last file done when a pass stopped early (an exact cursor: a copied
     qa-out has thousands of files with one mtime). `stamp`: where it is kept, root/.scrubbed unless given; `held`: as
-    scrub_file's."""
+    scrub_file's. Returns the sha1s of the JSON files' bytes this pass left clean (scrub_file)."""
+    import tempfile  # here: only the hook's pass writes the stamp (start-up time of every other call: #207)
+
     stamp = root / ".scrubbed" if stamp is None else stamp
+    clean: set[str] = set()
     try:
         stamped, _, cursor = stamp.read_text(encoding="utf-8").partition(" ")
         since = float(stamped)
@@ -629,7 +731,8 @@ def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None, held:
         if done is not None and time.time() - started > budget:
             break
         try:
-            scrub_file(Path(name), held)
+            if sha1 := scrub_file(Path(name), held):
+                clean.add(sha1)
         except (OSError, RecursionError, UnicodeError):  # one odd file must not stop every ingest
             pass
         done = (mtime, name)
@@ -648,3 +751,4 @@ def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None, held:
             raise
     except OSError:
         pass
+    return clean

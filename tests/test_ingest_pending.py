@@ -392,6 +392,21 @@ class IngestPending(MemBase):
         self.con = core.connect()
         self.assertNotIn("eyJhbGci", " ".join(r[0] for r in self.con.execute("SELECT text FROM facts")))
 
+    def test_a_new_run_file_is_redacted_once(self):
+        """#206: the Stop hook's scrub redacted a new run file, then ingest redacted the same clean bytes again (2.7 s
+        for a 3 MB file). What the scrub left clean is read as it is; what it masked is masked in memory too."""
+        out = Path(self.tmp.name) / "qa-out" / "a"
+        out.mkdir(parents=True)
+        secret = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghijk"
+        runfile(out).write_text(json.dumps(run(facts=[{"kind": "note", "text": f"login sets {secret}"}])))
+        self.con.close()
+        with mock.patch.object(ingest.scrub, "redact_json", wraps=ingest.scrub.redact_json) as redact_json:
+            self.assertEqual(ingest.ingest_pending(out.parent), 1)
+        self.con = core.connect()
+        whole = [c for c in redact_json.call_args_list if isinstance(c.args[0], dict) and "facts" in c.args[0]]
+        self.assertEqual(len(whole), 1)  # the run file as a whole, not its parts redact_json reads in turn
+        self.assertNotIn("eyJhbGci", " ".join(r[0] for r in self.con.execute("SELECT text FROM facts")))
+
     def test_run_json_in_data_with_drafts_in_bugs(self):
         d = self.rundir(plan=PLAN, runs=[("form", RUN_FORM)])
         (d / "bugs/BUG-1.md").write_text("draft")

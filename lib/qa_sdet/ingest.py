@@ -885,10 +885,10 @@ def ingest_pending(
     root = _tree(root)
     if not root.is_dir() or root.is_symlink():
         return 0
-    if only is None:
-        scrub.scrub_tree(root, held=run_folder.write_lock)
+    if only is None:  # the files it leaves clean are read below as they are, never redacted twice (#206)
+        clean = scrub.scrub_tree(root, held=run_folder.write_lock)
     else:
-        scrub.scrub_file(Path(only), run_folder.write_lock)
+        clean = {scrub.scrub_file(Path(only), run_folder.write_lock)} - {""}
     if not (
         todo := pending(root, only, include_codemaps=include_codemaps, held_cooldown=held_cooldown)
     ):  # the common case on every stop: nothing new, so no DB, no lock
@@ -914,7 +914,7 @@ def ingest_pending(
             return 0
         con = core.connect()
         try:
-            return _ingest_files(con, todo, known)
+            return _ingest_files(con, todo, known, clean)
         finally:
             con.close()
 
@@ -1279,7 +1279,19 @@ def _moved(heads: str) -> str:
     return next((r for r, h in was.items() if now.get(r, {}).get("head") != h), "")
 
 
-def _ingest_files(con, todo: list[Pending], known: Known | None = None):
+_SURROGATE_ESCAPE_RE = re.compile(rb"\\u[dD][89abcdefABCDEF]")  # a lone surrogate's JSON escape: redact_json drops it
+
+
+def _read_json(data: bytes, clean: set[str], digest: str):
+    """A run file or code map as ingest stores it: redact_json's, unless the scrub left these very bytes clean
+    (scrub_tree's sha1s) and no surrogate escape is in them, which redact_json makes SQLite-safe (#206: a new run file
+    was redacted twice in one Stop hook)."""
+    doc = json.loads(data)
+    return doc if digest in clean and not _SURROGATE_ESCAPE_RE.search(data) else scrub.redact_json(doc)
+
+
+def _ingest_files(con, todo: list[Pending], known: Known | None = None, clean: set[str] | None = None):
+    clean = clean or set()
     n = 0
     root_cache: dict[tuple[str, ...], list[str]] = {}
     for idx, p in enumerate(todo):
@@ -1318,13 +1330,13 @@ def _ingest_files(con, todo: list[Pending], known: Known | None = None):
                     trace_note = f"skipped ({reason})"
                     LAST_SUMMARY["skipped"] = LAST_SUMMARY.get("skipped", 0) + 1
             elif f.name.startswith("code-map-"):
-                cm = scrub.redact_json(json.loads(data))
+                cm = _read_json(data, clean, digest)
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)
                 dropped_note = str(dropped) if dropped else ""
                 if f.parent.name == "init":
                     _log_codemap(f, cm, dropped)
             else:
-                doc = scrub.redact_json(json.loads(data))
+                doc = _read_json(data, clean, digest)
                 ingest(con, doc, ts, f.parent, f.resolve())  # also files the mtime-based scrub skipped
                 _log_feedback(doc, f)
                 _store_extras(con, doc, f, ts, known)
