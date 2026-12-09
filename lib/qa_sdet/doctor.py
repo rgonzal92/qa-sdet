@@ -860,10 +860,21 @@ def _check_plugin_log(out, ctx):
             "qa-mem plugin-log analyze (recurring_session_expiry says why)",
         )
     if len(denied) >= 3:  # one or two: the user said no
-        out.note(
-            f"plugin log: Claude Code denied {len(denied)} qa-sdet call(s) in the last 7 days",
-            "qa-mem setup-permissions --apply (auto mode)",
-        )
+        said = f"plugin log: Claude Code denied {len(denied)} qa-sdet call(s) in the last 7 days"
+        if _allow_rules_in_place():  # the classifier's own calls: no allow rule clears them
+            out.note(f"{said}, with every qa-sdet allow rule in place", "qa-mem plugin-log show --type denial")
+        else:
+            out.note(said, "qa-mem setup-permissions --apply (auto mode)")
+
+
+def _allow_rules_in_place() -> bool:
+    """Whether ~/.claude/settings.json allows every PERMISSION_RULES entry (False when unreadable)."""
+    try:
+        allow = json.loads(Path(os.path.expanduser("~/.claude/settings.json")).read_text(encoding="utf-8"))
+        allow = allow["permissions"]["allow"]
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+    return isinstance(allow, list) and all(r in allow for r in PERMISSION_RULES)
 
 
 def _size(n):

@@ -46,6 +46,21 @@ def _ticket_plan(cases, items=(), reviewed=True, key="PROJ-900"):
     }
 
 
+class LiveEffectReading(unittest.TestCase):
+    def test_a_task_created_and_run_during_the_run_is_a_live_effect(self):
+        """A scheduled task the run creates and runs, or a command sent to a controller, is a live device effect: its
+        window stays (found in real use: read as a saved-record change, the lint said to drop the window)."""
+        for text in (
+            "Create and run a scheduled task that sends a clock command to the controller",
+            "Add and execute a schedule task on group A",
+            "Send a clock command to the controller",
+        ):
+            self.assertTrue(precheck.is_live_device_effect(text), text)
+            self.assertFalse(precheck.is_non_due_saved_record_change(text), text)
+        for text in ("Create a scheduled task (not due during the run)", "Edit the schedule record", "Delete the rule"):
+            self.assertTrue(precheck.is_non_due_saved_record_change(text), text)
+
+
 def _check_like(patch):
     """The plan lint's `reads like a live check` warnings for a resolution plan's approval patch."""
     item = {"id": "APR-1", "kind": "operational", "summary": "Resolution", "target": patch["target"],

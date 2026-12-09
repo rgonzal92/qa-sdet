@@ -645,6 +645,29 @@ class ApprovalScope(Base):
         rules = RULES + "\n- Do not open the edit dialog on shared receivers."
         self.assertEqual(self.steps("Select an existing receiver", rules=rules), [])  # a read stays free
 
+    def test_a_ban_names_its_kind_not_a_word_it_shares(self):
+        """`commands` in `shell commands` is no live command, `disabled` in `disabled controls` no deactivation: read as
+        bans, they outranked the approval gate on live commands (found in real use)."""
+        for line in ("Never run shell commands.", "Never bypass disabled controls or force clicks.",
+                     "Do not use commands that call the API directly."):  # fmt: skip
+            with self.subTest(line):
+                self.assertEqual(plan_lint.rule_kinds("- " + line).banned, [])
+        for line, kind in (
+            ("Never send live commands to a device.", "live command"),
+            ("Never send a command to the controller.", "live command"),
+            ("Do not issue quick commands.", "live command"),
+            ("Never send commands without approval.", None),  # gated, below
+            ("Do not send any commands.", "live command"),
+            ("Never deactivate a receiver.", "deactivate or disable"),
+            ("Do not disable alarms.", "deactivate or disable"),
+        ):
+            with self.subTest(line):
+                kinds = plan_lint.rule_kinds("- " + line)
+                self.assertIn(kind or "live command", kinds.banned if kind else kinds.gated)
+        rules = "- Live commands require approval.\n- Never run shell commands or bypass disabled controls."
+        kinds = plan_lint.rule_kinds(rules)
+        self.assertEqual((kinds.gated, kinds.banned), (["live command"], []))
+
     def test_only_a_rule_that_names_opening_a_form_gates_or_bans_it(self):
         """Opening a create or edit form is free until a rule line gates or bans it; a line that names the form only
         as where another action happens (`in edit mode`) turns nothing on for it."""
@@ -860,6 +883,23 @@ class PlanLintCommand(Base):
         run_folder.plan(d).write_text(json.dumps(plan))
         _, checked, _ = cli("plan-lint", str(d), "--json")
         self.assertEqual(json.loads(checked)["component_checks"][0]["unaddressed_preconditions"], [])
+        # a precondition worded as an instruction (cancel, don't press Enter, set a field first) is conduct, not live
+        # state: no live check is asked of it; a live-state one still is, even when a step names its words
+        plan["cases"][0]["live_checks"] = []
+        plan["cases"][0]["steps"] = ["Open the timing profile tab", "Select Mode Fixed", "Click Cancel"]
+        plan["source_analysis"]["components"][0]["preconditions"] = [
+            "Target controller must have an assigned timing profile",
+            "Cancel the dialog without saving",
+            "Do not press Enter in the dialog",
+            "Set the Mode select first",
+            "Set up the controller with a timing profile",
+        ]
+        run_folder.plan(d).write_text(json.dumps(plan))
+        _, steps_json, _ = cli("plan-lint", str(d), "--json")
+        self.assertEqual(
+            json.loads(steps_json)["component_checks"][0]["unaddressed_preconditions"],
+            ["Target controller must have an assigned timing profile", "Set up the controller with a timing profile"],
+        )
 
     def test_plan_lint_surfaces_pending_and_stored_trace_memory_status(self):
         plan = json.loads(json.dumps(self.clean))

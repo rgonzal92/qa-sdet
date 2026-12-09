@@ -44,7 +44,10 @@ _DIRECT_LIVE_EFFECT_RE = re.compile(
     r"|\b(?:upload|download|push|flash|sync|resync)\w*\s+(?:to|from|on|onto)\s+(?:a\s+|the\s+)?(?:device|controller|receiver|unit|field)\b"
     r"|\b(?:device|controller|receiver|firmware)\s+(?:upload|download|sync|command)\b"
     r"|\b(?:control|operating|flash|override|manual)\s*[- ]?mode\b"
-    r"|\b(?:live\s+device\s+effect|field\s+effect|hardware\s+effect)\b",
+    r"|\b(?:live\s+device\s+effect|field\s+effect|hardware\s+effect)\b"
+    # a task the run creates and runs, and a command sent to a device (found in real use: read as a saved record)
+    r"|\b(?:create|add)\w*\s+and\s+(?:run|execute|trigger|fire)\w*\s+(?:an?\s+|the\s+)?(?:scheduled?\s+)?(?:task|schedule|job)s?\b"
+    r"|\bcommands?\s+(?:to|on)\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)s?\b",
     re.I,
 )
 _DUE_DURING_RUN_RE = re.compile(

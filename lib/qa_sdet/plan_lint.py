@@ -174,8 +174,9 @@ ONE_TARGET_RE = re.compile(
     re.I,
 )
 ACTION_KINDS = {  # a rule-gated kind of action: (how a rule line names it, how a cleaned step does it)
-    "deactivate or disable": (
-        r"\b(?:deactivat|disabl)\w*",
+    "deactivate or disable": (  # the verb, never `disabled` describing a control (`bypass disabled controls`)
+        r"\b(?:deactivat\w*|disabl(?:e|es|ing)\b)"
+        r"|\bdisabled\b(?!\s+(?:controls?|buttons?|fields?|inputs?|states?|elements?|options?|tabs?|links?|items?)\b)",
         r"\b(?:deactivate|disable)\b|\bset\s+enabled\s+to\s+off\b|\bturn\s+off\b",
     ),
     "export": (r"\bexport\w*", r"\bexport(?:s|ed|ing)?\b"),
@@ -184,8 +185,10 @@ ACTION_KINDS = {  # a rule-gated kind of action: (how a rule line names it, how 
         r"\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|message)s?\b",
     ),
     "sync": (r"\b(?:re)?sync\w*|\bsynchroni[sz]\w*", r"\b(?:resync|synchronize|sync)\b"),
-    "live command": (
-        r"\bcommands?\b",
+    "live command": (  # a command to a device, never any `commands` (`shell commands` is none)
+        r"\b(?:live|quick|device|field|control|controller|direct)\s+commands?\b"
+        r"|\bcommands?\s+(?:to|on)\s+(?:an?\s+|the\s+|any\s+)?(?:devices?|controllers?|receivers?|units?|field)\b"
+        r"|\b(?:send|issue|dispatch)\w*\s+(?:(?!shell\b|terminal\b|cli\b|sql\b|git\b)\w+\s+){0,2}commands?\b",
         r"\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b",
     ),
     "delete or remove": (r"\b(?:delet|remov)\w*", r"\b(?:delete|remove)\b"),
@@ -792,6 +795,13 @@ def _texts_of(raw: object) -> list[str]:
     return out
 
 
+INSTRUCTION_RE = re.compile(  # a precondition worded as what to do or not do, not as a state the app is in
+    r"\s*(?:cancel|close|leave|exit|set(?!\s+up\b)|select|choose|pick|click|press|open|fill|enter|type|wait|avoid|never"
+    r"|do\s+not|don'?t)\b",
+    re.I,
+)
+
+
 def _precond_addressed(precond: str, corpus_words: set[str]) -> bool:
     if not corpus_words:
         return False
@@ -851,7 +861,9 @@ def _component_checks(
                 and not any(core.same_page(route, cr) for cr in case_routes)
             ):
                 continue
-            unaddr = [p for p in preconds if not _precond_addressed(p, corpus_words)]
+            unaddr = [  # an instruction (cancel, never press Enter) is conduct the explorer follows, not state to check
+                p for p in preconds if not INSTRUCTION_RE.match(p) and not _precond_addressed(p, corpus_words)
+            ]
             checks.append(
                 {
                     "component": workspace.flat(comp.get("component")) or "Component",

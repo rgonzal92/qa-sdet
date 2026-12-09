@@ -976,6 +976,17 @@ class DoctorRun(Base):
             "note plugin log: Claude Code denied 3 qa-sdet call(s) in the last 7 days  -> qa-mem setup-permissions",
         ):
             self.assertIn(want, out)
+        # every allow rule in place: the classifier's own denials, which setup-permissions can't clear
+        settings = self.t / "home/.claude/settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"permissions": {"allow": list(doctor.PERMISSION_RULES)}}))
+        out = self.run_doctor()[1]
+        self.assertIn(
+            "note plugin log: Claude Code denied 3 qa-sdet call(s) in the last 7 days, with every qa-sdet allow rule "
+            "in place  -> qa-mem plugin-log show --type denial",
+            out,
+        )
+        self.assertNotIn("denied 3 qa-sdet call(s) in the last 7 days  -> qa-mem setup-permissions", out)
         self.assertEqual((problems, log.read_bytes()), (clean, before))
 
     def test_the_report_as_json_and_the_summary_line(self):
