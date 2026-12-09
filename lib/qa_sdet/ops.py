@@ -518,10 +518,10 @@ def _dispatch(
     # ADR 0013: before anything is written; a needed approval blocks only the dispatch that gives its cases
     given_ids = [_flat(c.get("id")) for c in given]
     plan_lint.gate(plan, run, mode, given_ids, aliases)
-    from . import approvals, workspace
+    from . import approvals, safety_rules, workspace
 
     rules_text = workspace.read_rules(core.project_of(run))
-    dropped = approvals.for_cases(plan, given_ids, aliases, rules=rules_text).dropped
+    dropped = approvals.for_cases(plan, given_ids, aliases, rules=safety_rules.parse(rules_text)).dropped
     # what the gate lets through but the plan lint still names for these cases (a write no approval names, a rule's
     # kind, a conditional step, or unbacked stop conditions in --focus): never a refusal
     warnings = [w for w in plan_lint.approval_warnings(plan, run, given_ids) if "dispatch refuses" not in w]

@@ -2,7 +2,7 @@
 before approvals are asked. Owns `.data/precheck.json` (written only through `qa-mem precheck-record` and `page-start`
 in precheck mode), coordinator-recorded `BLOCKED (blocked_by: precheck)` cases in `.data/run-precheck.json`
 (`qa-mem precheck-block`), window/TTL freshness evaluation, and the dispatch gate's live-check refusals. Imports only
-core, plan_file, run_folder, approvals, scrub and workspace."""
+core, plan_file, run_folder, approvals, safety_rules, scrub and workspace."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import approvals, core, plan_file, run_folder, scrub, workspace
+from . import approvals, core, plan_file, run_folder, safety_rules, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -36,8 +36,6 @@ SKIP_LABEL = "Skip: run read-only, accept BLOCKED"
 NO_WINDOW_LABEL = "n/a (saved-record change)"  # non-windowed config/record CRUD (GLOSSARY: Saved-record change)
 
 _IANA_TZ_RE = re.compile(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)*")
-_RULES_IANA_RE = re.compile(r"\b([A-Za-z]+/[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)?)\b")
-_RULES_TZ_LABEL_RE = re.compile(r"\b(?:time\s*zone|tz)\s*[:=]\s*([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*)\b", re.I)
 _DIRECT_LIVE_EFFECT_RE = re.compile(
     r"\b(?:quick|live|direct|field|device)\s+commands?\b"
     r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:quick|live|device|control)\s+commands?\b"
@@ -86,7 +84,6 @@ _ISO_TS_RE = re.compile(
 )
 _ISO_SEP_RE = re.compile(r"^(?:to|through|until|and|[-–—/]|[.]{2})$", re.I)
 _TRAILING_OFFSET_RE = re.compile(r"^\s*(Z|UTC|[+-]\d{2}:?\d{2})(?![:\d])", re.I)
-_RULE_CLOCK_RANGE_RE = re.compile(r"\b(\d{1,2}:\d{2})\s*(?:to|and|[-–—]|through)\s*(\d{1,2}:\d{2})\b", re.I)
 _DATE_CLOCK_RANGE_RE = re.compile(
     r"(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2})\s*(?:to|[-–—]|through)\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?",
     re.I,
@@ -103,30 +100,6 @@ _ALWAYS_BUSY_RE = re.compile(
     r"\b(?:always(?:[- ]due)?|all[- ]day|24\s*/\s*7|continuous(?:ly)?|non[- ]?stop|every\s+(?:minute|second|5\s*min)|"
     r"no\s+(?:free|open|clear|task[- ]free)\s+(?:window|slot)|targets?\s+[^.;]{0,60}\s+all[- ]day|"
     r"runs?\s+(?:24\s*hours?|all[- ]day|continuously)|entire\s+day)\b",
-    re.I,
-)
-_BLACKOUT_LINE_RE = re.compile(
-    r"\b(?:no|avoid|do\s+not|don'?t|never|blackout|freeze|forbid\w*|prohibit\w*)\b[^.;\n]*?"
-    r"(\d{1,2}:\d{2})\s*(?:to|and|[-–—]|through)\s*(\d{1,2}:\d{2})",
-    re.I,
-)
-_ALLOWED_HOURS_RE = re.compile(
-    r"\b(?:between|from|allowed|permitted|window|hours?|only\s+(?:between|from|during))\b[^.;\n]*?"
-    r"(\d{1,2}:\d{2})\s*(?:to|and|[-–—]|through)\s*(\d{1,2}:\d{2})",
-    re.I,
-)
-_NO_BEFORE_RE = re.compile(r"\b(?:no|do\s+not|don'?t|never)\b[^.;\n]*?\bbefore\s+(\d{1,2}:\d{2})\b", re.I)
-_NO_AFTER_RE = re.compile(r"\b(?:no|do\s+not|don'?t|never)\b[^.;\n]*?\bafter\s+(\d{1,2}:\d{2})\b", re.I)
-_ONLY_AFTER_RE = re.compile(r"\bonly\s+after\s+(\d{1,2}:\d{2})\b", re.I)
-_ONLY_BEFORE_RE = re.compile(r"\bonly\s+before\s+(\d{1,2}:\d{2})\b", re.I)
-_MAX_DUR_RE = re.compile(
-    r"\b(?:at\s+most|max(?:imum)?|up\s+to|no\s+longer\s+than|<=?)\s*(\d+)\s*(min(?:ute)?s?|h(?:our)?s?)\b",
-    re.I,
-)
-_MIN_DUR_RE = re.compile(r"\b(?:at\s+least|min(?:imum)?)\s*(\d+)\s*(min(?:ute)?s?|h(?:our)?s?)\b", re.I)
-_WEEKDAYS_RE = re.compile(
-    r"\b(?:weekdays?\s+only|monday\s*(?:to|through|[-–—])\s*friday|mon\s*[-–—]\s*fri|"
-    r"no\s+weekends?|business\s+days?\s+only)\b",
     re.I,
 )
 _ENTITY_HINT_RE = re.compile(
@@ -207,19 +180,6 @@ class RecordInput:
     timezone: str = ""
 
 
-@core.record
-class WindowRules:
-    """Time-window constraints extracted from `qa-rules.md` for `compute_window`."""
-
-    allowed_start: tuple[int, int] | None = None
-    allowed_end: tuple[int, int] | None = None
-    blackouts: tuple[tuple[tuple[int, int], tuple[int, int]], ...] = ()
-    max_minutes: int | None = None
-    min_minutes: int | None = None
-    weekdays_only: bool = False
-    notes: tuple[str, ...] = ()
-
-
 def load_zone(name: str) -> ZoneInfo | None:
     """Load an IANA timezone via stdlib `zoneinfo.ZoneInfo`, or None when invalid/unknown."""
     s = workspace.flat(name)
@@ -229,21 +189,6 @@ def load_zone(name: str) -> ZoneInfo | None:
         return ZoneInfo(s)
     except (ZoneInfoNotFoundError, KeyError, ValueError):
         return None
-
-
-def extract_rules_timezone(rules: str) -> str:
-    """First valid IANA timezone named in `qa-rules.md` (either `Area/Location` or `timezone: <IANA>`), or ''."""
-    for raw in rules.splitlines():
-        line = workspace.flat(plan_file.RULE_BULLET_RE.sub("", raw))
-        if not line:
-            continue
-        for m in _RULES_TZ_LABEL_RE.finditer(line):
-            if zi := load_zone(m.group(1)):
-                return zi.key
-        for m in _RULES_IANA_RE.finditer(line):
-            if zi := load_zone(m.group(1)):
-                return zi.key
-    return ""
 
 
 def resolve_timezone(
@@ -266,7 +211,7 @@ def resolve_timezone(
     conf = core.config() if cfg is None else cfg
     if isinstance(conf, dict) and (cfg_tz := workspace.flat(conf.get("timezone"))) and (zi := load_zone(cfg_tz)):
         return zi, zi.key
-    if rules and (r_tz := extract_rules_timezone(rules)) and (zi := load_zone(r_tz)):
+    if rules and (r_tz := safety_rules.parse(rules).timezone) and (zi := load_zone(r_tz)):
         return zi, zi.key
     return None, ""
 
@@ -333,15 +278,6 @@ def _tz_from_token(tok: str | None, default_tz):
         return default_tz
 
 
-def _hm(val: str) -> tuple[int, int] | None:
-    h_s, _, m_s = val.partition(":")
-    try:
-        h, m = int(h_s), int(m_s)
-    except ValueError:
-        return None
-    return (h, m) if 0 <= h <= 23 and 0 <= m <= 59 else None
-
-
 def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | None:
     """Parse a deterministic time window from an approval parameter value into UTC `(start, end)`, or None.
     Supports ISO timestamps (`2026-12-08T14:00Z to 2026-12-08T14:15Z`), dated ranges (`2026-12-08 14:00-14:15`),
@@ -375,7 +311,7 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
         return (pts[0], pts[1]) if pts[1] >= pts[0] else None
     if m := _DATE_CLOCK_RANGE_RE.search(s):
         d1, t1, d2, t2, tz_tok = m.groups()
-        hm1, hm2 = _hm(t1), _hm(t2)
+        hm1, hm2 = safety_rules.clock_hm(t1), safety_rules.clock_hm(t2)
         if hm1 and hm2:
             tz = _tz_from_token(tz_tok, base_tz) if tz_tok else _trailing_zone(s[m.end() :], base_tz)
             try:
@@ -392,7 +328,7 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
                 return None
     if m := _CLOCK_RANGE_RE.search(s):
         t1, t2, tz_tok = m.groups()
-        hm1, hm2 = _hm(t1), _hm(t2)
+        hm1, hm2 = safety_rules.clock_hm(t1), safety_rules.clock_hm(t2)
         if hm1 and hm2:
             tz = _tz_from_token(tz_tok, base_tz) if tz_tok else _trailing_zone(s[m.end() :], base_tz)
             local_now = ref_now.astimezone(tz)
@@ -999,74 +935,6 @@ def owed_checks(run_dir: str | Path, slug: str) -> tuple[bool, list[str]]:
 
 
 # ---------- Issue C: deterministic window computation & resolution plan proposals ----------
-def _to_minutes(num: str, unit: str) -> int:
-    n = int(num)
-    return n * 60 if unit.lower().startswith("h") else n
-
-
-def parse_window_rules(rules: str) -> WindowRules:
-    """Extract time-window constraints (allowed hours, blackouts, min/max duration, weekdays-only) from `qa-rules.md`."""
-    allowed_start: tuple[int, int] | None = None
-    allowed_end: tuple[int, int] | None = None
-    blackouts: list[tuple[tuple[int, int], tuple[int, int]]] = []
-    max_min: int | None = None
-    min_min: int | None = None
-    weekdays = False
-    notes: list[str] = []
-
-    for raw in rules.splitlines():
-        line = workspace.flat(plan_file.RULE_BULLET_RE.sub("", raw))
-        if not line:
-            continue
-        matched_line = False
-        for clause in (c.strip() for c in re.split(r";|\.(?:\s+|$)", line) if c.strip()):
-            blackout_m = _BLACKOUT_LINE_RE.search(clause)
-            allowed_part = clause[: blackout_m.start()] if blackout_m else clause
-            if blackout_m:
-                for rm in _RULE_CLOCK_RANGE_RE.finditer(clause[blackout_m.start() :]):
-                    hm1, hm2 = _hm(rm.group(1)), _hm(rm.group(2))
-                    if hm1 and hm2 and hm1 != hm2:
-                        blackouts.append((hm1, hm2))
-                        matched_line = True
-            if allowed_part and (m := _ALLOWED_HOURS_RE.search(allowed_part)):
-                hm1, hm2 = _hm(m.group(1)), _hm(m.group(2))
-                if hm1 and hm2 and hm1 < hm2:
-                    allowed_start = max(allowed_start, hm1) if allowed_start else hm1
-                    allowed_end = min(allowed_end, hm2) if allowed_end else hm2
-                    matched_line = True
-            for pat in (_NO_BEFORE_RE, _ONLY_AFTER_RE):
-                if (m := pat.search(clause)) and (hm := _hm(m.group(1))):
-                    allowed_start = max(allowed_start, hm) if allowed_start else hm
-                    matched_line = True
-            for pat in (_NO_AFTER_RE, _ONLY_BEFORE_RE):
-                if (m := pat.search(clause)) and (hm := _hm(m.group(1))):
-                    allowed_end = min(allowed_end, hm) if allowed_end else hm
-                    matched_line = True
-            if m := _MAX_DUR_RE.search(clause):
-                mins = _to_minutes(m.group(1), m.group(2))
-                if mins > 0:
-                    max_min = min(max_min, mins) if max_min is not None else mins
-                    matched_line = True
-            if m := _MIN_DUR_RE.search(clause):
-                mins = _to_minutes(m.group(1), m.group(2))
-                if mins > 0:
-                    min_min = max(min_min, mins) if min_min is not None else mins
-                    matched_line = True
-            if _WEEKDAYS_RE.search(clause):
-                weekdays = matched_line = True
-        if matched_line:
-            notes.append(core.short(line, 90))
-    return WindowRules(
-        allowed_start=allowed_start,
-        allowed_end=allowed_end,
-        blackouts=tuple(blackouts),
-        max_minutes=max_min,
-        min_minutes=min_min,
-        weekdays_only=weekdays,
-        notes=tuple(notes),
-    )
-
-
 def _round_up_step(dt: datetime, step: int = WINDOW_STEP_MINUTES) -> datetime:
     tz = dt.tzinfo or UTC
     u = dt.astimezone(UTC)
@@ -1085,7 +953,7 @@ def _parse_single_clock(
     m = re.search(r"\b(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?\b", text, re.I)
     if not m:
         return None
-    hm = _hm(m.group(1))
+    hm = safety_rules.clock_hm(m.group(1))
     if not hm:
         return None
     tz = _tz_from_token(m.group(2), ref_now.tzinfo or UTC)
@@ -1174,7 +1042,7 @@ def compute_window(
     if always_reason:
         return None, f"no window possible: {always_reason}"
 
-    wr = parse_window_rules(rules)
+    wr = safety_rules.parse(rules).window
     dur_min = duration_min or DEFAULT_WINDOW_MINUTES
     if wr.max_minutes is not None:
         dur_min = min(dur_min, wr.max_minutes)
@@ -1257,8 +1125,8 @@ def compute_window(
             )
             continue
         why = f"earliest {dur_min}-min conflict-free window"
-        if wr.notes:
-            why += f" (respects qa-rules.md: {'; '.join(wr.notes[:2])})"
+        if notes := [core.short(workspace.flat(t), 90) for n, t in safety_rules.lines(rules) if n in wr.lines][:2]:
+            why += f" (respects qa-rules.md: {'; '.join(notes)})"
         if dur_min < MIN_WINDOW_MINUTES:
             why += f"; warning: {dur_min} min is under the {MIN_WINDOW_MINUTES}-min realistic explorer runtime and will likely run out"
         return _fmt_window(cand, end_local), why
@@ -1823,6 +1691,7 @@ def propose_plans(
     if not failing:
         return []
     plan_approvals = approvals.read(plan).items
+    kinds = safety_rules.parse(rule_text)
 
     # Group failing checks by matching approval item (or case id when none) so one blocker = one question (C2)
     groups: dict[str, list[CheckEval]] = {}
@@ -1838,7 +1707,7 @@ def propose_plans(
                     cid in it.cases
                     or (not it.cases and it.routes and ev.item.route and workspace.covers(it.routes, [ev.item.route]))
                 )
-                and not approvals.is_read_only_target_scope(it, plan, rule_text)
+                and not approvals.is_read_only_target_scope(it, plan, kinds)
             ),
             None,
         )

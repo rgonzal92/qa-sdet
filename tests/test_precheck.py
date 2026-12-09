@@ -859,8 +859,8 @@ class ResolutionPlansIssueC(MemBase):
         self.assertEqual(precheck.short_window_warning("2026-12-08 14:00-14:05 -06:00"), "")
 
     def test_window_math_overnight_blackouts_dst_iso_and_compound_rules(self):
-        """Regression tests for overnight blackouts, DST fall-back/spring-forward, ISO parse_window ordering,
-        reversed explicit dates, semicolon-separated rules, and multiple blackouts per line."""
+        """Regression tests for overnight blackouts, DST fall-back/spring-forward, ISO parse_window ordering and
+        reversed explicit dates (semicolon-separated rules and multiple blackouts per line: test_safety_rules)."""
         # 1. Overnight blackout (22:00-06:00) carried over from yesterday blocks 02:00 -> jumps to 06:00
         win_night, _ = precheck.compute_window(
             [], rules="- Blackout 22:00-06:00.", now=datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
@@ -913,14 +913,6 @@ class ResolutionPlansIssueC(MemBase):
         )
         self.assertIsNone(precheck.parse_window("2026-12-09 14:00 to 2026-12-08 14:15 UTC", ref))
         self.assertIsNone(precheck.parse_window("2026-12-08 14:00 to 2026-12-08 13:00 UTC", ref))
-
-        # 5. parse_window_rules: semicolon clauses AND multiple blackouts on one line
-        wr_semi = precheck.parse_window_rules("- Allowed hours 08:00-17:00; avoid 12:00-13:00")
-        self.assertEqual(wr_semi.allowed_start, (8, 0))
-        self.assertEqual(wr_semi.allowed_end, (17, 0))
-        self.assertEqual(wr_semi.blackouts, (((12, 0), (13, 0)),))
-        wr_multi = precheck.parse_window_rules("- No testing 07:00-09:00 and 16:00-18:00")
-        self.assertEqual(wr_multi.blackouts, (((7, 0), (9, 0)), ((16, 0), (18, 0))))
 
     def test_fill_parameters_pause_win_sibling_pending_and_regex_guards(self):
         """Regression tests for _fill_parameters overwrites, immediate pause_win without alt slot in window param,

@@ -26,6 +26,7 @@ from . import (
     report_sections,
     results,
     run_folder,
+    safety_rules,
     scrub,
     signals,
     workspace,
@@ -278,7 +279,7 @@ def _head_blocks(rep: Report, open_qs):
     if rep.kind in ("analysis", "plan"):
         return _plan_head(rep, open_qs) + _plan_post(rep)
     blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
-    rules = workspace.read_rules(core.project_of(rep.folder.run_dir))
+    rules = safety_rules.read(rep.folder.run_dir)
     may = approvals.for_cases(
         rep.folder.plan, None, rules=rules
     ).may_change  # plan-wide: the handoff reports the whole folder

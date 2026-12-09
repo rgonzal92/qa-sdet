@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import approvals, brief_format, codemap, core, impact_map, plan_file, precheck, run_folder
+from . import approvals, brief_format, codemap, core, impact_map, plan_file, precheck, run_folder, safety_rules
 from .workspace import LINE_CHARS, read_rules
 from .workspace import flat as _flat
 
@@ -87,7 +87,7 @@ def _approved(job: Job) -> approvals.Scoped:
     """What the plan's run approvals say for the given cases on this page: the gate read the same answer
     (approvals.for_cases)."""
     return approvals.for_cases(
-        job.plan, [_flat(c.get("id")) for c in job.given], job.routes, rules=read_rules(core.project_of(job.run))
+        job.plan, [_flat(c.get("id")) for c in job.given], job.routes, rules=safety_rules.read(job.run)
     )
 
 

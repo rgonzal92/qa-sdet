@@ -9,7 +9,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import approvals, core, impact_map, md, plan_file, precheck, results, run_folder, saved_walk, workspace
+from . import (
+    approvals,
+    core,
+    impact_map,
+    md,
+    plan_file,
+    precheck,
+    results,
+    run_folder,
+    safety_rules,
+    saved_walk,
+    workspace,
+)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -55,8 +67,7 @@ def refusals(
     read), then its run approvals not yet decided for the cases given (approvals.for_cases, the answer the brief's
     MAY CHANGE reads too), then missing, failed or stale live checks (precheck.refusals)."""
     impact = impact or impact_map.read(plan, None, run_dir)
-    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
-    approved = approvals.for_cases(plan, given_ids, routes, rules=rules)
+    approved = approvals.for_cases(plan, given_ids, routes, rules=safety_rules.read(run_dir))
     live = precheck.refusals(plan, run_dir, given_ids) if run_dir is not None else []
     unassumed = unassumed_question_refusals(plan, given_ids)
     return (
@@ -134,89 +145,20 @@ PICK_RE = re.compile(  # a record the run would pick itself
 )
 SECOND_WORD_RE = re.compile(r"\b(?:second|two|compare\w*|variants?)\b", re.I)  # test data that plans for a second one
 FIXTURE_RE = re.compile(r"qa-sdet-[\w-]*\w")
-# qa-rules.md read by kind (ADR 0007): each check below runs only when a rule line declares its kind, and a warning
-# names that kind, never the rule's words (they would reach the plugin log)
-RULE_BULLET_RE = plan_file.RULE_BULLET_RE
-WINDOW_RE = re.compile(r"\b(?:window|interval|time\s*range|duration|time\s*slot)s?\b", re.I)
-LIMIT_RE = re.compile(
-    r"\b(?:earliest|shortest|fastest|nearest|soonest|minimum|minimal|limit\w*|only|must|never|do\s+not|don'?t|avoid"
-    r"|restrict\w*)\b",
-    re.I,
-)
-CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:to|[-–—]|through)\s*\d{1,2}:\d{2}\b", re.I)
-BAN_RE = plan_file.BAN_RE
-APPROVAL_RE = plan_file.APPROVAL_RE
-CONDITIONAL_RULE_RE = plan_file.CONDITIONAL_RULE_RE
-_AN_APPROVAL = r"(?:an?\s+|any\s+|the\s+|prior\s+|explicit\s+|user(?:'?s)?\s+)*(?:approv\w*|permission)"
-# an approval a rule line waives rather than asks for (`needs no approval`, `does not require approval`): dropped
-# before the line is read, so its `not` bans nothing and its `approval` gates nothing (found in real use: `allowed
-# without approval` read as a gate made the lint ask for an approval the rules had just waived)
-WAIVED_RE = re.compile(
-    rf"\b(?:do(?:es)?\s+not|don'?t|doesn'?t|never)\s+(?:need|require)s?\s+{_AN_APPROVAL}"
-    rf"|\b(?:needs?|requires?)\s+no\s+{_AN_APPROVAL}"
-    rf"|\bno\s+{_AN_APPROVAL}\s+(?:is\s+)?(?:needed|required|necessary)\b"
-    rf"|\b{_AN_APPROVAL}\s+(?:is\s+not|isn'?t|is\s+never)\s+(?:needed|required|necessary)\b",
-    re.I,
-)
-# the same waiver said as a permission (`allowed without approval`, `may export without asking`): only in a line with
-# no ban and no negation, where `never X without approval` and `not allowed without approval` are gates
-NEGATED_RE = re.compile(r"\b(?:not|never|no|nor)\b|n't\b", re.I)
-ALLOWED_WITHOUT_RE = re.compile(
-    rf"\b(?:allowed|permitted|fine|ok(?:ay)?|free|can|may)\b[^.;]{{0,40}}?\bwithout\s+(?:asking\b|{_AN_APPROVAL})",
-    re.I,
-)
-# a condition left in a waiver's line (`... unless it holds personal data`, `... if under 100 rows`): the line still asks
-WAIVER_LIMIT_RE = re.compile(r"\b(?:unless|except|if|when|only|but)\b", re.I)
-ONE_TARGET_RE = re.compile(
-    r"\b(?:only|single|one|dedicated|default|approved)\s+(?:\w+\s+){0,2}?(?:device|target|record|receiver|controller"
-    r"|unit|tenant|site)s?\b|\btarget\s*scope\b|\bbeyond\s+the\s+default\b|\bother\s+(?:device|record|target|receiver"
-    r"|user)s?\b",
-    re.I,
-)
-ACTION_KINDS = {  # a rule-gated kind of action: (how a rule line names it, how a cleaned step does it)
-    "deactivate or disable": (  # the verb, never `disabled` describing a control (`bypass disabled controls`)
-        r"\b(?:deactivat\w*|disabl(?:e|es|ing)\b)"
-        r"|\bdisabled\b(?!\s+(?:controls?|buttons?|fields?|inputs?|states?|elements?|options?|tabs?|links?|items?)\b)",
-        r"\b(?:deactivate|disable)\b|\bset\s+enabled\s+to\s+off\b|\bturn\s+off\b",
-    ),
-    "export": (r"\bexport\w*", r"\bexport(?:s|ed|ing)?\b"),
+# qa-rules.md read by kind (ADR 0007, safety_rules): each rule check below runs only when a rule line declares its kind,
+# and a warning names that kind and its line, never the rule's words (they would reach the plugin log)
+CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:to|[-–—]|through)\s*\d{1,2}:\d{2}\b", re.I)  # a clock window a step sets
+STEP_KINDS = {  # how a cleaned step does each of safety_rules.ACTION_KINDS (a rule line's names for them are there)
+    "deactivate or disable": r"\b(?:deactivate|disable)\b|\bset\s+enabled\s+to\s+off\b|\bturn\s+off\b",
+    "export": r"\bexport(?:s|ed|ing)?\b",
     "outbound email, SMS or notification": (
-        r"\b(?:e-?mail|sms|text\s+message|notification)s?\b",
-        r"\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|message)s?\b",
+        r"\bsend\s+(?:an?\s+|the\s+)?(?:email|e-mail|sms|text|notification|alert|message)s?\b"
     ),
-    "sync": (r"\b(?:re)?sync\w*|\bsynchroni[sz]\w*", r"\b(?:resync|synchronize|sync)\b"),
-    "live command": (  # a command to a device, never any `commands` (`shell commands` is none)
-        r"\b(?:live|quick|device|field|control|controller|direct)\s+commands?\b"
-        r"|\bcommands?\s+(?:to|on)\s+(?:an?\s+|the\s+|any\s+)?(?:devices?|controllers?|receivers?|units?|field)\b"
-        r"|\b(?:send|issue|dispatch)\w*\s+(?:(?!shell\b|terminal\b|cli\b|sql\b|git\b)\w+\s+){0,2}commands?\b",
-        r"\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b",
-    ),
-    "delete or remove": (r"\b(?:delet|remov)\w*", r"\b(?:delete|remove)\b"),
-    # free while no rule names it (ADR 0007); a step of it is read from the steps as written (_has_kind), not this
-    "open a create or edit form": (  # the form as what a line gates, never as where another action happens (`in`)
-        r"\b(?:open|enter|click)\w*\s+(?:an?\s+|the\s+|any\s+|into\s+|on\s+)?['\"]?(?:edit|create)\b"
-        r"|(?<!\bin )(?<!\bin an )(?<!\bin a )(?<!\bin the )(?<!\binside )(?<!\bwithin )"
-        r"\b(?:edit|create)(?:\s*/\s*(?:edit|create))?\s+(?:mode|forms?|dialogs?|modals?|drawers?|wizards?)\b",
-        approvals.OPEN_EDIT_FORM_RE.pattern,
-    ),
+    "sync": r"\b(?:resync|synchronize|sync)\b",
+    "live command": r"\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b",
+    "delete or remove": r"\b(?:delete|remove)\b",
+    safety_rules.FORM_KIND: approvals.OPEN_EDIT_FORM_RE.pattern,  # read from the steps as written (_has_kind)
 }
-FORM_KIND = "open a create or edit form"
-# the ACTION_KINDS that change no data, whose approval a rule may waive: the others change data or a device, which the
-# explorer does only under a MAY CHANGE line, so a waiver can't spare their ask
-NO_DATA_CHANGE = ("export",)
-
-
-@core.record
-class RuleKinds:
-    """What a project's qa-rules.md declares, by kind only (rule_kinds): the plan lint's rule checks it turns on."""
-
-    clock: bool  # a rule limits time windows (`the shortest window`, `08:00 only`)
-    banned: list[str]  # the ACTION_KINDS a rule bans, no approval allowing it
-    gated: list[str]  # the ACTION_KINDS a rule allows only with an approval
-    allowed: list[str]  # the NO_DATA_CHANGE kinds a rule waives approval for, no other rule gating or banning them
-    read: dict[int, list[str]]  # each line that turned a check on (counted from the first line with text): its kinds
-    one_target: bool  # a rule keeps actions on a default or dedicated target
-    view_ban: bool = False  # a rule explicitly forbids viewing/reading beyond a target (otherwise reads are free)
 
 
 @core.record
@@ -233,45 +175,7 @@ class CaseRead:
     test_data: str  # its ticket's test data, as one line
 
 
-def rule_kinds(rules: str) -> RuleKinds:
-    """The kinds of rule qa-rules.md (its text, workspace.read_rules) declares, each line read alone, its bullet or
-    heading mark dropped. Plain Markdown, no format of its own: a rule worded otherwise turns no check on, and the run's
-    approval review still reads the file itself."""
-    kinds = RuleKinds(False, [], [], [], {}, False, False)
-    for n, raw in enumerate(rules.splitlines(), 1):
-        plain = RULE_BULLET_RE.sub("", raw)
-        line = WAIVED_RE.sub(" ", plain)
-        line = line if BAN_RE.search(line) or NEGATED_RE.search(line) else ALLOWED_WITHOUT_RE.sub(" ", line)
-        limited = line != plain and bool(WAIVER_LIMIT_RE.search(line))
-        waived = [
-            k for k in NO_DATA_CHANGE if line != plain and not limited and re.search(ACTION_KINDS[k][0], plain, re.I)
-        ]
-        kinds.allowed += [k for k in waived if k not in kinds.allowed]
-        clock = bool(WINDOW_RE.search(line) and LIMIT_RE.search(line))
-        one = bool(ONE_TARGET_RE.search(line))
-        view = bool(approvals.EXPLICIT_VIEW_BAN_RE.search(line))
-        kinds.clock, kinds.one_target, kinds.view_ban = (
-            kinds.clock or clock,
-            kinds.one_target or one,
-            kinds.view_ban or view,
-        )
-        marks = ["clock limit"] * clock + ["one target"] * one + ["view ban"] * view + [f"allowed: {k}" for k in waived]
-        ban = bool(BAN_RE.search(line))
-        ask = bool(APPROVAL_RE.search(line) or limited or (ban and CONDITIONAL_RULE_RE.search(line)))
-        for label, (said, _) in ACTION_KINDS.items():
-            if not re.search(said, line, re.I) or not (ban or ask):
-                continue
-            mine = kinds.gated if ask else kinds.banned
-            marks.append(f"{'gated' if ask else 'banned'}: {label}")
-            mine += [label] * (label not in mine)
-        if marks:
-            kinds.read[n] = marks
-    kinds.gated = [g for g in kinds.gated if g not in kinds.banned]  # a hard ban outranks an approval
-    kinds.allowed = [a for a in kinds.allowed if a not in kinds.gated + kinds.banned]  # so does any gate
-    return kinds
-
-
-def _cited(kinds: RuleKinds, mark: str) -> str:
+def _cited(kinds: safety_rules.RuleKinds, mark: str) -> str:
     """` line 9` or ` lines 9, 27`: where qa-rules.md turned the check `mark` on, for the warning that names the rule
     (the reader checks that line says so: a rule the lint misread is reworded, never obeyed)."""
     at = [str(n) for n, marks in kinds.read.items() if mark in marks]
@@ -280,9 +184,9 @@ def _cited(kinds: RuleKinds, mark: str) -> str:
 
 def _write_cue(case: CaseRead, allowed: list[str]) -> str:
     """The first change a case's steps make, as written (lower case), or ''; none of the kinds qa-rules.md lets the run
-    do without approval (`allowed`, RuleKinds). A create/edit form opened and cancelled is no change
-    (approvals.write_cue): only a rule that gates or bans opening one names it (FORM_KIND)."""
-    return approvals.write_cue(case.steps, [ACTION_KINDS[a][1] for a in allowed])
+    do without approval (`allowed`, safety_rules.RuleKinds). A create/edit form opened and cancelled is no change
+    (approvals.write_cue): only a rule that gates or bans opening one names it (safety_rules.FORM_KIND)."""
+    return approvals.write_cue(case.steps, [STEP_KINDS[a] for a in allowed])
 
 
 def _open_form_cue(case: CaseRead) -> str:
@@ -298,18 +202,18 @@ def _open_form_cue(case: CaseRead) -> str:
     return ""
 
 
-def _case_acts(case: CaseRead, kinds: RuleKinds) -> bool:
+def _case_acts(case: CaseRead, kinds: safety_rules.RuleKinds) -> bool:
     """Whether `case` mutates data (as opposed to pure read-only inspection), beyond what qa-rules.md lets the run do
     without approval, or opens a create/edit form where a rule gates or bans that."""
-    formed = FORM_KIND in kinds.gated + kinds.banned and _open_form_cue(case)
+    formed = safety_rules.FORM_KIND in kinds.gated + kinds.banned and _open_form_cue(case)
     return bool(_write_cue(case, kinds.allowed) or formed or _prereq_cue(case))
 
 
 def _has_kind(case: CaseRead, label: str) -> bool:
     """Whether a step of `case` is of the rule-gated kind `label`."""
-    if label == FORM_KIND:
+    if label == safety_rules.FORM_KIND:
         return bool(_open_form_cue(case))
-    return bool(re.search(ACTION_KINDS[label][1], " ; ".join(case.acts), re.I))
+    return bool(re.search(STEP_KINDS[label], " ; ".join(case.acts), re.I))
 
 
 def _prereq_cue(case: CaseRead) -> str:
@@ -367,8 +271,8 @@ def _names(test_data: str, noun: str) -> bool:
     return bool(re.search(rf"\b{re.escape(noun)}s?\b", test_data, re.I) or SECOND_WORD_RE.search(test_data))
 
 
-def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str]]:
-    """What qa-rules.md's kinds of rule (rule_kinds) say of a case, and the generic checks a sharper one replaces
+def _rule_warnings(case: CaseRead, kinds: safety_rules.RuleKinds) -> tuple[list[str], set[str]]:
+    """What qa-rules.md's kinds of rule (safety_rules.parse) say of a case, and the generic checks a sharper one replaces
     (`write`, `secondary`). A clock window and a banned action are named even under an approval: no approval allows
     what a rule bans, and a window a rule limits is wrong even in an unsaved preview."""
     out, sharper = [], set()
@@ -409,7 +313,7 @@ def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str
     return out, sharper
 
 
-def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
+def _case_warnings_of(case: CaseRead, kinds: safety_rules.RuleKinds) -> list[str]:
     """The approval lint's warnings for one case: what it changes or picks that no needed approval or test data names,
     a conditional step or a passive wait, an unverified precondition with no fallback decided, and its rules' kinds."""
     out, sharper = _rule_warnings(case, kinds)
@@ -502,7 +406,7 @@ def focus_warnings(focus: str | None, rules: str = "") -> list[str]:
     text = workspace.flat(focus)
     if not text:
         return []
-    rule_lines = [workspace.flat(RULE_BULLET_RE.sub("", ln)).lower() for ln in rules.splitlines() if workspace.flat(ln)]
+    rule_lines = [workspace.flat(plain).lower() for _, plain in safety_rules.lines(rules)]
     out: list[str] = []
     for m in _FOCUS_STOP_RE.finditer(text):
         phrase = workspace.flat(m.group(0))
@@ -593,14 +497,14 @@ def approval_warnings(
     on a plan, a missing block or a decision planning made for the user; on all, what the block can't be read as, an
     item naming an unknown case or none (on an explore plan of several pages: no case and no route), an item with no,
     a placeholder or a vague target, and each case's own (_case_warnings_of): with `run_dir`, its project's
-    qa-rules.md's kinds of rule too (rule_kinds). `given_ids`: only those cases and the items naming one of them or
+    qa-rules.md's kinds of rule too (safety_rules.read). `given_ids`: only those cases and the items naming one of them or
     none (dispatch's warnings); else the whole plan."""
     kind = plan_file.kind(plan)
     explore = kind == "explore" and approvals.present(plan)
     if not explore and (kind not in ("plan", "ticket") or not impact_map.has_cases(plan)):
         return []
     a = approvals.read(plan)
-    rules = workspace.read_rules(core.project_of(run_dir)) if run_dir else ""
+    rules = safety_rules.read(run_dir)
     if explore:
         out = [f"{r}: dispatch refuses its run until the user's decision is recorded" for r in _whole(plan, rules)]
     elif kind == "ticket":
@@ -632,7 +536,6 @@ def approval_warnings(
         core.norm_route(t) for t in plan_file.targets(plan)
     }  # found by audit: a batch with no case yet has its targets
     want = None if given_ids is None else set(given_ids)
-    kinds = rule_kinds(rules)
     for i in a.items if want is None else [i for i in a.items if not i.cases or want & set(i.cases)]:
         out += [f"{i.id} names {c}, which no case has" for c in i.cases if c not in have]
         if not explore:
@@ -651,7 +554,7 @@ def approval_warnings(
         case = _case_read(c, a.items, tickets)
         if not case.id or (want is not None and case.id not in want):
             continue
-        out += _case_warnings_of(case, kinds)
+        out += _case_warnings_of(case, rules)
         for name in dict.fromkeys(FIXTURE_RE.findall(plan_file.text(c.get("prerequisites")))):
             tok = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
             if any(tok.search(step) and _CREATE_STEP_RE.search(step) for step in case.steps):
@@ -662,7 +565,7 @@ def approval_warnings(
     return out
 
 
-def _whole(plan: JsonObj, rules: str = "") -> list[str]:
+def _whole(plan: JsonObj, rules: safety_rules.RuleKinds | None = None) -> list[str]:
     """What the gate refuses some dispatch of the plan for, on its run approvals (approvals.for_cases of it all),
     leaving out `reviewed: false` and `pending` items: reset_run_approvals puts a ticket plan back into that state
     between runs, and Stage 3's `qa-mem plan-lint` and `dispatch` gate enforce it (ADR 0013)."""
@@ -692,8 +595,7 @@ def gate(
             "dispatch: plan.json reads as kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first"
         )
     if not _ticketed(mode) and (approvals.present(plan) or plan_file.kind(plan) in ("plan", "ticket")):
-        rules = workspace.read_rules(core.project_of(run))
-        said = approvals.for_cases(plan, given_ids, routes, rules=rules).refusals + precheck.refusals(
+        said = approvals.for_cases(plan, given_ids, routes, rules=safety_rules.read(run)).refusals + precheck.refusals(
             plan, run, given_ids
         )
         if said:
@@ -904,11 +806,12 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
     keys = {_ticket_of(c) for c in cases}
     mine = [t for t in tickets if want is None or plan_file.key(t) in keys or ("" in keys and len(tickets) == 1)]
     rules_text = workspace.read_rules(core.project_of(run_dir))
+    rules = safety_rules.parse(rules_text)
     if is_gated(plan):
         refused = refusals(plan, run_dir, None, ids)
     else:
         refused = (
-            approvals.for_cases(plan, ids, rules=rules_text).refusals if approvals.present(plan) else []
+            approvals.for_cases(plan, ids, rules=rules).refusals if approvals.present(plan) else []
         ) + precheck.refusals(plan, run_dir, ids)
     live_checks = precheck.audit_data(plan, run_dir, ids)
     whole = approval_warnings(plan, run_dir)
@@ -926,7 +829,7 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
         "kind": plan_file.kind(plan),
         "run_dir": str(run_dir),
         "rules_loaded": bool(rules_text),
-        "rules_read": rule_kinds(rules_text).read,
+        "rules_read": rules.read,
         "case_count": len(cases),
         "test_data": test_data,
         "run_approvals": {
@@ -944,7 +847,7 @@ def audit_summary(plan: JsonObj, run_dir: str | Path, case_ids: Iterable[str] | 
                     "missing_target": approvals.is_placeholder(i.target),
                     "vague_target": approvals.is_vague_target(i.target),
                     "missing_params": i.missing_params,
-                    "auto_dropped": approvals.is_read_only_target_scope(i, plan, rules_text),
+                    "auto_dropped": approvals.is_read_only_target_scope(i, plan, rules),
                 }
                 for i in scoped_items
             ],

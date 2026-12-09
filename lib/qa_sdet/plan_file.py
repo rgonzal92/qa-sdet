@@ -3,7 +3,8 @@ holds the text), and the shape rules every reader of a plan shares: the plan's k
 of KINDS, else what the plan holds), a field written as a text or a list of them (`text`, `texts`), memory_corrections
 and known_bugs as lists (`corrections`, `known_bugs`: no other module spells them), the tickets that have a key and a
 key spelled one way (`tickets`, `key`), and the dict entries under a key (`entries`). Callers pass the plan object; a
-field with one reader stays a plain read there. Imports only run_folder (scrub when it reads)."""
+field with one reader stays a plain read there. Imports only run_folder (scrub when it reads, safety_rules for a
+`decided_by: "rule"` exclusion's hard-ban reading)."""
 
 from __future__ import annotations
 
@@ -189,17 +190,9 @@ def kind(plan: object, ran: bool = False) -> str:
     return "ticket" if ran and out in ("analysis", "plan") else out
 
 
-# ---------- AC ids, safety-rule hard-ban checks and structured exclusions (shared by impact_map, results, plan_lint)
+# ---------- AC ids and structured exclusions (shared by impact_map, results, plan_lint)
 AC_ID_RE = re.compile(r"\bAC-(\d+)\b", re.I)
 EXCLUDED_DECIDERS = ("user", "rule")
-RULE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#+)\s*")
-BAN_RE = re.compile(r"\b(?:never|do\s+not|don'?t|forbid\w*|prohibit\w*|must\s+not|cannot|can'?t|ban(?:ned)?)\b", re.I)
-APPROVAL_RE = re.compile(r"\bapprov\w*|\bexplicit\s+permission\b|\bask\s+(?:the\s+)?user\b", re.I)
-# Conditional/gating clause on a prohibition (`never X unless ...`, `do not X without ...`): gated, not a hard ban
-CONDITIONAL_RULE_RE = re.compile(
-    r"\b(?:unless|without|except\s+(?:with|when|if|for)|only\s+(?:with|when|if|after|under|for))\b",
-    re.I,
-)
 SHARES_CODE_RE = re.compile(
     r"\b(?:shares?\s+(?:the\s+)?same\s+(?:underlying\s+)?(?:code|component|widget|handler|logic|implementation|view"
     r"|module|endpoint|service|query)"
@@ -214,7 +207,6 @@ GENERIC_UI_NOUNS = frozenset(
     "column field badge label icon section screen row item input link widget control".split()
 )
 _Q_LEAD_RE = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
-_RULE_PREFIX_RE = re.compile(r"^\s*(?:qa-rules\.md\s*[:–—-]\s*|rule\s*[:–—-]\s*)", re.I)
 
 
 @core.record
@@ -258,55 +250,6 @@ def source_acs(ticket: JsonObj) -> dict[str, str]:
         if isinstance(k, str) and (aid := " ".join(k.split()).upper()) and (said := text(v)):
             out[aid] = said
     return out
-
-
-def is_hard_ban_line(line: str) -> bool:
-    """Whether one `qa-rules.md` line states a hard ban (prohibition with no approval/conditional escape)."""
-    clean = RULE_BULLET_RE.sub("", line)
-    ban = bool(BAN_RE.search(clean))
-    ask = bool(APPROVAL_RE.search(clean) or (ban and CONDITIONAL_RULE_RE.search(clean)))
-    return ban and not ask
-
-
-def _norm_rule(s: str) -> str:
-    cleaned = _RULE_PREFIX_RE.sub("", RULE_BULLET_RE.sub("", s))
-    return " ".join(cleaned.lower().strip(" .,;:\"'`").split())
-
-
-def rule_exclusion_error(ref: str, rules: str = "") -> str:
-    """Why a `decided_by: "rule"` exclusion's `ref` is invalid, or '' when it quotes a hard-ban rule."""
-    clean = _RULE_PREFIX_RE.sub("", RULE_BULLET_RE.sub("", ref)).strip()
-    if not clean:
-        return "needs a `ref` quoting a hard-ban rule from qa-rules.md"
-    ban = bool(BAN_RE.search(clean))
-    if APPROVAL_RE.search(clean) or (ban and CONDITIONAL_RULE_RE.search(clean)):
-        return (
-            "quotes an approval-gated or conditional rule, not a hard ban: make it a case with a pending `approvals` "
-            "item instead"
-        )
-    if not ban:
-        return (
-            "does not quote a hard-ban (FORBIDDEN) rule: only hard bans may exclude an AC; approval-gated actions "
-            "need a case with a pending `approvals` item"
-        )
-    if rules.strip():
-        want = _norm_rule(clean)
-        matched = []
-        for raw_line in rules.splitlines():
-            cand = _norm_rule(raw_line)
-            if not cand:
-                continue
-            shorter = min(len(want), len(cand))
-            if shorter >= 12 and (want in cand or cand in want):
-                matched.append(raw_line)
-        if not matched:
-            return "does not match a hard-ban rule in qa-rules.md"
-        if not any(is_hard_ban_line(line) for line in matched):
-            return (
-                "matches an approval-gated rule in qa-rules.md, not a hard ban: make it a case with a pending "
-                "`approvals` item instead"
-            )
-    return ""
 
 
 def ac_exclusion(ac: JsonObj) -> Exclusion:
@@ -371,7 +314,8 @@ def open_question_nums(plan: JsonObj) -> set[int]:
 
 
 def exclusion_error(ex: Exclusion, rules: str = "", open_qs: set[int] | None = None) -> str:
-    """Why a structured exclusion is refused by the dispatch gate, or '' when valid."""
+    """Why a structured exclusion is refused by the dispatch gate, or '' when valid: a `decided_by: "rule"` one's
+    `ref` against `rules`, qa-rules.md's text (safety_rules.exclusion_error)."""
     if not ex.present:
         return ""
     if ex.malformed:
@@ -383,7 +327,9 @@ def exclusion_error(ex: Exclusion, rules: str = "", open_qs: set[int] | None = N
     if not ex.ref:
         return "needs a `ref` (`Q<n>`, user confirmation, or quoted hard-ban rule line)"
     if ex.decided_by == "rule":
-        return rule_exclusion_error(ex.ref, rules)
+        from . import safety_rules  # ~3 ms where it is not loaded yet: only a rule exclusion's check pays it
+
+        return safety_rules.exclusion_error(ex.ref, rules)
     if open_qs and (m := re.match(r"Q(\d+)\b", ex.ref.strip(), re.I)) and int(m.group(1)) in open_qs:
         return f"`ref` cites {m.group(0).upper()}, which is still open: mark it resolved after the user answers"
     return ""

@@ -17,6 +17,7 @@ if TYPE_CHECKING:  # NOSONAR
     from pathlib import Path
 
     from .contracts import JsonObj
+    from .safety_rules import RuleKinds
 
 
 ACTIVE_KINDS = ("data_change", "operational")  # run approval kinds for new plans (target_scope retired, ADR 0007)
@@ -24,17 +25,8 @@ KINDS = ("data_change", "target_scope", "operational")  # accepted on read; read
 STATUSES = ("pending", "approved", "declined")  # planning writes pending; the run, the user's decision
 DECIDED = ("approved", "declined")  # the statuses the user's decision leaves: a declined item never refuses
 WRITE_KINDS = ("data_change", "operational")  # the approved kinds the brief's MAY CHANGE block passes on
-# a qa-rules.md line that explicitly restricts viewing/reading (otherwise reads are free, ADR 0007); opening an edit or
-# create form is an action, never a read (`do not open the edit dialog` bans no viewing)
-_OPEN_TO_READ = r"open(?!\s+(?:an?\s+|the\s+|any\s+)?(?:edit|create|new|add)\b)"
-EXPLICIT_VIEW_BAN_RE = re.compile(
-    r"\b(?:do\s+not|don'?t|never|must\s+not|cannot|can'?t|forbid\w*|prohibit\w*|restrict\w*)\s+"
-    rf"(?:to\s+)?(?:view|read|inspect|{_OPEN_TO_READ}|browse|list|access)\b"
-    rf"|\b(?:requires?|needs?)\s+(?:explicit\s+)?(?:user\s+)?approval\s+to\s+(?:view|read|inspect|{_OPEN_TO_READ})\b",
-    re.I,
-)
 # opening a create/edit form or dialog: free like a read while nothing is saved, unless a qa-rules.md line gates or
-# bans it (plan_lint's FORM_KIND; ADR 0007 as amended: asked of every such case, it was a third of a run's questions)
+# bans it (safety_rules.FORM_KIND; ADR 0007 as amended: asked of every such case, it was a third of a run's questions)
 OPEN_EDIT_FORM_RE = re.compile(
     r"\b(?:open|click|enter|launch|start|switch\s+to)\b[^.;]{0,60}\b(?:edit|create|new|add)\b[^.;]{0,40}"
     r"\b(?:form|modal|dialog|drawer|mode|panel|wizard)\b"
@@ -208,11 +200,6 @@ class Scoped:
     dropped: tuple[ApprovalItem, ...] = ()  # legacy read-only target_scope items auto-dropped (ADR 0007)
 
 
-def has_explicit_view_ban(rules: str) -> bool:
-    """Whether `qa-rules.md` explicitly forbids viewing/reading (otherwise reads are free, ADR 0007)."""
-    return any(EXPLICIT_VIEW_BAN_RE.search(plan_file.RULE_BULLET_RE.sub("", line)) for line in rules.splitlines())
-
-
 def step_acts(step: str) -> str:
     """What a step does, for WRITE_STEP_RE: a pure check (`Verify Save is disabled`) is nothing unless it goes on to
     change something, and the titles it opens, the toggles that only change a view, the states it reads and a control
@@ -273,9 +260,10 @@ def case_is_read_only(case: JsonObj) -> bool:
     return not prereq_cue(plan_file.texts(case.get("prerequisites")))
 
 
-def is_read_only_target_scope(item: ApprovalItem, plan: JsonObj, rules: str = "") -> bool:
-    """Whether a legacy `target_scope` item covers only read-only cases and hits no explicit view ban in `rules`."""
-    if item.kind != "target_scope" or has_explicit_view_ban(rules):
+def is_read_only_target_scope(item: ApprovalItem, plan: JsonObj, rules: RuleKinds | None = None) -> bool:
+    """Whether a legacy `target_scope` item covers only read-only cases and qa-rules.md (`rules`, safety_rules.read)
+    bans no viewing."""
+    if item.kind != "target_scope" or (rules is not None and rules.view_ban):
         return False
     all_cases = plan_file.entries(plan, "cases")
     if item.cases:
@@ -463,13 +451,14 @@ def for_cases(
     given_ids: Iterable[str] | None,
     routes: Iterable[str] = (),
     *,
-    rules: str = "",
+    rules: RuleKinds | None = None,
 ) -> Scoped:
     """What the plan's run approvals say for a dispatch of the cases `given_ids` on the page `routes` names (None: the
     whole plan, as the plan lint and the handoff read it). An item covers the dispatch when it names one of those
     cases, or names no case and one of `routes`, or names neither; the legacy `may_change` lines name neither, so they
     reach every brief. Legacy `target_scope` items whose covered cases are read-only are auto-dropped (returned in
-    `dropped`, omitted from refusals/scope/declined) unless `rules` explicitly forbids viewing (ADR 0007)."""
+    `dropped`, omitted from refusals/scope/declined) unless qa-rules.md (`rules`, safety_rules.read) explicitly
+    forbids viewing (ADR 0007)."""
     a = read(plan)
     mine = _mine(a.items, None if given_ids is None else set(given_ids), list(routes))
     dropped = tuple(i for i in mine if is_read_only_target_scope(i, plan, rules))

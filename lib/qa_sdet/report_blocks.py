@@ -34,6 +34,7 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj, LocationStatus
     from .impact_map import Location
+    from .safety_rules import RuleKinds
 
 # a case result in a sentence (GLOSSARY, Case result), in the order a list of results names them
 RESULT_SAID = {
@@ -274,7 +275,7 @@ def approval_plan_lines(plan: JsonObj) -> list[str]:
     ]
 
 
-def approved_scope_line(plan: JsonObj, rules: str = "") -> str:
+def approved_scope_line(plan: JsonObj, rules: RuleKinds | None = None) -> str:
     """After a run's approval review, the read-only target scope the user approved for it, plan-wide ('' for none)."""
     lines = approvals.for_cases(plan, None, rules=rules).scope
     return f"**Approved scope** for this test (read only): {md.one_line('; '.join(lines))}." if lines else ""
@@ -298,7 +299,7 @@ def approval_todos(cases: list[JsonObj]) -> list[str]:
     return out
 
 
-def declined_todos(plan: JsonObj, rules: str = "") -> list[str]:
+def declined_todos(plan: JsonObj, rules: RuleKinds | None = None) -> list[str]:
     """The What to do line for what the user declined: those cases ended BLOCKED; approving it on the next run tests
     them. Plan-wide: the handoff reports the whole folder."""
     lines = approvals.for_cases(plan, None, rules=rules).declined
