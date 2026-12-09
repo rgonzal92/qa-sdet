@@ -542,15 +542,38 @@ def _seen_again(b):
     return b["seen_on"] if isinstance(b.get("seen_on"), list) else []
 
 
+def _same_key(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    """core.same_page for two routes already keyed (core.route_key), pinned to it by a test: a reader comparing every
+    bug with every case keys each route once (found by measuring: 500 cases took 96,000 route_key calls, #186)."""
+    (pa, qa), (pb, qb) = a, b
+    return bool(pa) and pa == pb and (not qa or not qb or qa == qb)
+
+
+def _page_keys(routes: Iterable[object]) -> list[tuple[str, str]]:
+    """The routes keyed (core.route_key), each once, in order; none for a route that names no page."""
+    return [k for k in dict.fromkeys(map(core.route_key, filter(None, routes))) if k[0]]
+
+
+def _bug_pages(b: JsonObj) -> list[tuple[str, str]]:
+    """The pages bug `b` was found on, keyed: its route, its run's target and the pages that re-sighted it."""
+    return _page_keys((b.get("route"), b.get("target"), *_seen_again(b)))
+
+
+def _named_by(b: JsonObj, cases: list[JsonObj], refs: set[str]) -> bool:
+    """Whether one of `cases` names bug `b` (bug_cases, its page rule for a BUG-n two bugs share: #226, #249); `refs`,
+    every reference `cases` make, checked first so a bug none of them names costs no walk over them."""
+    return refs_meet(bug_refs(b), refs) and bool(bug_cases(b, cases))
+
+
 def _ticket_bugs(key, cases, bugs, known=()):
     """Bugs that belong to one ticket: tagged with it, referenced by one of its cases, or untagged on one of its routes
     (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page; a
-    case of no plan ticket takes none from its page)."""
+    case of no plan ticket takes none from its page). A case names a bug as bug_cases reads it."""
     want = str(key).strip().upper()
     mine = [c for c in cases if owns(want, c)]
-    refs = set().union(*map(case_bugs, mine))
-    named = set().union(*(case_bugs(c) for c in cases if case_tickets(c) and not owns(want, c)))
-    routes = [c["route"] for c in mine if c.get("route")]
+    others = [c for c in cases if case_tickets(c) and not owns(want, c)]
+    refs, named = set().union(*map(case_bugs, mine)), set().union(*map(case_bugs, others))
+    routes = _page_keys(c.get("route") for c in mine)
     tickets = {str(t).strip().upper() for c in cases for t in case_tickets(c)} | {str(k).strip().upper() for k in known}
     # 's-1 ' is S-1, 'S-1, S-2' is both; 'none' or an unknown key is no tag
     # untagged: on one of the ticket's routes, or found by the run of one (a record page opened from its list page)
@@ -558,21 +581,22 @@ def _ticket_bugs(key, cases, bugs, known=()):
         b
         for b in bugs
         if want in bug_tags(b)
-        or refs_meet(bug_refs(b), refs)
+        or _named_by(b, mine, refs)
         or (
             not (bug_tags(b) & tickets)
-            and any(core.same_page(p, r) for p in (b.get("route"), b.get("target"), *_seen_again(b)) for r in routes)
-            and not refs_meet(bug_refs(b), named)
+            and any(_same_key(p, r) for p in _bug_pages(b) for r in routes)
+            and not _named_by(b, others, named)
         )
     ]
 
 
 def own_bugs(key, cases, its_bugs):
-    """Those of a ticket's bugs (_ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
-    The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
+    """Those of a ticket's bugs (_ticket_bugs) that are its own defects: tagged with it or named by one of its cases
+    (bug_cases). The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
     want = str(key).strip().upper()
-    refs = set().union(*(case_bugs(c) for c in cases if owns(want, c)))
-    return [b for b in its_bugs if want in bug_tags(b) or refs_meet(bug_refs(b), refs)]
+    mine = [c for c in cases if owns(want, c)]
+    refs = set().union(*map(case_bugs, mine))
+    return [b for b in its_bugs if want in bug_tags(b) or _named_by(b, mine, refs)]
 
 
 def bug_owners(bugs, cases, tickets):
@@ -647,18 +671,20 @@ def case_acs(c):
     return {k for _, k in case_ac_tokens(c)}
 
 
-def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj]) -> list[JsonObj]:
-    """`ticket`'s ACs with an id that none of `cases` (its own) covers and that are not validly `excluded`: the
-    report's uncovered ACs and the dispatch gate's (ops.dispatch)."""
+def uncovered_acs(ticket: JsonObj, cases: Iterable[JsonObj], locations: Sequence[Location] = ()) -> list[JsonObj]:
+    """`ticket`'s ACs with an id that none of `cases` (its own) covers and that are not left out on purpose: validly
+    `excluded`, or named by an `out_of_scope` line or an excluded affected location of `locations` (excluded_acs: an
+    AC is said once, as not tested, never also as one with no test; #183). An `excluded` the gate refuses
+    (plan_file.exclusion_error) leaves it uncovered. The report's uncovered ACs and the dispatch gate's."""
     covered = {a for c in cases for a in case_acs(c)}
+    left_out = {k for _, k, _, _ in excluded_acs(ticket, locations)}
     out = []
     for a in entries(ticket, "acs"):
         if not (aid := ac_id(a)) or ac_key(aid) in covered:
             continue
         ex = plan_file.ac_exclusion(a)
-        if ex.present and not plan_file.exclusion_error(ex):
-            continue
-        out.append(a)
+        if plan_file.exclusion_error(ex) if ex.present else ac_key(aid) not in left_out:
+            out.append(a)
     return out
 
 
@@ -704,17 +730,26 @@ def excluded_acs(ticket: JsonObj, locations: Sequence[Location] = ()) -> list[tu
     return out
 
 
-def _blocked_runs(cases, runs):
-    """[(file name, run)] of the runs that ended BLOCKED on one of these cases' pages or reporting one of them: their
-    PASS results can't be trusted. The one rule for verdict() and for what a partial --retest must re-run."""
-    ids, routes = {c["id"] for c in cases}, [c["route"] for c in cases if c.get("route")]
-    on_page = lambda r: any(core.same_page(r.get("target"), x) for x in routes)
+def _runs_of(cases, runs, ended=("blocked",)):
+    """[(file name, run)] of the runs on one of these cases' pages or reporting one of them whose status' first word
+    is one of `ended` (None: any but `completed`, a run that did not finish or gave no known status)."""
+    ids, routes = {c["id"] for c in cases}, _page_keys(c.get("route") for c in cases)
+    on_page = lambda r: any(_same_key(core.route_key(r.get("target")), x) for x in routes)
+    stopped = lambda w: w != "completed" if ended is None else w in ended
     return [
         (name, r)
         for name, r in runs
-        if first_word(r.get("status")) == "blocked"
+        if stopped(first_word(r.get("status")))
         and (on_page(r) or any(workspace.flat(x.get("id")) in ids for x in entries(r, "cases")))
     ]
+
+
+def _blocked_runs(cases, runs):
+    """[(file name, run)] of the runs that ended BLOCKED on one of these cases' pages or reporting one of them: their
+    PASS results can't be trusted. The one rule for verdict() and for what a partial --retest must re-run (a run that
+    did not finish blocks the verdict too, but its passes stand for a retest: an INCOMPLETE page is one `--resume`
+    runs again)."""
+    return _runs_of(cases, runs)
 
 
 def pass_trust(cases, runs, tickets, unread):
@@ -724,10 +759,11 @@ def pass_trust(cases, runs, tickets, unread):
     names was found on its page or names it: a partial retest must not make it a prior pass and drop the reason the
     ticket didn't pass. `tickets`, the plan's ticket keys."""
     bugs = run_bugs(runs)
-    rechecked = set().union(*(case_bugs(c) for c in cases if c["status"] != "PASS"))
+    retested = [c for c in cases if c["status"] != "PASS"]
+    rechecked = set().union(*map(case_bugs, retested))
     of = lambda c: case_tickets(c) or [""]  # a shared case's: each of its tickets'; '' for a case of none
     serious = {
-        t: [b for b in _ticket_bugs(t, cases, bugs, tickets) if is_serious(b) and not refs_meet(bug_refs(b), rechecked)]
+        t: [b for b in _ticket_bugs(t, cases, bugs, tickets) if is_serious(b) and not _named_by(b, retested, rechecked)]
         for t in {t for c in cases for t in of(c)}
     }
 
@@ -850,8 +886,8 @@ class Testing:
 def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]:
     """Why ticket `key` is BLOCKED when no failure makes it FAIL, every reason as data ([] when nothing blocks it): its
     run files that couldn't be read, else no test case, else its cases whose id repeats, its cases blocked or not run
-    (one reason per kind and route said: 12 blocked cases don't repeat one error 12 times), and each run that ended
-    BLOCKED on its pages."""
+    (one reason per kind and route said: 12 blocked cases don't repeat one error 12 times), and each run on its pages
+    that ended BLOCKED, did not finish or gave no known status (_run_reasons: its passes are no clean result, #225)."""
     st = lambda c: c.get("status") or "NOT_RUN"
     mine = [c for c in cases if owns(key, c) and not c.get("prior")]  # a prior pass is in prior_passed
     kept = [c for c in cases if owns(key, c) and c.get("prior")]  # this folder's own, from an earlier build
@@ -875,7 +911,7 @@ def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]
             stuck.setdefault(("BLOCKED", ""), []).append(c["id"])
         elif st(c) == "NOT_RUN":
             stuck.setdefault(("NOT_RUN", route(c)), []).append(c["id"])
-    ended = [_blocked_run(name, r) for name, r in _blocked_runs(mine + kept, testing.runs)]  # a kept pass hides none
+    ended = _run_reasons(_runs_of(mine + kept, testing.runs, None))  # a kept pass hides none
     return [Reason(kind, ids, detail) for (kind, detail), ids in stuck.items()] + ended
 
 
@@ -905,6 +941,11 @@ def blocked_said(r: Reason) -> list[str]:
         where = (core.keyed_route(r.ids[0]) if r.ids else "") or r.file
         return [
             (f"the run on {where}" if where else "a run") + " ended BLOCKED" + (f": {r.detail}" if r.detail else "")
+        ]
+    if r.kind in ("run unfinished", "run unknown"):
+        where = (core.keyed_route(r.ids[0]) if r.ids else "") or r.file
+        return [
+            (f"the run on {where}" if where else "a run") + f" did not finish ({r.detail}): finish or re-run that page"
         ]
     if r.kind == "repeated id":
         return [f"{cases_said(r.ids)} repeats an id in plan.json: its result can't be told apart"]
@@ -1298,8 +1339,9 @@ def _locations_of(key: str, testing: Testing, cases: list[JsonObj]) -> list[Loca
     keys = list(testing.known)
     if len(keys) < 2:
         return list(testing.impact.locations)
-    owner = {str(c["id"]): [k for k in keys if owns(k, c)] for c in cases}  # a shared case: each of its tickets
-    pick = lambda x: next((owner[i] for i in x.named if owner.get(i)), keys[:1])
+    by_id = {str(c["id"]): c for c in cases}
+    owner = lambda i: [k for k in keys if owns(k, by_id[i])] if i in by_id else []  # a shared case: each of its tickets
+    pick = lambda x: next((o for i in x.named if (o := owner(i))), keys[:1])
     return [x for x in testing.impact.locations if key in pick(x)]
 
 
@@ -1362,7 +1404,11 @@ def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonOb
         or sorted({core.norm_build(r.get("build")) for _, r in testing.runs})
         or sorted({core.norm_build(c.get("build")) for c in prior}),
         blocking=[_entry_of(testing.asked, q) for q in open_blocking(key, testing)],
-        uncovered=[" ".join(ac_id(a).split()) for a in uncovered_acs(t, mine + prior)] if testing.planned else [],
+        uncovered=[
+            " ".join(ac_id(a).split()) for a in uncovered_acs(t, mine + prior, _locations_of(key, testing, cases))
+        ]
+        if testing.planned
+        else [],
         drift=[key] if drift_of(t) else [],
         unexplained=[str(q.case["id"]) for q in testing.asked if q.case is not None and key in q.tickets],
         excluded=tuple((disp, why) for disp, _, why, _ in excl),
@@ -1546,7 +1592,9 @@ def _folder_scope(plan_ts: list[JsonObj], cases: list[JsonObj], bugs: list[JsonO
         builds=[str(r.get("build") or "") for _, r in testing.runs],
         blocking=blocking,
         uncovered=[
-            ac_label(t, a, multi) for t in plan_ts for a in uncovered_acs(t, [c for c in cases if owns(t["key"], c)])
+            ac_label(t, a, multi)
+            for t in plan_ts
+            for a in uncovered_acs(t, [c for c in cases if owns(t["key"], c)], _locations_of(t["key"], testing, cases))
         ]
         if testing.planned
         else [],
@@ -1718,7 +1766,8 @@ def _put_back(run_dir: str | Path, kept: set[str], ran: set[str]) -> None:
 def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     """Merge the page's prior copy (run_folder.prior: the earlier run file, the date it was written and the case ids
     given since, saved by dispatch) into its run file: an explorer dispatched again writes only what it ran, and a rewrite must not lose
-    what the earlier attempt found. A given case takes its new result unless that is NOT_RUN; any other case keeps its
+    what the earlier attempt found. A given case takes its new result unless that is NOT_RUN, or BLOCKED over an
+    earlier FAIL or QUESTION (that entry stays, with its bug and its images); any other case keeps its
     earlier result (even one the explorer copied), stamped with the `build` and `ran` it came from. Except a PASS of an
     attempt that ended BLOCKED, which is not trusted: a case given again and not run has what the new file says of it
     (NOT_RUN), or no result. And a PASS from another known build than the new file's gives way to its BLOCKED, or to
@@ -1777,7 +1826,13 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
                 stamp["ran"] = prior["ran"]
             news = {str(c.get("id")): c for c in entries(new, "cases")}
             olds = {str(c.get("id")): c for c in entries(old, "cases")}
-            ran_again = lambda cid: cid in given and core.case_status(news[cid].get("status")) not in (None, "NOT_RUN")
+            # a given case that came back BLOCKED saw nothing of an earlier FAIL or QUESTION: that entry stays, with its
+            # build and its bug (found by audit: a page that did not load turned a FAIL with its bug into BLOCKED, #201)
+            ran_again = lambda cid: (
+                cid in given
+                and (now := core.case_status(news[cid].get("status"))) not in (None, "NOT_RUN")
+                and not (now == "BLOCKED" and core.case_status(olds.get(cid, {}).get("status")) in ("FAIL", "QUESTION"))
+            )
             # an earlier PASS from another build gives way to this one's BLOCKED, or to a given case's NOT_RUN (one held
             # back is not re-run here); an unknown build can't be ordered
             built = lambda c: core.norm_build(c["build"] if isinstance(c.get("build"), str) else old.get("build"))

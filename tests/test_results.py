@@ -302,8 +302,13 @@ class Verdict(unittest.TestCase):
         self.assertEqual(results.verdict("T-1", cases, [], results.Testing(runs=[("x", by_id)]))[0], "BLOCKED")
         other = {"target": "/list", "status": "BLOCKED", "cases": []}  # another ticket's page
         self.assertEqual(results.verdict("T-1", cases, [], results.Testing(runs=[("list", other)]))[0], "PASS")
-        incomplete = {**blocked, "status": "INCOMPLETE"}  # budget ran out after the cases: they stand
-        self.assertEqual(results.verdict("T-1", cases, [], results.Testing(runs=[("form", incomplete)]))[0], "PASS")
+        incomplete = {**blocked, "status": "INCOMPLETE"}  # its stop check was not clean: no clean pass (#225)
+        self.assertEqual(
+            results.verdict("T-1", cases, [], results.Testing(runs=[("form", incomplete)])),
+            ("BLOCKED", "the run on /form did not finish (INCOMPLETE): finish or re-run that page"),
+        )
+        done = {**blocked, "status": "COMPLETED"}
+        self.assertEqual(results.verdict("T-1", cases, [], results.Testing(runs=[("form", done)]))[0], "PASS")
 
     def test_a_case_naming_no_plan_ticket_that_did_not_pass_is_no_plain_pass(self):
         """Found by audit: such a case counted only when it failed. One a run blocked, or never reached, was dropped
@@ -317,7 +322,8 @@ class Verdict(unittest.TestCase):
         }
 
         def verdict(status):
-            runs = [("f", {"cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": status}]})]
+            cases = [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": status}]
+            runs = [("f", {"status": "COMPLETED", "cases": cases})]
             x = ticket_results(plan, runs)["S-1"]
             return x.v, x.why, x.qa_status
 
@@ -816,9 +822,16 @@ class MergedCases(Base):
         }
         form = lambda on, s, **c: (
             "run-form.json",
-            {"build": on, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": s, **c}]},
+            {
+                "build": on,
+                "status": "COMPLETED",
+                "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": s, **c}],
+            },
         )
-        listed = lambda on, **c: ("run-list.json", {"build": on, "cases": [{"id": "TC-2", "status": "PASS", **c}]})
+        listed = lambda on, **c: (
+            "run-list.json",
+            {"build": on, "status": "COMPLETED", "cases": [{"id": "TC-2", "status": "PASS", **c}]},
+        )
 
         def read(*runs):
             cases = results.merged_cases(plan, runs)
@@ -864,11 +877,12 @@ class MergedCases(Base):
         }
         passed = {"id": "TC-1", "status": "PASS", "actual": "ok"}
         blocked = {"id": "TC-1", "status": "BLOCKED", "notes": "no record"}
-        first = ("run-form.json", {"build": "1.42", "cases": [passed]})
-        second = ("run-form-record.json", {"build": "1.43", "cases": [blocked]})
+        done = {"status": "COMPLETED"}
+        first = ("run-form.json", {**done, "build": "1.42", "cases": [passed]})
+        second = ("run-form-record.json", {**done, "build": "1.43", "cases": [blocked]})
         # run-c.json is on 1.44 and keeps TC-9's pass from 1.42: 1.42 sits after 1.43 in the file order, yet it is older
         kept = {"id": "TC-9", "status": "PASS", "actual": "ok", "build": "1.42"}
-        runs = [first, second, ("run-c.json", {"build": "1.44", "cases": [kept]})]
+        runs = [first, second, ("run-c.json", {**done, "build": "1.44", "cases": [kept]})]
         cases = results.merged_cases(plan, runs)
         self.assertEqual(cases[0]["status"], "BLOCKED")  # it was a PASS kept from 1.42: PASS WITH NOTES
         self.assertEqual(vw(ticket_results(plan, runs)["T-1"]), ("BLOCKED", "TC-1 blocked"))
@@ -891,14 +905,20 @@ class MergedCases(Base):
 
         kept_note = ("PASS WITH NOTES", "1 case verified on prior build 1.42; not re-run here")
         # a ticket's folder keeps every re-run's files: /list last ran on 1.42, the 1.43 re-run reached /form only
-        newer = ("run-form.json", {"target": "/form", "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS"}]})
-        older = {"target": "/list", "build": "1.42", "cases": [{"id": "TC-2", "status": "PASS"}]}
+        done = {"status": "COMPLETED"}
+        newer = (
+            "run-form.json",
+            {**done, "target": "/form", "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS"}]},
+        )
+        older = {**done, "target": "/list", "build": "1.42", "cases": [{"id": "TC-2", "status": "PASS"}]}
         self.assertEqual(read(("run-list.json", older), newer), (kept_note, ["TC-2"]))
         blocked = ("run-list.json", {**older, "status": "BLOCKED"})
         self.assertEqual(read(blocked, newer), (("BLOCKED", "the run on /list ended BLOCKED"), ["TC-2"]))
         # a pass carry_prior kept from build 1.42, then the page's next attempt ended BLOCKED
         kept = {"target": "/list", "build": "1.43", "cases": [{"id": "TC-2", "status": "PASS", "build": "1.42"}]}
-        self.assertEqual(read(("run-list.json", {**kept, "status": "INCOMPLETE"}), newer), (kept_note, ["TC-2"]))
+        self.assertEqual(read(("run-list.json", {**kept, "status": "COMPLETED"}), newer), (kept_note, ["TC-2"]))
+        unfinished = (("BLOCKED", "the run on /list did not finish (INCOMPLETE): finish or re-run that page"), ["TC-2"])
+        self.assertEqual(read(("run-list.json", {**kept, "status": "INCOMPLETE"}), newer), unfinished)  # #225
         again = ("run-list.json", {**kept, "status": "Blocked: session expired"})
         self.assertEqual(read(again, newer), (("BLOCKED", "the run on /list ended BLOCKED"), ["TC-2"]))  # still marked
         # the kept pass is another ticket's: that ticket is blocked, this one is not
@@ -1481,6 +1501,33 @@ class CarryPrior(Rendering):
         self.assertEqual(read(run), [("TC-1", "PASS", None), ("TC-2", "PASS", "1.42"), ("TC-3", "FAIL", "1.42")])
         self.assertEqual([b["title"] for b in run["bugs"]], ["bug 1"])
 
+    def test_a_given_case_blocked_again_keeps_its_earlier_failure_bug_and_images(self):  # #201: it read BLOCKED
+        """A failure or open question seen is never lost to a BLOCKED re-run (the page did not load): the earlier entry
+        stays with its build and its bug, and its images come back from prior-evidence/."""
+        for build in ("1.42", "1.43", "unknown"):
+            for was in ("FAIL", "QUESTION"):
+                with self.subTest(build=build, was=was):
+                    earlier = {"id": "TC-2", "status": was, "actual": "Saved 131", "bug": "BUG-1"}
+                    f = self.earlier(["TC-2"], cases=[RUN1["cases"][0], earlier], status="COMPLETED",
+                                     bugs=[self.BUG(1, severity="HIGH", classification="CONFIRMED", ticket="PROJ-1")])  # fmt: skip
+                    d = f.parent.parent
+                    self.images(d, "TC-2.png")
+                    results.set_aside_evidence(d, ["TC-2"])  # the dispatch
+                    blocked = {"id": "TC-2", "status": "BLOCKED", "notes": "form did not load (500)"}
+                    run = self.merged(f, build=build, cases=[blocked])
+                    self.assertEqual(
+                        [(c["id"], c["status"], c.get("build")) for c in run["cases"]],
+                        [("TC-1", "PASS", "1.42"), ("TC-2", was, "1.42")],
+                    )
+                    self.assertEqual([b["title"] for b in run["bugs"]], ["bug 1"])
+                    self.assertEqual(self.listed(d, "TC-2"), ["evidence/TC-2.png"])
+                    fr = results.folder_results(d, results.load_run(d))
+                    if was == "FAIL":
+                        self.assertEqual(fr.tickets["PROJ-1"].qa_status, "FAILED")
+                    run_folder.run_file(d, "form").unlink()
+                    for p in (d / "evidence").iterdir():
+                        p.unlink()
+
     def test_no_new_run_file_leaves_the_earlier_one_as_it_is(self):  # the explorer crashed before writing
         f = self.earlier(["TC-2"], cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
         before, when = f.read_bytes(), f.stat().st_mtime_ns
@@ -1889,6 +1936,162 @@ class QuestionsAndStatuses(unittest.TestCase):
         )
         # TC-2 is already non-PASS and cites 3f9a1c2b4d5e (matching bug hash 3f9a1c), so c_pass stays trusted
         self.assertTrue(trust(c_pass))
+
+
+class SharedBugId(unittest.TestCase):
+    """Two pages' explorers each drafted a BUG-1 (run_bugs' `id_collision`): a case names the one on its own page, for
+    the verdict and the retest alike (bug_cases' page rule; #226, #249)."""
+
+    def bug(self, route, title, sev, **kw):
+        sure = {"severity": sev, "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}
+        return {"title": title, "route": route, **sure, **kw}
+
+    def ran(self, target, cases, bugs):
+        return {"target": target, "status": "COMPLETED", "cases": cases, "bugs": bugs}
+
+    def test_a_ticket_is_not_failed_for_another_pages_bug_under_its_bugs_id(self):  # #226
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1"}]}, {"key": "PROJ-2", "acs": [{"id": "AC-1"}]}],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/a", "title": "a"},
+                {"id": "TC-2", "ticket": "PROJ-2", "ac": "AC-1", "route": "/b", "title": "b"},
+            ],
+        }
+        runs = [
+            ("run-a.json", self.ran("/a", [{"id": "TC-1", "status": "PASS", "bug": "BUG-1"}],
+                                    [self.bug("/a", "Label spacing", "LOW", ticket="PROJ-1")])),
+            ("run-b.json", self.ran("/b", [{"id": "TC-2", "status": "FAIL", "bug": "BUG-1"}],
+                                    [self.bug("/b", "Save crashes", "CRITICAL", ticket="PROJ-2")])),
+        ]  # fmt: skip
+        got = ticket_results(plan, runs)
+        self.assertEqual(vw(got["PROJ-1"]), ("PASS WITH NOTES", "BUG-1 LOW"))
+        self.assertEqual(got["PROJ-1"].qa_status, "PASSED")
+        self.assertEqual([b["title"] for b in got["PROJ-1"].bugs], ["Label spacing"])
+        self.assertEqual(got["PROJ-2"].v, "FAIL")
+        fr = results.folder_results(
+            "qa-out/tickets/x", results.FolderRead(plan=plan, runs=runs, warnings=[], unread=[])
+        )
+        self.assertEqual(fr.owners, [["PROJ-1"], ["PROJ-2"]])
+
+    def test_a_retest_does_not_trust_a_pass_beside_its_pages_serious_bug(self):  # #249
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1"}]}],
+            "cases": [
+                {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/a", "title": "a"},
+                {"id": "TC-3", "ticket": "PROJ-1", "ac": "AC-1", "route": "/b", "title": "b"},
+            ],
+        }
+        for low_id in ("BUG-1", "BUG-2"):  # the shared id, and the control
+            with self.subTest(low_id=low_id):
+                low = self.bug("/b", "Tooltip typo", "LOW", draft_path=f"bugs/{low_id}.md")
+                runs = [
+                    ("run-a.json", self.ran("/a", [{"id": "TC-1", "status": "PASS"}],
+                                            [self.bug("/a", "Saving wipes every zone", "CRITICAL")])),
+                    ("run-b.json", self.ran("/b", [{"id": "TC-3", "status": "FAIL", "bug": low_id}], [low])),
+                ]  # fmt: skip
+                cases = results.merged_cases(plan, runs)
+                trusted = results.pass_trust(cases, runs, ["PROJ-1"], [])
+                self.assertEqual([c["id"] for c in cases if trusted(c)], [])
+
+
+class UnfinishedRun(unittest.TestCase):
+    """#225: a run of a ticket's page that did not finish (INCOMPLETE, or no known status) leaves the ticket BLOCKED,
+    its reason what to do; a FAIL still wins."""
+
+    T = {"key": "S-1", "acs": [{"id": "AC-1"}]}
+    PLAN = {"kind": "ticket", "tickets": [T],
+            "cases": [{"id": "TC-1", "ticket": "S-1", "ac": "AC-1", "route": "/form", "title": "t"}]}  # fmt: skip
+
+    def got(self, run, case_status="PASS"):
+        run = {"target": "/form", "build": "1.0", "cases": [{"id": "TC-1", "status": case_status}], **run}
+        return ticket_results(self.PLAN, [("run-form.json", run)])["S-1"]
+
+    def test_a_run_that_did_not_finish_blocks_its_tickets_pass(self):
+        for status, said in (
+            ("INCOMPLETE", "INCOMPLETE"),
+            ("", "no status"),
+            (None, "no status"),
+            ("ABORTED", "ABORTED"),
+        ):
+            with self.subTest(status=status):
+                x = self.got({} if status is None else {"status": status})
+                self.assertEqual(
+                    (x.v, x.why, x.qa_status),
+                    ("BLOCKED", f"the run on /form did not finish ({said}): finish or re-run that page", "BLOCKED"),
+                )
+                kind = "run unfinished" if status == "INCOMPLETE" else "run unknown"
+                self.assertEqual([(r.kind, r.ids, r.file) for r in x.blocked], [(kind, ["/form"], "run-form.json")])
+        self.assertEqual(self.got({"status": "COMPLETED"}).v, "PASS")  # control
+
+    def test_a_failure_still_fails_and_another_pages_unfinished_run_blocks_nothing(self):
+        self.assertEqual(self.got({"status": "INCOMPLETE"}, "FAIL").v, "FAIL")
+        other = ("run-list.json", {"target": "/list", "status": "INCOMPLETE", "cases": []})
+        ran = ("run-form.json", {"target": "/form", "status": "COMPLETED", "cases": [{"id": "TC-1", "status": "PASS"}]})
+        self.assertEqual(ticket_results(self.PLAN, [ran, other])["S-1"].v, "PASS")
+
+
+class OutOfScopeAc(unittest.TestCase):
+    """#183: an AC `out_of_scope` names, or an excluded affected location names, is not tested on purpose: never also
+    an AC with no test."""
+
+    PLAN = {
+        "kind": "plan",
+        "tickets": [{"key": "PROJ-1", "acs": [{"id": f"AC-{n}"} for n in (1, 2, 3)],
+                     "plan": {"out_of_scope": ["AC-3: mobile is tested by the mobile team"]}}],
+        "cases": [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "title": "a"},
+                  {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-2", "route": "/form", "title": "b"}],
+    }  # fmt: skip
+
+    def test_an_out_of_scope_ac_is_excluded_not_uncovered(self):
+        ran = ("run-form.json", {"target": "/form", "status": "COMPLETED", "build": "1.0",
+                                 "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}]})  # fmt: skip
+        for runs in ([], [ran]):
+            with self.subTest(ran=bool(runs)):
+                fr = results.folder_results(
+                    "qa-out/tickets/x", results.FolderRead(plan=self.PLAN, runs=runs, warnings=[], unread=[])
+                )
+                x = fr.tickets["PROJ-1"]
+                kinds = lambda rs: [(r.kind, r.ids) for r in rs if r.kind in ("uncovered ac", "excluded ac")]
+                want = [("excluded ac", ["AC-3"])]
+                self.assertEqual((kinds(x.caveats), kinds(fr.reasons)), (want, want))
+                self.assertNotIn("has no test case", x.why)
+
+
+class RouteKeys(unittest.TestCase):
+    """#186: a verdict compares pages by route keys worked out once per case and bug, as core.same_page does."""
+
+    def test_a_key_comparison_is_same_page(self):
+        routes = ["/form", "/form?x=1", "/form?x=2", "https://qa.example/form/", "/list", "", None, "/#/a?b=1",
+                  "/#/a", "/orders/12", "/orders/:id", "http://[bad", "/index.php?page=zones", "/index.php"]  # fmt: skip
+        for a in routes:
+            for b in routes:
+                self.assertEqual(results._same_key(core.route_key(a), core.route_key(b)), core.same_page(a, b), (a, b))
+
+    def test_route_keys_grow_with_cases_and_bugs_not_their_product(self):
+        def calls(n):
+            routes = [f"/p{i}" for i in range(10)]
+            plan = {  # S-1 on five pages, S-2 on the five others: every bug is on a page of one of them
+                "kind": "ticket",
+                "tickets": [{"key": "S-1", "acs": [{"id": "AC-1"}]}, {"key": "S-2", "acs": [{"id": "AC-1"}]}],
+                "cases": [
+                    {"id": f"TC-{i}", "ticket": f"S-{1 + (i % 10 >= 5)}", "ac": "AC-1", "route": routes[i % 10]}
+                    for i in range(n)
+                ],
+            }
+            runs = [
+                (f"run-{k}.json", {"target": routes[k], "status": "COMPLETED", "build": "1.0",
+                                   "cases": [{"id": f"TC-{i}", "status": "PASS"} for i in range(k, n, 10)],
+                                   "bugs": [{"title": f"b{k}-{j}", "severity": "LOW", "route": routes[k]}
+                                            for j in range(n // 20)]})
+                for k in range(10)
+            ]  # fmt: skip
+            with mock.patch.object(core, "route_key", wraps=core.route_key) as spy:
+                ticket_results(plan, runs)
+            return spy.call_count
+
+        self.assertLess(calls(400), 2.5 * calls(200))
 
 
 if __name__ == "__main__":
