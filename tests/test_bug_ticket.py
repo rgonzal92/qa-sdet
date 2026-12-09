@@ -597,6 +597,38 @@ class ReviewFixes(Submit):
         self.assertIn("check Jira", said)
         self.assertEqual(calls, [])
 
+    def test_a_submit_stopped_while_acli_runs_is_unconfirmed_and_a_clear_failure_is_not(self):
+        """Found by the audit: the mark was written only once acli had answered, so a submit stopped mid-call (Esc,
+        Ctrl-C, a closed terminal) left none, and the next one filed the ticket a second time."""
+        out = self.stage()
+        staged = Path(out["staged"])
+        before = staged.read_text()
+        # acli never started, or Jira refused the ticket: nothing to check, the staged ticket as it was
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=OSError("Exec format error")),
+            self.assertRaisesRegex(core.BadInput, "nothing sent"),
+        ):
+            bug_ticket.submit_ticket(self.proj, staged, out["approval_hash"])
+        self.assertEqual(staged.read_text(), before)
+        self.assertIn("priority", self.submit(staged, out["approval_hash"], (1, "", "HTTP 400: priority"))[0])
+        self.assertEqual(staged.read_text(), before)
+
+        def stopped(argv, **kw):
+            self.assertTrue(json.loads(staged.read_text())["unconfirmed"])  # on disk before acli runs
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=stopped),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            bug_ticket.submit_ticket(self.proj, staged, out["approval_hash"])
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+        said, calls = self.submit(staged, out["approval_hash"])
+        self.assertIn("check Jira", said)
+        self.assertEqual(calls, [])
+
     def test_the_key_is_the_new_tickets_not_a_word_that_looks_like_one(self):
         self.assertEqual(bug_ticket._created_key("Created. Encoding UTF-8", "PROJ", ""), "")
         self.assertEqual(bug_ticket._created_key("Work item PROJ-12 created", "PROJ", "see PROJ-12"), "")

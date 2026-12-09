@@ -855,32 +855,31 @@ def _submit(proj: Path, path: str | Path, confirm_hash: str) -> JsonObj:
     cfg = core.config()
     tmp = p.with_name(f".{p.stem}.acli.json")
     _write_private(tmp, json.dumps(env["acli_payload"], ensure_ascii=False))
-    unsure = lambda: _write_private(
-        p, json.dumps({**env, "unconfirmed": core.now()}, indent=1, ensure_ascii=False) + "\n"
-    )
+    mark = lambda **said: _write_private(p, json.dumps({**env, **said}, indent=1, ensure_ascii=False) + "\n")
+    # unconfirmed before acli runs (found by the audit: a submit stopped mid-call, by Esc, Ctrl-C or a closed
+    # terminal, left no mark, and the next one filed the ticket a second time); taken off only where nothing was sent
+    mark(unconfirmed=core.now())
     try:
         r = _acli(acli, ["jira", "workitem", "create", "--from-json", str(tmp), "--json"])
     except subprocess.TimeoutExpired as e:
-        unsure()
         raise core.BadInput("acli did not answer in 60 s: the ticket may have been created. Check Jira first") from e
     except OSError as e:
+        mark()
         raise core.BadInput(f"acli did not start ({e}): nothing sent") from e
     finally:
         tmp.unlink(missing_ok=True)
     said = core.short(scrub.redact((r.stderr or r.stdout or "").strip()), 400)
     if r.returncode != 0:
+        mark()
         raise core.BadInput(f"Jira did not create the ticket (acli exited {r.returncode}): {said}")
     if soft := _soft_error(r.stdout or ""):
-        unsure()  # acli said 0 and Jira an error: nothing names a new ticket, but only Jira can tell
+        # acli said 0 and Jira an error: nothing names a new ticket, but only Jira can tell
         raise core.BadInput(f"Jira answered with an error (acli exited 0): {scrub.redact(soft)}. Check Jira first")
     sent = json.dumps(env["acli_payload"], ensure_ascii=False)
     key = _created_key(r.stdout or "", str(env["acli_payload"].get("projectKey") or ""), sent)
     if not key:
-        unsure()
         raise core.BadInput(f"acli exited 0 but its answer names no ticket key: {said}. Check Jira first")
-    _write_private(
-        p, json.dumps({**env, "submitted_key": key, "submitted": core.now()}, indent=1, ensure_ascii=False) + "\n"
-    )
+    mark(submitted_key=key, submitted=core.now())
     link, mem = _after_create(acli, key, env.get("meta") or {}, cfg)
     base = core.jira_base_url(cfg.get("jiraBaseUrl"))
     return {
