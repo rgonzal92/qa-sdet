@@ -386,6 +386,8 @@ def _needed(rep: Report):
     for r in rep.reasons:
         if r.kind == "run blocked":
             out.append(f"Clear what stopped the run on {r.ids[0] if r.ids else r.file}, then run it again.")
+        elif r.kind in ("run unfinished", "run unknown"):  # it did not finish, or gave no status read as an end
+            out.append(f"Finish or re-run the run on {r.ids[0] if r.ids else r.file}.")
     out += [f"Fix or remove {x}: it could not be read, so its results are not counted." for x in rep.unread]
     out += [f"Add a test for {a}, then run it." for a in reason_ids(rep, "uncovered ac")]
     for c in results.unowned(rep.folder.cases, rep.folder.keys):  # no ticket passes while one does not

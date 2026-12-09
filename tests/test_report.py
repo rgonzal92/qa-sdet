@@ -3676,6 +3676,17 @@ class ReportReadsAsDecided(Rendering):
             section(r, "Tests").startswith("\nNot counted for PROJ-1: TC-3, which names no ticket of this plan.\n")
         )
 
+    def test_a_run_that_did_not_finish_is_finished_or_run_again(self):
+        """#225's follow-up: a run that did not finish (INCOMPLETE) or gave no known status asks for itself in What to
+        do next, by its page, else its run file."""
+        for status in ("INCOMPLETE", "weird"):
+            with self.subTest(status):
+                _, r = self.render_run([("form", {**RUN1, "status": status})], plan=PLAN1_ANSWERED)
+                self.assertIn("Finish or re-run the run on /form.\n", section(r, "What to do next"))
+        run = {k: v for k, v in RUN1.items() if k != "target"}
+        _, r = self.render_run([("form", {**run, "status": "INCOMPLETE"})], plan=PLAN1_ANSWERED)
+        self.assertIn("Finish or re-run the run on run-form.json.\n", section(r, "What to do next"))
+
     def test_a_pass_that_saw_what_was_expected_says_it_once_whatever_its_source(self):
         """#188: an expected result with its source, and a pass that saw it: Actual is left blank."""
         plan = {
