@@ -361,6 +361,28 @@ def _code_pages(con):
     return out
 
 
+def _own_pages(con, route, group=codemap.page_group):
+    """The routes whose code is `route`'s: its page group (`group`), and a section's host page's (ADR 0015)."""
+    own = group(con, route)
+    if section := core.section_of(route):  # its code is its host page's
+        own = own | group(con, section.host)
+    return own
+
+
+def misplaced(con, route):
+    """Whether a saved locator row of `route` is another page's: the code map places it, only on pages that are not
+    this one (nor its screen: codemap.code_group). Found live: earlier versions saved a clicked-to page's controls on
+    the page the run started on, and the card kept listing them. A locator the code map doesn't place, and a shell's
+    own control (`top`), stay."""
+    code, own = _code_pages(con), _own_pages(con, route, codemap.code_group)
+
+    def is_misplaced(x) -> bool:
+        at = set(code.get(bare_locator(core.as_text(x["locator"])), ()))
+        return bool(at) and not x["top"] and not at & own
+
+    return is_misplaced
+
+
 def owned(con, pages, target):
     """`pages` with each locator saved on the brief's page that the code map places only on one other page the run
     visited moved there: a run's top-level `locators` land on the brief's page, wherever it found them (found live:
@@ -374,9 +396,7 @@ def owned(con, pages, target):
     home = out.get(route)
     if home is None or visited <= {route}:
         return pages
-    code, own = _code_pages(con), codemap.page_group(con, route)
-    if section := core.section_of(route):  # its code is its host page's: never moved there (ADR 0015)
-        own = own | codemap.page_group(con, section.host)
+    code, own = _code_pages(con), _own_pages(con, route)  # a section's: never moved to its host page
     for loc in core.dicts(home, "locators"):
         at = set(code.get(bare_locator(core.as_text(loc.get("locator"))), ()))
         there = {r for r in visited - {route} if at & codemap.page_group(con, r)}
@@ -833,7 +853,7 @@ def _locator_entries(rows):
     return locs, more
 
 
-def _fresh_lines(con, current, r, b, shown):
+def _fresh_lines(con, current, r, b, shown, other=lambda x: False):
     """LOCATORS (fresh), and the frames they name. A shell route and the module page it mounts are one page
     (codemap.page_group), as in confirmed_locators: the other one's count when memory saw it on `b`. Even when the
     page's own `pages.build` is still an older build (e.g. after a spot-check on `b`, ADR 0021), fresh locators already
@@ -859,6 +879,7 @@ def _fresh_lines(con, current, r, b, shown):
         )
     else:
         return [], []
+    rows = [x for x in rows if not other(x)]  # another page's, saved here by an older version
     for x in rows:
         shown |= _forms(x["locator"])
     locs, more = _locator_entries(rows)
@@ -872,7 +893,7 @@ def _fresh_lines(con, current, r, b, shown):
     return ["LOCATORS (fresh): " + "; ".join(locs[:n]) + sep + "; ".join(locs[n:]) + more], own
 
 
-def _prior_lines(con, r, current, shown, build=None):
+def _prior_lines(con, r, current, shown, build=None, other=lambda x: False):
     """(LOCATORS (seen on build X), the frames they name, 'build X'): the page's locators of the newest build before the one deployed now, when a deploy
     left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones (and excluding
     `build` itself when known so spot-checked current-build rows aren't mislabelled as an earlier build, #141). They
@@ -882,7 +903,9 @@ def _prior_lines(con, r, current, shown, build=None):
     rows = [
         x
         for x in rows
-        if not _forms(x["locator"]) & shown and not (build and build != core.UNKNOWN and x["build"] == build)
+        if not _forms(x["locator"]) & shown
+        and not (build and build != core.UNKNOWN and x["build"] == build)
+        and not other(x)
     ]
     if not rows:
         return [], [], ""
@@ -940,8 +963,9 @@ def card_locators(con, route, build, current) -> CardLocators:
     confirms them again), the FRAME line, and the SAME SCREEN ones of the route pattern this page is a tab of
     (a pattern page last seen on another build than `build` gives none: what another tab showed is not fresh here)."""
     shown: set[str] = set()
-    lines, own = _fresh_lines(con, current, route, build, shown)
-    prior, prior_frames, prior_on = _prior_lines(con, route, current, shown, build)
+    other = misplaced(con, route)  # another page's locators, saved here by an older version: never listed
+    lines, own = _fresh_lines(con, current, route, build, shown, other)
+    prior, prior_frames, prior_on = _prior_lines(con, route, current, shown, build, other)
     lines += prior + frame_line(con, route, own, build, prior_frames, prior_on)
     pattern = codemap.screen_of(con, route) or ""
     seen_on = con.execute("SELECT build FROM pages WHERE route=?", (pattern,)).fetchone() if pattern else None

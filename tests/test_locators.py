@@ -289,6 +289,44 @@ def _save(con, ts, route, *pairs, build="1.0"):
     ingest.ingest(con, {"run_id": ts, "build": build, "pages": [page]}, ts)
 
 
+class MisplacedLocators(MemBase):
+    """Found live: earlier versions saved a clicked-to page's controls on the page the run started on, and the card kept
+    listing them (with another module's frame) after 0.99.2 stopped new ones."""
+
+    def test_the_card_leaves_out_another_pages_locators(self):
+        frame, other = "locator('#app').contentFrame().", "locator('#reports').contentFrame()."
+        _code(self.con, "/zones", ("Save", "getByTestId('save')"), ("Shared", "getByTestId('shared')"))
+        _code(self.con, "/rules", ("Rule name", "getByTestId('rule-name')"), ("Shared", "getByTestId('shared')"))
+        page = {
+            "route": "/zones",
+            "locators": [
+                {"name": "Save", "locator": f"{frame}getByTestId('save')"},
+                {"name": "Rule name", "locator": f"{other}getByTestId('rule-name')"},  # /rules' own, in its frame
+                {"name": "Shared", "locator": f"{frame}getByTestId('shared')"},  # on both pages: stays
+                {"name": "Unmapped", "locator": f"{frame}getByTestId('unmapped')"},  # no evidence: stays
+            ],
+        }
+        ingest.ingest(self.con, {"run_id": "r1", "build": "1.0", "pages": [page]}, "2026-01-01T00:00:00Z")
+        with self.con:  # run-cases found it outside every frame (only its sidecar says so): the shell's own, stays
+            self.con.execute(
+                "INSERT INTO locators(page, name, locator, build, last_verified, stale, top) VALUES(?,?,?,?,?,0,1)",
+                ("/zones", "Close", "getByTestId('rule-name')", "1.0", "2026-01-01T00:00:00Z"),
+            )
+        lines = locators.card_locators(self.con, "/zones", "1.0", True).lines
+        text = "\n".join(lines)
+        self.assertNotIn(f"{other}getByTestId('rule-name')", text)
+        self.assertNotIn("#reports", text)  # nor its frame on the FRAME line
+        for kept in ("getByTestId('save')", "getByTestId('shared')", "getByTestId('unmapped')", "Close"):
+            self.assertIn(kept, text)
+        ingest.ingest(
+            self.con, {"run_id": "r2", "build": "2.0", "pages": [{"route": "/alarms"}]}, "2026-01-02T00:00:00Z"
+        )
+        seen = "\n".join(locators.card_locators(self.con, "/zones", "2.0", False).lines)  # after a deploy: seen on 1.0
+        self.assertIn("LOCATORS (seen on build 1.0", seen)
+        self.assertNotIn("#reports", seen)
+        self.assertIn("getByTestId('save')", seen)
+
+
 class OneSpellingPerLocator(MemBase):
     """Found live: a run saved `"…"` and the code map `'…'`, so 2,611 of 2,618 mapped locators never counted as
     confirmed, FROM CODE listed the confirmed ones again, and a frame spelled with `"` was a second frame."""
