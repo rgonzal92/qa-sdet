@@ -32,11 +32,18 @@ def main(
     start = time.monotonic()
     # big files first: the longest file sets the wall time
     files = sorted(tests.glob(pattern), key=lambda f: -f.stat().st_size)
+    if not files:  # a typo in the pattern runs nothing: not a pass
+        print(f"no file matches {pattern} in {tests}\nFAILED")
+        return 1
     measure = ["-m", "coverage", "run", "--parallel-mode"] if coverage else []  # coverage: the child's, in .venv
     discover = [sys.executable, *measure, "-m", "unittest", "discover", "-s", str(tests), "-p"]
     units = [(f.name, [*discover, f.name]) for f in files]
+    empty: list[tuple[str, str]] = []
     if per_test:
-        ids = [i for f in files for i in test_ids(unittest.TestLoader().discover(str(tests), f.name))]
+        found = {f: list(test_ids(unittest.TestLoader().discover(str(tests), f.name))) for f in files}
+        # a file with no test makes no process: fail it here, as a file run's exit 5 does
+        empty = [(f.name, "no test in this file\n") for f in files if not found[f]]
+        ids = [i for f in files for i in found[f]]
         # a file that does not import is one unittest.loader._FailedTest: run the file, which shows its error
         units = [(i, [sys.executable, "-m", "unittest", i]) for i in ids if not i.startswith("unittest.")] + [
             (f.name, [*discover, f.name]) for f in files if any(i.endswith("." + f.stem) for i in ids)
@@ -48,7 +55,7 @@ def main(
     with ThreadPoolExecutor(jobs) as pool:
         runs = list(pool.map(run, [argv for _, argv in units]))
     # any exit code but 0: a failure, an error, a file that does not import, a file with no test (unittest's exit 5)
-    failed = [(name, done.stdout) for (name, _), done in zip(units, runs, strict=True) if done.returncode]
+    failed = [(name, done.stdout) for (name, _), done in zip(units, runs, strict=True) if done.returncode] + empty
     for name, output in failed:
         print(f"{'=' * 70}\n{name}\n{output}")
     total = lambda pattern: sum(int(n) for done in runs for n in re.findall(pattern, done.stdout))

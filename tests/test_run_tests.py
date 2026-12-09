@@ -58,6 +58,29 @@ class Runner(unittest.TestCase):
         self.assertIn("Ran 2 tests in 2 processes", out)  # test_other.py is not matched
         self.assertEqual(out.rsplit("FAILED: ", 1)[1].split(), ["test_two.T.test_bad"])
 
+    def test_per_test_fails_a_matched_file_with_no_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_a.py").write_text(PASSING)
+            Path(tmp, "test_empty.py").write_text("import unittest\n\n\nclass A(unittest.TestCase):\n    pass\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = run_tests.main(Path(tmp), per_test=True)
+        out = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("no test", out)
+        self.assertEqual(out.rsplit("FAILED: ", 1)[1].split(), ["test_empty.py"])
+
+    def test_a_pattern_that_matches_no_file_fails_in_either_mode(self):
+        for per_test in (False, True):
+            with self.subTest(per_test=per_test), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "test_a.py").write_text(PASSING)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = run_tests.main(Path(tmp), "test_typo*.py", per_test=per_test)
+                self.assertEqual(code, 1)
+                self.assertIn("no file matches test_typo*.py", out.getvalue())
+                self.assertNotIn("\nOK\n", out.getvalue())
+
     def test_coverage_runs_each_file_under_coverage_in_parallel_mode(self):
         seen = []
 
