@@ -383,11 +383,13 @@ def _known_summaries(plan: JsonObj) -> dict[str, str]:
 
 def _bug_jira_and_known(folder: Folder, b: JsonObj) -> tuple[str, bool]:
     """(its Jira key or '', whether `b` is a known issue rather than a new finding): its Jira standing (bug_standing)
-    worded. Filed here: a new finding with its key; in Jira, a duplicate or a regression: a known issue with its key;
-    any other standing: no key, and a known issue only when it was seen before (a re-sighting by hash)."""
+    worded. Filed here: a new finding with its key, a known issue when that key is the issue its duplicate check
+    matched (`matched`: it was added there); in Jira, a duplicate or a regression: a known issue with its key; any
+    other standing: no key, and a known issue only when it was seen before (a re-sighting by hash)."""
     bug = report_blocks.standing(b, folder)
     linked = bug.standing in ("filed here", "in Jira", "duplicate", "regression")
-    return bug.jira_key if linked else "", bug.standing in ("in Jira", "duplicate", "regression") or bug.seen_before
+    known = bug.standing in ("in Jira", "duplicate", "regression") or bug.matched or bug.seen_before
+    return bug.jira_key if linked else "", known
 
 
 def _defects(folder: Folder, t: JsonObj, i: TicketResult) -> str:

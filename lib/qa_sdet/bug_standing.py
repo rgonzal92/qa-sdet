@@ -58,6 +58,8 @@ class Bug:
     jira_key: str  # filed here, in Jira: memory's key, else its hash's; a verdict's standing: the issue it matched
     jira_status: str  # memory's Bug status of a key memory links it to; '' for a key its hash or a verdict names
     reason: str  # why the duplicate verdict of its standing says so; '' for none
+    matched: bool  # the key memory links it to is the issue its check matched (a duplicate, a regression): added
+    # to that issue, no ticket of its own
     check: DupSearchResult | None  # its saved duplicate check as it counts (check_of); None for none
     unfinished: bool  # that check may have missed a duplicate (failed, skipped, partial, cut short): check Jira first
     doubt: str  # what the audit doubts its draft rests on (audit.DOUBTS): check it before filing; '' for none
@@ -131,9 +133,15 @@ def of(b: JsonObj, cases: list[JsonObj], src: Sources) -> Bug:
     said = check.assessment if check else None
     key, status, reason = "", "", ""
     standing: JiraStanding = "to file"
+    matched = False
     if mem is not None:
         standing = "filed here" if _filed_here(b, mem, run_dir) else "in Jira"
         key, status = mem.jira_key, mem.status
+        matched = bool(
+            said
+            and VERDICT_STANDING.get(said.verdict) in ("duplicate", "regression")
+            and said.match.strip().upper() == key.upper()
+        )
     elif ref.kind == "jira":
         standing, key = "in Jira", ref.value
     elif draft is None:
@@ -147,6 +155,7 @@ def of(b: JsonObj, cases: list[JsonObj], src: Sources) -> Bug:
         jira_key=key,
         jira_status=status,
         reason=reason,
+        matched=matched,
         check=check,
         unfinished=check is not None and check.unfinished(),
         doubt=_doubt(bid, src.audit),

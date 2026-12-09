@@ -160,6 +160,29 @@ class Matrix(Base):
         self.assertEqual(self.said(self.of(states={self.h: state()}, dups=dups)), ("filed here", "PROJ-9", "FILED"))
         self.assertEqual(self.of(entry(hash="CAFE-12"), dups=dups).jira_key, "CAFE-12")
 
+    def test_a_key_memory_links_that_its_check_matched_is_no_new_ticket(self):
+        """Filed here under the key its duplicate check matched (a confirmed duplicate or a regression): it was added
+        to that issue. Another key, a likely duplicate or no verdict: a ticket of its own."""
+        states = {self.h: state()}  # PROJ-9
+        for verdict, match, matched in (
+            ("confirmed_duplicate", "PROJ-9", True),
+            ("regression", " proj-9 ", True),
+            ("confirmed_duplicate", "PROJ-70", False),
+            ("likely_duplicate", "PROJ-9", False),
+            ("related_distinct", "PROJ-9", False),
+            ("", "PROJ-9", False),
+        ):
+            with self.subTest(verdict=verdict, match=match):
+                bug = self.of(states=states, dups={"BUG-1": checked(verdict, match=match)})
+                self.assertEqual((bug.standing, bug.jira_key, bug.matched), ("filed here", "PROJ-9", matched))
+        self.assertFalse(
+            self.of(dups={"BUG-1": checked("confirmed_duplicate")}).matched
+        )  # no link: its standing says it
+        shared = entry(id_collision=True)  # a BUG-n two Bugs share: its verdict counts for neither
+        self.assertFalse(
+            self.of(shared, states=states, dups={"BUG-1": checked("confirmed_duplicate", match="PROJ-9")}).matched
+        )
+
     def test_its_name_draft_cases_and_files(self):
         (self.d / "evidence/BUG-1.png").write_bytes(b"x")
         cases = [{"id": "TC-1", "bug": "BUG-2"}, {"id": "TC-2", "bug": "BUG-1"}]
@@ -270,6 +293,31 @@ class RunFileJiraKey(Base):
         self.assertIn("\n**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131\n", (d / "JIRA.md").read_text())
         self.assertNotIn("PROJ-77", (d / "JIRA.md").read_text())
         self.assertIn("1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)", report.render_handoff(d))
+
+
+class AddedToTheIssueItMatched(Base):
+    """A bug memory links to the key its duplicate check matched is a known issue in the Jira comment; under a key of
+    its own it is a new finding. The handoff says filed either way: nothing is left to run."""
+
+    def rendered(self, match):
+        run = {**FAILING_RUN, "run_id": "r1", "bugs": [{**FAILING_RUN["bugs"][0], "symptom": "131 saved"}]}
+        d = self.rundir("2026-12-09-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", run)])
+        (d / "bugs/BUG-1.md").write_text(f"# {TITLE}\n")
+        self.assertEqual(cli("ingest", str(d / ".data/run-form.json"))[0], 0)
+        self.assertEqual(cli("bug-status", core.bug_hash("/form", "131 saved"), "FILED", "PROJ-77")[0], 0)
+        said = DupAssessment(verdict="confirmed_duplicate", match=match, reason="same")
+        jira_dups.save_dups_v2(d, {"BUG-1": DupSearchResult(status="complete", assessment=said)})
+        report.write_report(d)
+        self.assertIn("- filed in Jira as PROJ-77 (FILED)", report.render_handoff(d))
+        return (d / "JIRA.md").read_text()
+
+    def test_the_same_key_is_a_known_issue(self):
+        self.assertIn("\n**Defects**\n\n- Known issue: PROJ-77 (HIGH) Speed accepts 131\n", self.rendered("PROJ-77"))
+
+    def test_another_key_is_a_new_finding(self):
+        self.assertIn(
+            "\n**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131 (PROJ-77)\n", self.rendered("PROJ-70")
+        )
 
 
 class SharedBugId(StageBase):
