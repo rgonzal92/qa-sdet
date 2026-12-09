@@ -141,7 +141,7 @@ The records, roles, tenants and flags a ticket's plan names for its cases to use
 _Avoid_: fixtures, allowed targets
 
 **Needed approval**:
-An approval-gated action a plan's cases require—a data change or an operational action (including opening a create or edit form or dialog, even when cancelled)—recorded during planning and awaiting the user's decision before a run. Pure reads across pages, records, tenants, devices, logs or exports never require an approval unless a project safety rule explicitly forbids viewing them.
+An approval-gated action a plan's cases require—a data change or an operational action—recorded during planning and awaiting the user's decision before a run. Pure reads across pages, records, tenants, devices, logs or exports never require an approval unless a project safety rule explicitly forbids viewing them; nor does opening a create or edit form that the case leaves without saving, unless a project safety rule gates or bans opening one.
 _Avoid_: preflight check, proposed approval
 
 **Run approval**:

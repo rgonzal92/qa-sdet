@@ -370,18 +370,49 @@ class ApprovalScope(Base):
         for prereq in ("Role: editor", "Feature flag enabled", "Record exists", "Setup: zone qa-sdet-zone-1 exists"):
             with self.subTest(prereq):
                 self.assertEqual(self.warned(self.plan({"steps": ["Open the list"], "prerequisites": prereq})), [])
-        # Issue A4: opening a create/edit form or dialog (even if cancelled) is NOT read-only -> operational approval
-        for step in (
+        # a create/edit form opened and left without saving is free like a read (the user's call, 2026-12-08: it was a
+        # third of the approval options asked), unless a qa-rules.md line gates or bans opening one
+        forms = (
             "Open 'Create Notification Schedule' modal",
             "Click 'Create Schedule' button to open dialog",
             "Open edit form, enter values, click Cancel",
-        ):
+        )
+        for step in forms:
             with self.subTest(open_form=step):
-                said = self.steps(step)
-                self.assertTrue(
-                    any("open a create/edit form or dialog" in w and "`operational`" in w for w in said), said
-                )
-                self.assertEqual(self.steps(step, items=[self.item(kind="operational")]), [])
+                self.assertEqual(self.steps(step), [])
+                self.assertEqual(self.steps(step, rules=RULES), [])  # rules that say nothing of forms
+                gated = self.steps(step, rules="- Opening edit mode or a create dialog requires approval.")
+                self.assertEqual(len(gated), 1, gated)
+                self.assertIn("(qa-rules.md line 1) allows only with approval (open a create or edit form)", gated[0])
+                named = self.steps(step, rules="- Opening an edit form needs approval.", items=[self.item()])
+                self.assertEqual(named, [])
+                banned = self.steps(step, rules="- Never enter edit mode or open a create form on a shared record.")
+                self.assertEqual(len(banned), 1, banned)
+                self.assertIn("bans (open a create or edit form): no approval allows it", banned[0])
+        # opened and saved is a change as before; picking another record only to open its form is no acting on it
+        self.assertIn("steps change data (", " ".join(self.steps("Open the edit form", "Type 5", "Click Save")))
+        # a form no step leaves or saves: the lint says how to make it free, and asks for no approval of it
+        for steps in (["Click 'Edit' button", "Type 5"], ["Open the edit form", "Verify Speed limit is disabled"]):
+            with self.subTest(unclosed=steps):
+                said = self.steps(*steps)
+                self.assertEqual(len(said), 1, said)
+                self.assertIn("opens a create or edit form (edit) that no step leaves", said[0])
+                self.assertIn("cancels or closes it without saving, which needs no approval", said[0])
+                for leave in (
+                    "Click Cancel",
+                    "Close the dialog",
+                    "Press Escape",
+                    "Leave edit mode",
+                    "Dismiss the modal",
+                ):
+                    self.assertEqual(self.steps(*steps, leave), [], leave)
+        # a step that only sounds like leaving a form is none: the edit stays a change
+        for stay in ("Exit maintenance mode", "Close the incident", "Cancel the schedule"):
+            with self.subTest(stay=stay):
+                self.assertIn("steps change data (edit)", " ".join(self.steps("Edit the device config", stay)))
+        self.assertEqual(
+            self.steps("Select an existing receiver", "Open its edit form", "Click Cancel", rules=RULES), []
+        )
 
     def test_each_change_is_named_until_an_approval_names_its_case(self):
         for step, cue in (
@@ -613,6 +644,28 @@ class ApprovalScope(Base):
                 self.assertTrue(approvals.has_explicit_view_ban(line))
         rules = RULES + "\n- Do not open the edit dialog on shared receivers."
         self.assertEqual(self.steps("Select an existing receiver", rules=rules), [])  # a read stays free
+
+    def test_only_a_rule_that_names_opening_a_form_gates_or_bans_it(self):
+        """Opening a create or edit form is free until a rule line gates or bans it; a line that names the form only
+        as where another action happens (`in edit mode`) turns nothing on for it."""
+        form = plan_lint.FORM_KIND
+        for line, gated, banned in (
+            ("Opening edit mode or a create dialog requires approval.", True, False),
+            ("Edit mode requires approval on shared devices.", True, False),
+            ("Never open a create/edit form without approval.", True, False),
+            ("Do not open the edit dialog of a shared record.", False, True),
+            ("Never enter edit mode on a production device.", False, True),
+            ("Do not click Edit on records you did not create.", False, True),
+            ("Opening an edit form needs no approval.", False, False),
+            ("Saving in edit mode requires approval.", False, False),
+            ("Do not press Enter in an edit form.", False, False),
+            ("Never edit a record you did not create.", False, False),
+            ("Do not create new users.", False, False),
+            ("Do not start a new sync during business hours.", False, False),
+        ):
+            with self.subTest(line):
+                kinds = plan_lint.rule_kinds("- " + line)
+                self.assertEqual((form in kinds.gated, form in kinds.banned), (gated, banned), kinds.read)
 
     def test_conditional_rules_are_gated_and_capitalized_sync_ui_labels_are_not_sync_actions(self):
         """Found in a digest: a conditional safety rule (`Never sync unless ...`) was misread as unconditionally banned,

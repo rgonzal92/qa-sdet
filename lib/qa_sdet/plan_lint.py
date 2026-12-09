@@ -189,7 +189,15 @@ ACTION_KINDS = {  # a rule-gated kind of action: (how a rule line names it, how 
         r"\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:live\s+)?command\b",
     ),
     "delete or remove": (r"\b(?:delet|remov)\w*", r"\b(?:delete|remove)\b"),
+    # free while no rule names it (ADR 0007); a step of it is read from the steps as written (_has_kind), not this
+    "open a create or edit form": (  # the form as what a line gates, never as where another action happens (`in`)
+        r"\b(?:open|enter|click)\w*\s+(?:an?\s+|the\s+|any\s+|into\s+|on\s+)?['\"]?(?:edit|create)\b"
+        r"|(?<!\bin )(?<!\bin an )(?<!\bin a )(?<!\bin the )(?<!\binside )(?<!\bwithin )"
+        r"\b(?:edit|create)(?:\s*/\s*(?:edit|create))?\s+(?:mode|forms?|dialogs?|modals?|drawers?|wizards?)\b",
+        approvals.OPEN_EDIT_FORM_RE.pattern,
+    ),
 }
+FORM_KIND = "open a create or edit form"
 # the ACTION_KINDS that change no data, whose approval a rule may waive: the others change data or a device, which the
 # explorer does only under a MAY CHANGE line, so a waiver can't spare their ask
 NO_DATA_CHANGE = ("export",)
@@ -269,23 +277,13 @@ def _cited(kinds: RuleKinds, mark: str) -> str:
 
 def _write_cue(case: CaseRead, allowed: list[str]) -> str:
     """The first change a case's steps make, as written (lower case), or ''; none of the kinds qa-rules.md lets the run
-    do without approval (`allowed`, RuleKinds). Opening a create/edit form and cancelling is handled as an
-    `operational` approval via `_open_form_cue` (edit mode can lock records; Enter can submit)."""
-    cancel_only = any(approvals.CANCEL_RE.search(s) for s in case.steps) and not any(
-        approvals.COMMIT_RE.search(a) for a in case.acts
-    )
-    for act in case.acts:
-        for m in approvals.WRITE_STEP_RE.finditer(act):
-            cue = " ".join(m.group(0).lower().split())
-            if any(re.search(ACTION_KINDS[a][1], cue, re.I) for a in allowed):
-                continue
-            if not (cancel_only and (cue in approvals.SOFT_WRITES or cue.startswith("add "))):
-                return cue
-    return ""
+    do without approval (`allowed`, RuleKinds). A create/edit form opened and cancelled is no change
+    (approvals.write_cue): only a rule that gates or bans opening one names it (FORM_KIND)."""
+    return approvals.write_cue(case.steps, [ACTION_KINDS[a][1] for a in allowed])
 
 
 def _open_form_cue(case: CaseRead) -> str:
-    """Opening a create/edit form or dialog (even if cancelled: edit mode can lock records or Enter can submit)."""
+    """Opening a create/edit form or dialog, or typing in one the case then cancels: free unless a rule names it."""
     if hit := approvals.open_edit_form_cue(case.steps):
         return hit
     if any(approvals.CANCEL_RE.search(s) for s in case.steps):
@@ -297,10 +295,18 @@ def _open_form_cue(case: CaseRead) -> str:
     return ""
 
 
-def _case_acts(case: CaseRead, allowed: list[str]) -> bool:
-    """Whether `case` mutates data or opens a create/edit form (as opposed to pure read-only inspection), beyond what
-    qa-rules.md lets the run do without approval (`allowed`)."""
-    return bool(_write_cue(case, allowed) or _open_form_cue(case) or _prereq_cue(case))
+def _case_acts(case: CaseRead, kinds: RuleKinds) -> bool:
+    """Whether `case` mutates data (as opposed to pure read-only inspection), beyond what qa-rules.md lets the run do
+    without approval, or opens a create/edit form where a rule gates or bans that."""
+    formed = FORM_KIND in kinds.gated + kinds.banned and _open_form_cue(case)
+    return bool(_write_cue(case, kinds.allowed) or formed or _prereq_cue(case))
+
+
+def _has_kind(case: CaseRead, label: str) -> bool:
+    """Whether a step of `case` is of the rule-gated kind `label`."""
+    if label == FORM_KIND:
+        return bool(_open_form_cue(case))
+    return bool(re.search(ACTION_KINDS[label][1], " ; ".join(case.acts), re.I))
 
 
 def _prereq_cue(case: CaseRead) -> str:
@@ -363,21 +369,21 @@ def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str
     (`write`, `secondary`). A clock window and a banned action are named even under an approval: no approval allows
     what a rule bans, and a window a rule limits is wrong even in an unsaved preview."""
     out, sharper = [], set()
-    acts, said = " ; ".join(case.acts), " ; ".join(case.steps + case.prereqs)
+    said = " ; ".join(case.steps + case.prereqs)
     if kinds.clock and (m := CLOCK_RE.search(said)) and not precheck.is_non_due_saved_record_change(said):
         out.append(
             f"{case.id} uses a clock window ({m.group(0)}), and a safety rule (qa-rules.md{_cited(kinds, 'clock limit')}) limits time windows: check "
             "the window it allows before the run, even for an unsaved preview"
         )
     for label in kinds.banned:
-        if re.search(ACTION_KINDS[label][1], acts, re.I):
+        if _has_kind(case, label):
             sharper.add("write")  # "add a needed approval" would contradict it
             out.append(
                 f"{case.id} has a step of a kind a safety rule (qa-rules.md{_cited(kinds, 'banned: ' + label)}) bans ({label}): no approval allows it; "
                 "check the rule, then drop the step or make it an out_of_scope item"
             )
     for label in [] if case.named else kinds.gated:
-        if re.search(ACTION_KINDS[label][1], acts, re.I):
+        if _has_kind(case, label):
             sharper.add("write")
             out.append(
                 f"{case.id} has a step of a kind a safety rule (qa-rules.md{_cited(kinds, 'gated: ' + label)}) allows only with approval ({label}): add "
@@ -387,7 +393,7 @@ def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str
     if (
         kinds.one_target
         and not case.named
-        and (_case_acts(case, kinds.allowed) or kinds.view_ban)
+        and (_case_acts(case, kinds) or kinds.view_ban)
         and (m := PICK_RE.search(said))
         and not _names(case.test_data, m.group(1))
     ):
@@ -406,15 +412,17 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
     out, sharper = _rule_warnings(case, kinds)
     cid = case.id
     if not case.named and "write" not in sharper:
-        if cue := _write_cue(case, kinds.allowed):
+        cue = _write_cue(case, kinds.allowed)
+        soft = cue in approvals.SOFT_WRITES or cue.startswith("add ")
+        if soft and approvals.open_edit_form_cue(case.steps) and not any(map(approvals.COMMIT_RE.search, case.acts)):
+            out.append(  # the form is free once a step leaves it: say that, never ask the user for it
+                f"{cid} opens a create or edit form ({cue}) that no step leaves: end the case with a step that "
+                f"cancels or closes it without saving, which needs no approval; if it saves a change, add a needed "
+                f"approval naming {cid} (references/planning.md, Needed approvals)"
+            )
+        elif cue:
             out.append(
                 f"{cid}'s steps change data ({cue}): if they do, add a needed approval naming {cid} "
-                "(references/planning.md, Needed approvals)"
-            )
-        elif cue := _open_form_cue(case):
-            out.append(
-                f"{cid}'s steps open a create/edit form or dialog ({cue}; even if cancelled, edit mode can lock "
-                f"records or Enter can submit): add an `operational` needed approval naming {cid} "
                 "(references/planning.md, Needed approvals)"
             )
         if cue := _prereq_cue(case):
@@ -461,7 +469,7 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
     said = " ; ".join(case.steps + case.prereqs)
     m = (
         None
-        if case.named or "secondary" in sharper or not (_case_acts(case, kinds.allowed) or kinds.view_ban)
+        if case.named or "secondary" in sharper or not (_case_acts(case, kinds) or kinds.view_ban)
         else SECONDARY_RE.search(said)
     )
     if m and not _names(case.test_data, m.group(1)):

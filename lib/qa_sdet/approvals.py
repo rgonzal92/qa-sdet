@@ -33,7 +33,8 @@ EXPLICIT_VIEW_BAN_RE = re.compile(
     rf"|\b(?:requires?|needs?)\s+(?:explicit\s+)?(?:user\s+)?approval\s+to\s+(?:view|read|inspect|{_OPEN_TO_READ})\b",
     re.I,
 )
-# opening a create/edit form or dialog (even if cancelled, edit mode can lock records or Enter can submit: operational)
+# opening a create/edit form or dialog: free like a read while nothing is saved, unless a qa-rules.md line gates or
+# bans it (plan_lint's FORM_KIND; ADR 0007 as amended: asked of every such case, it was a third of a run's questions)
 OPEN_EDIT_FORM_RE = re.compile(
     r"\b(?:open|click|enter|launch|start|switch\s+to)\b[^.;]{0,60}\b(?:edit|create|new|add)\b[^.;]{0,40}"
     r"\b(?:form|modal|dialog|drawer|mode|panel|wizard)\b"
@@ -127,7 +128,12 @@ CHAINED_RE = re.compile(  # an assertion step that goes on to change something: 
     r"|create|save|delete|remove|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import|submit)\b)",
     re.I,
 )
-CANCEL_RE = re.compile(r"\b(?:click|press|tap|hit|choose|select)\s+(?:the\s+|on\s+)?['\"]?(?:cancel|close)\b", re.I)
+CANCEL_RE = re.compile(  # a step that leaves a form with nothing saved, as a plan words it
+    r"\b(?:click|press|tap|hit|choose|select)\s+(?:the\s+|on\s+)?['\"]?(?:cancel|close|esc(?:ape)?)\b"
+    r"|\b(?:cancel|close|dismiss)\s+(?:the\s+)?(?:\w+\s+)?(?:form|modal|dialog|drawer|wizard)\b"
+    r"|\b(?:exit|leave)\s+edit\s+mode\b|\bwithout\s+saving\b",
+    re.I,
+)
 COMMIT_RE = re.compile(rf"\b(?:{COMMIT})\b", re.I)
 PREREQ_WRITE_RE = re.compile(  # a prerequisite written as an order: something the run would do, not find
     r"\s*(?:create|save|delete|deactivate|disable|export|send|sync|trigger|clear|assign|upload|import"
@@ -232,7 +238,7 @@ def prereq_cue(prereqs: Iterable[str]) -> str:
 
 
 def open_edit_form_cue(steps: Iterable[str]) -> str:
-    """First cue that a case opens a create/edit form or dialog (even if cancelled -> operational approval), or ''."""
+    """First cue that a case opens a create/edit form or dialog, or '': an action only a qa-rules.md line gates."""
     for s in steps:
         if ASSERT_RE.match(s):
             if not (cm := CHAINED_RE.search(s)):
@@ -243,12 +249,26 @@ def open_edit_form_cue(steps: Iterable[str]) -> str:
     return ""
 
 
+def write_cue(steps: list[str], waived: Iterable[str] = ()) -> str:
+    """The first change `steps` make, as written (lower case), or ''. What a form's Cancel undoes is none: steps that
+    cancel and never commit only typed. Nor is a cue one of the `waived` patterns names (plan_lint: an action
+    qa-rules.md lets the run take without approval)."""
+    acts = [step_acts(s) for s in steps]
+    cancel_only = any(CANCEL_RE.search(s) for s in steps) and not any(COMMIT_RE.search(a) for a in acts)
+    for act in acts:
+        for m in WRITE_STEP_RE.finditer(act):
+            cue = " ".join(m.group(0).lower().split())
+            if any(re.search(w, cue, re.I) for w in waived):
+                continue
+            if not (cancel_only and (cue in SOFT_WRITES or cue.startswith("add "))):
+                return cue
+    return ""
+
+
 def case_is_read_only(case: JsonObj) -> bool:
-    """Whether `case`'s steps and prerequisites perform only reads (no writes and no create/edit form entry)."""
-    steps = plan_file.texts(case.get("steps"))
-    if open_edit_form_cue(steps):
-        return False
-    if any(WRITE_STEP_RE.search(step_acts(s)) for s in steps):
+    """Whether `case`'s steps and prerequisites change nothing: no write (write_cue: a form opened and left with
+    nothing saved is none) and no prerequisite that is an order."""
+    if write_cue(plan_file.texts(case.get("steps"))):
         return False
     return not prereq_cue(plan_file.texts(case.get("prerequisites")))
 

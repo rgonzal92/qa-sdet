@@ -214,7 +214,11 @@ class StepClassifier(unittest.TestCase):
         for steps, want in (
             (["Verify the list, then click Save"], False),
             (["Export the active alarms CSV"], False),
-            (["Verify row exists, then click 'Edit' button"], False),
+            (["Verify row exists, then click 'Edit' button"], False),  # edit mode entered and never cancelled
+            (["Open the edit form", "Type 5 in Speed limit", "Click Cancel"], True),  # cancelled: free like a read
+            (["Click 'Edit' button", "Verify the dialog title", "Close the dialog without saving"], True),
+            (["Click 'Add schedule'", "Verify the dialog opens", "Press Escape"], True),
+            (["Open the edit form", "Type 5 in Speed limit", "Click Save"], False),
             (["View 'Update History' page"], True),
             (["Select 'Time Sync' in Mode dropdown"], True),
             (["Verify Save button is disabled"], True),
