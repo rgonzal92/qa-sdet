@@ -360,8 +360,12 @@ def _history_blocks(rep: Report):
         key=lambda p: int(p.stem[4:]),
     )
     if rep.runs and orphans:  # a draft whose run file a later one replaced: still shown, but no verdict counts it
+        # a run that did not finish may have drafted one and never listed it: to judge, not an earlier run's (#225)
+        unfinished = any(r.get("status") not in run_folder.CLOSED for _, r in rep.runs)
         history += [
-            "Earlier bugs this run did not see (no verdict counts them; file one if it still applies):",
+            "Bug drafts a run that did not finish never listed (no verdict counts them; judge each when it is re-run):"
+            if unfinished
+            else "Earlier bugs this run did not see (no verdict counts them; file one if it still applies):",
             "\n".join(
                 f"- {report_blocks.bug_link(p.stem, rep.folder.run_dir)} {md.one_line(bug_draft.read(p).title)}"
                 for p in orphans

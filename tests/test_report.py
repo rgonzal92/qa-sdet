@@ -1390,6 +1390,12 @@ class Layout(Rendering):
         )
         self.assertNotIn("not a draft", h)
         self.assertNotIn("File the bug", h)  # no verdict counts them: in the history, not in What to do
+        # a run that did not finish may have drafted them and never listed them: to judge, not an earlier run's (#225)
+        run_folder.run_file(d, "form").write_text(json.dumps({**RUN1, "status": "INCOMPLETE"}))
+        report.write_report(d)
+        h = self.handoff(d)
+        self.assertNotIn("Earlier bugs this run did not see", h)
+        self.assertIn("\n\nBug drafts a run that did not finish never listed (no verdict counts them; judge each", h)
         self.assertNotIn("Save drops data", (d / "REPORT.md").read_text())  # no finding of this run
 
     def test_test_data_left_in_the_app_is_something_to_act_on(self):  # it was only in the folded exploration notes
