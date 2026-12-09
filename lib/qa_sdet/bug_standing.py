@@ -79,11 +79,12 @@ def check_of(bid: str, entries: list[JsonObj], dups: dict[str, DupSearchResult])
 
 
 def _linked(b: JsonObj, states: dict[str, bug_memory.BugState]) -> bug_memory.BugState | None:
-    """The memory bug `b` is when memory links it to a Jira key (KEY_RE: another value links nothing): the one linked
-    hash its stored hash names, either the prefix (core.match_hash_unique: an ambiguous prefix names none)."""
-    linked = [h for h, s in states.items() if core.KEY_RE.fullmatch(s.jira_key)]
-    full = core.match_hash_unique(results.stored_hash(b), linked)
-    return states[full] if full is not None else None
+    """The memory bug `b` is when memory links it to a Jira key (KEY_RE: another value links nothing): the one hash of
+    every bug memory keeps that its stored hash names, either the prefix (core.match_hash_unique: an ambiguous prefix
+    names none, though only one of its bugs has a key: #230), when that bug has a key."""
+    full = core.match_hash_unique(results.stored_hash(b), states)
+    mem = states[full] if full is not None else None
+    return mem if mem is not None and core.KEY_RE.fullmatch(mem.jira_key) else None
 
 
 def _filed_here(b: JsonObj, mem: bug_memory.BugState, run_dir: Path) -> bool:

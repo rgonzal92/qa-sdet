@@ -83,6 +83,15 @@ class Matrix(Base):
         self.assertEqual(self.said(self.of({**known, "hash": "61e2"}, states)), ("to check", "", ""))
         self.assertEqual(self.said(self.of({**known, "hash": "61e2ff"}, states))[1:], ("PROJ-1", "FILED"))
 
+    def test_a_prefix_two_bugs_share_takes_no_key_when_only_one_has_one(self):
+        """#230: the prefix was matched against the bugs with a Jira key only, so `61e2` took PROJ-55 though it names
+        an unfiled bug too; the one bug it names must be the one with the key."""
+        states = {"61e2aa000001": state("PROJ-55", filed=None), "61e2bb000002": state("", filed=None, status="OPEN")}
+        known = {"route": "/form", "title": "Other glitch", "severity": "LOW", "classification": "CONFIRMED"}
+        self.assertEqual(self.said(self.of({**known, "hash": "61e2"}, states)), ("to check", "", ""))
+        self.assertEqual(self.said(self.of({**known, "hash": "61e2bb"}, states)), ("to check", "", ""))
+        self.assertEqual(self.said(self.of({**known, "hash": "61e2aa"}, states))[1:], ("PROJ-55", "FILED"))
+
     def test_memorys_key_counts_only_as_a_jira_key(self):
         """Behaviour change 4: a value memory holds that is no Jira key (KEY_RE) links the bug to nothing."""
         for key in ("proj-9", "PROJ", "PROJ-9 $(id)", ""):
