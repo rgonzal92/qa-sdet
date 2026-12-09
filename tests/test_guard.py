@@ -488,6 +488,48 @@ class LibMirrorsGuard(unittest.TestCase):
         self.assertEqual(gl.mask(jar), jar)
         self.assertEqual(pl.scrub_text(jar, 0), jar)
 
+    def test_a_quote_inside_a_header_value_ends_neither_mask(self):
+        """Found by the audit: both masks stopped at the first quote of a header's value, so a session cookie after a
+        quoted one (`Cookie: lang="en"; sid=…`) reached plugin-log.jsonl and the digest."""
+        from qa_sdet import plugin_log as pl
+
+        sec = "S3cr3tFAKEvalue42"
+        for text in (
+            f'Cookie: lang="en"; connect.sid={sec}',
+            f'Cookie: prefs={{"theme":"dark"}}; sid={sec}',
+            f'Set-Cookie: sid="{sec}"; Path=/; HttpOnly',
+            f"cookie: it's=1; sid={sec}",
+            f'Authorization: Digest username="bob", realm="r", response="{sec}"',
+            f"curl -H 'Cookie: a=\"x\"; session={sec}' https://qa.example/api",
+            f"curl -H \"Cookie: a='x'; session={sec}\" https://qa.example/api",
+            f'curl -H "Cookie: a=\\"x\\"; session={sec}" https://qa.example/api',
+            f'curl: (22) error 401; sent Cookie: lang="en"; sid={sec}',
+        ):
+            with self.subTest(text=text):
+                lib_out, guard_out = pl.scrub_text(text, 0), gl.mask(text)
+                self.assertNotIn(sec, lib_out, "lib mask")
+                self.assertNotIn(sec, guard_out, "guard_log mask")
+                self.assertEqual(gl.mask(guard_out), guard_out, "guard_log idempotent")
+                self.assertEqual(pl.scrub_text(lib_out, 0), lib_out, "lib idempotent")
+        for text, want in (  # a shell argument's value ends at its own closing quote: what follows stays readable
+            (
+                f"curl -H 'Cookie: a=\"x\"; session={sec}' https://qa.example/api",
+                "curl -H 'Cookie: [masked]' https://qa.example/api",
+            ),
+            (
+                f"curl -H 'Cookie: a=\"x\"; sid={sec}' -H 'X-Api-Key: {sec}' https://qa.example",
+                "curl -H 'Cookie: [masked]' -H 'X-Api-Key: [masked]' https://qa.example",
+            ),
+            (f"curl -d 'authorization=Token {sec}&next=1' https://qa.example", None),  # `&` still ends a form value
+        ):
+            with self.subTest(text=text):
+                out = gl.mask(text)
+                self.assertNotIn(sec, out)
+                if want is None:
+                    self.assertIn("&next=1' https://qa.example", out)
+                else:
+                    self.assertEqual(out, want)
+
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl
 

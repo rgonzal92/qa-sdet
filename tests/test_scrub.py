@@ -115,11 +115,54 @@ class Redact(unittest.TestCase):
         ):
             self.assertEqual(scrub.redact(keep), keep)
 
+    def test_a_quote_inside_a_header_value_ends_no_mask(self):
+        """Found by the audit: the mask stopped at the first quote of the value, so `Cookie: lang="en"; sid=…` kept the
+        session cookie. A value ends at the quote that closes the quoted text its header sits in (a shell argument, a
+        JSON string), else at the end of its line."""
+        sec = "S3cr3tFAKEvalue42"
+        for text, want in (
+            (f'Cookie: lang="en"; sid={sec}', "Cookie: [REDACTED]"),
+            (f'Cookie: prefs={{"theme":"dark"}}; sid={sec}', "Cookie: [REDACTED]"),
+            (f'Set-Cookie: sid="{sec}"; Path=/; HttpOnly', "Set-Cookie: [REDACTED]"),
+            (f"cookie: it's=1; sid={sec}", "cookie: [REDACTED]"),
+            (f'Don\'t send Cookie: lang="en"; sid={sec}', "Don't send Cookie: [REDACTED]"),
+            (f'Authorization: Digest username="bob", realm="r", response="{sec}"', "Authorization: [REDACTED]"),
+            (  # a shell argument: its own closing quote ends the value, the URL after it stays
+                f"curl -H 'Cookie: a=\"x\"; session={sec}' https://qa.example.com/api",
+                "curl -H 'Cookie: [REDACTED]' https://qa.example.com/api",
+            ),
+            (
+                f"curl -H \"Cookie: a='x'; session={sec}\" https://qa.example.com/api",
+                'curl -H "Cookie: [REDACTED]" https://qa.example.com/api',
+            ),
+            (  # two arguments on one line: each value to its own closing quote
+                f"curl -H 'Cookie: a=\"x\"; sid={sec}' -H 'X-Api-Key: {sec}' https://qa.example.com",
+                "curl -H 'Cookie: [REDACTED]' -H 'X-Api-Key: [REDACTED]' https://qa.example.com",
+            ),
+            (  # a JSON string: its escaped quotes are the value's, its closing quote ends it, the line stays JSON
+                f'{{"text": "saw Cookie: lang=\\"en\\"; sid={sec}", "n": 1}}',
+                '{"text": "saw Cookie: [REDACTED]", "n": 1}',
+            ),
+            (  # a shell argument inside a JSON string: the escaped quote that closes the argument
+                f'{{"command": "curl -H \\"Cookie: a=1; sid={sec}\\" https://qa.example.com/x"}}',
+                '{"command": "curl -H \\"Cookie: [REDACTED]\\" https://qa.example.com/x"}',
+            ),
+            (  # an escaped line break ends a value as a line break does: the next header stays
+                f'{{"headers": "Cookie: lang=\\"en\\"; sid={sec}\\nUser-Agent: x"}}',
+                '{"headers": "Cookie: [REDACTED]\\nUser-Agent: x"}',
+            ),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(scrub.redact(text), want)
+                self.assertEqual(scrub.redact(want), want)  # masked once
+                self.assertNotIn(sec, scrub.redact_evidence(text))
+
     def test_redaction_is_linear_on_long_runs(self):  # was quadratic: over a minute, past the Stop hook's timeout
         t0 = time.time()
         for text in (
             "authorization" + " " * 200000 + "x",
             "cookie" + "\t " * 100000,
+            "-H 'Cookie: a=1' " * 20000,  # many headers on one line: its quotes are counted once, not per header
             "Bearer" + " " * 200000 + "x",
             "a-" * 50000,
             "a/" * 100000,

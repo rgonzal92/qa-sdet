@@ -39,15 +39,16 @@ def _masks():
                 + ('\\"[masked]\\"' if m.group(0).endswith('\\"') else f"{m.group(0)[-1]}[masked]{m.group(0)[-1]}")
             ),
         ),
+        # A plain header, up to where its value starts: _plain_header masks the value whole
         (
-            re.compile(r"(?i)\b(cookie|set-cookie)\b(\\?['\"]?\s*:\s*\\?['\"]?)(?![ \t]*\[masked)[^'\"\\\n]+"),
-            r"\1\2[masked]",
+            re.compile(r"(?i)\b(cookie|set-cookie)\b(\\?['\"]?\s*:\s*\\?['\"]?)(?![ \t]*\[masked)(?=[^'\"\\\n])"),
+            functools.partial(_plain_header),
         ),
         (
             re.compile(
-                rf"(?i)\b({header_names})\b(\\?['\"]?\s*[:=]\s*\\?['\"]?)(?![ \t]*\[masked)(?:(?:bearer|basic|token)\s+)?[^'\"\\\n&;]+"
+                rf"(?i)\b({header_names})\b(\\?['\"]?\s*[:=]\s*\\?['\"]?)(?![ \t]*\[masked)(?:(?:bearer|basic|token)\s+)?(?=[^'\"\\\n&;])"
             ),
-            r"\1\2[masked]",
+            functools.partial(_plain_header, stops="&;"),  # a form value's end too (`authorization=…&next=1`)
         ),
         (re.compile(r"(?i)\b(bearer|basic)\s+(?!\[masked)[\w.~+/=-]+"), r"\1 [masked]"),
         # Quoted values for any secret name (handles multi-word passphrases and escaped quotes: PASSWORD='my secret ...')
@@ -129,9 +130,39 @@ PLUGIN_LOG_NAME = "plugin-log.jsonl"  # lib's plugin_log writes and trims the sa
 HARD_CAP = 8 << 20  # past this size the guard writes nothing: only a runaway (lib trims to its MAX_BYTES on its writes)
 
 
+_QUOTE_RE = re.compile(r"\\[^\n]|[\"'\n&;]")  # what opens or closes quoted text, ends a line or ends a form value
+_QUOTES = frozenset(('"', "'", '\\"', "\\'"))  # a quote and its escaped form (a quote inside a JSON string) apart
+_LINE_ENDS = frozenset(("\n", "\\n", "\\r"))  # an escaped line break ends a value as a line break does
+
+
+def _plain_header(rx, text, stops=""):
+    """The value of each plain header `rx` finds (after its group 2) masked whole: to the quote that closes the quoted
+    text its header sits in (a shell argument, a JSON string: a quote of a kind left open before the header on its
+    line), else to the end of its line, or to one of `stops`. A quote inside the value ends nothing (found by the
+    audit: `Cookie: lang="en"; sid=…` kept the session cookie). One pass: a line's quotes are counted as the text is
+    walked. lib's scrub._redact_headers is the same walk (tests/test_guard.py LibMirrorsGuard)."""
+    out, pos, walked, opened = [], 0, 0, set()
+    while m := rx.search(text, pos):
+        nl = text.rfind("\n", walked, m.start())
+        if nl >= 0:  # a new line: nothing is open yet
+            walked, opened = nl + 1, set()
+        for q in _QUOTE_RE.finditer(text, walked, m.start()):
+            if q.group() in _QUOTES:
+                opened ^= {q.group()}
+        walked = m.start()
+        ends = (
+            q.start()
+            for q in _QUOTE_RE.finditer(text, m.end())
+            if q.group() in _LINE_ENDS or q.group() in opened or q.group() in stops
+        )
+        out += [text[pos : m.end(2)], "[masked]"]
+        pos = next(ends, len(text))
+    return "".join([*out, text[pos:]]) if out else text
+
+
 def mask(text):
     for rx, rep in _masks():
-        text = rx.sub(rep, text)
+        text = rep(rx, text) if isinstance(rep, functools.partial) else rx.sub(rep, text)
     return text
 
 

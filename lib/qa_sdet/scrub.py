@@ -152,9 +152,38 @@ def _redact_header_lists(text: str) -> str:
 HEADER_QUOTED_RE = re.compile(
     rf'(?im)\b((?:{SECRET_HEADERS}))\b(["\']?[ \t]*:[ \t]*)(?:("(?:[^"\\\n]|\\.)*")|(\'(?:[^\'\\\n]|\\.)*\')|(\\"(?:[^"\\\n]|\\[^"\n])*\\"))'
 )
+# a plain header up to where its value starts (never at a quote, a bracket or a backslash: the forms above)
 HEADER_RE = re.compile(
-    rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*)(?!\[REDACTED|[\"'\[\\])([^\s\"'\\\[][^\n\"'\\]*)"
+    rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*)(?!\[REDACTED|[\"'\[\\])(?=[^\s\"'\\\[])"
 )
+_QUOTE_RE = re.compile(r"\\[^\n]|[\"'\n]")  # what opens or closes quoted text, and what ends a line
+_QUOTES = frozenset(('"', "'", '\\"', "\\'"))  # a quote and its escaped form (a quote inside a JSON string) apart
+_LINE_ENDS = frozenset(("\n", "\\n", "\\r"))  # an escaped line break ends a value as a line break does
+
+
+def _redact_headers(text: str) -> str:
+    """Each plain header's value masked whole: to the quote that closes the quoted text its header sits in (a shell
+    argument, a JSON string: a quote of a kind left open before the header on its line), else to the end of its line.
+    A quote inside the value ends nothing (found by the audit: `Cookie: lang="en"; sid=…` kept the session cookie).
+    One pass: a line's quotes are counted as the text is walked, never again for each header on it."""
+    out: list[str] = []
+    pos = walked = 0
+    opened: set[str] = set()  # the kinds of quote open where the header starts
+    while m := HEADER_RE.search(text, pos):
+        nl = text.rfind("\n", walked, m.start())
+        if nl >= 0:  # a new line: nothing is open yet
+            walked, opened = nl + 1, set()
+        for q in _QUOTE_RE.finditer(text, walked, m.start()):
+            if q.group() in _QUOTES:
+                opened ^= {q.group()}
+        walked = m.start()
+        ends = (q.start() for q in _QUOTE_RE.finditer(text, m.end()) if q.group() in _LINE_ENDS or q.group() in opened)
+        end = next(ends, len(text))
+        out += [text[pos : m.end()], "[REDACTED]"]
+        pos = end
+    return "".join([*out, text[pos:]]) if out else text
+
+
 # A secret name's value in text, outside a URL (the query rule has those): `password=hunter2`, `token: 9f8c…`,
 # `{password: 'correct horse'}`, `PASSWORD='my secret'`, `password: \"hunter2\"`, `**Password:** x`.
 # Quoted values run to their closing unescaped quote (so multi-word passphrases and escaped quotes don't leak tails).
@@ -214,8 +243,7 @@ def redact_literals(text: str) -> str:
 def redact(text: str) -> str:
     """Prose and log text: literal tokens, then the value of an Authorization / Cookie / X-Api-Key style header."""
     out = _redact_header_lists(redact_literals(text))
-    out = HEADER_QUOTED_RE.sub(_redact_header_quoted, out)
-    return HEADER_RE.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", out)
+    return _redact_headers(HEADER_QUOTED_RE.sub(_redact_header_quoted, out))
 
 
 def redact_evidence(text: str) -> str:
