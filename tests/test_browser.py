@@ -483,6 +483,21 @@ class Harvester(BrowserBase):
         self.assertIn(["button", "Tenant A"], states)
         self.assertEqual([s for s in states if s[0].startswith("menuitem")], [])
 
+    def test_an_icon_only_opener_is_a_state_and_a_hidden_or_disabled_one_is_not(self):  # issue #241
+        self.open("/form.html")
+        self.js(
+            'document.body.innerHTML = \'<button aria-haspopup=menu aria-label="Account menu">\\n<svg width=10 '
+            'height=10></svg></button><button aria-haspopup=menu style="display:none">Mobile menu</button>'
+            "<div role=tablist><button role=tab>Overview</button><button role=tab disabled aria-disabled=true>Billing"
+            "</button></div><button aria-haspopup=false>Plain</button><details><summary>More filters</summary></details>"
+            '<button aria-expanded=false title="Columns"> </button>\''
+        )
+        states = json.loads(self.js(session.HARVESTER_JS))["states"]
+        self.assertEqual(
+            states,
+            [["button", "Account menu"], ["tab", "Overview"], ["summary", "More filters"], ["button", "Columns"]],
+        )
+
 
 class ScriptBase(BrowserBase):
     """A ticket run's page dispatched, and its step script run (`qa-mem run-cases`)."""

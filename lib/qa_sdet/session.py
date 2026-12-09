@@ -1685,13 +1685,15 @@ def page_script(script, data=None, target=None, timeout=EVAL_SECONDS, env=None) 
 # state, or a shown button named like an opener and not like one that acts at once: a write, an import, a command to
 # a device (found live: an app whose dialogs open from plain buttons gave 0 to 2 states a page). Such a button's kind
 # is `button-by-word`, a guess, and the buttons that share one test id are one state (found live: status chips with
-# one test id were 7 of a page's 9 hits). A menu's item is none (core.MENU_ITEM): it acts or navigates; its opener is one.
+# one test id were 7 of a page's 9 hits). A menu's item is none (core.MENU_ITEM): it acts or navigates; its opener is
+# one, named by its text, else its aria-label or title (an icon-only opener); a trigger not shown, disabled or with
+# aria-haspopup=false is none.
 HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) { try { const u = new URL(a.href, location.href), t = (a.textContent || a.getAttribute('aria-label') || '').trim(),
       to = u.pathname + (u.hash.startsWith('#/') || u.hash.startsWith('#!/') ? u.hash.split('?')[0] : '');
     if (u.host === location.host && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(to + ' ' + t) && !seen.has(to)) { seen.add(to); out.links.push([to, t.slice(0, 40)]); } } catch (e) {} }
-  for (const el of document.querySelectorAll('[role=tab], [aria-haspopup], [aria-expanded], details > summary')) { const t = (el.textContent || el.getAttribute('aria-label') || '').trim();
-    if (!(el.getAttribute('role') || '').startsWith('menuitem') && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(t + ' ' + (el.getAttribute('aria-label') || ''))) out.states.push([el.getAttribute('role') || el.tagName.toLowerCase(), t.slice(0, 40)]); }
+  for (const el of document.querySelectorAll('[role=tab], [aria-haspopup]:not([aria-haspopup=false]), [aria-expanded], details > summary')) { const t = (el.textContent.trim() || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+    if (!el.disabled && el.getAttribute('aria-disabled') !== 'true' && (el.checkVisibility ? el.checkVisibility() : el.getClientRects().length) && !(el.getAttribute('role') || '').startsWith('menuitem') && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(t + ' ' + (el.getAttribute('aria-label') || ''))) out.states.push([el.getAttribute('role') || el.tagName.toLowerCase(), t.slice(0, 40)]); }
   const words = new Map();
   for (const el of document.querySelectorAll('button:not([role]):not([aria-haspopup]):not([aria-expanded]), [role=button]:not([aria-haspopup]):not([aria-expanded])')) {
     const t = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(), id = el.getAttribute('data-testid') || '', name = (' ' + t + ' ' + id + ' ').replace(/[^a-zA-Z]+|(?<=[a-z])(?=[A-Z])/g, ' ');
