@@ -81,32 +81,58 @@ _GQL_SERVER_RE = re.compile(source_files.GRAPHQL_SERVER)
 _CTRL_ATTR_RE = re.compile(
     r"\[(?:Route|Http(?:Get|Post|Put|Patch|Delete))\s*\(\s*\"([^\"]+)\""
     r"|@(?:Request|Get|Post|Put|Patch|Delete)Mapping\s*\([^)]*\"([^\"]+)\""
+    r"|\.Map(?:Get|Post|Put|Patch|Delete|Methods)\s*\(\s*\"([^\"]+)\""  # a minimal-API endpoint
 )
+# a code-first GraphQL type with no attribute: `class Mutation`, `class DeviceMutations`, `class ZoneResolvers`
+_GQL_CLASS_RE = re.compile(r"\bclass\s+(?:Mutation|Query|Subscription|\w+(?:Mutations|Queries|Resolvers?))\b")
 _OUTBOUND_ROUTE_RE = re.compile(
     r"(?:\[(?:Get|Post|Put|Patch|Delete)\s*\(\s*\"([^\"]+)\")"
     r"|(?:(?:Get|Post|Put|Patch|Delete)(?:AsJson|FromJson)?Async|SendAsync|Request|fetch|axios\.\w+)\s*\(\s*\$?\"([^\"]+)\""
     r"|\"((?:/?api|/?v\d+)/[A-Za-z0-9_/{}.-]{3,})\""
 )
 _DYNAMIC_CALL_RE = re.compile(
-    r"(?:Get|Post|Put|Patch|Delete)(?:AsJson|FromJson)?Async\s*\(\s*(?:\$\"\{[^/\"]+\}\"|([a-z_]\w*)\s*[,)])"
+    r"(?:Get|Post|Put|Patch|Delete)(?:AsJson|FromJson)?Async\s*\(\s*(?:\$\"\{[^/\"]+\}\"|([a-z_]\w*)\s*[,)+])"
 )
 _INJECTED_FIELD_RE = re.compile(
     r"\b(?:(?:private|protected|internal)\s+(?:readonly\s+|final\s+)*|(?:readonly|final)\s+)"
-    r"(I?[A-Z]\w*(?:Service|Client|Validator|Handler|Provider|Repository))\b"
+    r"(I?[A-Z]\w*(?:Service|Client|Api|Validator|Handler|Provider|Repository))\b"
 )
 _INJECTED_PARAM_RE = re.compile(
     r"[(,]\s*(?:\[[^\]]+\]\s*|@\w+(?:\([^)]*\))?\s*|final\s+)*"
-    r"(I?[A-Z]\w*(?:Service|Client|Validator|Handler|Provider|Repository))\s+[a-z_]\w*\b"
+    r"(I?[A-Z]\w*(?:Service|Client|Api|Validator|Handler|Provider|Repository))\s+[a-z_]\w*\b"
 )
 _DTO_TYPE = r"([A-Z]\w*(?:Request|Command|Input|Dto|Payload|Query))"
 _DTO_DIRECT_RE = re.compile(
     rf"(?:\[FromBody\]\s*|@RequestBody\s+|@Valid\s+|Validate(?:AndThrow)?Async?\s*\(\s*)"
     rf"(?:\[[^\]]+\]\s*|@\w+(?:\([^)]*\))?\s*)*{_DTO_TYPE}\b"
 )
+# a parameter marked as the request body is one whatever it is called (`[FromBody] ProgramRowBody body`)
+_DTO_MARKED_RE = re.compile(
+    r"(?:\[FromBody\]\s*|@RequestBody\s+|@Valid\s+)(?:\[[^\]]+\]\s*|@\w+(?:\([^)]*\))?\s*)*([A-Z]\w{3,})\s+[a-z_]\w*\b"
+)
+_NOT_A_DTO = frozenset(
+    {
+        "String",
+        "Guid",
+        "Boolean",
+        "Integer",
+        "Long",
+        "Double",
+        "Decimal",
+        "Object",
+        "List",
+        "Dictionary",
+        "JsonElement",
+        "JObject",
+        "IFormFile",
+        "Stream",
+    }
+)
 _DTO_SIG_RE = re.compile(
     r"\b(?:(?:public|private|protected|internal)\s+(?:(?:async|virtual|override|static|sealed)\s+)*"
     r"(?:Task|ValueTask|ActionResult|IActionResult|ResponseEntity|[A-Z]\w*)(?:<[^;{\n]{1,120}>)?\s+\w+\s*\(([^){;\n]{1,300})\))"
 )
+_DTO_NEW_RE = re.compile(rf"\bnew\s+{_DTO_TYPE}\s*[({{]")  # `mediator.Send(new RunZoneCommand(...))`
 _DTO_IN_PARAMS_RE = re.compile(rf"(?<![A-Za-z0-9_]){_DTO_TYPE}\s+[a-z_]\w*\b")
 _FLUENT_VAL_RE = re.compile(r"\bAbstractValidator\s*<\s*([A-Z]\w*)\s*>")
 _CAP_ACCESS_RE = re.compile(r"\.\s*((?:Is|Can|Has|Supports|Allow|Enable|Requires)[A-Z]\w{2,})\b")
@@ -162,6 +188,32 @@ _VERSION_SIG_RE = re.compile(
 _VALIDATOR_SIG_RE = re.compile(
     r"\b(?:AbstractValidator<|RuleFor\s*\(|ProblemDetails|ValidationResult|FluentValidation)\b|"
     r"\[(?:Required|Range|StringLength|MaxLength|RegularExpression)\b|@(?:NotNull|NotBlank|Size|Min|Max|Valid)\b"
+)
+# what a validator's rules name: the field, a comparison it makes, the message it gives
+_RULE_FIELD_RE = re.compile(r"\bRuleFor(?:Each)?\s*\(\s*\w+\s*=>\s*\w+\.([A-Z]\w*)")
+_RULE_CHECK_RE = re.compile(r"\.([A-Z]\w*)\s*(>=|<=|==|!=|>|<)\s*(-?\d[\d.]*|null|true|false)\b")
+_RULE_MESSAGE_RE = re.compile(r"\bWithMessage\s*\(\s*\$?\"([^\"]{3,120})\"")
+MAX_RULES = 8
+# who else uses what a chain reads (`shared`): the endpoints a file serves, and what a file that serves none stands behind
+_CLASS_ROUTE_RE = re.compile(r'\[Route\s*\(\s*"([^"]*)"|@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)"')
+_VERB_ROUTE_RE = re.compile(
+    r'\[Http(Get|Post|Put|Patch|Delete)(?:\s*\(\s*"([^"]*)")?'
+    r'|@(Get|Post|Put|Patch|Delete)Mapping\b(?:\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)")?'
+    r'|\.Map(Get|Post|Put|Patch|Delete)\s*\(\s*"([^"]+)"'
+)
+_CONTROLLER_RE = re.compile(r"\bclass\s+(\w+?)Controller\b")
+_STANDS_FOR_RE = re.compile(r"\b(?:IRequestHandler|INotificationHandler|AbstractValidator|IValidator)\s*<\s*([A-Z]\w*)")
+_CLASS_NAME_RE = re.compile(r"\bclass\s+([A-Z]\w*)")
+_PATH_PARAM_RE = re.compile(r":\w+|\{[^}]*\}|\*")
+MAX_SHARED_TYPES = 6  # the injected types whose other users are looked up
+MAX_SHARED_USERS = 6  # the serving files listed for one type
+MAX_SHARED_SCAN = 30  # a type more files than this name is a hub: said, not listed
+MAX_SHARED_BEHIND = 12  # the handlers, validators and services of one type whose callers are looked up
+MAX_SERVED = 8  # the endpoints listed for one serving file
+# injected framework types: no class of the app's to look for
+_FRAMEWORK_TYPES = frozenset(
+    "HttpClient IHttpClientFactory HttpClientHandler HttpMessageHandler DelegatingHandler IServiceProvider "
+    "ServiceProvider RestClient WebClient".split()
 )
 _SCHEMA_SIG_RE = re.compile(r'"if"\s*:\s*\{[^}]{0,300}(?:version|firmware|protocol|software)', re.I | re.S)
 
@@ -457,7 +509,7 @@ def _classify(rel: str, text: str) -> tuple[str, list[str]]:
         signals.append(f"capability:{c}")
     if _FLUENT_VAL_RE.search(text) or "Validator" in os.path.basename(rel):
         return "validator", signals
-    if _GQL_SERVER_RE.search(text):
+    if _GQL_SERVER_RE.search(text) or _GQL_CLASS_RE.search(text):
         return "resolver", signals
     if _CTRL_ATTR_RE.search(text) or "Controller" in os.path.basename(rel):
         return "controller", signals
@@ -468,6 +520,15 @@ def _classify(rel: str, text: str) -> tuple[str, list[str]]:
     if "Service" in os.path.basename(rel) or "Handler" in os.path.basename(rel):
         return "service", signals
     return ("capability" if caps else "backend"), signals
+
+
+def _rules(text: str) -> list[str]:
+    """What a validator checks, for its entry: the fields its rules name, the comparisons it makes and the messages it
+    gives, each once, at most MAX_RULES: the planner reads what must be set without opening the file."""
+    said = [m.group(1) for m in _RULE_FIELD_RE.finditer(text)]
+    said += [f"{a} {op} {b}" for a, op, b in _RULE_CHECK_RE.findall(text)]
+    said += [f'"{m}"' for m in _RULE_MESSAGE_RE.findall(text)]
+    return list(dict.fromkeys(said))[:MAX_RULES]
 
 
 def _extract_next_hops(
@@ -507,13 +568,13 @@ def _extract_next_hops(
             if typ and typ not in injected:
                 injected.append(typ)
     for typ in injected:
-        if typ == base:
+        if typ == base or typ in _FRAMEWORK_TYPES:
             continue
         impl = typ[1:] if len(typ) > 2 and typ.startswith("I") and typ[1].isupper() else typ
         if impl == base:
             continue
         next_terms.append((f"class {impl}", f"injected {typ} from {rel}", True))
-        if typ.endswith("Client"):
+        if typ.endswith(("Client", "Api")):
             next_terms.append((f"interface {typ}", f"client {typ} from {rel}", False))
 
     # Adapter C: request DTOs -> FluentValidation and Bean/DataAnnotation validated DTO definitions
@@ -527,6 +588,12 @@ def _extract_next_hops(
             dto = pm.group(1)
             if dto and dto not in dtos:
                 dtos.append(dto)
+    for m in _DTO_NEW_RE.finditer(text):
+        if m.group(1) not in dtos:
+            dtos.append(m.group(1))
+    for m in _DTO_MARKED_RE.finditer(text):
+        if m.group(1) not in dtos and m.group(1) not in _NOT_A_DTO:
+            dtos.append(m.group(1))
     for dto in dtos:
         next_terms.append((f"AbstractValidator<{dto}>", f"validator for {dto} from {rel}", True))
         if dto != base:
@@ -540,6 +607,127 @@ def _extract_next_hops(
         cap_props.append(prop)
         next_terms.append((f"bool {prop}", f"capability property {prop} from {rel}", False))
     return next_terms, cap_props
+
+
+def served(text: str) -> list[str]:
+    """The endpoints a backend file serves, as `VERB /path`: an ASP.NET controller's class route joined with each
+    action's (`[controller]` read from the class name; an action route that starts with `/` stands alone), a Spring
+    controller's the same way, a minimal API's `MapVerb`. A typed client's `[Get("...")]` calls one and serves none."""
+    m = _CLASS_ROUTE_RE.search(text)
+    base = (m.group(1) or m.group(2) or "") if m else ""
+    if "[controller]" in base and (name := _CONTROLLER_RE.search(text)):
+        base = base.replace("[controller]", name.group(1))
+    out: list[str] = []
+    for m in _VERB_ROUTE_RE.finditer(text):
+        verb = (m.group(1) or m.group(3) or m.group(5)).upper()
+        sub = m.group(2) or m.group(4) or m.group(6) or ""
+        alone = bool(m.group(5)) or (bool(m.group(1)) and sub.startswith(("/", "~/")))
+        path = sub.lstrip("~") if alone else "/".join(p.strip("/") for p in (base, sub) if p.strip("/"))
+        shown = f"{verb} /{path.strip('/')}"
+        if shown not in out:
+            out.append(shown)
+    return out[:MAX_SERVED]
+
+
+def _path_words(endpoint: str) -> tuple[str, ...]:
+    """An endpoint's fixed segments, lowercase: its method, parameters and wildcards left out."""
+    path = re.sub(r"^[A-Za-z]+\s+", "", endpoint.strip()).split("?", 1)[0]
+    return tuple(s.lower() for s in path.strip("/").split("/") if s and not _PATH_PARAM_RE.fullmatch(s))
+
+
+def _own_chain(found: Sequence[JsonObj], query: ChaseQuery) -> list[JsonObj]:
+    """The files the query's own requests reach, in the order read: a hop-1 file an endpoint's words matched only when
+    it serves that endpoint (a route stem alone names many files), one an operation or its field matched, and each
+    later file reached from one of these."""
+    asked = [w for e in query.endpoints if (w := _path_words(e))]
+    own: list[JsonObj] = []
+    names: set[str] = set()
+    for e in found:
+        if e["hop"] == 1 and str(e["via"]).startswith("REST endpoint "):
+            routes = [w for r in served(_read_text(str(e["repo"]), str(e["file"]))) if (w := _path_words(r))]
+            ok = any(a[-len(w) :] == w or w[-len(a) :] == a for w in routes for a in asked)
+        elif e["hop"] == 1:
+            ok = str(e["via"]).startswith("GraphQL ")  # a resolver by its operation or field; never a capability word
+        else:
+            ok = str(e["via"]).rsplit(" from ", 1)[-1] in names
+        if ok:
+            own.append(e)
+            names.add(str(e["file"]))
+    return own
+
+
+def _shared(
+    repos: Sequence[str],
+    found: Sequence[JsonObj],
+    query: ChaseQuery,
+    forbidden: source_files.Roots,
+    utf16_cache: dict[str, tuple[str, ...]],
+) -> tuple[list[JsonObj], list[JsonObj]]:
+    """Who else uses what the query's own chain reads: (entries, spots). For each type a file of the chain has injected
+    (a rule's first), the other backend files that name it and serve endpoints, or that stand behind a file that does
+    (a mediator handler or validator by its request type, a service by its class: one step). A page that calls one of
+    those endpoints sets up, shows or picks the same record (consumers' `related_pages`). A type more than
+    MAX_SHARED_SCAN files name is a hub: a spot, no entry."""
+    texts: dict[tuple[str, str], str] = {}
+
+    def text_of(repo: str, rel: str) -> str:
+        if (repo, rel) not in texts:
+            texts[(repo, rel)] = _read_text(repo, rel)
+        return texts[(repo, rel)]
+
+    def named(name: str, text: str) -> bool:
+        return bool(re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", text))
+
+    readers: dict[str, str] = {}  # an injected type -> the chain file that reads it
+    for e in sorted(_own_chain(found, query), key=lambda e: "validator" not in (e.get("signals") or ())):
+        rel = str(e["file"])
+        base = os.path.splitext(os.path.basename(rel))[0]
+        for rx in (_INJECTED_FIELD_RE, _INJECTED_PARAM_RE):
+            for m in rx.finditer(text_of(str(e["repo"]), rel)):
+                typ = m.group(1)
+                if typ != base and typ not in _FRAMEWORK_TYPES and not typ.endswith("Validator"):
+                    readers.setdefault(typ, rel)
+    types = list(readers)[:MAX_SHARED_TYPES]
+    if not types:
+        return [], []
+    out: list[JsonObj] = []
+    spots: list[JsonObj] = []
+    for typ in types:
+        reader = readers[typ]
+        hits = _search_repos(repos, [typ], forbidden, utf16_cache)  # one search a type: a hub is known before a read
+        users = (
+            []
+            if len(hits) > MAX_SHARED_SCAN
+            else [(r, f) for r, f in hits if f != reader and named(typ, text_of(r, f))]
+        )
+        if len(hits) > MAX_SHARED_SCAN:
+            said = f"{typ} (read by {reader}) is named by {len(hits)} files: too widely used to list who shares it"
+            spots.append({"kind": "shared-hub", "file": reader, "text": said})
+            continue
+        impl = typ[1:] if len(typ) > 2 and typ.startswith("I") and typ[1].isupper() else typ
+        serving: dict[tuple[str, str], str] = {}  # a serving file -> the file it stands in front of ('': itself)
+        behind: dict[str, str] = {}  # a name to look up -> the file that stands behind it
+        for r, f in users:
+            text = text_of(r, f)
+            if served(text):
+                serving.setdefault((r, f), "")
+                continue
+            stands_for = _STANDS_FOR_RE.findall(text) or [
+                n for n in _CLASS_NAME_RE.findall(text) if n not in (typ, impl)
+            ]
+            for name in stands_for[:2]:
+                behind.setdefault(name, f)
+        behind = dict(list(behind.items())[:MAX_SHARED_BEHIND])
+        for r, f in _search_repos(repos, behind, forbidden, utf16_cache)[: 2 * MAX_SHARED_SCAN] if behind else ():
+            text = text_of(r, f)
+            if (r, f) in serving or f == reader or not served(text):
+                continue
+            if through := next((src for name, src in behind.items() if src != f and named(name, text)), ""):
+                serving[(r, f)] = through
+        for (r, f), through in sorted(serving.items(), key=lambda x: (x[0][1], x[0][0]))[:MAX_SHARED_USERS]:
+            entry: JsonObj = {"type": typ, "read_by": reader, "repo": r, "file": f, "serves": served(text_of(r, f))}
+            out.append({**entry, **({"through": through} if through else {})})
+    return out, spots
 
 
 def _seed_terms(query: ChaseQuery) -> list[tuple[str, str, int]]:
@@ -603,6 +791,23 @@ def _rank_hop1(
     return [(repo, rel, term, why) for _, _, _, rel, repo, term, why in scored]
 
 
+def _unanswered(
+    query: ChaseQuery, seed_map: dict[str, tuple[str, int]], first: Sequence[tuple[str, str, str, str]]
+) -> list[JsonObj]:
+    """A spot for each GraphQL operation and REST endpoint of `query` that no kept hop-1 file names: without it the
+    chase reads as complete while the chain to that call's server side was never started."""
+    got = {t for repo, rel, _, _ in first for t in seed_map if t in _read_text(repo, rel)}
+    asked = [
+        (f"GraphQL operation {op}", "resolver", {op, *roots, *map(_pascal, roots)})
+        for op, roots in query.operations.items()
+    ] + [(f"REST endpoint {ep}", "handler", set(_route_stems(ep))) for ep in query.endpoints]
+    return [
+        {"kind": "missing-implementation", "text": f"{what}: no {served_by} found in local sourceRoots"}
+        for what, served_by, terms in asked
+        if terms & seed_map.keys() and not terms & got
+    ]
+
+
 def chase(
     roots: Sequence[str],
     query: ChaseQuery,
@@ -641,13 +846,13 @@ def chase(
     # Hop 1 across all discovered repos, structurally filtered and ranked before enqueueing
     seed_map = {t: (why, tier) for t, why, tier in seeds}
     searched_terms.update(("*", t) for t in seed_map)
-    for repo, rel, hit_term, hit_why in _rank_hop1(
-        _search_repos(repos, seed_map.keys(), forbidden, utf16_cache), seed_map
-    ):
+    first = _rank_hop1(_search_repos(repos, seed_map.keys(), forbidden, utf16_cache), seed_map)
+    for repo, rel, hit_term, hit_why in first:
         if (repo, rel) in visited:
             continue
         visited.add((repo, rel))
         queue.append((repo, rel, 1, hit_why, hit_term))
+    unresolved += _unanswered(query, seed_map, first)[: MAX_UNRESOLVED - len(unresolved)]
 
     while queue:
         repo, rel, hop, via, matched_term = queue.popleft()
@@ -676,6 +881,7 @@ def chase(
                 "via": via,
                 "matched_term": matched_term,
                 **({"signals": signals} if signals else {}),
+                **({"rules": rules} if "validator" in signals and (rules := _rules(text)) else {}),
             }
         )
         next_terms, _ = _extract_next_hops(repo, rel, text, unresolved)
@@ -700,6 +906,7 @@ def chase(
 
         batch_same: dict[str, str] = {}
         batch_all: dict[str, str] = {}
+        missing: list[tuple[str, str]] = []  # (what was not found, its lead's why)
         for term, why, same_only in unseen_next:
             if ("*", term) in searched_terms or (same_only and (repo, term) in searched_terms):
                 continue
@@ -709,7 +916,15 @@ def chase(
             else:
                 batch_all[term] = why
 
-        def enqueue(hits: list[tuple[str, str]], mapping: dict[str, str], next_hop: int) -> set[str]:
+        elsewhere: set[str] = set()  # the leads another file than the one being read names
+
+        def enqueue(
+            hits: list[tuple[str, str]],
+            mapping: dict[str, str],
+            next_hop: int,
+            here: tuple[str, str] = (repo, rel),
+            elsewhere: set[str] = elsewhere,
+        ) -> set[str]:
             matched_terms: set[str] = set()
             ranked: list[tuple[int, int, int, str, str, str, str]] = []
             for r2, f2 in hits:
@@ -731,6 +946,8 @@ def chase(
                 if k2 == "backend" and not s2 and not direct_impl:
                     continue
                 matched_terms.update(found_here)
+                if (r2, f2) != here:
+                    elsewhere.update(found_here)
                 ranked.append(
                     (
                         _KIND_RANK.get(k2, 6),
@@ -767,22 +984,41 @@ def chase(
                     if other
                     else set()
                 )
-                for t in missed_same:
-                    if t not in got_sib and len(unresolved) < MAX_UNRESOLVED:
-                        unresolved.append(
-                            {
-                                "kind": "missing-implementation",
-                                "repo": repo,
-                                "file": rel,
-                                "text": f"{missed_same[t]}: `{t}` not found in local sourceRoots",
-                            }
-                        )
-        if batch_all:
+                missing += [(f"{missed_same[t]}: `{t}`", missed_same[t]) for t in missed_same if t not in got_sib]
+        got_all = (
             enqueue(_search_repos(repos, batch_all.keys(), forbidden, utf16_cache), batch_all, hop + 1)
+            if batch_all
+            else set()
+        )
+        # a typed client is its interface alone (no class to find), and an outbound route no other file names leads
+        # to no handler: said, so the chain never just ends
+        found_clients = {f"injected {t.removeprefix('interface ')} from {rel}" for t in got_all}
+        answered = {batch_all[t] for t in got_all & elsewhere}  # the file that names a route does not serve it
+        answered |= {  # nor is a route this file serves itself an outbound call
+            f"outbound route {core.short(r, 60)} from {rel}"
+            for m in _CTRL_ATTR_RE.finditer(text)
+            for r in m.groups()
+            if r
+        }
+        missing = [m for m in missing if m[1] not in found_clients] + [
+            (w, w) for w in dict.fromkeys(batch_all.values()) if w.startswith("outbound route ") and w not in answered
+        ]
+        for said, _ in missing[: MAX_UNRESOLVED - len(unresolved)]:
+            unresolved.append(
+                {
+                    "kind": "missing-implementation",
+                    "repo": repo,
+                    "file": rel,
+                    "text": f"{said} not found in local sourceRoots",
+                }
+            )
 
+    shared, hubs = _shared(repos, found_order, query, forbidden, utf16_cache)
+    unresolved += hubs[: MAX_UNRESOLVED - len(unresolved)]
     return {
         "repos_searched": repos,
         "files": found_order,
+        **({"shared": shared} if shared else {}),
         "unresolved": unresolved,
         "capped": capped,
     }

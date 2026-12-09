@@ -84,7 +84,8 @@ def _scrub_text(text: object, limit: int = core.MAX_TEXT) -> str:
     clean = scrub.redact_json_text(scrub.redact(raw))
     clean = _EMAIL_RE.sub("[REDACTED-EMAIL]", clean)
     clean = _SECRET_ASSIGN_RE.sub(r"\1[REDACTED]\2", clean)
-    return " ".join(clean.split())[:limit]
+    flat = " ".join(clean.split())
+    return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"  # a cut is marked, never silent
 
 
 def _norm_src(raw: object) -> str:
@@ -157,6 +158,49 @@ def _clean_fallbacks(fallback_repos: Sequence[str], roots: source_files.Roots) -
     return fallbacks
 
 
+NOTHING_ANCHORED = "no valid source files anchored"
+HOW_TO_NAME_A_FILE = 'name each file as {"repo": "<the repository\'s folder, absolute>", "src": "<its path inside it>"}'
+
+
+def _split_absolute(path: str, raw_repo: str, fallbacks: Sequence[str]) -> tuple[str, str]:
+    """(repo, path inside it) of an absolute path: the nearest folder above it that is the repo it names, else a known
+    folder, else (no repo named) its git repository. The path is cut as written, never resolved, so a link inside the
+    repo is still refused where the file is read."""
+    norm = os.path.normpath(path)
+    homes = {os.path.realpath(os.path.expanduser(raw_repo))} if raw_repo else set(fallbacks)
+    above = [norm]
+    while os.path.dirname(above[-1]) != above[-1]:
+        above.append(os.path.dirname(above[-1]))
+    real = {a: os.path.realpath(a) for a in above[1:]}
+    home = next((a for a in above[1:] if real[a] in homes), "")
+    if not home and not raw_repo and os.path.isdir(above[1]):
+        top = (core.git(above[1], "rev-parse", "--show-toplevel") or "").strip()
+        home = next((a for a in above[1:] if top and real[a] == os.path.realpath(top)), "")
+    return (real[home], os.path.relpath(norm, home).replace(os.sep, "/")) if home else ("", "")
+
+
+def _place(item: object, fallbacks: Sequence[str], roots: source_files.Roots) -> tuple[str, str]:
+    """(repo, path inside it) of one file a trace names, ('', '') for one it can't place: `{"repo", "src"}` as
+    references/feature-trace.md gives it, a bare path, and what an agent sends instead (found in a live trace, which
+    lost what it had learned to it): `file` or `path` for `src`, a repo by the folder name of one known folder, an
+    absolute path (_split_absolute)."""
+    if isinstance(item, dict):
+        raw_repo = core.as_text(item.get("repo")).strip()
+        raw_src = next((item[k] for k in ("src", "file", "path") if item.get(k) is not None), None)
+    elif isinstance(item, str):
+        raw_repo, raw_src = "", item
+    else:
+        return "", ""
+    if raw_repo and not os.path.isdir(os.path.expanduser(raw_repo)):
+        known = [fb for fb in fallbacks if os.path.basename(fb) == raw_repo.strip("/")]
+        raw_repo = known[0] if len(known) == 1 else raw_repo
+    text = _LINE_SUFFIX_RE.sub("", core.as_text(raw_src).strip())
+    if os.path.isabs(text) and len(text) <= 500 and "\x00" not in text:
+        raw_repo, raw_src = _split_absolute(text, raw_repo, fallbacks)
+    rel = _norm_src(raw_src)
+    return (_resolve_repo_for_src(raw_repo, rel, fallbacks, roots), rel) if rel else ("", "")
+
+
 def _anchor_files(
     raw_files: Sequence[object], fallback_repos: Sequence[str] = ()
 ) -> tuple[list[JsonObj], dict[str, JsonObj], str]:
@@ -169,17 +213,9 @@ def _anchor_files(
     seen: set[tuple[str, str]] = set()
     named: list[str] = []  # every repo a file names: a dirty one past the cap holds the trace too (found by audit)
     for item in raw_files:
-        if isinstance(item, dict):
-            raw_repo = core.as_text(item.get("repo")).strip()
-            raw_src = item.get("src") if item.get("src") is not None else item.get("file")
-        elif isinstance(item, str):
-            raw_repo, raw_src = "", item
-        else:
-            continue
-        rel = _norm_src(raw_src)
+        real_repo, rel = _place(item, fallbacks, roots)
         if not rel:
             continue
-        real_repo = _resolve_repo_for_src(raw_repo, rel, fallbacks, roots)
         if real_repo and real_repo not in named:
             named.append(real_repo)
         if not real_repo or (real_repo, rel) in seen or len(anchored) >= core.MAX_TRACE_FILES:
@@ -198,7 +234,7 @@ def _anchor_files(
         anchored.append({"repo": real_repo, "src": rel, "sha1": sha1})
 
     if not anchored:
-        return [], {}, "no valid source files anchored"
+        return [], {}, NOTHING_ANCHORED
 
     repos_meta: dict[str, JsonObj] = {}
     mine = {str(f["repo"]) for f in anchored}
@@ -227,9 +263,8 @@ def _named_repos(raw_files: Sequence[object], fallback_repos: Sequence[str] = ()
     fallbacks = _clean_fallbacks(fallback_repos, roots)
     out: list[str] = []
     for item in raw_files:
-        raw_repo = core.as_text(item.get("repo")).strip() if isinstance(item, dict) else ""
-        src = (item.get("src") if item.get("src") is not None else item.get("file")) if isinstance(item, dict) else item
-        if (rel := _norm_src(src)) and (repo := _resolve_repo_for_src(raw_repo, rel, fallbacks, roots)) not in out:
+        repo, rel = _place(item, fallbacks, roots)
+        if rel and repo not in out:
             out.append(repo)
     return [r for r in out if r]
 
@@ -405,7 +440,13 @@ def save_trace(
     # its own and matches no file in suggested_locations
     anchored, repos_meta, skip_reason = _anchor_files([*loc_files, *raw_files], fallback_repos)
     if skip_reason:
-        return {"stored": False, "reason": skip_reason, "repos": _named_repos([*loc_files, *raw_files], fallback_repos)}
+        fix = {"fix": HOW_TO_NAME_A_FILE} if skip_reason == NOTHING_ANCHORED else {}  # the one refusal a retry mends
+        return {
+            "stored": False,
+            "reason": skip_reason,
+            "repos": _named_repos([*loc_files, *raw_files], fallback_repos),
+            **fix,
+        }
     for c in consumers:
         c["files"] = _location_files(c["files"], anchored)
 
@@ -1025,6 +1066,11 @@ def prior_traces(
             except sqlite3.OperationalError:
                 fts_ids = set()
 
+    hinted: dict[
+        int, list[tuple[str, str]]
+    ] = {}  # what each trace says of a page: found by that page and its words too
+    for h in con.execute("SELECT trace_id, page, text FROM trace_hints"):
+        hinted.setdefault(int(h[0]), []).append((str(h[1]), str(h[2]).lower()))
     scored: list[tuple[int, str, int, sqlite3.Row, list[str]]] = []
     for row in con.execute(
         "SELECT id, topic_key, title, summary, routes, flow, consumers, repos, files, source_kind, source_ref, ts "
@@ -1032,12 +1078,20 @@ def prior_traces(
     ):
         row_routes = _parse_json(row["routes"], [])
         score = 0
+        said = hinted.get(int(row["id"]), [])
+        also = {p for p, _ in said} | {
+            core.norm_route(c.get("route"))
+            for c in _parse_json(row["consumers"], [])
+            if isinstance(c, dict) and c.get("route")
+        }
         if expanded and (set(row_routes) & expanded):
             score += 10
+        elif expanded and (also & expanded):  # a page only its hints or consumers name
+            score += 6
         if int(row["id"]) in fts_ids:
             score += 3
         main = f"{row['title']} {' '.join(row_routes)}".lower()
-        body = f"{row['summary']} {row['flow'] or ''}".lower()
+        body = f"{row['summary']} {row['flow'] or ''} {' '.join(text for _, text in said)}".lower()
         hit = {s for s in stems if s in main}
         score += 3 * len(hit) + sum(1 for s in stems if s not in hit and s in body)
         if score:
@@ -1084,6 +1138,7 @@ def prior_traces(
                     }
                     for h in hints
                 ],
+                **({"hints_omitted": n} if (n := len(hinted.get(tid, [])) - len(hints)) > 0 else {}),
                 "consumers": consumers,
                 "files": [_file_label(f, names) for f in stored_files if isinstance(f, dict)],
             }
@@ -1353,7 +1408,12 @@ def list_traces(con: sqlite3.Connection, route: str | None = None, as_json: bool
             hint_pages = {
                 x[0] for x in con.execute("SELECT DISTINCT page FROM trace_hints WHERE trace_id=?", (r["id"],))
             }
-            if not ((set(routes) | hint_pages) & group):
+            consumer_pages = {
+                core.norm_route(c.get("route"))
+                for c in _parse_json(r["consumers"], [])
+                if isinstance(c, dict) and c.get("route")
+            }  # a page only a consumer names: prior_traces finds the trace from it too
+            if not ((set(routes) | hint_pages | consumer_pages) & group):
                 continue
         files = _parse_json(r["files"], [])
         st = check_freshness(r, _live_for(r))

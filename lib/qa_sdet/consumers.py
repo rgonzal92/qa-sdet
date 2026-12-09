@@ -1801,6 +1801,11 @@ def _string_calls(idx: Index) -> list[tuple[str, tuple[str, str], bool]]:
     ('/api/zones', `${BASE}/zones/${id}`, `"/api/rules/" + id + "/status"`), read with the call it is the first
     argument of (fetch's default GET, `api.post(`, `{ method: 'PUT' }`); a string with no slash (`request('zones')`)
     names no path."""
+    return [(f, ref, call) for f, ref, call, _ in _string_calls_at(idx)]
+
+
+def _string_calls_at(idx: Index) -> list[tuple[str, tuple[str, str], bool, int]]:
+    """_string_calls with where each string starts in its file."""
     out = []
     for path in sorted(idx.mods):
         if _server(idx, path):
@@ -1817,7 +1822,7 @@ def _string_calls(idx: Index) -> list[tuple[str, tuple[str, str], bool]]:
             options = _OPTIONS.match(text, end_pos) if callee else None
             ref = codemap.api_ref((callee.group() if callee else "") + arg_text + (options.group() if options else ""))
             if ref[1]:
-                out.append((path, ref, bool(callee)))
+                out.append((path, ref, bool(callee), m.start()))
     return out
 
 
@@ -2782,6 +2787,9 @@ def _component(idx: Index, down: Descent, path: str, runs: dict[str, list[str]])
 
 
 DOWN_MAX_COMPONENTS = 60
+DOWN_MAX_CAP_FIELDS = 30
+# the fields that gate by what a target supports or runs come before the many `is...` booleans when the list is cut
+_CAP_FIRST_RE = re.compile(r"^(?:supports|can|allow|enable|requires)[A-Z]|version|firmware|software|capabilit", re.I)
 _CAP_FIELD_RE = re.compile(
     r"\b((?:is|can|has|supports|allow|enable|requires)[A-Z][A-Za-z0-9]{2,}|"
     r"[A-Za-z0-9_]*(?:[Vv]ersion|[Ff]irmware|[Ss]oftware|[Cc]apabilit\w*))\b"
@@ -2790,7 +2798,10 @@ _LOCAL_GATE_PATTERNS = (
     ("storage-cache", re.compile(r"\b(?:localStorage|sessionStorage)\.(?:getItem|setItem)\b")),
     ("subscription", re.compile(r"\b(?:useSubscription|subscribeToMore|WebSocket|EventSource)\b")),
     ("edit-lock", re.compile(r"\b(?:beforeunload|releaseLock|acquireLock|editLock|unlock)\b", re.I)),
-    ("version-schema", re.compile(r"\b(?:firmware|schema|unsupported version|AtLeast)\b", re.I)),
+    (
+        "version-schema",
+        re.compile(r"\b(?:firmware\w*|compareVersions?|semver\w*|schema|unsupported version|AtLeast)\b", re.I),
+    ),
     ("capability-gate", re.compile(r"\.\s*(?:is|can|has|supports|allow|enable)[A-Z][A-Za-z0-9]{2,}\b")),
 )
 _COMMON_UI_BOOLS = {
@@ -2890,7 +2901,60 @@ def _down_signals(
                             cap_fields.add(m.group(1))
             except OSError:
                 pass
-    return used_ops, endpoints, sorted(cap_fields)[:30], local_gates[:25]
+    return used_ops, endpoints, sorted(cap_fields, key=lambda w: (not _CAP_FIRST_RE.search(w), w)), local_gates[:25]
+
+
+DOWN_MAX_RELATED = 12  # the related pages `consumers --down` lists
+_EXPORT_AT_RE = re.compile(
+    r"^export\s+(default\s+)?(?:async\s+)?(?:const|let|var|function\*?|class)\s+([A-Za-z_$][\w$]*)", re.M
+)
+
+
+def _export_at(text: str, pos: int) -> str:
+    """The top-level export a position sits in, as an importer names it ('default' for the default one, '' for none):
+    the one a call there belongs to."""
+    name = ""
+    for m in _EXPORT_AT_RE.finditer(text):
+        if m.start() > pos:
+            break
+        name = "default" if m.group(1) else m.group(2)
+    return name
+
+
+def _related_pages(
+    idx: Index, graph: RouteGraph, shells: set[str], mine: set[str], own: Sequence[str], shared: Sequence[JsonObj]
+) -> list[JsonObj]:
+    """The other pages that call an endpoint a backend file serves while it uses what this page's backend chain reads
+    (`backend.shared`): where the record this page picks is set up, shown or picked too, with no import between the
+    pages. A page counts when its own modules use the export that makes the call (a module two pages import is not one
+    call); by file when the call sits in no export. This page's own endpoints are left out."""
+    own_refs = [codemap.api_ref(e) for e in own]
+    calls = [
+        (f, ref, pos)
+        for f, ref, call, pos in _string_calls_at(idx)
+        if call and f not in mine and not _GRAPHQL_PATH.search(ref[1])
+    ]
+    used: dict[str, dict[str, set[str]]] = {}  # a route file -> what its walk down uses of each module
+    rows: dict[tuple[str, str], JsonObj] = {}
+    for s in shared:
+        for shown in s.get("serves") or []:
+            ref = codemap.api_ref(shown)
+            if not ref[1] or any(codemap.same_call(ref, o) for o in own_refs):
+                continue
+            for f, theirs, pos in calls:
+                if not codemap.same_call(ref, theirs):
+                    continue
+                name = _export_at(idx.mods[f].text, pos)
+                for rf in sorted((graph.reach.get(f, set()) | ({f} & set(graph.route_files))) - mine):
+                    if rf not in used:
+                        used[rf] = _descend(idx, [rf], (set(graph.route_files) - {rf}) | shells, graph.hubs).used
+                    if name and not {name, ALL} & used[rf].get(f, set()):
+                        continue
+                    for route, component in graph.route_files[rf]:
+                        row = {"route": route, "component": component, "endpoint": shown, "via": s["file"]}
+                        row |= {"shares": s["type"], "read_by": s["read_by"]}
+                        rows.setdefault((route, shown), row | ({"through": s["through"]} if s.get("through") else {}))
+    return sorted(rows.values(), key=lambda r: (r["route"], r["endpoint"]))[:DOWN_MAX_RELATED]
 
 
 def find_down(
@@ -2922,7 +2986,8 @@ def find_down(
     ops = _operations(idx)
     op_users = _op_users(idx, ops)
     rest_calls = _rest_calls(idx)
-    used_ops, endpoints, cap_fields, local_gates = _down_signals(idx, mine, ops, op_users, rest_calls)
+    used_ops, endpoints, all_caps, local_gates = _down_signals(idx, mine, ops, op_users, rest_calls)
+    cap_fields = all_caps[:DOWN_MAX_CAP_FIELDS]
     runs_by_file: dict[str, list[str]] = {}
     for op, callers in op_users.items():
         for f in callers & mine:
@@ -2966,6 +3031,7 @@ def find_down(
         ),
         extra_repos=repos,
     )
+    related = _related_pages(idx, graph, shells, mine, endpoints, backend.get("shared") or [])
     return {
         "mode": "down",
         **({"route": core.norm_route(route)} if route else {"seeds": list(given)}),
@@ -2977,8 +3043,10 @@ def find_down(
         "operations": used_ops,
         "endpoints": endpoints,
         "capability_fields": cap_fields,
+        **({"omitted_capability_fields": len(all_caps) - len(cap_fields)} if len(all_caps) > len(cap_fields) else {}),
         "local_gates": local_gates,
         "pruned_hubs": sorted((_hub_entry(idx, graph, f) for f in down.hubs), key=lambda h: h["file"]),
+        **({"related_pages": related} if related else {}),
         "backend": backend,
         "unresolved": _shown_spots(idx, spots),
     }

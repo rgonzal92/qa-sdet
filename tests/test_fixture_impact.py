@@ -305,6 +305,7 @@ class Scoring(unittest.TestCase):
 sys.path.insert(0, str(ROOT / "tools"))  # impact_baseline imports impact_score beside it
 baseline = load_hook("impact_baseline", ROOT / "tools/impact_baseline.py")
 SYNTHETIC = [ROOT / f"tests/fixture-impact-{name}" for name in ("defect", "memory", "rules")]
+SETUP = ROOT / "tests/fixture-impact-setup"  # its affected pages share no import with the change: not SYNTHETIC's bar
 
 
 class SyntheticFixtures(Base):
@@ -317,7 +318,7 @@ class SyntheticFixtures(Base):
 
     def test_every_cited_file_exists_and_the_app_holds_no_answers(self):
         words = re.compile(r"expected-impact|answer key|planted|decoy", re.I)
-        for fixture in SYNTHETIC:
+        for fixture in [*SYNTHETIC, SETUP]:
             with self.subTest(fixture=fixture.name):
                 key = json.loads((fixture / "expected-impact.json").read_text())
                 places = [key["origin"], *key["locations"], *key.get("not_affected", [])]
@@ -342,6 +343,46 @@ class SyntheticFixtures(Base):
                 self.assertLessEqual(wanted, routes, (found["unresolved"], found.get("ticket"), found.get("seeds")))
                 self.assertFalse(routes & {x["route"] for x in key.get("not_affected", [])} - wanted)
                 self.assertNotIn("route-component", [u["kind"] for u in found["unresolved"]])
+
+    def test_a_precondition_set_on_another_page_is_out_of_the_finders_reach_and_in_the_down_walks(self):
+        """fixture-impact-setup: the commands dialog and the schedule pick a program the changed page sets up, with no
+        import between them. The finder reaches the changed page alone and names the unread C# change; the downward
+        walk from the dialog reaches the server rule that refuses a cleared program, with what it checks."""
+        key, (src, *_rest) = self.build(SETUP)
+        code, out, err = cli("consumers", "--ticket", key["ticket"], "--repo", str(src))
+        self.assertEqual((code, err), (0, ""))
+        found = json.loads(out)
+        self.assertEqual({r["route"] for r in found["routes"]}, {key["origin"]["route"]})
+        self.assertIn("change-not-read", [u["kind"] for u in found["unresolved"]])
+
+        code, out, err = cli("consumers", "--down", "--route", "/devices/:id/commands", "--repo", str(src))
+        self.assertEqual((code, err), (0, ""))
+        backend = json.loads(out)["backend"]
+        rules = {f["file"]: f.get("rules", []) for f in backend["files"]}
+        self.assertIn("backend/Commands/RunProgramCommandValidator.cs", rules, backend)
+        self.assertIn("CycleLength > 0", rules["backend/Commands/RunProgramCommandValidator.cs"])
+
+        def related(route):
+            code, out, err = cli("consumers", "--down", "--route", route, "--repo", str(src))
+            self.assertEqual((code, err), (0, ""))
+            return json.loads(out).get("related_pages", [])
+
+        # from the changed page, the two pages no import joins to it: each shares the record its server code reads
+        rows = related(key["origin"]["route"])
+        self.assertEqual({r["route"] for r in rows}, {x["route"] for x in key["locations"]}, rows)
+        self.assertEqual({r["shares"] for r in rows}, {"IProgramTableRepository"}, rows)
+        # and from the dialog that picks a program, the page that sets it up; the log shares nothing
+        rows = related("/devices/:id/commands")
+        self.assertEqual({r["route"] for r in rows}, {"/devices/:id/programs", "/devices/:id/schedule"}, rows)
+        programs = next(r for r in rows if r["route"] == "/devices/:id/programs")
+        self.assertEqual(
+            (programs["via"], programs["endpoint"], programs["read_by"]),
+            (
+                "backend/Programs/ProgramsController.cs",
+                "PUT /api/devices/{deviceId}/programs/{number}",
+                "backend/Commands/RunProgramCommandValidator.cs",
+            ),
+        )
 
     def test_a_defect_fix_commit_changes_the_buggy_line_and_the_stub_serves_its_comments(self):
         fixture = ROOT / "tests/fixture-impact-defect"

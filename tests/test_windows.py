@@ -24,6 +24,37 @@ class LiveEffectReading(unittest.TestCase):
         for text in ("Create a scheduled task (not due during the run)", "Edit the schedule record", "Delete the rule"):
             self.assertTrue(windows.is_non_due_saved_record_change(text), text)
 
+    def test_an_upload_download_or_command_with_its_object_named_is_a_live_effect(self):
+        """A device upload, download or command is a live device effect however the sentence names what is sent (it was
+        read only with the verb right before `to the device`): its window and its live checks stay asked for."""
+        for text in (
+            "Download the database to the controller",
+            "Upload the saved configuration from the device",
+            "Send program 3 to the controller",
+            "Command the device to run program 3",
+        ):
+            self.assertTrue(windows.is_live_device_effect(text), text)
+            self.assertFalse(windows.is_non_due_saved_record_change(text), text)
+        for text in ("Download the report as CSV", "Send the summary to the tenant admin", "Edit the device's name"):
+            self.assertFalse(windows.is_live_device_effect(text), text)
+
+    def test_a_mode_or_program_the_device_is_put_into_is_a_live_effect(self):
+        """Putting a device into a mode or a program changes what it does on the street: a live device effect, though
+        the sentence names no command. A field of the device's record is no such thing."""
+        for text in (
+            "Set the controller to flash",
+            "Put the device into manual operation",
+            "Switch the controller to program 3",
+        ):
+            self.assertTrue(windows.is_live_device_effect(text), text)
+            self.assertFalse(windows.is_non_due_saved_record_change(text), text)
+        for text in (
+            "Set the device's name to Device-101",
+            "Put the device name in the search box",
+            "Switch the controller in the device picker",
+        ):
+            self.assertFalse(windows.is_live_device_effect(text), text)
+
     def test_window_parameters_and_inactive_tasks(self):
         """Bare `schedule`/`interval` are no window parameters, `schedule_window`/`time_interval` are; an inactive
         device with a task due during the window stays a live device effect, an inactive task's edit does not."""

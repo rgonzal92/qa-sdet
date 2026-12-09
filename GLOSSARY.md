@@ -77,7 +77,7 @@ A route the consumer finder reached that the plan places outside the change's ef
 _Avoid_: excluded route, ignored route
 
 **Plan lint**:
-The warnings qa-sdet gives while a plan is written, about its cases, AC fidelity (missing ticket AC ids and trimmed AC text), live checks (live-state prerequisites, implicit existing-data steps, check-like approval parameters and eligible-record fallbacks), needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
+The warnings qa-sdet gives while a plan is written, about its cases, AC fidelity (missing ticket AC ids and trimmed AC text), live checks (live-state prerequisites, implicit existing-data steps, check-like approval parameters, eligible-record fallbacks and a live device effect whose case reads no live state first), needed approvals, run approvals, impact map and the words it shows people. The lint itself stops nothing; the dispatch gate refuses some of what it warns about.
 _Avoid_: plan check, plan validation
 
 **Dispatch gate**:

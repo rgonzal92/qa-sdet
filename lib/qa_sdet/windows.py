@@ -30,6 +30,11 @@ _DIRECT_LIVE_EFFECT_RE = re.compile(
     r"\b(?:quick|live|direct|field|device)\s+commands?\b"
     r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:quick|live|device|control)\s+commands?\b"
     r"|\b(?:upload|download|push|flash|sync|resync)\w*\s+(?:to|from|on|onto)\s+(?:a\s+|the\s+)?(?:device|controller|receiver|unit|field)\b"
+    # the same with what is sent named between (`Download the database to the controller`), and a command by its verb
+    r"|\b(?:upload|download|push|flash|sync|resync|send)\w*\s[^.;]{0,60}?\b(?:to|from|onto)\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)\b"
+    r"|\bcommand(?:s|ed|ing)?\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)s?\b"
+    # a mode or a program the device is put into, no command named (`Set the controller to flash`)
+    r"|\b(?:set|put|switch|place)\w*\s+(?:an?\s+|the\s+)?(?:device|controller|receiver|unit)s?\s+(?:to|into)\b"
     r"|\b(?:device|controller|receiver|firmware)\s+(?:upload|download|sync|command)\b"
     r"|\b(?:control|operating|flash|override|manual)\s*[- ]?mode\b"
     r"|\b(?:live\s+device\s+effect|field\s+effect|hardware\s+effect)\b"

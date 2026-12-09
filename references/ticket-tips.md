@@ -25,6 +25,7 @@ playwright-cli -s=qa response-body <#> | jq '.data'
 ```
 - **UI gate modes:** missing permission hides the control (deep-links may still show it); missing capability/version disables a tab with no tooltip or silently drops ineligible records from pickers; edit mode can also disable sibling tabs (leave edit mode before calling a tab capability-disabled); server dry-run validation returns inline field/form errors after selection.
 - **Transient & cached state:** capture vanishing toasts or live status updates in the action's single call ("Settled, not just loaded"). After switching records in a secondary editor, reload if cached version/schema state from the prior record persists.
+- **A live action's start and end:** note the state the target shows before the action. When it ends in another state than the case expects, record what was set and what it showed as a `precondition` fact (run-json.md, `facts`): the next plan reads it as what the action needs.
 
 ## Evidence image (bug or case)
 Bug: after `recording-stop`. Case: while the checked state shows (before closing dialogs/menus).

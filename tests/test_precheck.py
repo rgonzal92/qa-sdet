@@ -369,6 +369,33 @@ class PrecheckEvidenceFixtures(MemBase):
         with self.assertRaisesRegex(core.BadInput, "already recorded BLOCKED by precheck"):
             ops.dispatch(self.con, run, "/devices")
 
+    def test_a_live_device_effect_with_no_live_check_is_warned(self):
+        """A command sent to a device takes effect only from the state its record and the device are in: a case that
+        sends one and reads neither first is named by the lint, and is quiet once a live check reads it."""
+        apr = {
+            "id": "APR-1",
+            "kind": "operational",
+            "summary": "Send a quick command running program 3",
+            "target": "device qa-sdet-device-1",
+            "cases": ["TC-1"],
+            "parameters": {"window": ""},
+            "status": "pending",
+        }
+        case = {"route": "/devices", "steps": ["Open the Commands dialog", "Pick program 3", "Click Send"]}
+        plan = _ticket_plan([case], items=[apr], reviewed=False)
+        run = self._make_run("PROJ-904-live-effect", plan)
+        warns = [i.text for i in plan_lint.approval_warnings(plan, run)]
+        self.assertTrue(any("APR-1 is a live device effect and TC-1 has no `live_checks`" in w for w in warns), warns)
+
+        check = {"route": "/devices", "check": "Program 3 has a cycle length", "expect": "cycle length above 0"}
+        checked = _ticket_plan([{**case, "live_checks": [check]}], items=[apr], reviewed=False)
+        warns = [i.text for i in plan_lint.approval_warnings(checked, run)]
+        self.assertFalse(any("is a live device effect and" in w for w in warns), warns)
+        # a saved-record change sends nothing to a device: no such warning
+        saved = {**apr, "summary": "Create a saved scheduler task", "target": "task qa-sdet-task-1", "parameters": {}}
+        warns = [i.text for i in plan_lint.approval_warnings(_ticket_plan([case], items=[saved], reviewed=False), run)]
+        self.assertFalse(any("is a live device effect and" in w for w in warns), warns)
+
     def test_evidence_3_implicit_existing_data_need_in_steps(self):
         """Evidence #3: case compares against an active alarm in steps with nothing stated in prerequisites."""
         plan_missing = _ticket_plan(

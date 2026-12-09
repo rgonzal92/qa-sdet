@@ -462,7 +462,8 @@ def _item_warnings(
 ) -> list[str]:
     """What a needed approval's target and parameters say to the plan lint, each a sentence: missing/placeholder/vague
     target, check-like parameters that belong in `live_checks`, eligible-record fallbacks with no `live_checks`,
-    short time windows (< 5 min), and unnecessary window parameters on saved-record changes."""
+    short time windows (< 5 min), unnecessary window parameters on saved-record changes, and a live device effect whose
+    case reads no live state first."""
     out: list[str] = []
     if item.status != "approved" and not item.target:
         out.append(f"{item.id} has no `target`: name the record, device, tenant or page")
@@ -510,6 +511,13 @@ def _item_warnings(
                     f"{who}: state the eligibility criteria as `live_checks` so precheck verifies an eligible record "
                     "exists before approvals"
                 )
+    unread = [cid for cid in item.cases if cid not in have_checks]
+    if item.status != "declined" and unread and windows.is_live_device_effect(f"{item.summary} {item.target}"):
+        out.append(
+            f"{item.id} is a live device effect and {', '.join(unread)} has no `live_checks`: add a read-only one for "
+            "the state the action starts from and for each record it names, on the page that sets that record up, so "
+            "precheck reads them before approvals are asked (references/planning.md, Live checks)"
+        )
     return out
 
 
@@ -719,20 +727,27 @@ def _texts_of(raw: object) -> list[str]:
 
 
 INSTRUCTION_RE = re.compile(  # a precondition worded as what to do or not do, not as a state the app is in
-    r"\s*(?:cancel|close|leave|exit|set(?!\s+up\b)|select|choose|pick|click|press|open|fill|enter|type|wait|avoid|never"
-    r"|do\s+not|don'?t)\b",
+    r"\s*(?:cancel|close|leave|exit|set(?!\s+up\b)|select|choose|pick|click|press|open|fill|enter|type(?=[^.;]*\b(?:in|into)\b)|wait|avoid|never"
+    r"|do\s+not|don'?t)\b(?![^.;]*\b(?:must|has|have)\b)"  # `Open alarms must be cleared` is a state
+    r"|[^.;]*\bmust\s+(?:not\s+)?be\s+(?:cancell?ed|closed|selected|chosen|picked|clicked|pressed|filled|entered|typed)\b",
     re.I,
 )
 
 
+def _singular(word: str) -> str:
+    return word[:-1] if len(word) > 4 and word.endswith("s") else word
+
+
 def _precond_addressed(precond: str, corpus_words: set[str]) -> bool:
+    """Whether test data, a live check or an approval speaks of `precond`: a third of its words (two at least, a
+    plural as its singular), so two everyday nouns of a long one (`device`, `program`) do not pass for it."""
     if not corpus_words:
         return False
-    words = [w for w in re.findall(r"[a-z0-9]+", precond.lower()) if len(w) >= 4 and w not in _PRECOND_STOP]
+    words = {_singular(w) for w in re.findall(r"[a-z0-9]+", precond.lower()) if len(w) >= 4 and w not in _PRECOND_STOP}
     if not words:
         return False
-    hits = sum(1 for w in dict.fromkeys(words) if w in corpus_words)
-    return hits >= min(2, len(set(words)))
+    hits = len(words & {_singular(w) for w in corpus_words})
+    return hits >= min(len(words), max(2, -(-len(words) // 3)))
 
 
 def _component_checks(

@@ -360,6 +360,12 @@ def _profile_items(raw: object) -> list[str]:
     return out
 
 
+def _name_key(name: str) -> str:
+    """A component's name as its match reads it: letters and digits alone, so `SendCommandDialog` is `Send command
+    dialog` (found by the audit: a profile with no route never reached the case titled in words)."""
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
 def _component_matches(job: Job, comp: JsonObj, single_page: bool, page_components: set[str]) -> bool:
     routes: list[str] = []
     if isinstance(comp.get("route"), str) and comp["route"].strip():
@@ -370,10 +376,10 @@ def _component_matches(job: Job, comp: JsonObj, single_page: bool, page_componen
         return any(r == "*" or any(core.same_page(r, p) for p in (job.page, *job.routes)) for r in routes)
     if single_page:
         return True
-    name = _flat(comp.get("component")).casefold()
+    name = _name_key(_flat(comp.get("component")))
     if not name:
         return False
-    return name in page_components or any(name in _flat(c.get("title")).casefold() for c in job.given)
+    return name in page_components or any(name in _name_key(_flat(c.get("title"))) for c in job.given)
 
 
 def _brief_component_profile(job: Job) -> list[str]:
@@ -387,14 +393,14 @@ def _brief_component_profile(job: Job) -> list[str]:
     on_page = lambda route: any(core.same_page(route, r) for r in (job.page, *job.routes))
     plan_routes = {core.norm_route(r) for c in plan_file.entries(job.plan, "cases") if (r := _flat(c.get("route")))}
     page_components = {
-        plan_file.text(x.entry.get("component")).casefold()
+        _name_key(plan_file.text(x.entry.get("component")))
         for x in impact_map.read(job.plan).locations
         if x.route and on_page(x.route) and plan_file.text(x.entry.get("component"))
     }
     single_page = len(plan_routes) <= 1
 
     body: list[str] = []
-    used = 0
+    used = left = 0
     for comp in comps:
         if not isinstance(comp, dict):
             continue
@@ -413,14 +419,17 @@ def _brief_component_profile(job: Job) -> list[str]:
         block = [f"- **{name}:**", *(f"  {label}: {'; '.join(items)}" for label, items in fields)]
         cost = sum(len(ln) + 1 for ln in block)
         if used + cost > PROFILE_CHARS:
-            if body:
-                break
+            if body:  # too long to add: a shorter one after it may still fit, and the cut is said
+                left += 1
+                continue
             avail = max(80, PROFILE_CHARS - len(block[0]) - 2)
             per = max(40, avail // len(fields))
             block = [block[0], *(core.short(ln, per) for ln in block[1:])]
             cost = sum(len(ln) + 1 for ln in block)
         body.extend(block)
         used += cost
+    if left:
+        body.append(f"- ({left} more component profile(s) on this page left out for length)")
     return ["", PROFILE_HEADER, *body] if body else []
 
 

@@ -1,0 +1,23 @@
+{
+  "key": "PROJ-5001",
+  "fields": {
+    "summary": "A program's cycle length can be cleared",
+    "issuetype": {
+      "name": "Story"
+    },
+    "status": {
+      "name": "Ready for QA"
+    },
+    "description": "On a device's Programs page an operator can now clear a program by saving a cycle length of 0.\n\nAcceptance criteria\n1. A cycle length of 0 is saved, and the row reads Not set.\n2. A cycle length from 1 to 255 seconds is saved as before.\n3. 256, a negative number or text is refused with the message Cycle length must be 0 to 255 seconds.",
+    "labels": [
+      "device-programs"
+    ],
+    "components": [
+      {
+        "name": "traffic-ui"
+      }
+    ],
+    "fixVersions": [],
+    "issuelinks": []
+  }
+}

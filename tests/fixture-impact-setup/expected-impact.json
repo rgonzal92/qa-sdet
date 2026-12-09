@@ -1,0 +1,96 @@
+{
+  "ticket": "PROJ-5001",
+  "summary": "a program's cycle length can be cleared",
+  "config": {
+    "qaBaseUrl": "http://127.0.0.1:8765/"
+  },
+  "origin": {
+    "route": "/devices/:id/programs",
+    "component": "ProgramTable",
+    "files": [
+      "frontend/src/pages/ProgramTable.tsx"
+    ],
+    "change_files": [
+      "frontend/src/pages/ProgramTable.tsx",
+      "backend/Programs/ProgramRowValidator.cs"
+    ]
+  },
+  "locations": [
+    {
+      "id": "L1",
+      "route": "/devices/:id/commands",
+      "component": "CommandDialog",
+      "match": [
+        "command",
+        "run program"
+      ],
+      "how": "No import joins it to the Programs page: Run program sends a program by its number, and the server's command validator refuses one whose cycle length is 0",
+      "files": [
+        "frontend/src/pages/CommandDialog.tsx",
+        "backend/Commands/RunProgramCommandValidator.cs"
+      ],
+      "expected": "running a cleared program is refused with the server's message; nothing reads as running"
+    },
+    {
+      "id": "L2",
+      "route": "/devices/:id/schedule",
+      "component": "SchedulePage",
+      "match": [
+        "schedule",
+        "daily",
+        "entry"
+      ],
+      "how": "The schedule service joins each entry with its program's cycle length; the page prints it as seconds",
+      "files": [
+        "frontend/src/pages/SchedulePage.tsx",
+        "backend/Schedule/ScheduleService.cs"
+      ],
+      "expected": "an entry whose program was cleared does not read 0 s as if it were a length"
+    }
+  ],
+  "not_affected": [
+    {
+      "route": "/devices/:id/log",
+      "why": "the log lists what was sent; it reads no program's cycle length",
+      "files": [
+        "frontend/src/pages/DeviceLog.tsx"
+      ]
+    }
+  ],
+  "acceptable_routes": [],
+  "required_cases": [
+    {
+      "kind": "cleared",
+      "match": [
+        "not set"
+      ]
+    },
+    {
+      "kind": "upper-boundary",
+      "match": [
+        "256"
+      ]
+    },
+    {
+      "kind": "run-a-cleared-program",
+      "match": [
+        "no cycle length",
+        "refused",
+        "rejected",
+        "cleared program"
+      ]
+    }
+  ],
+  "discovery_gaps": [
+    {
+      "file": "backend/Programs/ProgramRowValidator.cs",
+      "why": "the consumer finder reads no C# (a change-not-read gap, ADR 0014) and no import joins the three pages: the planner finds who reads a program's cycle length itself",
+      "match": [
+        "ProgramRowValidator",
+        "RunProgramCommandValidator",
+        "ScheduleService"
+      ]
+    }
+  ],
+  "out_of_scope_findings": []
+}
