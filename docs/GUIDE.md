@@ -463,7 +463,7 @@ qa-mem dup-check <run-folder> <BUG-n> --assess <confirmed_duplicate|likely_dupli
 qa-mem dup-check --query '<text>' [--jira-project <KEY>] [--exclude K1,K2] [--search '<alt>'] [--no-enrich] [--json]
 acli jira workitem search --jql '...' --json | qa-mem dup-check <run-folder> <BUG-n>
 ```
-`--all` searches each CONFIRMED draft (`BUG-n`) whose Jira standing (GLOSSARY) is neither filed here nor in Jira: a bug memory links to a Jira key (a value that is no Jira key links nothing), or whose `hash` is one, is not searched, nor a `BUG-n` two bugs share. `--assess` judges a saved search: it is refused for a bug with none, and `related_distinct` for a failed, skipped, partial or cut-short one (search again, or check Jira by hand). A later search that finds a candidate the earlier one had not drops a `related_distinct` verdict (a duplicate's verdict stays), an unknown verdict or status in a hand-edited file is not trusted, and the handoff says `Check Jira before filing` for a bug whose check did not finish.
+`--all` searches each CONFIRMED draft (`BUG-n`) whose Jira standing (GLOSSARY) is neither filed here nor in Jira: a bug memory links to a Jira key (a value that is no Jira key links nothing), or whose `hash` is one, is not searched, nor a `BUG-n` two bugs share. `--assess` judges a saved search: it is refused for a bug with none, and `related_distinct` for a failed, skipped, partial, cut-short or old-format (v1) one (search again, or check Jira by hand). A later search that finds a candidate the earlier one had not drops a `related_distinct` verdict (a duplicate's verdict stays), an unknown verdict or status in a hand-edited file is not trusted, and the handoff says `Check Jira before filing` for a bug whose check did not finish.
 
 ### 7.4 Builds
 
