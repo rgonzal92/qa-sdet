@@ -54,6 +54,44 @@ class Cli(Base):
         self.assertEqual(cli("rundir", str(self.proj), "--label", "-h")[0], 0)
         self.assertEqual(cli("code", "--repos")[0], 0)
 
+    def test_a_value_out_of_range_is_refused_never_replaced(self):
+        """Issue #208: `history --builds 0` ran as 5, `hotspots --top 0` as 10, `patterns --min-pages 1` as 2, `signals
+        --status ''` as ACTIVE, `stale --` set the build to "--", an impossible `--since` date gave an empty window, and
+        `ingest` by hand of a folder that does not exist said "nothing pending". Each is a usage error now, exit 2, as
+        `gaps --top 0` and `plugin-log show --limit 0` were."""
+        for argv in (
+            ("history", "--builds", "0"),
+            ("hotspots", "--top", "0"),
+            ("patterns", "--min-pages", "1"),
+            ("patterns", "--min-pages", "0"),
+            ("signals", "--status", ""),
+            ("stale", "--"),
+            ("stale", "--", "--"),
+            ("plugin-log", "export", "--since", "2026-13-45", "--preview", "--project", str(self.proj)),
+            ("plugin-log", "analyze", "--since", "2026-02-30T10:00", "--project", str(self.proj)),
+            ("ingest", str(self.proj / "nonexistent/qa-out")),
+        ):
+            code, out, err = cli(*argv)
+            self.assertEqual(code, 2, (argv, out, err))
+            self.assertIn("qa-mem: ", err, argv)
+        con = core.connect()
+        self.addCleanup(con.close)
+        self.assertIsNone(core.meta(con, "build"))
+        for argv in (
+            ("history", "--builds", "1"),
+            ("hotspots", "--top", "1"),
+            ("patterns", "--min-pages", "2"),
+            ("signals", "--status", "all"),
+            ("plugin-log", "export", "--since", "2026-12-01", "--preview", "--project", str(self.proj)),
+        ):
+            self.assertEqual(cli(*argv)[0], 0, argv)
+
+    def test_the_hooks_ingest_of_a_missing_folder_stays_silent(self):
+        """The hook's call names `$CLAUDE_PROJECT_DIR/qa-out`, which may not exist: it is the hook's, never an error."""
+        hook = {"hook_event_name": "Stop", "stop_hook_active": False}
+        with mock.patch.object(cli_mod, "hook_input", return_value=hook):
+            self.assertEqual(cli("ingest", ".", str(self.proj / "nonexistent/qa-out")), (0, "", ""))
+
     def test_one_dispatch_path_and_one_option_check(self):  # no command is routed or checked in a branch of its own
         import ast
         import inspect

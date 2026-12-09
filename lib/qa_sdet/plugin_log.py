@@ -542,12 +542,23 @@ def parse_since(val: object) -> str:
     if m:
         secs = int(m.group(1)) * {"d": 86400, "h": 3600, "m": 60}[m.group(2).lower()]
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - secs))
+    when = ""
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
-        return s + "T00:00:00Z"
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z?", s):
+        when = s + "T00:00:00Z"
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z?", s):
         s = s.removesuffix("Z")
-        return s + ("Z" if s.count(":") == 2 else ":00Z")  # stored times are YYYY-MM-DDTHH:MM:SSZ: compared as text
+        when = s + ("Z" if s.count(":") == 2 else ":00Z")  # stored times are YYYY-MM-DDTHH:MM:SSZ: compared as text
+    if when and _real_time(when):  # 2026-13-45 has the shape and no day: an empty window, never what was meant (#208)
+        return when
     raise core.BadInput(f"plugin-log: invalid --since {val!r} (use YYYY-MM-DD, ISO timestamp, or 7d / 24h / 30m)")
+
+
+def _real_time(when: str) -> bool:
+    try:
+        time.strptime(when, "%Y-%m-%dT%H:%M:%SZ")  # a month, day, hour, minute and second there are
+    except ValueError:
+        return False
+    return True
 
 
 def filter_window(items, home, *, all_events=False, since=None):

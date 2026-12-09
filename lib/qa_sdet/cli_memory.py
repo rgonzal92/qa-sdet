@@ -42,8 +42,18 @@ def cmd_history(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return usage.error(cmd)
     from . import gaps
 
-    print(gaps.history(con, o["_"][0] if o["_"] else None, usage.count(o, "--builds") or 5, o.get("--json", False)))
+    print(gaps.history(con, o["_"][0] if o["_"] else None, _at_least(o, "--builds", 1, 5), o.get("--json", False)))
     return 0
+
+
+def _at_least(o: dict, name: str, least: int, default: int) -> int:
+    """An option's whole number, `default` when it is not given; one under `least` is refused, never replaced (#208)."""
+    if name not in o:
+        return default
+    n = usage.count(o, name)
+    if n < least:
+        raise core.BadOption(f"{name} must be a whole number >= {least}")
+    return n
 
 
 def cmd_hotspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -52,7 +62,7 @@ def cmd_hotspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return usage.error(cmd)
     from . import gaps
 
-    print(gaps.hotspots(con, usage.count(o, "--top") or 10, o.get("--json", False)))
+    print(gaps.hotspots(con, _at_least(o, "--top", 1, 10), o.get("--json", False)))
     return 0
 
 
@@ -60,7 +70,7 @@ def cmd_signals(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if args[:1] in (["ignore"], ["unignore"]):
         return _signal_set(con, args[0], args[1:])
     o = usage.parse("signals", args)
-    status = str(o.get("--status") or "ACTIVE").upper()
+    status = str(o.get("--status", "ACTIVE")).upper()  # `--status ''` is a mistake, not ACTIVE
     if len(o["_"]) > 1 or status not in ("ACTIVE", "IGNORED", "ALL"):
         return usage.error(cmd)
     from . import memory
@@ -98,9 +108,7 @@ def cmd_patterns(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return usage.error(cmd)
     from . import memory
 
-    print(
-        memory.patterns(con, max(2, usage.count(o, "--min-pages")) if "--min-pages" in o else 2, o.get("--json", False))
-    )
+    print(memory.patterns(con, _at_least(o, "--min-pages", 2, 2), o.get("--json", False)))  # one page: no pattern
     return 0
 
 
@@ -506,6 +514,8 @@ def cmd_stale(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not args:
         return usage.error(cmd)
     build = core.norm_build(" ".join(args))  # normalised like ingest, so it matches stored builds
+    if not any(c.isalnum() for c in build):  # `stale --`: a build names a version, no punctuation alone (#208)
+        return usage.error(cmd, f"not a build: {build!r}")
     if build == core.UNKNOWN:
         print("give the deployed build, e.g. qa-mem stale 1.43.0")
         return 2

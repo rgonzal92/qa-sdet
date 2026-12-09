@@ -313,11 +313,15 @@ def _ingest_pending(args: list[str]) -> int:
     """`qa-mem ingest <folder>...` from hooks: the hook's input read, then audit.at_stop (the earlier attempt merged
     back, every changed run file and code map saved, a stopping explorer's close, the agent asked once); exit 2 with
     what the stopping agent is told. Must never break the session."""
+    hin = hook_input()  # stdin is read once; a hand-run call (a terminal) reads none
+    # the hook names `$CLAUDE_PROJECT_DIR/qa-out` whether it is there or not; by hand, a folder that is not there is a
+    # mistake, never "nothing pending" (#208)
+    if not hin and (missing := next((a for a in args if a and not os.path.isdir(a)), None)):
+        return usage.error("ingest", f"no folder {missing}")
     from . import audit
 
     roots = _qa_outs(args or ["."])  # cwd + project dir
     marker = _run_marker(roots)  # an explorer's run (dispatch wrote run_dir and slug)
-    hin = hook_input()  # stdin is read once; a hand-run call (a terminal) reads none
     role = str(hin.get("agent_type") or "").strip().lower().split(":")[-1].strip()
     stops = hin.get("hook_event_name") == "SubagentStop"
     explorer = marker if marker and stops and role == "qa-explorer" else None

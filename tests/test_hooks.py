@@ -270,8 +270,23 @@ class Hooks(HookCase):
         )
 
     def test_hook_entrypoint_never_fails(self):
-        r = subprocess.run([sys.executable, str(ROOT / "bin/qa-mem"), "ingest", "/nonexistent"], capture_output=True)
-        self.assertEqual(r.returncode, 0)
+        hook = json.dumps({"hook_event_name": "Stop", "stop_hook_active": False})  # what the hook sends on stdin
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", "/nonexistent"],
+            input=hook,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        # by hand (no hook input), a folder that is not there is a usage error (#208)
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", "/nonexistent"],
+            input="",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("no folder /nonexistent", r.stderr)
 
     def test_the_stop_hook_ignores_unset_project_dir(self):
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]

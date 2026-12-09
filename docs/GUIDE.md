@@ -450,7 +450,7 @@ qa-mem bug-match /zones "saves a negative speed limit"
 qa-mem hash /zones "saves a negative speed limit"
 ```
 
-**`qa-mem patterns [--min-pages N] [--json]`** — The same kind of bug found on 2 or more pages.
+**`qa-mem patterns [--min-pages N] [--json]`** — The same kind of bug found on 2 or more pages (`--min-pages`, 2 or more; 1 is refused).
 ```
 qa-mem patterns
 ```
