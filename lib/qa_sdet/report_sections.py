@@ -419,7 +419,7 @@ def explored_section(rep: Report, t):
 
 
 # ---------- Tests (per ticket): after a run a table of every test, its result and why it did not pass, and its
-# screenshot; before a run each test's steps and expected result
+# screenshot, then each test's steps; before a run each test's steps and expected result
 LEGEND = (
     "Failed = the app did something wrong. Blocked = the test could not finish, so that part of the feature is not "
     "checked yet."
@@ -479,17 +479,23 @@ def _screenshot(rep: Report, c):
     return md.Raw(", ".join(shown))
 
 
+def _has_steps(c):
+    return bool(plan_file.texts(c.get("navigation")) or plan_file.texts(c.get("steps")))
+
+
 def _case_block(rep: Report, c):
-    """One planned test: `### TC-1 title · priority · AC`, *Why*, *Preconditions*, its steps and **Expected**."""
+    """One test: `### TC-1 title · priority · AC`, *Why*, *Preconditions*, one numbered list of its navigation (how a
+    newcomer reaches the page) then its steps, and **Expected**."""
     meta = [md.one_line(c["priority"]) if c.get("priority") else "", md.one_line(_ac_or_place(rep, c))]
     head = " ".join(x for x in (fmt_case_id(c["id"]), md.heading(c.get("title") or "")) if x)
     blocks = [f"### {' · '.join(x for x in (head, *meta) if x)}"]
     blocks += [f"*Why:* {md.cell(why)}"] if (why := plan_file.text(c.get("rationale"))) else []
     blocks += [f"*Preconditions:* {md.cell(pre)}"] if (pre := plan_file.text(c.get("prerequisites"))) else []
     steps = c.get("steps")
-    if isinstance(steps, list) and plan_file.texts(steps):
-        blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(plan_file.texts(steps), 1)))
-    elif steps and not isinstance(steps, (list, dict)):
+    listed = plan_file.texts(c.get("navigation")) + (plan_file.texts(steps) if isinstance(steps, list) else [])
+    if listed:
+        blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(listed, 1)))
+    if steps and not isinstance(steps, (list, dict)):
         blocks.append(md.paragraph(steps))
     if expected := plan_file.text(c.get("expected")):
         source = " ".join(core.as_text(c.get("expected_source")).split())
@@ -512,7 +518,8 @@ def _cases_of(rep: Report, t):
 
 def tests_section(rep: Report, t):
     """A ticket's tests: before a run each one's steps and expected result; after one, beside other tickets its QA
-    Status first, the legend over a failed or blocked test, then one row per test."""
+    Status first, the legend over a failed or blocked test, one row per test, then the steps of each test that has
+    any."""
     cases = _cases_of(rep, t)
     if unrun(rep):
         return [x for c in cases for x in _case_block(rep, c)]
@@ -526,7 +533,7 @@ def tests_section(rep: Report, t):
         return blocks
     blocks += [md.paragraph(LEGEND)] if any(c["status"] in ("FAIL", "BLOCKED") for c in cases) else []
     rows = [(_test_name(rep, c), result_cell(c), _why(rep, c), _screenshot(rep, c)) for c in cases]
-    return blocks + [table(TESTS_HEAD, rows)]
+    return blocks + [table(TESTS_HEAD, rows)] + [x for c in cases if _has_steps(c) for x in _case_block(rep, c)]
 
 
 # ---------- Bugs: each bug, what it does and where it was seen, its files

@@ -80,7 +80,7 @@ class Sample(Rendering):
             "| TC-2 Reject 131 (AC-2) | ❌ Failed | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", tests
         )
         self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed |  |  |", tests)
-        self.assertNotIn("### ", tests)  # no steps after a run
+        self.assertLess(tests.index("| TC-2 "), tests.index("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n"))
         self.assertIn("| TC-4 Ties (AC-1) | ❓ Unclear | Unclear what should happen: see Q1. |  |", r2)
         # a bug by its draft's number and severity; where, expected against what happened, its files
         bug = section(r1, "Bugs")
@@ -523,9 +523,8 @@ class Sample(Rendering):
             for ac in self.IMPACT_PLAN["tickets"][0]["acs"]:
                 self.assertLessEqual(plain.count(ac["text"]), 1, ac["text"])
             for c in self.IMPACT_PLAN["cases"]:
-                once = int("Not tested yet" in r)  # a plan's steps and expected result; after a run its Why
-                self.assertEqual(plain.count(f"**Expected:** {c['expected']}"), once, c["id"])
-                self.assertEqual(plain.count(c["expected"]), once, c["id"])
+                said = plain.count(c["expected"])  # its steps' Expected, before and after a run, never again
+                self.assertEqual((plain.count(f"**Expected:** {c['expected']}"), said), (1, 1), c["id"])
             for q in self.IMPACT_PLAN["questions"]:
                 text = q if isinstance(q, str) else q["text"]
                 self.assertLessEqual(plain.count(results.question_said({"text": text})), 1, text)

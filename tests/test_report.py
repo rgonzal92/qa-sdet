@@ -81,7 +81,8 @@ class Report(Base):
         asked = section(r, "Questions")  # beside other tickets, each names every ticket it counts for: untagged, all
         self.assertIn("- **Q1 (Low, PROJ-1, PROJ-2)** Is 0 a valid speed? Raised on /form.\n", asked)
         self.assertIn("- **Q2 (PROJ-2)** What should TC-4 (Ties) expect?", asked)
-        self.assertNotIn("Open form", r)  # no steps after a run
+        table_end = one.index("| TC-2 ")
+        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n", one[table_end:])  # steps below the table
         bugs = section(r, "Bugs")
         self.assertIn("### BUG-1 Speed accepts 131 · HIGH · PROJ-1\n\nOn /form, found by TC-2.\n", bugs)
         self.assertIn("### BUG-2 Header misaligned · LOW · PROJ-2\n", bugs)
@@ -678,9 +679,8 @@ class Report(Base):
         cases = section(r, "Tests")
         self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n2. Type 130\n\n**Expected:** Saved.\n", cases)
         self.assertIn("\n### TC-2 Reject 131 · AC-2\n", cases)  # no priority: none said
-        self.assertNotIn(
-            "Open form", report.render_report(self.rundir("2026-11-23-ran", plan=plan, runs=[("form", RUN1)]))
-        )
+        ran = section(report.render_report(self.rundir("2026-11-23-ran", plan=plan, runs=[("form", RUN1)])), "Tests")
+        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n2. Type 130\n", ran)  # after a run too
 
     def test_the_steps_fold_renders_optional_prerequisites_and_rationale(self):
         plan = {
@@ -1164,14 +1164,29 @@ class Layout(Rendering):
         self.assertNotIn("evidence/TC-2.png", r)
         self.assertNotIn("No screenshot", r + h)
 
-    def test_the_steps_show_before_a_run_and_never_fold(self):  # no fold: each case is its own block
+    def test_the_steps_show_before_and_after_a_run_and_never_fold(self):  # no fold: each case is its own block
         _, r = self.render_run(
             [("form", {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "FAIL"}]})]
         )
-        self.assertNotIn("Open form", r)  # after a run: the results, no steps
+        tests = section(r, "Tests")
+        self.assertLess(tests.index("| TC-1 "), tests.index("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n"))
         planned = report.render_report(self.rundir("2026-11-23-plan-PROJ-1", plan=PLAN1))
         self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n", planned)
         self.assertNotIn("<details", r + planned)
+
+    def test_navigation_comes_first_and_a_case_with_no_steps_has_no_block(self):
+        nav = ["Sign in at the app's home page", "In the left menu, click Zones"]
+        plan = {
+            **PLAN1,
+            "cases": [{**PLAN1["cases"][0], "navigation": nav}, {**PLAN1["cases"][1], "steps": []}],
+        }
+        want = "\n1. Sign in at the app's home page\n2. In the left menu, click Zones\n3. Open form\n4. Type 130\n"
+        for runs in ([], [("form", RUN1)]):  # before and after a run
+            tests = section(
+                report.render_report(self.rundir(f"2026-11-23-nav-{len(runs)}", plan=plan, runs=runs)), "Tests"
+            )
+            self.assertIn(want, tests)
+        self.assertNotIn("### TC-2", tests)  # after a run: no steps, no block
 
     def test_open_beats_resolved_and_blocking_comes_first(self):
         a = {

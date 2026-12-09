@@ -22,7 +22,7 @@ NO_KEY = {"origin": {"route": "/zones"}, "locations": [], "required_cases": [], 
 
 def case(cid, route, **extra):
     return {"id": cid, "ticket": "PROJ-7", "title": f"{cid} check", "route": route, "priority": "P1",
-            "steps": [f"Open {route}", f"Check {cid}"], "expected": f"{cid} shown"} | extra  # fmt: skip
+            "navigation": ["Sign in"], "steps": [f"Open {route}", f"Check {cid}"], "expected": f"{cid} shown"} | extra  # fmt: skip
 
 
 def ticket(*acs, **extra):

@@ -759,6 +759,7 @@ class ShellRoutes(Base):
                     "title": "Speed 130 saves",
                     "priority": "High",
                     "route": "/traffic/zones",
+                    "navigation": ["Sign in", "In the left menu, click Traffic, then Zones"],
                     "steps": ["Type 130", "Click Save"],
                     "expected": "Saved",
                     "impact_ids": ["IMP-1"],

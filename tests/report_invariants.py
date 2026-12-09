@@ -68,8 +68,6 @@ def _check_cases(text, found):
     issues = [f"case {x} is listed twice in Tests" for x in sorted({x for x in ids if ids.count(x) > 1})]
     if any(len(r) != len(report_sections.TESTS_HEAD) for r in rows):
         issues.append(f"a Tests row does not have its {len(report_sections.TESTS_HEAD)} columns")
-    if rows and re.search(r"(?m)^### ", body):
-        issues.append("Tests shows a test's steps after a run")
     blocks = re.findall(r"(?m)^### (\S+) ", body)
     issues += [f"case {x} has two blocks" for x in sorted({x for x in blocks if blocks.count(x) > 1})]
     linked = report.EVIDENCE_LINK_RE.findall(text)

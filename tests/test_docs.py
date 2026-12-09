@@ -182,6 +182,7 @@ class Docs(unittest.TestCase):
             "objective",
             "source_analysis",
             "rationale",
+            "navigation",
             "out_of_scope_findings",
         ):
             self.assertIn(f"`{field}`", text("references/planning.md"), field)  # the optional report fields

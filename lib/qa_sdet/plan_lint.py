@@ -1375,7 +1375,7 @@ def _ids(v: object) -> list[str]:
 
 def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[str]:
     """The plan lint's quality part, warnings only (the gate never reads them, ADR 0013), each silent on a plan that
-    doesn't use what it checks: a gated plan's case with no steps, expected, priority or route; a case with no title; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
+    doesn't use what it checks: a gated plan's case with no steps, expected, priority, route or navigation; a case with no title; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
     case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
     correction; a page named by its module route where the saved walk gives its shell route; the saved walk of another
     ticket or of an older HEAD; two cases alike; a Defect fix with no defect_analysis or no original repro case."""
@@ -1629,6 +1629,11 @@ def _case_warnings(plan: JsonObj, cases: list[JsonObj], tickets: list[JsonObj]) 
         if not _filled(c.get("title")):
             out.append(
                 f"{cid} has no title: REPORT.md and the Jira comment name it by id alone (references/planning.md, Cases)"
+            )
+        if gated and not _filled(c.get("navigation")):
+            out.append(
+                f"{cid} has no navigation: REPORT.md's steps start on its page, so a reader new to the app can't find "
+                "it (references/planning.md, Cases)"
             )
         tied = (
             results.case_acs(c) or _ids(c.get("impact_ids")) or _ids(c.get("risk_ids")) or _filled(c.get("rationale"))

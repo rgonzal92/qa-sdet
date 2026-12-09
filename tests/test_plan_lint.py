@@ -781,7 +781,8 @@ class PlanLintCommand(Base):
         ticket = {"key": "PROJ-1", "summary": "Speed form", "overview": "The form now rejects speeds over 130.",
                   "acs": [{"id": "AC-1", "text": "Rejects 131"}], "plan": {"test_data": "role editor"}}  # fmt: skip
         case = {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "Reject 131", "route": "/form",
-                "priority": "P1", "steps": ["Open the form", "Type 131 in Speed limit"], "expected": "Error shown"}  # fmt: skip
+                "priority": "P1", "navigation": ["Sign in", "In the left menu, click Form"],
+                "steps": ["Open the form", "Type 131 in Speed limit"], "expected": "Error shown"}  # fmt: skip
         self.clean = {
             "kind": "ticket",
             "approvals": {"reviewed": True, "items": []},
@@ -1138,11 +1139,12 @@ BVA = {  # a valid boundary plan: two values on one field are two cases, never d
                                     "plain text risks stay valid"]}}],
     "cases": [
         {"id": "TC-1", "ticket": "PROJ-7", "ac": "AC-1", "title": "130 is saved", "route": "/form", "priority": "P1",
-         "risk_ids": ["R-1"], "steps": ["Type 130", "Click Save"], "expected": "Saved"},
+         "risk_ids": ["R-1"], "navigation": ["Sign in", "Click Form"], "steps": ["Type 130", "Click Save"], "expected": "Saved"},
         {"id": "TC-2", "ticket": "PROJ-7", "ac": "AC-1", "title": "131 is refused", "route": "/form", "priority": "P1",
-         "risk_ids": ["R-1"], "steps": ["Type 131", "Click Save"], "expected": "Error 'Max 130'"},
+         "risk_ids": ["R-1"], "navigation": ["Sign in", "Click Form"], "steps": ["Type 131", "Click Save"], "expected": "Error 'Max 130'"},
         {"id": "TC-3", "ticket": "PROJ-7", "title": "Zone list shows the limit", "route": "/zones", "priority": "P2",
-         "rationale": "Regression: the list reads the saved limit", "steps": ["Open /zones"], "expected": "130 shown"},
+         "rationale": "Regression: the list reads the saved limit", "navigation": ["Sign in", "Click Zones"],
+         "steps": ["Open /zones"], "expected": "130 shown"},
     ],
 }  # fmt: skip
 
@@ -1159,10 +1161,11 @@ class Quality(Base):
 
     def test_valid_plans_get_no_quality_warning(self):
         self.assertEqual(self.lint(BVA), [])
-        self.assertEqual(self.lint(PLAN1), [])
+        self.assertEqual(self.lint({**PLAN1, "cases": [{**c, "navigation": ["Sign in"]} for c in PLAN1["cases"]]}), [])
         for f in sorted((ROOT / "tests/fixture-impact").glob("*-plan.json")):
             with self.subTest(f.name):
-                self.assertEqual(self.lint(json.loads(f.read_text())), [])
+                said = self.lint(json.loads(f.read_text()))  # recorded before `navigation` existed
+                self.assertEqual([w for w in said if " has no navigation: " not in w], [])
 
     def test_each_planted_defect_is_named(self):
         plan = json.loads(json.dumps(BVA))
@@ -1170,7 +1173,7 @@ class Quality(Base):
         t["issue_type"] = "Bug"
         t["plan"]["risks"] += [{"id": "R-2", "text": "Other agencies", "severity": "High"},
                                {"id": "R-3", "text": "Copy", "severity": "Low", "covering_cases": ["TC-3"]}]  # fmt: skip
-        del c1["priority"], c1["expected"]
+        del c1["priority"], c1["expected"], c1["navigation"]
         c2["risk_ids"] = ["R-1", "R-9"]
         c3.pop("rationale")
         plan["cases"].append(dict(c2, id="TC-4", risk_ids=["R-1"]))
@@ -1183,6 +1186,7 @@ class Quality(Base):
         said = self.lint(plan, walk={"ticket": {"key": "PROJ-8"}, "routes": [], "unresolved": []})
         for want in (
             "TC-1 has no expected, priority",
+            "TC-1 has no navigation",
             "TC-3 names no AC, impact entry or risk and has no rationale",
             "PROJ-7 risk R-2 is High and no case covers it",
             "risk R-3 names TC-3, whose risk_ids don't list R-3",
@@ -1196,7 +1200,7 @@ class Quality(Base):
             "PROJ-7 is a Bug: mark the case that repeats its reported steps",
         ):
             self.assertTrue(any(w.startswith(want) for w in said), (want, said))
-        self.assertEqual(len(said), 12, said)
+        self.assertEqual(len(said), 13, said)
         t["defect_analysis"] = {"root_cause": "rounding"}
         self.assertFalse([w for w in self.lint(plan) if "defect_analysis" in w])
         plan["cases"][0]["category"] = "Original-Defect"
