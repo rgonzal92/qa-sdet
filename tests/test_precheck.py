@@ -113,6 +113,18 @@ class PrecheckEvidenceFixtures(MemBase):
             plan_lint.gate(ahead, run, "ticket", ["TC-1"], ["/devices"])
         plan_lint.gate(ahead, run, "precheck", ["TC-1"], ["/devices"])  # a precheck reads only
 
+    def test_a_check_is_stale_after_4_hours_never_at_utc_midnight(self):
+        """Found by the audit: a check made at 23:58 UTC was stale at 00:02 ('not today'), 16:02 in Los Angeles."""
+        item = precheck.LiveCheck("TC-1", 1, "/devices", "device online", "online")
+        res = precheck.CheckResult(
+            "TC-1", 1, "/devices", "device online", "online", "pass", "online", "2026-12-09T23:58:00Z"
+        )
+        at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=UTC)
+        self.assertEqual(precheck._eval_one(item, res, [], at(10, 0, 2), None).state, "pass")
+        self.assertEqual(precheck._eval_one(item, res, [], at(10, 3, 58), None).state, "pass")
+        late = precheck._eval_one(item, res, [], at(10, 3, 59), None)
+        self.assertEqual((late.state, "older than 4h TTL" in late.reason), ("stale", True))
+
     def test_baseline_and_cleanup_parameters_are_run_steps_not_live_checks(self):
         """Found in real use: each approval's `cleanup` (`... and verify removal`) was flagged as a live check to move
         into `live_checks`, three warnings on one case. A cleanup runs after the action: precheck can't verify it."""

@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # NOSONAR
 CHECK_STATUSES = ("pass", "fail", "error")
 OVERRIDE_ACCEPT_BLOCKED = "accept_blocked"  # case.precheck_override: user chose to run read-only and accept BLOCKED
 WINDOW_LEAD_MINUTES = 60  # a precheck taken >60 min before an approved window's start is stale
-DEFAULT_TTL_HOURS = 4  # a non-windowed precheck older than this (or from an earlier UTC day) is stale
+DEFAULT_TTL_HOURS = 4  # a precheck older than this is stale
 
 
 @core.record
@@ -547,9 +547,7 @@ def _eval_one(
                     "stale",
                     f"checked at {result.checked_at}, more than {WINDOW_LEAD_MINUTES} min before approved window ({raw})",
                 )
-    else:
-        if checked_at.date() != now_utc.date():
-            return CheckEval(item, result, "stale", f"checked on {checked_at.date().isoformat()}, not today")
+    # no UTC-day rule beside the TTL (found by the audit: UTC midnight, 16:00 in Los Angeles, staled a check just made)
     if now_utc - checked_at > timedelta(hours=DEFAULT_TTL_HOURS):
         return CheckEval(
             item,
