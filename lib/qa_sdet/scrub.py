@@ -84,8 +84,10 @@ def _token(m: re.Match[str]) -> str:
     before = m.string[max(0, at - 6) : at]
     if (before[-1:].isalnum() or before[-1:] == "_") and not _ESCAPE_END.search(before):
         return text  # inside a word: `keyJabc…`, `task-…`
-    if kind == "SK":  # sk-ant-…, sk-proj-…: a digit somewhere, so CSS classes like sk-folding-cube-container stay
-        return "[REDACTED-API-KEY]" if re.search(r"\d", text) else text
+    if kind == "SK":  # sk-ant-…, sk-proj-…: a digit, and a capital or a long run (a key's random part): CSS classes
+        # like sk-folding-cube-container and sk-fading-circle-2-container (#203), words of lower case, stay
+        key = re.search(r"\d", text) and (re.search(r"[A-Z]|[A-Za-z0-9_]{16}", text[3:]))
+        return "[REDACTED-API-KEY]" if key else text
     return f"[REDACTED-{kind.replace('_', '-')}]"
 
 
@@ -117,9 +119,13 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         ),
         "[REDACTED-PRIVATE-KEY]",
     ),
-    # a token, not a word: "Bearer acknowledgements" in prose stays; short tokens with digits/symbols (6+ chars) mask
+    # a token, not a word: "Bearer acknowledgements" in prose stays; short tokens with digits/symbols (6+ chars) mask;
+    # a hyphenated word of lower case ("bearer token-based authentication", #203) is prose
     (
-        re.compile(r"(?i)\b(bearer)(\s+)(?!\[REDACTED)(?=[A-Za-z0-9\-._~+/]*[0-9._~+/-])[A-Za-z0-9\-._~+/]{6,}=*"),
+        re.compile(
+            r"(?i)\b(bearer)(\s+)(?!\[REDACTED|(?-i:[a-z]+(?:-[a-z]+)+)(?![A-Za-z0-9\-._~+/=]))"
+            r"(?=[A-Za-z0-9\-._~+/]*[0-9._~+/-])[A-Za-z0-9\-._~+/]{6,}=*"
+        ),
         r"\1\2[REDACTED]",
     ),
     # user:pass@host (allowing `@` inside the password up to the final `@` before the host), or no user (`redis://:pass@`)
@@ -218,9 +224,36 @@ def _redact_headers(text: str) -> str:
         walked = m.start()
         ends = (q.start() for q in _QUOTE_RE.finditer(text, m.end()) if q.group() in _LINE_ENDS or q.group() in opened)
         end = next(ends, len(text))
+        if _is_prose(text[m.end() : end]):  # `Authorization: only admins can delete zones` (#203): a sentence
+            out.append(text[pos : m.end()])
+            pos = m.end()
+            continue
         out += [text[pos : m.end()], "[REDACTED]"]
         pos = end
     return "".join([*out, text[pos:]]) if out else text
+
+
+# A header's value read as a sentence, never a credential (#203): three ordinary words or more (letters, an apostrophe
+# or hyphen inside, punctuation after; or a route of lower case, `/zones`), most of them lower case, the first no auth
+# scheme. A token's word is longer or holds a digit, a capital inside, a `=`; a scheme's word (`Bearer abc def`) starts
+# a credential, whatever follows.
+_PROSE_WORD_RE = re.compile(
+    r"\(?(?:[A-Za-z][a-z]{0,14}(?:[A-Z][a-z]{1,14})*(?:['’-][A-Za-z][a-z]{0,14})*|/[a-z][a-z0-9/:-]{0,60})[.,;:!?)]*"
+)
+_AUTH_SCHEMES = frozenset(
+    "basic bearer digest negotiate ntlm token hoba mutual vapid oauth apikey key jwt sharedkey ssws gssapi kerberos "
+    "aws4-hmac-sha256 scram-sha-1 scram-sha-256".split()
+)
+
+
+def _is_prose(value: str) -> bool:
+    words = value.split()
+    return (
+        len(words) >= 3
+        and words[0].lower() not in _AUTH_SCHEMES
+        and all(_PROSE_WORD_RE.fullmatch(w) for w in words)
+        and 2 * sum(w.strip("().,;:!?'’-").islower() for w in words) > len(words)
+    )
 
 
 # A secret name's value in text, outside a URL (the query rule has those): `password=hunter2`, `token: 9f8c…`,

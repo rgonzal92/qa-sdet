@@ -115,6 +115,37 @@ class Redact(unittest.TestCase):
         ):
             self.assertEqual(scrub.redact(keep), keep)
 
+    def test_a_sentence_that_starts_with_a_header_name_stays(self):
+        """Issue #203: a sentence that starts with a header's name lost the rest of its words, and the Stop hook's scrub
+        wrote that back into plan.json and the drafts. Ordinary words after the colon are prose, as the named-value
+        rule reads them; a credential-shaped value still goes."""
+        for keep in (
+            "Authorization: only admins can delete zones",
+            "AC-3 Authorization: a viewer can't open the editor",
+            "Cookie: consent banner hides the Save button",
+            "Set-Cookie: missing SameSite on the language cookie",
+            "The API requires bearer token-based authentication",
+            ".sk-fading-circle-2-container shows forever",
+            "Password: required",
+            "Authorization: only admins can delete zones\nCookie: consent banner hides the Save button",
+        ):
+            self.assertEqual(scrub.redact(keep), keep)
+            self.assertEqual(scrub.redact_evidence(keep), keep)
+            self.assertEqual(scrub.redact_json({"text": keep}), {"text": keep})
+        for text, want in (  # a credential after a header's name, a scheme's word or few words: still masked
+            ("Authorization: Bearer abcdefghijklmnopqrst", "Authorization: [REDACTED]"),
+            ("Authorization: bearer zonesservicekey", "Authorization: [REDACTED]"),
+            ("Authorization: Custom AbCdEfGhIjKlMnOp QrStUv", "Authorization: [REDACTED]"),
+            ("Authorization: Token abc def ghi", "Authorization: [REDACTED]"),
+            ("Authorization: only admins, key Q7x9", "Authorization: [REDACTED]"),
+            ("Cookie: lang=en; theme=dark mode", "Cookie: [REDACTED]"),
+            ("Authorization: Negotiate abcdefghij klmnopqrst uvwxyz", "Authorization: [REDACTED]"),
+            ("The API requires bearer abc-def-9ghij", "The API requires bearer [REDACTED]"),
+            ("key sk-proj-AbCdEfGhIjKlMnOpQrStUv12", "key [REDACTED-API-KEY]"),
+            ("key .sk-proj-AbCdEfGhIjKlMnOpQrStUv12", "key .[REDACTED-API-KEY]"),
+        ):
+            self.assertEqual(scrub.redact(text), want, text)
+
     def test_a_quote_inside_a_header_value_ends_no_mask(self):
         """Found by the audit: the mask stopped at the first quote of the value, so `Cookie: lang="en"; sid=…` kept the
         session cookie. A value ends at the quote that closes the quoted text its header sits in (a shell argument, a
@@ -714,6 +745,19 @@ class ScrubFiles(MemBase):
         self.assertNotIn("abcdefghijklmnopqrst", draft)
         self.assertNotIn("abc123def", self.con.execute("SELECT group_concat(text) FROM facts").fetchone()[0])
         self.assertEqual(ingest.ingest_pending(out.parent), 0)  # redaction is idempotent: no re-ingest loop
+
+    def test_the_stop_hooks_scrub_keeps_an_ac_and_a_draft_that_start_with_a_header_name(self):
+        """Issue #203, end to end: the hook's pass (ingest_pending) wrote `Authorization: [REDACTED]` over an AC."""
+        d = Path(self.tmp.name) / "qa-out/tickets/PROJ-1-zones"
+        (d / ".data").mkdir(parents=True)
+        (d / "bugs").mkdir()
+        plan = {"kind": "plan", "acs": [{"id": "AC-1", "text": "Authorization: only admins can delete zones"}]}
+        (d / ".data/plan.json").write_text(json.dumps(plan))
+        draft = "# Save hidden\nCookie: consent banner hides the Save button on /zones\n"
+        (d / "bugs/BUG-1.md").write_text(draft)
+        ingest.ingest_pending(d.parent.parent)
+        self.assertEqual(json.loads((d / ".data/plan.json").read_text())["acs"], plan["acs"])
+        self.assertEqual((d / "bugs/BUG-1.md").read_text(), draft)
 
     def test_redaction_keeps_the_run_files_mtime_and_plain_prose(self):
         out = Path(self.tmp.name) / "qa-out" / "old"
