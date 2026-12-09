@@ -52,7 +52,8 @@ def in_frame(value: str, frame: str, css: bool) -> str:
 
 _FRAME_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
 _UNESCAPE_RE = re.compile(r"\\(.)", re.S)
-_BARE_PREFIX_RE = re.compile(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()")
+# the page a page object calls a locator on, and only it: `this.dialog.` or `rowMenu.` scopes it to a container (#217)
+_BARE_PREFIX_RE = re.compile(r"^(?:this\.)?page\.(?=getBy|locator\()")
 _BARE_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
 
 

@@ -354,6 +354,17 @@ class OneSpellingPerLocator(MemBase):
             once = locators.canonical_locator(s)
             self.assertEqual(locators.canonical_locator(once), once, s)  # a stored one reads back as itself
 
+    def test_only_the_page_receiver_is_dropped_a_containers_stays(self):  # #217
+        same = locators.bare_locator
+        self.assertEqual(same("page.getByRole('button', { name: 'Save' })"), "getByRole('button', { name: 'Save' })")
+        self.assertEqual(same("this.page.locator('#delete')"), "#delete")
+        dialog = same("this.dialog.getByRole('button', { name: 'Save' })")
+        self.assertEqual(dialog, "this.dialog.getByRole('button', { name: 'Save' })")
+        self.assertNotEqual(dialog, same("this.toolbar.getByRole('button', { name: 'Save' })"))
+        self.assertEqual(same("rowMenu.locator('#delete')"), "rowMenu.locator('#delete')")
+        self.assertNotEqual(same("rowMenu.locator('#delete')"), same("page.locator('#delete')"))
+        self.assertEqual(same("mypage.locator('#x')"), "mypage.locator('#x')")  # a name ending in `page` is no page
+
     def test_a_double_quoted_run_counts_against_single_quoted_code(self):
         _code(self.con, "/form", ("Name", "getByTestId('CreateDialog-name-field')"), ("Speed", "getByLabel('Speed')"))
         _save(
