@@ -1696,16 +1696,17 @@ def _trace_said(plan: JsonObj, run_dir: str | Path, tickets: list[JsonObj]) -> l
         def moved(of: dict[str, str]) -> list[str]:
             return sorted(r for r, h in of.items() if (now := live.get(r, {}).get("head")) and now != h)
 
-        # found by audit: of several routes' walks, the one to walk again is named (the joined heads are the oldest)
+        # found by audit: of several routes' walks, the one to walk again is named (the joined heads are the oldest);
+        # a route's walk, one or several, is walked again with --route (#224: one was sent to the change's walk)
         route_walk_path = run_folder.consumers_routes(Path()).as_posix()
         change_walk_path = run_folder.consumers(Path()).as_posix()
-        for route, own in walk.walks.items() if len(walk.walks) > 1 else []:
+        for route, own in walk.walks.items():
             if gone := moved(own):
                 out.append(
                     f"the saved walk of {route} is older than the HEAD of {', '.join(gone)}: run qa-mem consumers "
                     f"--route again with --save for it (overwrites only {route_walk_path}; plan.json and run results stay intact)"
                 )
-        if len(walk.walks) < 2 and (gone := moved(heads)):
+        if not walk.walks and (gone := moved(heads)):
             out.append(
                 f"the saved walk is older than the HEAD of {', '.join(gone)}: run qa-mem consumers again with --save "
                 f"(overwrites only {change_walk_path}; plan.json and run results stay intact)"

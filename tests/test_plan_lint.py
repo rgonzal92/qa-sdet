@@ -8,7 +8,7 @@ from unittest import mock
 
 from support import PLAN, PLAN1, ROOT, Base, cli, core, git, git_repo
 
-from qa_sdet import approvals, impact_map, md, plan_file, plan_lint, results, run_folder
+from qa_sdet import approvals, impact_map, md, plan_file, plan_lint, results, run_folder, saved_walk
 
 
 def texts(items):
@@ -1313,6 +1313,24 @@ class Quality(Base):
             said,
             [
                 f"the saved walk of /a is older than the HEAD of {r}: run qa-mem consumers --route again "
+                "with --save for it (overwrites only .data/consumers-routes.json; plan.json and run results stay intact)"
+            ],
+        )
+
+    def test_one_route_walk_older_than_the_repos_head_is_named_by_its_route(self):
+        """#224: one route's walk was told to walk the change again (`consumers --save`, .data/consumers.json), which
+        leaves the route's walk in .data/consumers-routes.json as it was, and the warning with it."""
+        repo = git_repo(self.t / "web", {"a.ts": "export const a = 1;\n"})
+        old = core.git(str(repo), "rev-parse", "HEAD").strip()
+        git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+        r = str(repo.resolve())
+        explore = {"kind": "explore", "targets": ["/zones"], "approvals": {"reviewed": True, "items": []}}
+        d = self.rundir("2026-12-05-explore-zones", plan=explore)
+        saved_walk.save(d, {"mode": "route", "route": "/zones", "repo_heads": {r: old}, "routes": [], "unresolved": []})
+        self.assertEqual(
+            plan_lint._trace_said(explore, d, []),
+            [
+                f"the saved walk of /zones is older than the HEAD of {r}: run qa-mem consumers --route again "
                 "with --save for it (overwrites only .data/consumers-routes.json; plan.json and run results stay intact)"
             ],
         )
