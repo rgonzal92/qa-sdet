@@ -191,6 +191,24 @@ class Staging(Base):
         self.assertNotIn(token, Path(out["staged"]).read_text())
         self.assertNotIn(token, out["description_md"])
 
+    def test_curls_credentials_in_a_repro_never_reach_the_staged_ticket(self):
+        """Found by the audit: a repro's curl kept its `-b` cookie, `-uuser:pass`, `--data` password and a secret-named
+        `-H` header in the Jira ADF bug-stage writes."""
+        sec = "S3cr3t" + "FAKEvalue42"  # built here: this file is scanned for secret-shaped strings
+        url = "https://qa.example.com/api"
+        user = "admin" + ":" + sec
+        repro = (
+            f"\n## Repro\n\n```\ncurl '{url}' -b 'SESSION={sec}; theme=dark'\n"
+            f"curl -u{user} {url}\ncurl --data 'password={sec}&username=bob' {url}\n"
+            f"curl -H 'x-access-token: {sec}' {url}\n```\n"
+        )
+        self.md.write_text(TICKET + repro)
+        out = self.stage()
+        staged = Path(out["staged"]).read_text()
+        self.assertNotIn(sec, staged)
+        self.assertNotIn(sec, out["description_md"])
+        self.assertIn("x-access-token: [REDACTED]", " ".join(texts(json.loads(staged)["acli_payload"]["description"])))
+
     def test_priority_and_the_ac_field_are_sent_only_when_asked(self):
         self.config(app="x", jiraProject="PROJ", jiraBugAcField="customfield_10042")
         self.md.write_text(TICKET + "\n## Acceptance Criteria\n\n- 131 is refused with an error\n")

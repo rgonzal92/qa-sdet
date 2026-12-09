@@ -157,12 +157,116 @@ class Redact(unittest.TestCase):
                 self.assertEqual(scrub.redact(want), want)  # masked once
                 self.assertNotIn(sec, scrub.redact_evidence(text))
 
+    def test_a_jwt_after_a_percent_escape_or_an_escaped_character_is_masked(self):
+        """Found by the audit: the JWT shape started at a word boundary, so one right after `%22` (a URL-encoded JSON
+        quote) or an escaped `\\n` (a line break in a JSON string) passed every mask."""
+        from qa_sdet import plugin_log
+
+        jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        for text in (
+            f"user=%7B%22jwt%22%3A%22{jwt}%22%7D",
+            json.dumps({"stdout": f"your session:\n{jwt}\n"}),
+            json.dumps({"stdout": f"tab\t{jwt}"}),
+            '{"stdout": "\\u0022' + jwt + '\\u0022"}',
+        ):
+            for name, fn in (
+                ("redact", scrub.redact),
+                ("redact_evidence", scrub.redact_evidence),
+                ("scrub_text", lambda t: plugin_log.scrub_text(t, 0)),
+            ):
+                with self.subTest(text=text[:30], fn=name):
+                    out = fn(text)
+                    self.assertNotIn("SflKxwRJ", out)
+                    self.assertIn("[REDACTED", out)
+        self.assertEqual(scrub.redact(f"user=%7B%22{jwt}%22%7D"), "user=%7B%22[REDACTED-JWT]%22%7D")
+        for keep in ("keyJabcdefgh.ijklmnop", "keyJabcdefgh.ijklmnop.qrstuvwx", "%22keyJabcdefgh.ijklmnop.qrstuvwx"):
+            self.assertEqual(scrub.redact(keep), keep)
+
+    def test_curls_credential_forms_are_masked(self):
+        """Found by the audit: the plugin log masked curl's `-b`/`--cookie`, scrub did not, so a draft or a staged
+        Jira ticket kept the session cookie; `-uuser:pass` (no space), a form body after `--data`, and a header whose
+        name is a secret's (`x-access-token`) but no known header's kept theirs too."""
+        sec = "S3cr3tFAKEvalue42"
+        url = "https://qa.example.com/api"
+        exact = {
+            f"curl '{url}' -b 'SESSION={sec}; theme=dark'": f"curl '{url}' -b '[REDACTED]'",
+            f'curl -s --cookie "connect.sid=s%3A{sec}" {url}': f'curl -s --cookie "[REDACTED]" {url}',
+            f"curl -b sid={sec} {url}": f"curl -b [REDACTED] {url}",
+            f"curl -uadmin:{sec} {url}": f"curl -uadmin:[REDACTED] {url}",
+            f"curl --data 'password={sec}&username=bob' {url}": f"curl --data 'password=[REDACTED]&username=bob' {url}",
+            f"curl --data-urlencode 'password={sec}' {url}": f"curl --data-urlencode 'password=[REDACTED]' {url}",
+            f"curl -d client_secret={sec} {url}": f"curl -d client_secret=[REDACTED] {url}",
+            f"curl -H 'x-access-token: {sec}' {url}": f"curl -H 'x-access-token: [REDACTED]' {url}",
+            f'curl --header "X-Vault-Token: {sec}" {url}': f'curl --header "X-Vault-Token: [REDACTED]" {url}',
+            f"curl -H Api-Key:{sec} {url}": f"curl -H Api-Key:[REDACTED] {url}",
+        }
+        texts = [*exact]
+        for name in (
+            "Api-Key",
+            "apikey",
+            "X-CSRFToken",
+            "Private-Token",
+            "X-Session-Token",
+            "Ocp-Apim-Subscription-Key",
+        ):
+            texts.append(f"curl -H '{name}: {sec}' {url}")
+        for text in texts:
+            with self.subTest(text=text):
+                out = scrub.redact(text)
+                self.assertNotIn(sec, out)
+                self.assertIn(url, out)  # what follows the argument stays
+                self.assertEqual(scrub.redact(out), out)  # masked once
+                if text in exact:
+                    self.assertEqual(out, exact[text])
+        for keep in (
+            "git checkout -b fix-login",
+            f"curl -b cookies.txt {url}",
+            f"curl -H 'Accept: application/json' {url}",
+            "token: expired on the next page",  # prose: no header flag before it
+            "the Api-Key: header is sent on every call",
+            "log in with 'password=Welcome1' as before",  # a quoted pair with no form body after it
+            "date -d 'tomorrow' +%F",
+        ):
+            self.assertEqual(scrub.redact(keep), keep)
+
+    def test_a_url_password_with_no_user_name_is_masked(self):
+        sec = "S3cr3tFAKEvalue42"
+        self.assertEqual(
+            scrub.redact(f"redis://:{sec}@cache.example.com:6379"), "redis://[REDACTED]@cache.example.com:6379"
+        )
+        self.assertEqual(
+            scrub.redact(f"see https://:{sec}@qa.example.com/x"), "see https://[REDACTED]@qa.example.com/x"
+        )
+        self.assertEqual(scrub.redact("see https://qa.example.com:8443/app"), "see https://qa.example.com:8443/app")
+
+    def test_a_json_body_quoted_in_a_string_field_loses_its_secret_values(self):
+        """Found by the audit: a JSON string that is not JSON itself had redact() only, so a response body a run file
+        quotes (`answers 200 {"accessToken": "…"}`) reached the memory DB through ingest."""
+        sec = "S3cr3tFAKEvalue42"
+        doc = {
+            "actual": f'POST /api/session answers 200 {{"accessToken":"{sec}","user":"bob"}}',
+            "notes": [f'error body {{"sessionToken": "{sec}"}}'],
+            "rule": "Password: 8-64 characters",
+        }
+        out = scrub.redact_json(doc)
+        self.assertNotIn(sec, json.dumps(out))
+        self.assertEqual(out["actual"], 'POST /api/session answers 200 {"accessToken":"[REDACTED]","user":"bob"}')
+        self.assertEqual(out["rule"], "Password: 8-64 characters")
+        self.assertEqual(scrub.redact_json(out), out)
+
     def test_redaction_is_linear_on_long_runs(self):  # was quadratic: over a minute, past the Stop hook's timeout
         t0 = time.time()
         for text in (
             "authorization" + " " * 200000 + "x",
             "cookie" + "\t " * 100000,
             "-H 'Cookie: a=1' " * 20000,  # many headers on one line: its quotes are counted once, not per header
+            " -b '" * 40000,
+            ' -b "' * 40000,
+            " -b sid" * 40000,
+            " -H 'x-token:" * 20000,
+            " --data 'password" * 20000,
+            "%22" * 60000 + "eyJ",
+            "://:" * 50000,
             "Bearer" + " " * 200000 + "x",
             "a-" * 50000,
             "a/" * 100000,

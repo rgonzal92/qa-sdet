@@ -60,9 +60,21 @@ def _redact_conn_strings(text: str) -> str:
     )
 
 
+# Where a JWT may start: no word character before it, or a percent escape (`%22`, a URL-encoded JSON quote) or a JSON
+# string's escape (`\n`, `\u0022`) right before it, whose last character is a word's
+_JWT_START = r"(?:(?<!\w)|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"
+# A form pair's secret name (`password=…&`, `client_secret=…`): the query rule's names
+_FORM_SECRET = (
+    rf"(?:{SECRET_KEYS}|pass|auth|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|"
+    r"x-goog-signature|x-goog-credential|jwt|bearer|phpsessid)"
+)
+# curl's flags that send a header or a form body, case kept (`-D` dumps headers, `-h` is help)
+_HEADER_FLAG = r"\s(?:-H|--header)(?:\s+|=)?"
+_DATA_FLAG = r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|-F|--form(?:-string)?)(?:\s+|=)?"
+
 # Literal tokens: safe to replace anywhere, including inside code and JSON strings.
 LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
+    (re.compile(rf"{_JWT_START}eyJ[A-Za-z0-9_-]{{8,}}\.[A-Za-z0-9_-]{{8,}}\.[A-Za-z0-9_-]*"), "[REDACTED-JWT]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED-AWS-KEY]"),
     (
         re.compile(
@@ -99,13 +111,17 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         re.compile(r"(?i)\b(bearer)(\s+)(?!\[REDACTED)(?=[A-Za-z0-9\-._~+/]*[0-9._~+/-])[A-Za-z0-9\-._~+/]{6,}=*"),
         r"\1\2[REDACTED]",
     ),
-    # user:pass@host (allowing `@` inside the password up to the final `@` before the host)
+    # user:pass@host (allowing `@` inside the password up to the final `@` before the host), or no user (`redis://:pass@`)
     (
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]+:[^/\s?#\"'`]+@"),
+        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^/\s?#:@\"'`]*:[^/\s?#\"'`]+@"),
         r"\1[REDACTED]@",
     ),
-    # curl -u / --user credentials
-    (re.compile(r"(\s(?:-u|--user)(?:\s+|=)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[REDACTED]"),
+    # curl -u / --user credentials, `-uuser:pass` too
+    (re.compile(r"(\s(?:(?:-u|--user)(?:\s+|=)|-u)['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[REDACTED]"),
+    # curl -b / --cookie: the cookies it sends (`-b 'sid=…; theme=dark'`); a cookie jar's file name has no `=`
+    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?')[^'\n]*=[^'\n]*"), r"\1[REDACTED]"),
+    (re.compile(r'(\s(?:-b|--cookie)(?:\s+|=)?")(?:[^"\\\n]|\\.)*=(?:[^"\\\n]|\\.)*'), r"\1[REDACTED]"),
+    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[REDACTED]"),  # curl -b sid=…
     # a fragment's too (`#access_token=…`: an OAuth implicit flow's redirect). Not ?code=: usually an ordinary value (road/segment codes); an OAuth code is single-use and short-lived
     (
         re.compile(
@@ -117,15 +133,27 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
         ),
         r"\1[REDACTED]",
     ),
-    # Leading form-encoded secret pair (`password=hunter2&username=bob`, `client_secret=x&grant_type=...`)
+    # Leading form-encoded secret pair (`password=hunter2&username=bob`, `client_secret=x&grant_type=...`), at a line's
+    # start or a quote's (`--data 'password=…&username=bob'`)
     (
-        re.compile(
-            rf"(?im)^((?:{SECRET_KEYS}|pass|auth|sig|signature|"
-            r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|jwt|bearer|"
-            r"phpsessid)=)(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+(?=&)"
-        ),
+        re.compile(rf"(?im)(?:^|(?<=['\"]))({_FORM_SECRET}=)(?!\[REDACTED|<|\$\{{|\{{|:\w)[^&\s\"'`#]+(?=&)"),
         r"\1[REDACTED]",
     ),
+    # a form body's first pair after curl's data flag, with no `&` after it (`--data-urlencode 'password=…'`)
+    (
+        re.compile(rf"({_DATA_FLAG}['\"]?(?i:{_FORM_SECRET})=)(?!\[REDACTED|<|\$\{{|\{{|:\w)[^&\s\"'`#]+"),
+        r"\1[REDACTED]",
+    ),
+    # a secret-named header curl sends (`-H 'x-access-token: …'`, `--header "Private-Token: …"`): to its closing quote
+    (
+        re.compile(rf"({_HEADER_FLAG}'(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?![ \t]|\[REDACTED)[^'\n]+"),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(rf'({_HEADER_FLAG}"(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?![ \t]|\[REDACTED)(?:[^"\\\n]|\\.)+'),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(rf"({_HEADER_FLAG}(?i:{SECRET_NAMES})[ \t]*:[ \t]*)(?!\[REDACTED)[^\s'\"]+"), r"\1[REDACTED]"),
     # `?key=` when the value is credential-shaped (has a digit, uppercase, symbol, or >=12 chars); plain `?key=password` stays
     (
         re.compile(
@@ -323,7 +351,8 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 def _redact_json_str(s: str, *, keep_surrogates: bool = False) -> str:
     """Scrub a JSON string value; if it is itself a JSON-encoded object/array (HAR postData/response text, `"body"`),
     recursively scrub its parsed JSON structure and re-serialize if anything changed (falling back to JSON-text
-    redaction when a JSON string is truncated or malformed)."""
+    redaction when a JSON string is truncated or malformed). Any other string gets JSON-text redaction too: a body it
+    quotes (`answers 200 {"accessToken": "…"}`)."""
     if not keep_surrogates:
         s = _SURROGATE_RE.sub("\ufffd", s)
     stripped = s.strip()
@@ -340,7 +369,7 @@ def _redact_json_str(s: str, *, keep_surrogates: bool = False) -> str:
                 except ValueError:
                     return redact_json_text(redact(s))
             return s
-    return redact(s)
+    return redact_json_text(redact(s))
 
 
 def redact_json(obj: Any, *, keep_surrogates: bool = False) -> Any:  # any parsed JSON in, the same shape out

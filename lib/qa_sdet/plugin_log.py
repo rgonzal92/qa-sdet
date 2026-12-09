@@ -83,9 +83,6 @@ _CLI_MASKS = (
         r"\1\2[REDACTED]",
     ),
     (re.compile(r"(?i)(document\.cookie\s*=\s*['\"]?)[^'\"\n;]+"), r"\1[REDACTED]"),
-    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?')[^'\n]*=[^'\n]*"), r"\1[REDACTED]"),
-    (re.compile(r'(\s(?:-b|--cookie)(?:\s+|=)?")(?:[^"\\\n]|\\.)*=(?:[^"\\\n]|\\.)*'), r"\1[REDACTED]"),
-    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[REDACTED]"),  # curl -b sid=…
     (re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"), r"\1[REDACTED]"),
     (re.compile(r"(\s(?:-u|--user)\s*['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[REDACTED]"),
 )
