@@ -602,6 +602,140 @@ class ResolutionPlansIssueC(MemBase):
         self.assertIn("TC-1", precheck.blocked_ids(run))
         self.assertEqual(precheck.refusals(plan_file.load(run), run), [])
 
+    def test_saved_record_delete_not_due_needs_no_window(self):
+        """Item B: creating, editing or deleting a saved scheduler task not due during the run is a saved-record
+        change (not a live device effect) and needs no time window."""
+        apr = {
+            "id": "APR-1",
+            "kind": "data_change",
+            "summary": "Delete saved scheduler task 'qa-sdet-task-1' targeting test device (not due during the run)",
+            "target": "scheduler task qa-sdet-task-1",
+            "cases": ["TC-1"],
+            "parameters": {"window": "", "cleanup": "permanent delete approved"},
+            "status": "pending",
+        }
+        plan = _ticket_plan(
+            [
+                {
+                    "route": "/schedules",
+                    "prerequisites": "Saved scheduler task 'qa-sdet-task-1' exists and is not due during the run",
+                    "steps": ["Open /schedules", "Delete saved scheduler task 'qa-sdet-task-1'"],
+                    "live_checks": [
+                        {
+                            "route": "/schedules",
+                            "check": "Saved scheduler task 'qa-sdet-task-1' exists",
+                            "expect": "task exists in list",
+                        }
+                    ],
+                }
+            ],
+            items=[apr],
+            reviewed=False,
+        )
+        run = self._make_run("PROJ-913-saved-crud", plan)
+        precheck.record_check(
+            run,
+            precheck.RecordInput(
+                case_id="TC-1",
+                index=1,
+                status="fail",
+                observed="0 tasks named qa-sdet-task-1 found on /schedules",
+                candidates=("qa-sdet-task-2",),
+            ),
+        )
+        blockers = precheck.propose_plans(plan, run)
+        self.assertEqual(len(blockers), 1)
+        b = blockers[0]
+        self.assertEqual(b["window_reason"], "not window-gated")
+        self.assertEqual(b["plans"][0]["window"], precheck.NO_WINDOW_LABEL)
+        self.assertEqual(b["plans"][1]["window"], precheck.NO_WINDOW_LABEL)
+        self.assertNotIn("window", b["plans"][0]["approval_patch"]["parameters"])
+        self.assertNotIn("window", b["plans"][1]["approval_patch"]["parameters"])
+
+    def test_agency_timezone_resolution_and_short_window_warning(self):
+        """Item B (Q3): 3-tier agency timezone resolution (--tz / precheck -> config / qa-rules.md -> OS local),
+        IANA round-trip parsing, and <15 min short-window warning."""
+        plan = _ticket_plan(
+            [
+                {
+                    "route": "/schedules",
+                    "steps": ["Run quick command on Device-101"],
+                    "live_checks": [
+                        {"route": "/schedules", "check": "Check scheduled tasks on Device-101", "expect": "0 due"}
+                    ],
+                }
+            ],
+            items=[
+                {
+                    "id": "APR-1",
+                    "kind": "operational",
+                    "summary": "Send quick command to Device-101",
+                    "target": "Device-101",
+                    "cases": ["TC-1"],
+                    "parameters": {"window": ""},
+                    "status": "pending",
+                }
+            ],
+            reviewed=False,
+        )
+        run = self._make_run("PROJ-914-tz", plan)
+        fixed_now = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)  # 14:00 CST (America/Chicago)
+
+        # Tier 2b: qa-rules.md IANA zone when no --tz, precheck tz, or config timezone
+        zi, tz_rules = precheck.resolve_timezone("", run, "- Verify agency clock in America/New_York.", cfg={})
+        self.assertEqual(tz_rules, "America/New_York")
+        self.assertIsNotNone(zi)
+
+        # Tier 2a: config.json timezone beats qa-rules.md
+        _, tz_cfg = precheck.resolve_timezone(
+            "", run, "- Verify agency clock in America/New_York.", cfg={"timezone": "America/Denver"}
+        )
+        self.assertEqual(tz_cfg, "America/Denver")
+
+        # Tier 1b: precheck-record --tz persists observed agency timezone and beats config/rules
+        code, out, err = cli(
+            "precheck-record",
+            str(run),
+            "TC-1",
+            "1",
+            "fail",
+            "--observed",
+            "Task due 14:00-14:15",
+            "--busy",
+            "2026-12-08 14:00-14:15 -06:00",
+            "--tz",
+            "America/Chicago",
+        )
+        self.assertEqual(code, 0, (out, err))
+        self.assertEqual(precheck.load(run).timezone, "America/Chicago")
+        _, tz_pre = precheck.resolve_timezone("", run, "- America/New_York", cfg={"timezone": "America/Denver"})
+        self.assertEqual(tz_pre, "America/Chicago")
+
+        # Tier 1a: explicit --tz beats everything; invalid raises BadInput
+        _, tz_exp = precheck.resolve_timezone("America/Los_Angeles", run, "", cfg={"timezone": "America/Denver"})
+        self.assertEqual(tz_exp, "America/Los_Angeles")
+        with self.assertRaises(core.BadInput):
+            precheck.resolve_timezone("Not/A_Real_Zone", run)
+
+        # compute_window formats with offset + IANA name and parse_window round-trips it
+        raw = json.loads(run_folder.precheck(run).read_text())
+        raw["checks"][0]["checked_at"] = "2026-12-08T20:00:00Z"
+        run_folder.precheck(run).write_text(json.dumps(raw))
+        blockers = precheck.propose_plans(plan, run, now=fixed_now, rules="")
+        win = blockers[0]["plans"][0]["window"]
+        self.assertEqual(win, "2026-12-08 14:15-14:30 -06:00 (America/Chicago)")
+        parsed = precheck.parse_window(win, fixed_now)
+        self.assertEqual(parsed, (datetime(2026, 12, 8, 20, 15, tzinfo=UTC), datetime(2026, 12, 8, 20, 30, tzinfo=UTC)))
+
+        # Short rule-capped window (< 15 min) emits explicit runtime warning
+        win_short, why_short = precheck.compute_window(
+            [], rules="- Keep windows at most 10 minutes.", now=fixed_now, tz="America/Chicago"
+        )
+        self.assertEqual(win_short, "2026-12-08 14:05-14:15 -06:00 (America/Chicago)")
+        self.assertIn("warning: 10 min is under the 15-min realistic explorer runtime", why_short)
+        self.assertIn("will likely run out", precheck.short_window_warning("2026-12-08 14:00-14:03 -06:00"))
+        self.assertEqual(precheck.short_window_warning("2026-12-08 14:00-14:15 -06:00"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

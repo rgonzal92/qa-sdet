@@ -559,6 +559,58 @@ class ApprovalScope(Base):
                 said = self.steps(real_sync, rules=hard_sync)
                 self.assertTrue(any("bans (sync)" in w for w in said), (real_sync, said))
 
+    def test_saved_record_not_due_needs_no_clock_warning_and_short_window_warns(self):
+        """Item B: saved-record CRUD not due during the run does not trigger clock-window warnings or need a
+        `window` parameter; a live-effect approval with a <15-min window warns that it will likely run out."""
+        # Non-due saved-record deletion mentioning a future clock time does not trigger kinds.clock
+        saved_item = self.item(
+            kind="data_change",
+            summary="Delete saved scheduler task qa-sdet-1 (not due during the run)",
+            target="scheduler task qa-sdet-1",
+            parameters={"cleanup": "permanent delete approved"},
+        )
+        said = self.steps(
+            "Delete saved scheduler task 'qa-sdet-1' (scheduled 06:00-06:30 tomorrow, not due during the run)",
+            rules=RULES,
+            items=[saved_item],
+        )
+        self.assertEqual(said, [])
+
+        # A saved-record change that still carries a window parameter warns to drop it
+        bad_saved = self.item(
+            kind="data_change",
+            summary="Delete saved scheduler task qa-sdet-1 (not due during the run)",
+            target="scheduler task qa-sdet-1",
+            parameters={"window": "", "cleanup": "permanent delete"},
+        )
+        warns_saved = self.steps(
+            "Delete saved scheduler task 'qa-sdet-1' (not due during the run)", rules=RULES, items=[bad_saved]
+        )
+        self.assertTrue(
+            any("saved-record change" in w and "needs no `window` parameter" in w for w in warns_saved), warns_saved
+        )
+
+        # A live-effect approval with a 3-min window warns; a 15-min window does not
+        short_live = self.item(
+            kind="operational",
+            summary="Send quick command to Device-101",
+            target="Device-101",
+            parameters={"window": "2026-12-08 14:00-14:03 -06:00", "cleanup": "restore"},
+        )
+        warns_short = self.steps("Send quick command to Device-101", rules=RULES, items=[short_live])
+        self.assertTrue(
+            any("will likely run out" in w and "widen it to at least 15 min" in w for w in warns_short), warns_short
+        )
+
+        ok_live = self.item(
+            kind="operational",
+            summary="Send quick command to Device-101",
+            target="Device-101",
+            parameters={"window": "2026-12-08 14:00-14:15 -06:00", "cleanup": "restore"},
+        )
+        warns_ok = self.steps("Send quick command to Device-101", rules=RULES, items=[ok_live])
+        self.assertEqual([w for w in warns_ok if "will likely run out" in w], [])
+
     def test_given_cases_scope_the_warnings(self):
         plan = self.plan({"steps": ["Delete row 1"]}, {"steps": ["If it shows, click it"]})
         self.assertEqual(len(plan_lint.approval_warnings(plan, self.run_dir)), 2)

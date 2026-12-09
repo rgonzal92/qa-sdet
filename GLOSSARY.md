@@ -152,8 +152,16 @@ _Avoid_: permission, may-change line
 A run approval that permits creating, editing or deleting app data during that run.
 _Avoid_: may-change line, write permission
 
+**Saved-record change**:
+Creating, editing or deleting a saved record that will not trigger a live device effect during the run (including a saved scheduler task not due during the run). Requires approval of the exact target and action, with no time window.
+_Avoid_: config change (alone), windowed change
+
+**Live device effect**:
+An action that can affect live field equipment or external systems during the run: a scheduled task that comes due during the run, a live or quick command, a device upload or download, or a control-mode change. Requires an approved time window in addition to target, baseline and cleanup.
+_Avoid_: device write, operational change (alone)
+
 **Safety rule**:
-A project limit on QA runs, either a hard ban that no approval overrides or an approval-gated rule satisfied by a matching run approval.
+A project limit on QA runs: an immutable hard ban that no approval overrides, an approval-gated rule satisfied by a matching run approval, or a project workflow rule the user may choose to update when it conflicts with a requested test.
 _Avoid_: guardrail, rule file
 
 **Build**:
@@ -207,6 +215,10 @@ _Avoid_: retry, prior run
 **Stop condition**:
 What ends a run: the page is saturated, the charter is done, returns diminish, or the run is blocked. Never a budget of time, turns or calls.
 _Avoid_: limit, budget
+
+**Evidence limit**:
+A condition that cannot be observed or proven in the UI (such as ruling out concurrent background activity), recorded in the run notes rather than blocking an approved case.
+_Avoid_: blocker, assumption
 
 **Run file**:
 The record of one run: its case results, bugs and notes.

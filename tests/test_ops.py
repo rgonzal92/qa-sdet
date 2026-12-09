@@ -727,6 +727,59 @@ class Teardown(Closing):
         self.assertTrue((self.proj / "qa-out/.active").is_file())
         self.assertEqual(b.saved() + b.closed(), 0)
 
+    def test_repeat_blocked_case_increments_and_prints_diagnosis_in_teardown(self):
+        """Item E: when a case stays BLOCKED across attempts, carry_prior increments blocked_attempts (idempotently
+        across keep=True/False, resetting on PASS) and teardown prints REPEAT BLOCKED with recent run denial counts."""
+        from qa_sdet import plugin_log, results
+
+        # Attempt 1 ended BLOCKED on TC-1; prior copy simulates a re-dispatch of TC-1
+        prior_run = {
+            **RUN1,
+            "run_id": "ticket-form-20261208-1000",
+            "cases": [{"id": "TC-1", "status": "BLOCKED", "blocked_by": "rule", "notes": "time verification denied"}],
+        }
+        run_folder.prior(self.d, "form").write_text(
+            json.dumps({"given": ["TC-1"], "ran": "2026-12-08", "run": prior_run})
+        )
+        attempt2 = {
+            **RUN1,
+            "run_id": "ticket-form-20261208-1010",
+            "cases": [{"id": "TC-1", "status": "BLOCKED", "blocked_by": "rule", "notes": "time verification denied"}],
+        }
+        self.run_file(**attempt2)
+        # Idempotent across keep=True (SubagentStop) then keep=False (teardown)
+        results.carry_prior(self.d, "form", keep=True)
+        self.assertEqual(self.doc()["cases"][0]["blocked_attempts"], 2)
+        results.carry_prior(self.d, "form", keep=False)
+        self.assertEqual(self.doc()["cases"][0]["blocked_attempts"], 2)
+
+        # Log a guard denial for this run so teardown surfaces the plugin-log count
+        plugin_log.append_event(
+            self.proj, "denial", {"run": self.d.name, "slug": "form", "reason": "TZ=America/Chicago date blocked"}
+        )
+        b = Browser()
+        code, out = self.teardown(browser=b)
+        self.assertEqual(code, 0, out)
+        self.assertIn("REPEAT BLOCKED: TC-1 (2x, blocked_by=rule: time verification denied)", out)
+        self.assertIn("1 denial(s)", out)
+        self.assertIn("qa-mem plugin-log note --kind bug", out)
+        # next-action remains the last line
+        self.assertTrue(out.strip().splitlines()[-1].startswith("next-action: "))
+
+        # Attempt 3 ending PASS resets blocked_attempts
+        run_folder.prior(self.d, "form").write_text(
+            json.dumps({"given": ["TC-1"], "ran": "2026-12-08", "run": self.doc()})
+        )
+        self.run_file(
+            **{
+                **RUN1,
+                "run_id": "ticket-form-20261208-1020",
+                "cases": [{"id": "TC-1", "status": "PASS", "notes": "deleted"}],
+            }
+        )
+        results.carry_prior(self.d, "form", keep=False)
+        self.assertNotIn("blocked_attempts", self.doc()["cases"][0])
+
     def test_only_a_run_never_closed_is_rescued(self):
         """The rescue fires on a run file missing, an earlier attempt's, with no status or INCOMPLETE: a run closed
         COMPLETED or BLOCKED, or one with a status no tool writes, keeps its browser."""

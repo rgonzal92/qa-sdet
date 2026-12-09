@@ -701,6 +701,12 @@ def check_report_fields(run: JsonObj) -> None:
         for f in ("annotated", "prior"):
             if c.get(f) is not None and not isinstance(c[f], bool):
                 raise ValueError(f"'cases.{f}' must be true or false")
+        if c.get("blocked_attempts") is not None and (
+            isinstance(c["blocked_attempts"], bool)
+            or not isinstance(c["blocked_attempts"], int)
+            or c["blocked_attempts"] < 1
+        ):
+            raise ValueError("'cases.blocked_attempts' must be a positive integer")
         if c.get("evidence_annotated") is not None and (
             not isinstance(c["evidence_annotated"], dict)
             or not all(isinstance(k, str) and isinstance(v, bool) for k, v in c["evidence_annotated"].items())

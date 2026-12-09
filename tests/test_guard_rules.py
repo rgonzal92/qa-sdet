@@ -1928,6 +1928,50 @@ class Approval(Case):
         self.each("allow", ["date", "date +%s", "date -u +%H%M", "date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
         self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -r x"])  # the main session's too
 
+    def test_tz_prefix_on_date_is_approved_and_no_other_assignment(self):
+        """ADR 0002 (2026-12-08): one leading literal `TZ=<IANA zone>` before bare `date` is approved for the explorer
+        and main session; substitutions, other variables, multiple assignments, non-date commands, path-based `date`
+        and invalid zone values stay undecided."""
+        ok = [
+            "TZ=America/Chicago date '+%F %T %Z'",
+            "TZ='America/Chicago' date '+%F %T %Z'",
+            "TZ=UTC date -Iseconds",
+            "TZ=America/Argentina/Buenos_Aires date +%F",
+            "TZ=America/Port-au-Prince date +%T",
+            "TZ=Etc/GMT+6 date '+%F %T %Z'",
+            "TZ=Etc/GMT-5 date -R",
+            "TZ=America/Chicago date '+%F %T %Z' | head -1",
+            f"TZ=America/Chicago date '+%F %T %Z' > '{OUT}/scratch/now.txt'",
+        ]
+        self.each("allow", ok, ex)
+        self.each("allow", ok[:-1])  # main session too
+        bad = [
+            "TZ=$(x) date",
+            "TZ=`id` date",
+            "TZ=$ZONE date",
+            'TZ="$ZONE" date',
+            "FOO=1 date",
+            "TZ=America/Chicago FOO=1 date",
+            "FOO=1 TZ=America/Chicago date",
+            "TZ=UTC TZ=America/Chicago date",
+            "TZ+=America/Chicago date",
+            "TZ=America/Chicago echo hi",
+            "TZ=America/Chicago printf '%s' hi",
+            "TZ=America/Chicago /bin/date",
+            "TZ=America/Chicago date -s 2020-01-01",
+            "TZ=America/Chicago date -f /etc/passwd",
+            "TZ=/etc/passwd date",
+            "TZ=:America/Chicago date",
+            "TZ=America/../Etc/UTC date",
+            "TZ=America/* date",
+            "TZ= date",
+            "TZ=America/ date",
+            "TZ=America/Chicago",
+        ]
+        self.each(None, bad, ex)
+        self.each(None, bad)
+        self.assertEqual(ex("TZ=America/Chicago date > /tmp/qa-sdet-tz"), "deny")
+
     def test_the_cheap_reads_the_explorer_is_taught_run_at_once(self):
         """agents/qa-explorer.md "Inspect cheaply": --raw reads, bounded finds, scoped and shallow snapshots, and a whole
         snapshot written by playwright-cli itself into scratch/; a --filename anywhere else in the project, through a

@@ -810,6 +810,7 @@ FILTERS = {
 }
 JQ_BAD = re.compile(r"(?<!\.)\b(env|import|include|modulemeta|ENV)\b|[#\n]")  # the environment, a module, a comment
 TEXT_TOOLS = {"true", ":", "pwd", "echo", "printf", "date", "command", "basename", "dirname", "seq"}  # read no file
+TZ_ASSIGN_RE = re.compile(r"TZ=[A-Za-z_]+(/[A-Za-z0-9_+-]+)*")  # one literal IANA zone before bare `date` (ADR 0002)
 READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}
 SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")  # sed's one approved script: a line or a range printed, nothing run
 SED_SUB_RE = re.compile(r"s/[^/\\\n]*/[^/\\\n]*/g?")  # the explorer's sed -i script: one substitution, no e or w flag
@@ -913,7 +914,7 @@ def glob_words(call, seg):
     if seg.redir_glob or (seg.name not in GLOB_TOOLS and any(g in "".join(seg.words) for g in GLOBS.values())):
         return None
     out = []
-    for word, plain in zip(seg.words[1:], seg.plain, strict=True):
+    for word, plain in zip(seg.words[(seg.i or 0) + 1 :], seg.plain, strict=True):
         if not any(g in word for g in GLOBS.values()):
             out.append(plain)
             continue
@@ -1092,20 +1093,22 @@ def explorer_edit(call, seg):
 
 
 def approvable(call, seg):
-    """Rule 7 for one command, a closed grammar: its program first, no word the shell fills in, a glob only in a
-    path's last part of a GLOB_TOOLS command (glob_words), input only from the read set, output only to a run file
-    (the explorer's: anywhere explorer_change takes); and then a checked playwright-cli call, qa-mem, a read of acli,
-    sleep up to 120, cd into the read set or project root, a TEXT_TOOLS command, a FILTERS command, awk, sed -n, ls of the read set,
-    or the explorer's file commands on qa-out (explorer_edit). Anything else is the host's to decide."""
+    """Rule 7 for one command, a closed grammar: its program first (or one leading literal `TZ=<IANA>` before bare
+    `date`, ADR 0002), no word the shell fills in, a glob only in a path's last part of a GLOB_TOOLS command
+    (glob_words), input only from the read set, output only to a run file (the explorer's: anywhere explorer_change
+    takes); and then a checked playwright-cli call, qa-mem, a read of acli, sleep up to 120, cd into the read set or
+    project root, a TEXT_TOOLS command, a FILTERS command, awk, sed -n, ls of the read set, or the explorer's file
+    commands on qa-out (explorer_edit). Anything else is the host's to decide."""
     outs = [o for o in seg.outs if o not in STREAMS]
     outs_ok = (
         not any(explorer_change(call, o) for o in outs)
         if call.explorer
         else all(call.in_run(call.real(o)) for o in outs)
     )
-    if seg.i != 0 or seg.redir_dollar or DOLLAR in "".join(seg.words) or not outs_ok:
+    tz_date = seg.i == 1 and seg.name == "date" and bool(TZ_ASSIGN_RE.fullmatch(seg.words[0]))
+    if (seg.i != 0 and not tz_date) or seg.redir_dollar or DOLLAR in "".join(seg.words) or not outs_ok:
         return False
-    first = seg.words[0].translate(PLAIN)
+    first = seg.words[seg.i].translate(PLAIN)
     if "/" in first and not (seg.name == "qa-mem" and call.real(first) == gp.PLUGIN_QA_MEM):
         return False  # a program by its path may be any file of that name: only a bare name is approved
     if any(w.startswith(("~+", "~-")) for w in [*seg.plain, *seg.outs, *seg.ins]):

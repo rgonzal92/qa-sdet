@@ -139,10 +139,10 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     + "|".join(core.BLOCK_REASONS)
     + "]",
     "precheck-record": "<run-folder> <TC-id> <index> pass|fail|error --observed '<line>' [--busy '<range>']... "
-    "[--candidate '<record>']... [--tenant <name>] [--build <build>]",
+    "[--candidate '<record>']... [--tenant <name>] [--tz <IANA>] [--build <build>]",
     "precheck-block": "<run-folder> <TC-id> [--note '<line>']",
-    "precheck-plans": "<run-folder> [--json]",
-    "precheck-apply": "<run-folder> <TC-id> <plan-id>",
+    "precheck-plans": "<run-folder> [--tz <IANA>] [--json]",
+    "precheck-apply": "<run-folder> <TC-id> <plan-id> [--tz <IANA>]",
     "record": "<run-folder> --slug <slug> '<json fragment>'",
     "finish": "<run-folder> --slug <slug> [--close]",
     "run-cases": "<run-folder> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",

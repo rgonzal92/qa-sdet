@@ -128,10 +128,15 @@ def _approval_blocks(job: Job) -> list[str]:
 # how a rule meets an approval, the line above RULES: here, not in the explorer's prompt, whose first read is at its
 # size budget (tests/test_docs.py)
 RULES_NOTE = (
-    "Of the RULES below, a hard ban outranks every approval (a case it stops is BLOCKED, --blocked-by rule); a rule "
-    "that asks for approval governs writes and actions (read-only viewing across pages, records, tenants and devices "
-    "needs no approval unless a rule explicitly forbids viewing) and is met by a MAY CHANGE or APPROVED SCOPE line "
-    "naming that action with every parameter the rule asks for, else the case is BLOCKED, --blocked-by approval."
+    "Of the RULES below, a hard ban outranks every approval (BLOCKED, --blocked-by rule); an approval-gated rule "
+    "governs writes and actions (read-only viewing across pages, records, tenants and devices needs no approval unless "
+    "a rule explicitly forbids viewing) and is met by a MAY CHANGE or APPROVED SCOPE line naming that exact action "
+    "(no time window is needed for a saved-record change not due during the run; a window applies only to live device "
+    "effects), else BLOCKED, --blocked-by approval. Stop an approved action ONLY for a hard ban, missing or mismatched "
+    "approval for that exact action, a target differing from the approved one, or a login page; record unobservable "
+    "checks (such as ruling out in-flight activity) as evidence limits in notes, never a block. If a read-only helper "
+    "command is denied, use equivalent evidence already on hand (plain date with offset, app clock) and report the "
+    "denial as a tool gap in plugin_feedback/notes, never as the case's blocker."
 )
 
 

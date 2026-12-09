@@ -520,10 +520,12 @@ def _dispatch(
     plan_lint.gate(plan, run, mode, given_ids, aliases)
     from . import approvals, workspace
 
-    dropped = approvals.for_cases(plan, given_ids, aliases, rules=workspace.read_rules(core.project_of(run))).dropped
+    rules_text = workspace.read_rules(core.project_of(run))
+    dropped = approvals.for_cases(plan, given_ids, aliases, rules=rules_text).dropped
     # what the gate lets through but the plan lint still names for these cases (a write no approval names, a rule's
-    # kind, a conditional step): never a refusal, so a coordinator who skipped `qa-mem plan-lint` still sees it
+    # kind, a conditional step, or unbacked stop conditions in --focus): never a refusal
     warnings = [w for w in plan_lint.approval_warnings(plan, run, given_ids) if "dispatch refuses" not in w]
+    warnings += plan_lint.focus_warnings(order.focus, rules_text)
     brief = run_folder.brief(run, slug)
     said = _read_text(brief)  # the earlier dispatch's: its head names the run id it used, its card's text none
     used = [x for x in (brief_format.head(said).run_id, _flat((earlier or {}).get("run_id"))) if x]
@@ -1044,8 +1046,51 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     print(f"\nREPORT: {path}")
     warm = "the browser stays warm for the next page or run (qa-mem session-close closes it)"
     print(f"pruned {pruned} snapshot and temp files; " + (f"the explorer's browser: {closed}" if closed else warm))
+    if repeat_line := _repeat_blocked_summary(run, slug):
+        print(repeat_line)
     print("next-action: " + json.dumps(nxt))
     return 0
+
+
+def _repeat_blocked_summary(run: Path, slug: str) -> str:
+    """When any case on `slug` ended BLOCKED on 2+ attempts, summarize it with recent run denial/tool_fail counts so
+    the coordinator diagnoses qa-sdet vs app cause before asking the user for anything."""
+    from . import plugin_log
+
+    doc = run_folder.load(run, slug)
+    repeated = [
+        c
+        for c in plan_file.entries(doc or {}, "cases")
+        if core.case_status(c.get("status")) == "BLOCKED"
+        and isinstance(c.get("blocked_attempts"), int)
+        and not isinstance(c.get("blocked_attempts"), bool)
+        and c["blocked_attempts"] >= 2
+    ]
+    if not repeated:
+        return ""
+    events = [e for _, e in plugin_log.read_events(core.qa_out_of(run))[0] if e.get("run") == run.name]
+    denials = sum(1 for e in events if e.get("type") == "denial")
+    tool_fails = sum(1 for e in events if e.get("type") == "tool_fail")
+    hook_errors = sum(1 for e in events if e.get("type") == "hook_error")
+    items = "; ".join(
+        f"{_flat(c.get('id'))} ({c['blocked_attempts']}x, blocked_by={core.block_reason(c.get('blocked_by'))}"
+        + (
+            f": {core.short(_flat(c.get('notes') or c.get('actual')), 80)}"
+            if (c.get("notes") or c.get("actual"))
+            else ""
+        )
+        + ")"
+        for c in repeated
+    )
+    counts = f"{denials} denial(s), {tool_fails} tool_fail(s)" + (
+        f", {hook_errors} hook_error(s)" if hook_errors else ""
+    )
+    return (
+        f"REPEAT BLOCKED: {items} — plugin-log for {run.name}: {counts}. "
+        f"Diagnose qa-sdet (guard/brief/window math) vs app cause first (`qa-mem plugin-log show --run '{run.name}'`); "
+        "if qa-sdet caused it, say so and log with `qa-mem plugin-log note --kind bug --severity high '<cause>'`; "
+        "never ask for another window or a user workaround for a tool gap."
+    )
 
 
 def _teardown_precheck(proj: Path, run: Path, slug: str) -> int:

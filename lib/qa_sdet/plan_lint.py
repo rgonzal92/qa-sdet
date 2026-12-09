@@ -427,7 +427,7 @@ def _rule_warnings(case: CaseRead, kinds: RuleKinds) -> tuple[list[str], set[str
     what a rule bans, and a window a rule limits is wrong even in an unsaved preview."""
     out, sharper = [], set()
     acts, said = " ; ".join(case.acts), " ; ".join(case.steps + case.prereqs)
-    if kinds.clock and (m := CLOCK_RE.search(said)):
+    if kinds.clock and (m := CLOCK_RE.search(said)) and not precheck.is_non_due_saved_record_change(said):
         out.append(
             f"{case.id} uses a clock window ({m.group(0)}), and a safety rule (qa-rules.md) limits time windows: check "
             "the window it allows before the run, even for an unsaved preview"
@@ -535,9 +535,58 @@ def _case_warnings_of(case: CaseRead, kinds: RuleKinds) -> list[str]:
     return out
 
 
-def _item_warnings(item: approvals.ApprovalItem, cases_with_checks: set[str] | None = None) -> list[str]:
+_FOCUS_STOP_RE = re.compile(
+    r"\b(?:stop|abort|block|halt|cancel|refuse|do\s+not\s+proceed|don'?t\s+proceed|only\s+proceed)\s+"
+    r"(?:if|unless|when|whenever|on)\s+([^.;\n]{3,120})"
+    r"|\b(rule\s+out\s+[^.;\n]{3,80})",
+    re.I,
+)
+_FOCUS_STOP_WORDS = frozenset(
+    "stop abort block halt cancel refuse proceed only unless when whenever there any the and for with that this "
+    "from have must has are not before after into onto over rule out check verify confirm ensure would could "
+    "should might may being been".split()
+)
+
+
+def focus_warnings(focus: str | None, rules: str = "") -> list[str]:
+    """Warning-only check for `dispatch --focus`: flags stop/abort/block directives not backed by a `qa-rules.md`
+    line so a coordinator does not invent extra stop conditions that block an approved action."""
+    text = workspace.flat(focus)
+    if not text:
+        return []
+    rule_lines = [workspace.flat(RULE_BULLET_RE.sub("", ln)).lower() for ln in rules.splitlines() if workspace.flat(ln)]
+    out: list[str] = []
+    for m in _FOCUS_STOP_RE.finditer(text):
+        phrase = workspace.flat(m.group(0))
+        clause = workspace.flat(m.group(1) or m.group(2) or "")
+        words = list(
+            dict.fromkeys(
+                w for w in re.findall(r"[a-z0-9]+", clause.lower()) if len(w) >= 4 and w not in _FOCUS_STOP_WORDS
+            )
+        )
+        need = min(2, len(words))
+        backed = (
+            any(sum(1 for w in words if w in rl) >= need for rl in rule_lines)
+            if words
+            else any(phrase.lower() in rl for rl in rule_lines)
+        )
+        if not backed:
+            out.append(
+                f"--focus adds a stop condition ({core.short(phrase, 80)!r}) not backed by qa-rules.md: "
+                "`--focus` is a charter only; remove unbacked stop conditions so the explorer does not block an "
+                "approved action"
+            )
+    return out
+
+
+def _item_warnings(
+    item: approvals.ApprovalItem,
+    cases_with_checks: set[str] | None = None,
+    case_texts: dict[str, str] | None = None,
+) -> list[str]:
     """What a needed approval's target and parameters say to the plan lint: missing/placeholder/vague target,
-    check-like parameters that belong in `live_checks`, and eligible-record fallbacks with no `live_checks`."""
+    check-like parameters that belong in `live_checks`, eligible-record fallbacks with no `live_checks`,
+    short time windows (< 15 min), and unnecessary window parameters on saved-record changes."""
     out: list[str] = []
     if item.status != "approved" and not item.target:
         out.append(f"{item.id} has no `target`: name the record, device, tenant or page")
@@ -552,12 +601,25 @@ def _item_warnings(item: approvals.ApprovalItem, cases_with_checks: set[str] | N
             "confirm a fallback selection rule in `parameters` (`fallback`) before running"
         )
     have_checks = cases_with_checks if cases_with_checks is not None else set()
+    ctexts = case_texts or {}
+    item_blob = " ".join(x for x in (item.summary, item.target, *(ctexts.get(cid, "") for cid in item.cases)) if x)
+    saved_only = precheck.is_non_due_saved_record_change(item_blob)
     for k, v in item.parameters.items():
         if PARAM_CHECK_RE.search(k) or PARAM_CHECK_RE.search(v):
             out.append(
                 f"{item.id} parameter `{k}` reads like a live check ({core.short(v or k, 60)}): move it into the "
                 "case's `live_checks` so precheck verifies it before approvals are asked"
             )
+        if item.status != "declined" and precheck.is_window_param(k):
+            if saved_only:
+                out.append(
+                    f"{item.id} is a saved-record change (not a live device effect) and needs no `{k}` parameter: "
+                    "drop it instead of asking the user for a time window"
+                )
+            elif not approvals.is_placeholder(v) and (short_warn := precheck.short_window_warning(v)):
+                out.append(
+                    f"{item.id} parameter `{k}` {short_warn}; widen it to at least {precheck.MIN_WINDOW_MINUTES} min"
+                )
         if (
             item.status != "declined"
             and k.strip().lower() == "fallback"
@@ -611,6 +673,11 @@ def approval_warnings(
     cases = plan_file.entries(plan, "cases")
     have = {workspace.flat(c.get("id")) for c in cases}
     cases_with_checks = {workspace.flat(c.get("id")) for c in cases if _has_valid_live_checks(c)}
+    case_texts = {
+        cid: " ".join(plan_file.text(c.get(f)) for f in ("title", "prerequisites", "steps"))
+        for c in cases
+        if (cid := workspace.flat(c.get("id")))
+    }
     pages = {
         core.norm_route(x.get("route")) for x in [*cases, *plan_file.entries(plan, "impact_map")] if x.get("route")
     } | {
@@ -630,7 +697,7 @@ def approval_warnings(
                 "no approval (dispatch auto-drops this item; remove it from `approvals.items`)"
             )
             continue
-        out += _item_warnings(i, cases_with_checks)
+        out += _item_warnings(i, cases_with_checks, case_texts)
     tickets = plan_file.tickets(plan)
     for c in cases:
         case = _case_read(c, a.items, tickets)

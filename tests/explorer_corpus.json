@@ -13,6 +13,7 @@
     ["bash", {"command": "playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."}],
     ["bash", {"command": "playwright-cli -s=qa snapshot | grep -i save | sort -u | uniq -c | wc -l"}],
     ["bash", {"command": "date -u +%Y%m%d-%H%M"}],
+    ["bash", {"command": "TZ=America/Chicago date '+%F %T %Z'"}],
     ["bash", {"command": "qa-mem case '{run}' --slug form TC-1 PASS --note 'saved' --assumption Q1"}],
     ["bash", {"command": "qa-mem case '{run}' --slug form TC-2 BLOCKED --note 'create a zone named qa-sdet-z1' --blocked-by approval"}],
     ["bash", {"command": "qa-mem precheck-record '{run}' TC-1 1 pass --observed '0 scheduled tasks due' --busy '14:00-14:30'"}],
@@ -71,6 +72,9 @@
     ["bash", {"command": "sleep 121"}],
     ["bash", {"command": "grep -r TOKEN '{proj}'"}],
     ["bash", {"command": "cat '{proj}/src/'*.txt"}],
+    ["bash", {"command": "TZ=$(id) date"}],
+    ["bash", {"command": "FOO=1 date"}],
+    ["bash", {"command": "TZ=America/Chicago echo hi"}],
     ["write", {"path": "{proj}/src/a.txt", "content": "x"}]
   ],
   "deny": [

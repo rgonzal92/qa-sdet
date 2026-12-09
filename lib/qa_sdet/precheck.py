@@ -10,12 +10,14 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import approvals, core, plan_file, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable, Sequence
+    from datetime import tzinfo
 
     from .contracts import JsonObj
 
@@ -25,9 +27,45 @@ OVERRIDE_ACCEPT_BLOCKED = "accept_blocked"  # case.precheck_override: user chose
 WINDOW_LEAD_MINUTES = 60  # a precheck taken >60 min before an approved window's start is stale
 DEFAULT_TTL_HOURS = 4  # a non-windowed precheck older than this (or from an earlier UTC day) is stale
 DEFAULT_WINDOW_MINUTES = 15  # shortest practical window for an explorer to finish without idling
+MIN_WINDOW_MINUTES = DEFAULT_WINDOW_MINUTES  # floor below which a window will likely run out before explorer teardown
 WINDOW_STEP_MINUTES = 5  # round proposed window starts to clean 5-minute marks
 WINDOW_LEAD_MIN = 2  # minimum lead minutes from now before a proposed window starts
 SKIP_LABEL = "Skip: run read-only, accept BLOCKED"
+NO_WINDOW_LABEL = "n/a (saved-record change)"  # non-windowed config/record CRUD (GLOSSARY: Saved-record change)
+
+_IANA_TZ_RE = re.compile(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)*")
+_RULES_IANA_RE = re.compile(r"\b([A-Za-z]+/[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)?)\b")
+_RULES_TZ_LABEL_RE = re.compile(r"\b(?:time\s*zone|tz)\s*[:=]\s*([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*)\b", re.I)
+_DIRECT_LIVE_EFFECT_RE = re.compile(
+    r"\b(?:quick|live|direct|field|device)\s+commands?\b"
+    r"|\b(?:issue|execute|run|dispatch|send)\s+(?:an?\s+|the\s+)?(?:quick|live|device|control)\s+commands?\b"
+    r"|\b(?:upload|download|push|flash|sync|resync)\w*\s+(?:to|from|on|onto)\s+(?:a\s+|the\s+)?(?:device|controller|receiver|unit|field)\b"
+    r"|\b(?:device|controller|receiver|firmware)\s+(?:upload|download|sync|command)\b"
+    r"|\b(?:control|operating|flash|override|manual)\s*[- ]?mode\b"
+    r"|\b(?:live\s+device\s+effect|field\s+effect|hardware\s+effect)\b",
+    re.I,
+)
+_DUE_DURING_RUN_RE = re.compile(
+    r"\b(?:due|fires?|firing|triggers?|runs?|executes?)\b[^.;]{0,40}\b(?:during|inside|within|in)\s+(?:the\s+)?(?:approved\s+)?(?:run|window|test)\b"
+    r"|\bcomes?\s+due\b"
+    r"|\b(?:tasks?\s+due|scheduled\s+task[^.;]{0,30}\bdue)\b",
+    re.I,
+)
+_NOT_DUE_RE = re.compile(
+    r"\b(?:not\s+due|never\s+due|non[- ]?due|not\s+active|inactive)\b"
+    r"|\bnot\s+(?:scheduled|running|firing|executing)\s+(?:during|inside|within)\b"
+    r"|\b(?:plain\s+delet\w*|saved[- ]record\s+change|config(?:uration)?\s+change)\b",
+    re.I,
+)
+_SAVED_CRUD_RE = re.compile(
+    r"\b(?:create|add|edit|update|modify|delete|remove|save)\s+(?:a\s+|an\s+|the\s+|one\s+|saved\s+|stored\s+|existing\s+|temporary\s+|test\s+)*"
+    r"(?:saved\s+)?(?:scheduler?\s+task|schedule\s+task|scheduled\s+task|schedule|task|record|rule|config|configuration|fixture|entry)\b",
+    re.I,
+)
+_OBS_WINDOW_CONFLICT_RE = re.compile(
+    r"\b(?:tasks?\s+due|due\s+(?:in|during|inside|at)\b|conflict[- ]free\s+(?:window|slot)|busy\s+(?:window|slot))\b",
+    re.I,
+)
 
 _WINDOW_PARAM_RE = re.compile(
     r"\b(?:window|time[_ -]?window|approved[_ -]?window|time[_ -]?slot|slot|interval|schedule(?:[_ -]?window)?)\b",
@@ -53,10 +91,6 @@ _ALWAYS_BUSY_RE = re.compile(
     r"\b(?:always(?:[- ]due)?|all[- ]day|24\s*/\s*7|continuous(?:ly)?|non[- ]?stop|every\s+(?:minute|second|5\s*min)|"
     r"no\s+(?:free|open|clear|task[- ]free)\s+(?:window|slot)|targets?\s+[^.;]{0,60}\s+all[- ]day|"
     r"runs?\s+(?:24\s*hours?|all[- ]day|continuously)|entire\s+day)\b",
-    re.I,
-)
-_WINDOW_BLOCKER_RE = re.compile(
-    r"\b(?:schedule[ds]?|task|cron|due|window|time[- ]?slot|recurring|maintenance|interval|conflict|busy)\b",
     re.I,
 )
 _BLACKOUT_LINE_RE = re.compile(
@@ -131,6 +165,7 @@ class PrecheckDoc:
     summary: str
     build: str
     checks: list[CheckResult]
+    timezone: str = ""  # observed agency/tenant IANA timezone (`--tz` on precheck-record)
     unreadable: str = ""  # non-empty if precheck.json exists on disk but could not be read/parsed
 
 
@@ -157,6 +192,7 @@ class RecordInput:
     run_id: str = ""
     busy: tuple[str, ...] = ()
     candidates: tuple[str, ...] = ()
+    timezone: str = ""
 
 
 @core.record
@@ -170,6 +206,86 @@ class WindowRules:
     min_minutes: int | None = None
     weekdays_only: bool = False
     notes: tuple[str, ...] = ()
+
+
+def load_zone(name: str) -> ZoneInfo | None:
+    """Load an IANA timezone via stdlib `zoneinfo.ZoneInfo`, or None when invalid/unknown."""
+    s = workspace.flat(name)
+    if not s or not _IANA_TZ_RE.fullmatch(s):
+        return None
+    try:
+        return ZoneInfo(s)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return None
+
+
+def extract_rules_timezone(rules: str) -> str:
+    """First valid IANA timezone named in `qa-rules.md` (either `Area/Location` or `timezone: <IANA>`), or ''."""
+    for raw in rules.splitlines():
+        line = workspace.flat(plan_file.RULE_BULLET_RE.sub("", raw))
+        if not line:
+            continue
+        for m in _RULES_TZ_LABEL_RE.finditer(line):
+            if zi := load_zone(m.group(1)):
+                return zi.key
+        for m in _RULES_IANA_RE.finditer(line):
+            if zi := load_zone(m.group(1)):
+                return zi.key
+    return ""
+
+
+def resolve_timezone(
+    tz: str = "",
+    run_dir: str | Path | None = None,
+    rules: str = "",
+    cfg: JsonObj | None = None,
+) -> tuple[ZoneInfo | None, str]:
+    """3-tier agency timezone resolution: (1) explicit `--tz` or observed `.data/precheck.json` timezone,
+    (2) optional `timezone` in config.json or an IANA zone named in `qa-rules.md`, (3) None (OS local fallback)."""
+    if explicit := workspace.flat(tz):
+        zi = load_zone(explicit)
+        if zi is None:
+            raise core.BadInput(f"invalid timezone {explicit!r}: use an IANA name like America/Chicago")
+        return zi, zi.key
+    if run_dir is not None:
+        doc = load(run_dir)
+        if doc.timezone and (zi := load_zone(doc.timezone)):
+            return zi, zi.key
+    conf = core.config() if cfg is None else cfg
+    if isinstance(conf, dict) and (cfg_tz := workspace.flat(conf.get("timezone"))) and (zi := load_zone(cfg_tz)):
+        return zi, zi.key
+    if rules and (r_tz := extract_rules_timezone(rules)) and (zi := load_zone(r_tz)):
+        return zi, zi.key
+    return None, ""
+
+
+def is_window_param(key: str) -> bool:
+    """Whether an approval parameter name represents a time window."""
+    return bool(_WINDOW_PARAM_RE.search(key))
+
+
+def is_live_device_effect(text: str) -> bool:
+    """Whether `text` describes a live device effect (GLOSSARY: Live device effect) that requires a time window."""
+    if _DIRECT_LIVE_EFFECT_RE.search(text):
+        return True
+    if _NOT_DUE_RE.search(text):
+        return False
+    return bool(_DUE_DURING_RUN_RE.search(text))
+
+
+def is_non_due_saved_record_change(text: str) -> bool:
+    """Whether `text` describes a saved-record change not due during the run (GLOSSARY: Saved-record change)."""
+    if _DIRECT_LIVE_EFFECT_RE.search(text):
+        return False
+    if _NOT_DUE_RE.search(text):
+        return True
+    return bool(_SAVED_CRUD_RE.search(text) and not _DUE_DURING_RUN_RE.search(text))
+
+
+def _trailing_zone(tail: str, default_tz: tzinfo) -> tzinfo:
+    if (m := re.match(r"^\s*\(?([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)+)\)?", tail)) and (zi := load_zone(m.group(1))):
+        return zi
+    return default_tz
 
 
 def _parse_utc(ts: str) -> datetime | None:
@@ -222,7 +338,7 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
         d1, t1, d2, t2, tz_tok = m.groups()
         hm1, hm2 = _hm(t1), _hm(t2)
         if hm1 and hm2:
-            tz = _tz_from_token(tz_tok, base_tz)
+            tz = _tz_from_token(tz_tok, base_tz) if tz_tok else _trailing_zone(s[m.end() :], base_tz)
             try:
                 y1, mo1, da1 = map(int, d1.split("-"))
                 y2, mo2, da2 = map(int, (d2 or d1).split("-"))
@@ -253,7 +369,7 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
         t1, t2, tz_tok = m.groups()
         hm1, hm2 = _hm(t1), _hm(t2)
         if hm1 and hm2:
-            tz = _tz_from_token(tz_tok, base_tz)
+            tz = _tz_from_token(tz_tok, base_tz) if tz_tok else _trailing_zone(s[m.end() :], base_tz)
             local_now = ref_now.astimezone(tz)
             start = local_now.replace(hour=hm1[0], minute=hm1[1], second=0, microsecond=0)
             end = local_now.replace(hour=hm2[0], minute=hm2[1], second=0, microsecond=0)
@@ -261,6 +377,25 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
                 end += timedelta(days=1)
             return start.astimezone(UTC), end.astimezone(UTC)
     return None
+
+
+def window_duration_minutes(text: str, ref_now: datetime | None = None) -> int | None:
+    """Duration in minutes of a parseable window string, or None when unparseable."""
+    win = parse_window(text, ref_now or datetime.now().astimezone())
+    if win is None:
+        return None
+    return round((win[1] - win[0]).total_seconds() / 60)
+
+
+def short_window_warning(text: str, ref_now: datetime | None = None) -> str:
+    """Warning text when `text` names a window shorter than `MIN_WINDOW_MINUTES` (15 min), else ''."""
+    mins = window_duration_minutes(text, ref_now)
+    if mins is None or mins >= MIN_WINDOW_MINUTES:
+        return ""
+    return (
+        f"window ({workspace.flat(text)}) is {mins} min, under the {MIN_WINDOW_MINUTES}-min realistic explorer "
+        "runtime and will likely run out before the run finishes"
+    )
 
 
 def _case_windows(plan: JsonObj, case_id: str, ref_now: datetime) -> list[tuple[datetime, datetime, str]]:
@@ -404,6 +539,7 @@ def load(run_dir: str | Path) -> PrecheckDoc:
         summary=workspace.flat(doc.get("summary")),
         build=workspace.flat(doc.get("build")),
         checks=checks,
+        timezone=workspace.flat(doc.get("timezone")),
     )
 
 
@@ -414,6 +550,7 @@ def _save_doc(run: Path, doc: PrecheckDoc) -> Path:
         **({"block_scope": doc.block_scope} if doc.block_scope else {}),
         **({"summary": doc.summary} if doc.summary else {}),
         **({"build": doc.build} if doc.build else {}),
+        **({"timezone": doc.timezone} if doc.timezone else {}),
         "checks": [_result_to_dict(r) for r in doc.checks],
     }
     core.write(path, json.dumps(scrub.redact_json(payload), indent=1, ensure_ascii=False) + "\n")
@@ -432,6 +569,7 @@ def record_start(run_dir: str | Path, slug: str, run_id: str, started: JsonObj) 
                 summary=workspace.flat(started.get("reason")),
                 build=doc.build,
                 checks=doc.checks,
+                timezone=doc.timezone,
             )
         else:
             build = workspace.flat(started.get("build")) or doc.build or core.UNKNOWN
@@ -441,6 +579,7 @@ def record_start(run_dir: str | Path, slug: str, run_id: str, started: JsonObj) 
                 summary="",
                 build=build,
                 checks=doc.checks,
+                timezone=doc.timezone,
             )
         _ = (slug, run_id)
         return _save_doc(run, doc).name
@@ -472,6 +611,9 @@ def record_check(run_dir: str | Path, rec: RecordInput) -> str:
     rid = workspace.flat(rec.run_id)
     if not rid and (live := run_folder.live_run()) and live.run.resolve() == run.resolve():
         rid = live.run_id
+    tz_val = workspace.flat(rec.timezone)
+    if tz_val and load_zone(tz_val) is None:
+        raise core.BadInput(f"precheck-record: invalid --tz {tz_val!r} (use an IANA name like America/Chicago)")
     with workspace.qa_out_lock(run):
         doc = load(run)
         build = workspace.flat(rec.build) or doc.build or core.UNKNOWN
@@ -494,7 +636,9 @@ def record_check(run_dir: str | Path, rec: RecordInput) -> str:
         kept = [r for r in doc.checks if not (r.case_id == cid and r.index == rec.index)]
         kept.append(new)
         kept.sort(key=lambda r: (r.case_id, r.index))
-        updated = PrecheckDoc(status="ok", block_scope="", summary="", build=build, checks=kept)
+        updated = PrecheckDoc(
+            status="ok", block_scope="", summary="", build=build, checks=kept, timezone=tz_val or doc.timezone
+        )
         f = _save_doc(run, updated)
     return f"precheck-record: {cid} #{rec.index} {st} saved in {f.name}"
 
@@ -871,11 +1015,13 @@ def _extract_busy(evals: Sequence[CheckEval], ref_now: datetime) -> tuple[str, l
 
 
 def _tz_label(dt: datetime) -> str:
+    key = getattr(dt.tzinfo, "key", "")
     off = dt.utcoffset()
     if not off:
-        return "UTC"
+        return "UTC" if not key or key.upper() == "UTC" else f"UTC ({key})"
     raw = dt.strftime("%z")
-    return f"{raw[:3]}:{raw[3:]}" if len(raw) == 5 else "UTC"
+    base = f"{raw[:3]}:{raw[3:]}" if len(raw) == 5 else "UTC"
+    return f"{base} ({key})" if key else base
 
 
 def _fmt_window(start: datetime, end: datetime) -> str:
@@ -890,10 +1036,16 @@ def compute_window(
     rules: str = "",
     now: datetime | None = None,
     duration_min: int | None = None,
+    tz: str = "",
 ) -> tuple[str | None, str]:
     """Compute the earliest, shortest conflict-free window respecting `qa-rules.md` and precheck busy slots.
     Returns `(window_text, explanation)`; `window_text` is None when no conflict-free window exists."""
     ref_now = now or datetime.now().astimezone()
+    if tz:
+        zi = load_zone(tz)
+        if zi is None:
+            raise core.BadInput(f"invalid timezone {tz!r}: use an IANA name like America/Chicago")
+        ref_now = ref_now.astimezone(zi)
     local_tz = ref_now.tzinfo or UTC
     local_now = ref_now.astimezone(local_tz)
     always_reason, busy = _extract_busy(evals, ref_now)
@@ -951,20 +1103,37 @@ def compute_window(
         why = f"earliest {dur_min}-min conflict-free window"
         if wr.notes:
             why += f" (respects qa-rules.md: {'; '.join(wr.notes[:2])})"
+        if dur_min < MIN_WINDOW_MINUTES:
+            why += f"; warning: {dur_min} min is under the {MIN_WINDOW_MINUTES}-min realistic explorer runtime and will likely run out"
         return _fmt_window(cand, cand + dur), why
     return None, "no window possible: busy or blackout intervals cover every allowed slot"
 
 
 def _is_window_blocker(evals: Sequence[CheckEval], item: approvals.ApprovalItem | None) -> bool:
-    if item is not None and any(_WINDOW_PARAM_RE.search(k) for k in item.parameters):
-        return True
+    """True only when a live device effect or an observed due-during-run schedule conflict requires a time window
+    (never for plain create/edit/delete of a saved record not due during the run)."""
     for ev in evals:
         if ev.result and ev.result.busy:
             return True
-        text = " ".join((ev.item.check, ev.item.expect, ev.result.observed if ev.result else ""))
-        if _WINDOW_BLOCKER_RE.search(text):
+    obs_text = " ".join(ev.result.observed for ev in evals if ev.result and ev.result.observed)
+    if obs_text and (
+        _ALWAYS_BUSY_RE.search(obs_text)
+        or _SINGLE_DUE_RE.search(obs_text)
+        or _DATE_CLOCK_RANGE_RE.search(obs_text)
+        or _CLOCK_RANGE_RE.search(obs_text)
+        or _OBS_WINDOW_CONFLICT_RE.search(obs_text)
+    ):
+        return True
+    check_text = " ".join(
+        " ".join((ev.item.check, ev.item.expect, ev.result.observed if ev.result else "")) for ev in evals
+    )
+    if item is not None:
+        item_text = " ".join((item.summary, item.target, check_text))
+        if any(_WINDOW_PARAM_RE.search(k) for k in item.parameters) and not is_non_due_saved_record_change(item_text):
             return True
-    return False
+        if is_live_device_effect(item_text):
+            return True
+    return is_live_device_effect(check_text)
 
 
 def _concrete_target(
@@ -1177,7 +1346,11 @@ def _plans_for_blocker(
                 "window": win_str,
                 "baseline": baseline,
                 "cleanup": cleanup,
-                "residual_risk": "Low: window avoids every observed scheduled task and respects project time rules",
+                "residual_risk": (
+                    f"Medium: {win_why.split('warning: ', 1)[1]}"
+                    if "warning: " in win_why
+                    else "Low: window avoids every observed scheduled task and respects project time rules"
+                ),
                 "unblocks": list(cases),
                 "action": "approve",
                 "approval_patch": _approval_patch(
@@ -1347,12 +1520,14 @@ def _plans_for_blocker(
 
     # Non-window blocker: missing eligible record, protocol/capability mismatch, or absent existing live data
     ro_only = item is None and all(approvals.case_is_read_only(by_case.get(cid, {})) for cid in cases)
+    # Drop unnecessary blank window parameters on non-window saved-record changes
+    non_win_base = {k: v for k, v in base_params.items() if not _WINDOW_PARAM_RE.search(k)}
     fixture_name = f"qa-sdet-{cases[0].lower()}-setup"
     fix_base = f"Confirm {fixture_name} does not exist on {route} before creation"
     fix_clean = f"Delete temporary record {fixture_name} on {route} and verify removal after {', '.join(cases)}"
     fix_params = _fill_parameters(
-        base_params,
-        window="immediate 15-min run",
+        non_win_base,
+        window=NO_WINDOW_LABEL,
         baseline=fix_base,
         cleanup=fix_clean,
         target=f"{fixture_name} on {route}",
@@ -1364,7 +1539,7 @@ def _plans_for_blocker(
         "summary": f"Create temporary {fixture_name} on {route} to satisfy precondition, run {', '.join(cases)}, then delete it",
         "changes": f"Create temporary record {fixture_name} on {route} (absent -> created -> deleted on cleanup)",
         "target": f"{fixture_name} on {route}",
-        "window": "immediate 15-min run",
+        "window": NO_WINDOW_LABEL,
         "baseline": fix_base,
         "cleanup": fix_clean,
         "residual_risk": "Low-medium: temporary qa-sdet- record exists briefly during the test and is deleted on cleanup",
@@ -1396,7 +1571,7 @@ def _plans_for_blocker(
             if ro_only
             else f"{action_summary} on {alt}, then revert",
             "target": alt,
-            "window": "immediate (read-only)" if ro_only else "immediate 15-min run",
+            "window": "immediate (read-only)" if ro_only else NO_WINDOW_LABEL,
             "baseline": alt_base,
             "cleanup": alt_clean,
             "residual_risk": "Low: record verified eligible by precheck",
@@ -1414,8 +1589,8 @@ def _plans_for_blocker(
                         target=alt,
                         cases=cases,
                         parameters=_fill_parameters(
-                            base_params,
-                            window="immediate 15-min run",
+                            non_win_base,
+                            window=NO_WINDOW_LABEL,
                             baseline=alt_base,
                             cleanup=alt_clean,
                             target=alt,
@@ -1444,10 +1619,15 @@ def propose_plans(
     *,
     now: datetime | None = None,
     rules: str | None = None,
+    tz: str = "",
 ) -> list[JsonObj]:
     """Generate 2-4 concrete resolution plans for every failed, errored, or stale live precheck blocker (Issue C).
     Every plan fills target, window, baseline, cleanup, changes, residual risk, and unblocks with zero blank parameters."""
+    rule_text = workspace.read_rules(core.project_of(run_dir)) if rules is None else rules
+    zi, _ = resolve_timezone(tz, run_dir, rule_text)
     ref_now = now or datetime.now().astimezone()
+    if zi is not None:
+        ref_now = ref_now.astimezone(zi)
     evals = evaluate(plan, run_dir, now=ref_now)
     if not evals:
         return []
@@ -1462,7 +1642,6 @@ def propose_plans(
     ]
     if not failing:
         return []
-    rule_text = workspace.read_rules(core.project_of(run_dir)) if rules is None else rules
     plan_approvals = approvals.read(plan).items
 
     # Group failing checks by matching approval item (or case id when none) so one blocker = one question (C2)
@@ -1582,7 +1761,12 @@ def _mark_checks_resolved(run: Path, blocker_checks: list[JsonObj], plan_id: str
             )
         else:
             updated_checks.append(r)
-    _save_doc(run, PrecheckDoc(status="ok", block_scope="", summary="", build=doc.build, checks=updated_checks))
+    _save_doc(
+        run,
+        PrecheckDoc(
+            status="ok", block_scope="", summary="", build=doc.build, checks=updated_checks, timezone=doc.timezone
+        ),
+    )
 
 
 def apply_plan(
@@ -1592,6 +1776,7 @@ def apply_plan(
     *,
     now: datetime | None = None,
     rules: str | None = None,
+    tz: str = "",
 ) -> str:
     """`qa-mem precheck-apply`: apply a chosen resolution plan directly to `plan.json` (and precheck state) so
     dispatch needs no further question (C4)."""
@@ -1601,7 +1786,7 @@ def apply_plan(
     if not cid or not pid:
         raise core.BadInput("precheck-apply: give <case-id> and <plan-id> (e.g. TC-1 P1)")
     plan = plan_file.load(run)
-    blockers = propose_plans(plan, run, now=now, rules=rules)
+    blockers = propose_plans(plan, run, now=now, rules=rules, tz=tz)
     blocker = next((b for b in blockers if b["blocker_id"] == cid or cid in b["cases"]), None)
     if blocker is None:
         raise core.BadInput(f"precheck-apply: no failed or stale precheck blocker found for {cid}")

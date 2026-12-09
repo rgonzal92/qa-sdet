@@ -647,6 +647,46 @@ else:
             self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
 
         @given(
+            st.sampled_from(["TZ", "FOO", "LANG", "LC_ALL", "TZ+"]),
+            st.one_of(
+                st.sampled_from(
+                    [
+                        "UTC",
+                        "America/Chicago",
+                        "America/Argentina/Buenos_Aires",
+                        "America/Port-au-Prince",
+                        "Etc/GMT+6",
+                        "Etc/GMT-5",
+                        "/etc/passwd",
+                        ":America/Chicago",
+                        "America/../UTC",
+                        "America/*",
+                        "$ZONE",
+                        "$(id)",
+                        "",
+                        "America/",
+                        "123/Chicago",
+                    ]
+                ),
+                st.text(
+                    alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_+-.:$*",
+                    min_size=1,
+                    max_size=18,
+                ),
+            ),
+            st.sampled_from(["date", "date '+%F %T %Z'", "date -u", "date -s 2020-01-01", "/bin/date", "echo hi"]),
+        )
+        def test_tz_prefix_approves_only_literal_iana_zone_before_bare_date(self, var, val, prog):
+            """ADR 0002: only a single literal `TZ=<IANA>` (`^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$`) before bare `date` with
+            allowed flags is approved; every other variable, value or command stays unapproved."""
+            cmd = f"{var}={val} {prog}"
+            good_zone = bool(re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)*", val))
+            good_prog = prog in ("date", "date '+%F %T %Z'", "date -u")
+            want = var == "TZ" and good_zone and good_prog
+            got = self.ex(cmd)
+            self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
+
+        @given(
             st.one_of(
                 st.integers(0, 300).map(str), st.sampled_from(["1.5", "120.0", "120.5", "1m", "-1", "inf", "1e2"])
             ),

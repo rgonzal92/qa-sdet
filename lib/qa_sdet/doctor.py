@@ -488,6 +488,18 @@ def _str_list(v):
     return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
 
 
+def _valid_tz(val: object) -> bool:
+    if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)*", val.strip()):
+        return False
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo(val.strip())
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return False
+    return True
+
+
 _UNSET = (None, "")
 JIRA_KEYS = (  # (key, its unset values, test of a set value, what the line checks, the fix): unset is always fine
     ("jiraKeyPrefix", _UNSET, lambda v: _upper_key(r"[A-Z][A-Z0-9_]+", v, "-"), "jiraKeyPrefix is a Jira project key",
@@ -525,6 +537,8 @@ OTHER_KEYS = (
     ("sectionHosts", (None, []), lambda v: _str_list(v) and all(x.strip().startswith("/") and not {"#", "?"} & set(x) for x in v),
      "sectionHosts is a list of host routes",
      'e.g. "sectionHosts": ["/workspace"] (route paths under qaBaseUrl, no # or ?: ADR 0015)'),
+    ("timezone", _UNSET, _valid_tz, "timezone is an IANA timezone name",
+     'e.g. "timezone": "America/Chicago"'),
 )  # fmt: skip
 _PI_ROLES = ("explorer", "mapper")
 _PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -541,7 +555,7 @@ PI_KEYS = (
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
     "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi subagents "
-    "sessionIdleMinutes sectionHosts sourceRoots explorerReferenceFiles".split()
+    "sessionIdleMinutes sectionHosts sourceRoots explorerReferenceFiles timezone".split()
 )
 
 

@@ -1594,6 +1594,40 @@ class DispatchGate(Base):
         self.assertEqual((code, err), (0, ""))
         self.assertNotIn("warnings", json.loads(out))
 
+    def test_dispatch_warns_on_unbacked_stop_conditions_in_focus(self):
+        """Item C (optional): dispatch warns (never refuses) when --focus adds stop conditions no qa-rules.md line
+        backs; a plain charter or a rule-backed stop condition emits no focus warning."""
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
+        cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        self.write({**self.plan, "cases": cases, "impact_map": impact}, self.WALK)
+        (self.proj / "qa-rules.md").write_text(
+            "- Never send email notifications.\n- Stop if production banner shows.\n"
+        )
+
+        # Unbacked stop condition and unprovable 'rule out' -> warning-only, still dispatches
+        code, out, err = self.dispatch(
+            "/form",
+            "--cases",
+            "TC-2",
+            "--focus",
+            "Delete saved task; stop if any ambiguity, in-flight effect or missing preparation; rule out in-flight activity",
+        )
+        self.assertEqual((code, err), (0, ""))
+        warns = json.loads(out).get("warnings", [])
+        self.assertTrue(any("--focus adds a stop condition" in w and "ambiguity" in w for w in warns), warns)
+        self.assertTrue(any("--focus adds a stop condition" in w and "rule out" in w for w in warns), warns)
+        ops.marker_stop(self.proj)
+
+        # Plain charter or rule-backed stop condition -> no --focus warning
+        code, out, err = self.dispatch("/form", "--cases", "TC-2", "--focus", "date fields and save validation")
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("warnings", json.loads(out))
+        ops.marker_stop(self.proj)
+
+        code, out, err = self.dispatch("/form", "--cases", "TC-2", "--focus", "Stop if production banner shows")
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("warnings", json.loads(out))
+
     def test_a_complete_plan_dispatches_as_before(self):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
         cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
@@ -1749,3 +1783,20 @@ class BriefLines(Base):
         self.assertLessEqual(len(capped), briefs.PROFILE_CHARS + 50)
         self.assertIn("Comp0", capped)
         self.assertNotIn("Comp11", capped)
+
+    def test_rules_note_states_observable_stops_evidence_limits_and_helper_fallback(self):
+        """Item C: RULES_NOTE tells the explorer when to stop an approved action, to record unobservable checks as
+        evidence limits, and to use equivalent evidence when a read-only helper command is denied."""
+        run = self.proj / "qa-out/tickets/PROJ-1"
+        run_folder.data(run).mkdir(parents=True)
+        (self.proj / "qa-rules.md").write_text("- Never send emails.\n")
+        case = {"id": "TC-1", "route": "/form", "title": "Save form", "steps": ["Save"], "expected": "Saved"}
+        text = self.brief(run, {"kind": "ticket", "tickets": [{"key": "PROJ-1"}]}, case)
+        for phrase in (
+            "a hard ban outranks",
+            "saved-record change not due during the run",
+            "Stop an approved action ONLY for a hard ban",
+            "evidence limits in notes, never a block",
+            "equivalent evidence already on hand",
+        ):
+            self.assertIn(phrase, text, phrase)

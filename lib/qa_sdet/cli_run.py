@@ -264,6 +264,7 @@ def cmd_precheck_record(args: list[str]) -> int | None:
                 build=o.get("--build") or "",
                 busy=tuple(o.get("--busy") or ()),
                 candidates=tuple(o.get("--candidate") or ()),
+                timezone=o.get("--tz") or "",
             ),
         )
     )
@@ -290,7 +291,7 @@ def cmd_precheck_plans(args: list[str]) -> int | None:
     plan, why = plan_file.read(run)
     if not isinstance(plan, dict):
         raise core.BadInput(f"precheck-plans: {run_folder.plan(run)} is {why or 'no JSON object'}")
-    blockers = precheck.propose_plans(plan, run)
+    blockers = precheck.propose_plans(plan, run, tz=o.get("--tz") or "")
     if o.get("--json"):
         print(json.dumps(blockers, indent=1, ensure_ascii=False))
     else:
@@ -313,7 +314,7 @@ def cmd_precheck_apply(args: list[str]) -> int | None:
         raise core.BadInput(f"usage: qa-mem precheck-apply {usage.COMMANDS['precheck-apply']}")
     from . import precheck
 
-    print(precheck.apply_plan(o["_"][0], o["_"][1], o["_"][2]))
+    print(precheck.apply_plan(o["_"][0], o["_"][1], o["_"][2], tz=o.get("--tz") or ""))
     return 0
 
 

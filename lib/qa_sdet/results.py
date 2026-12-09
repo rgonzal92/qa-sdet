@@ -1704,8 +1704,20 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
                 and core.case_status(olds[cid].get("status")) != "FAIL"
             )
             renewed = lambda cid: cid in news and (ran_again(cid) or cid in redo or outran(cid) or failed(cid))
+
+            def _renewed_case(cid: str) -> JsonObj:
+                cur, old_c = news[cid], olds[cid]
+                if (
+                    core.case_status(cur.get("status")) == "BLOCKED"
+                    and core.case_status(old_c.get("status")) == "BLOCKED"
+                ):
+                    prev = old_c.get("blocked_attempts")
+                    prev_n = prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else 1
+                    return {**cur, "blocked_attempts": prev_n + 1}
+                return cur
+
             cases = [
-                news[cid] if renewed(cid) else {**stamp, **c, **({"prior": True} if unordered(cid) else {})}
+                _renewed_case(cid) if renewed(cid) else {**stamp, **c, **({"prior": True} if unordered(cid) else {})}
                 for cid, c in olds.items()
                 if cid in news or cid not in redo
             ]

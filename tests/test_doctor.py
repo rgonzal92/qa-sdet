@@ -745,6 +745,11 @@ class DoctorRun(Base):
             (dict(sectionHosts=["/workspace?x=1"]), "FIX  sectionHosts is a list of host routes"),
             (dict(sectionHosts=["/workspace", 7]), "FIX  sectionHosts is a list of host routes"),
             (
+                dict(timezone="Not/A_Zone"),
+                'FIX  timezone is an IANA timezone name  -> e.g. "timezone": "America/Chicago"',
+            ),
+            (dict(timezone=42), "FIX  timezone is an IANA timezone name"),
+            (
                 dict(qaBaseUrl="https://user:pw@qa.example.com"),
                 "FIX  qaBaseUrl has no user name, password or backslash",
             ),
@@ -757,10 +762,18 @@ class DoctorRun(Base):
             self.assertNotIn("add the qaBaseUrl host to allowedHosts", out, bad)
         dev = {"segments": ["internal"], "keep": ["/demo", "#/mock/ok"]}
         hosts = ["/workspace"]
-        self.config(**GOOD, pluginLog=False, mapRoute="/#/map", jiraProject="PROJ", devRoutes=dev, sectionHosts=hosts)
+        self.config(
+            **GOOD,
+            pluginLog=False,
+            mapRoute="/#/map",
+            jiraProject="PROJ",
+            devRoutes=dev,
+            sectionHosts=hosts,
+            timezone="America/Chicago",
+        )
         out = self.run_doctor()[1]
         self.assertNotIn("unknown config key", out)
-        for key in ("pluginLog", "mapRoute", "jiraProject", "devRoutes", "sectionHosts"):
+        for key in ("pluginLog", "mapRoute", "jiraProject", "devRoutes", "sectionHosts", "timezone"):
             self.assertIn(f"ok   {key} is ", out)
             self.assertNotIn(f"FIX  {key}", out)
 
