@@ -83,8 +83,8 @@ test-pi: ## Pi extension bridge and hook integration tests (Node 22+ strip-types
 		else echo "test-pi: node >= 22 required (found v$$major); skipping"; fi; \
 	else echo "test-pi: node is not on PATH; skipping (CI runs it)"; fi
 
-test-browser: ## the agent-free commands against tests/fixture in a real browser (playwright-cli + Chrome or Edge; no QA run open)
-	QA_SDET_BROWSER=1 $(RUN) python -m unittest discover -s tests -p test_browser.py -v
+test-browser: ## the agent-free commands against tests/fixture in a real browser (playwright-cli + Chrome or Edge; no QA run open), a process per test on half the cores
+	QA_SDET_BROWSER=1 $(RUN) python tools/run_tests.py --per-test test_browser.py
 
 coverage: ## line and branch coverage, hooks and bin/qa-mem subprocesses included; writes coverage.xml
 	$(RUN) coverage erase

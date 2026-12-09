@@ -43,6 +43,19 @@ class Runner(unittest.TestCase):
         failed = out.rsplit("FAILED: ", 1)[1].split()
         self.assertEqual(sorted(failed), ["test_bad.py", "test_broken.py", "test_empty.py"])
 
+    def test_per_test_runs_each_test_in_its_own_process_and_names_the_failing_one(self):
+        both = PASSING + "\n    def test_bad(self):\n        self.fail('planted failure')\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_two.py").write_text(both)
+            Path(tmp, "test_other.py").write_text(FAILING)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = run_tests.main(Path(tmp), "test_two.py", per_test=True)
+        out = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("Ran 2 tests in 2 processes", out)  # test_other.py is not matched
+        self.assertEqual(out.rsplit("FAILED: ", 1)[1].split(), ["test_two.T.test_bad"])
+
 
 if __name__ == "__main__":
     unittest.main()

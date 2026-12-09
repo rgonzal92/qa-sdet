@@ -1181,7 +1181,7 @@ make check          # the routine gate, its targets at once and test-pi after th
 | `make test-runtime` | the same suite on Python 3.12 with the standard library only: the runtime contract |
 | `make typecheck-pi` | `tsc --noEmit` on `pi/` and `tests/pi/` against the types of the Pi installed in `~/.pi/agent/install` (`PI_MODULES=` names another); TypeScript 5.9.3 comes through `npx`; skipped when either is missing |
 | `make test-pi` | the Pi extension's bridge and hook tests (Node 22+, no npm dependencies) |
-| `make test-browser` | `qa-mem` against the fixture app in a real browser (needs playwright-cli and Chrome or Edge; not part of `make check` or CI; never beside a QA run) |
+| `make test-browser` | `qa-mem` against the fixture app in a real browser (needs playwright-cli and Chrome or Edge; not part of `make check` or CI; never beside a QA run); `tools/run_tests.py --per-test` runs each test in its own browser and process, on half the cores |
 | `make coverage` | line and branch coverage, hook and `bin/qa-mem` subprocesses included; writes `coverage.xml` |
 | `make security` | `gitleaks` over the full history and the working tree (`.gitleaks.toml` lists the reviewed exceptions), `pip-audit` of every dependency group in `uv.lock` |
 | `make validate` | `claude plugin validate` (manifests, skills, agents, hooks) and `tests/test_docs.py` (docs and code agree) |
