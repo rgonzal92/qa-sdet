@@ -134,7 +134,8 @@ NON_DEFECT_TYPES = {"story", "epic", "initiative", "feature", "theme"}
 ASSESSMENT_VERDICTS = ("confirmed_duplicate", "likely_duplicate", "regression", "related_distinct")
 MATCH_REQUIRED_VERDICTS = {"confirmed_duplicate", "likely_duplicate", "regression"}
 SEARCH_STATUSES = ("complete", "partial", "failed", "skipped")  # a v2 entry's; a v1 one is legacy
-UNFINISHED = ("partial", "failed", "skipped")  # a check that may have missed a duplicate: Jira is checked by hand
+# a check that may have missed a duplicate: Jira is checked by hand; a v1 entry (legacy) knew no state (#248)
+UNFINISHED = ("partial", "failed", "skipped", "legacy")
 
 
 @core.record
@@ -1276,13 +1277,9 @@ def record_assessment(
             f"dup-check: --assess related_distinct needs a finished search of {bid}, and {why}: search again, or "
             "check Jira by hand"
         )
-    entry = (
-        existing
-        if existing.version == 2
-        else DupSearchResult(status="complete", checked_at=core.now(), items=existing.items)
-    )
+    # the entry keeps its status: a v1 one stays legacy, so the next search runs in full (#248)
     assessed = DupAssessment(verdict=v, match=m, reason=clean_reason, assessed_at=core.now())
-    save_dups_v2(run_dir, {bid: core.replace(entry, assessment=assessed)})
+    save_dups_v2(run_dir, {bid: core.replace(existing, assessment=assessed)})
     return assessed
 
 

@@ -910,6 +910,20 @@ class CacheAndAssessments(Base):
         self.assertEqual([x.key for x in loaded["BUG-1"].items], ["PROJ-77"])
         self.assertFalse(loaded["BUG-1"].usable_for("PROJ"))
 
+    def test_a_v1_entry_is_unfinished_and_a_verdict_keeps_it_legacy(self):
+        """#248: a verdict turned a v1 entry, which knew no state, into a complete search that never ran: the
+        check-first note went and a later `--search` ran only its extra query."""
+        d = self.rundir("PROJ-1")
+        run_folder.jira_dups(d).write_text(json.dumps({"BUG-1": [{"key": "PROJ-77", "summary": "Similar"}]}))
+        self.assertTrue(jira_dups.load_dups(d)["BUG-1"].unfinished())
+        with self.assertRaisesRegex(core.BadInput, "needs a finished search of BUG-1, and it is legacy"):
+            jira_dups.record_assessment(d, "BUG-1", "related_distinct", reason="different page")
+        jira_dups.record_assessment(d, "BUG-1", "confirmed_duplicate", match="PROJ-77", reason="same bug")
+        entry = jira_dups.load_dups(d)["BUG-1"]
+        self.assertEqual((entry.status, entry.version, entry.assessment.match), ("legacy", 1, "PROJ-77"))
+        self.assertEqual([x.key for x in entry.items], ["PROJ-77"])
+        self.assertTrue(entry.unfinished())
+
     def test_v2_round_trip_is_usable_cache_and_merge_entry(self):
         d = self.rundir("PROJ-1")
         e1 = {
