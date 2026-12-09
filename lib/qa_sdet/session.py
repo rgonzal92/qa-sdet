@@ -687,20 +687,24 @@ def close_qa(env, cfg=None):
 
 # The page as a sign-in check reads it. A password field counts only when it is shown (not hidden, disabled,
 # zero-size, see-through or under aria-hidden/inert), and on the app only when it is no change-password form (two
-# password fields, autocomplete new-password, or a settings/profile/account page that says "new password" and never
-# "sign in"): found live, a hidden one in a modal and a settings page's Change password read as an expired session.
+# password fields, or a settings/profile/account page that says "new password" and never "sign in", "log on" or the
+# like, its submit inputs' values read too): found live, a hidden one in a modal and a settings page's Change password
+# read as an expired session. One field with autocomplete new-password is still a sign-in (a common way to block
+# autofill, issue #228).
 PAGE_STATE_JS = r"""(() => {
   const shown = el => { if (el.disabled || el.closest('[aria-hidden="true"],[inert]')) return false;
     if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
   const pw = [...document.querySelectorAll('input[type="password"]')].filter(shown);
-  const words = el => ((el.closest('form') || document.body || {}).innerText || '').toLowerCase();
-  const signIn = t => /sign ?in|log ?in|logon/.test(t);
+  const words = el => { const form = el.closest('form'), at = form || document;
+    const values = [...at.querySelectorAll('input[type=submit], input[type=button], input[type=image]')].map(b => b.value || b.alt || '');
+    return [((form || document.body || {}).innerText || ''), ...values].join(' ').toLowerCase(); };
+  const signIn = t => /sign ?in|log ?in|logon|(?:sign|log) ?on\b/.test(t);
   const change = el => { const form = el.closest('form') || document;
     const t = words(el) + ' ' + location.pathname.toLowerCase();
     return [...form.querySelectorAll('input[type="password"]')].filter(shown).length > 1 || (!signIn(t)
-      && (el.autocomplete === 'new-password' || (/new password|change password|confirm password/.test(t) && /settings|profile|account|users|password/.test(t)))); };
+      && /new password|change password|confirm password/.test(t) && /settings|profile|account|users|password/.test(t)); };
   const nav = performance.getEntriesByType('navigation')[0] || {};
   return {host: location.host, path: location.pathname, hasPassword: pw.length > 0, login: pw.some(el => !change(el)),
     code: (q => /[?&]SAMLResponse=/.test(q) || (/[?&]code=/.test(q) && /[?&]state=/.test(q)))(location.search + '&' + location.hash.slice(1)),

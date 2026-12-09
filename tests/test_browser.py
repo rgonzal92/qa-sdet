@@ -499,6 +499,29 @@ class Harvester(BrowserBase):
         )
 
 
+class PageState(BrowserBase):
+    """session.PAGE_STATE_JS, the sign-in check's read of the page, on real forms."""
+
+    def login(self, form):
+        self.js(f"document.body.innerHTML = {json.dumps(form)}")
+        return json.loads(self.js(f"JSON.stringify({session.PAGE_STATE_JS})"))["login"]
+
+    def test_a_sign_in_form_that_blocks_autofill_is_a_sign_in_and_a_change_password_form_is_not(self):  # issue #228
+        self.open("/form.html")
+        user, blocked = '<input name="user">', '<input type="password" autocomplete="new-password">'
+        for form, want in (
+            (f"<form>{user}{blocked}<button>Log on</button></form>", True),
+            (f'<form>{user}{blocked}<input type="submit" value="Sign in"></form>', True),
+            (
+                f'<form>{user}<input type="password" autocomplete="current-password"><button>Log on</button></form>',
+                True,
+            ),
+            (f'<form><h2>Change password</h2><input type="password">{blocked}<button>Save</button></form>', False),
+        ):
+            with self.subTest(form=form):
+                self.assertEqual(self.login(form), want)
+
+
 class ScriptBase(BrowserBase):
     """A ticket run's page dispatched, and its step script run (`qa-mem run-cases`)."""
 

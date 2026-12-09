@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -1904,6 +1905,50 @@ class SignInCheck(Base):
         self.config(**SESSION_CFG)  # one source, read on its own (another allowed host), that failed: unknown
         moved = done(0, out='{"host":"api.qa.example.com","hasPassword":false}')
         self.assertEqual(self.check(moved, done(1, err="boom"), read_build=True)[0].build, "unknown")
+
+
+PAGE_STATE_NODE = r"""
+const [forms, path] = ARGS;
+const shown = {disabled: false, checkVisibility: () => true, getBoundingClientRect: () => ({width: 100, height: 20})};
+const all = [];
+for (const f of forms) {
+  const form = {innerText: f.text, querySelectorAll: sel => sel.includes('password') ? form.pws
+    : form.submits.filter(s => sel.includes(s.type) || sel.includes(s.tag))};
+  form.pws = f.passwords.map(ac => ({...shown, autocomplete: ac, closest: s => s === 'form' ? form : null}));
+  form.submits = (f.submits || []).map(([tag, type, value]) => ({tag, type, value}));
+  all.push(...form.pws);
+}
+global.getComputedStyle = () => ({visibility: 'visible', display: 'block', opacity: '1'});
+global.location = {host: 'qa.example.com', pathname: path, search: '', hash: ''};
+global.performance = {getEntriesByType: () => [{responseStatus: 200}]};
+global.document = {readyState: 'complete', body: {innerText: ''}, querySelectorAll: () => all};
+console.log(JSON.stringify(STATE));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class PageStateInNode(Base):
+    """session.PAGE_STATE_JS run in Node against fake forms: which password field is a sign-in."""
+
+    def login(self, forms, path="/"):
+        js = PAGE_STATE_NODE.replace("ARGS", json.dumps([forms, path])).replace("STATE", session.PAGE_STATE_JS)
+        r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30, check=True)
+        return json.loads(r.stdout)["login"]
+
+    def test_a_sign_in_form_that_blocks_autofill_is_still_a_sign_in(self):  # issue #228
+        one = lambda ac, text, **kw: [{"passwords": [ac], "text": text, **kw}]
+        for forms, path, want in (
+            (one("new-password", "Username\nPassword\nLog on"), "/", True),
+            (one("new-password", "Username\nPassword\nSign on"), "/", True),
+            (one("new-password", "Username\nPassword", submits=[["input", "submit", "Sign in"]]), "/auth", True),
+            (one("new-password", "Username\nPassword"), "/", True),  # one field and no second: a sign-in
+            (one("current-password", "Username\nPassword\nLog on"), "/", True),
+            # a change-password form: two fields, or a settings page that says new password
+            ([{"passwords": ["current-password", "new-password"], "text": "Change password\nSave"}], "/", False),
+            (one("new-password", "New password\nSave"), "/settings/account", False),
+        ):
+            with self.subTest(forms=forms, path=path):
+                self.assertEqual(self.login(forms, path), want)
 
 
 class LoginFinish(Base):
