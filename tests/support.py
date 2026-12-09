@@ -534,7 +534,9 @@ class Closing(Base):
 
 def git(repo, *args):  # isolated from the developer's git config (signing, hooks, templates)
     subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
+        # no background maintenance: its lock file comes and goes under a test that lists the repo's files
+        ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false"]
+        + ["-c", "gc.auto=0", "-C", str(repo), *args],
         check=True,
         capture_output=True,
         env={

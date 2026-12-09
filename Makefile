@@ -20,10 +20,12 @@ MUTANTS ?= qa_sdet.scrub.* qa_sdet.core.x_url_allowed__* qa_sdet.core.x_allowed_
 
 .PHONY: setup hooks format lint typecheck typecheck-pi test test-runtime test-pi test-browser coverage security validate architecture mutation bump check
 
-CHECKS := lint typecheck typecheck-pi test test-runtime test-pi validate security
-check: ## the routine local gate: its targets at once, each one's output kept together (CI runs the same pieces)
+CHECKS := lint typecheck typecheck-pi test test-runtime validate security
+check: ## the routine local gate: its targets at once (test-pi after them), each one's output kept together (CI runs the same pieces)
 	@# -j only when no -j came from outside: under a jobserver the sub-make shares it, and a second -j warns
 	@$(MAKE) --no-print-directory $(if $(findstring jobserver,$(MAKEFLAGS)),,-j) --output-sync=target CHECK_JOBS=1 $(CHECKS)
+	@# after the rest, alone: its tests time children by the clock, and fail beside two suites on every core
+	@$(MAKE) --no-print-directory test-pi
 
 setup: ## .venv from uv.lock, plus the pinned gitleaks and actionlint
 	$(UV) sync --locked

@@ -1169,7 +1169,7 @@ The plugin itself needs only `python3` (3.12+) and the standard library. Develop
 ```sh
 make setup          # .venv from uv.lock, plus checksum-verified gitleaks and actionlint in .venv/bin
 make hooks          # Git pre-commit checks: ruff, JSON/YAML, merge markers, large files, secrets, workflows, docs contracts
-make check          # the routine gate, its targets at once: lint, typecheck, typecheck-pi, test, test-runtime, test-pi, validate, security
+make check          # the routine gate, its targets at once and test-pi after them: lint, typecheck, typecheck-pi, test, test-runtime, validate, security, test-pi
 ```
 
 | Target | What it runs |

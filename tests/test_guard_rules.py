@@ -1093,8 +1093,9 @@ class LeanerApproval(Case):
         (tt / "lnk").unlink(missing_ok=True)
         (tt / "lnk").symlink_to(HOME / ".ssh/id_rsa")
         key = HOME / ".ssh/id_rsa"
-        Path("/tmp/elsewhere.txt").write_text("x")
-        self.addCleanup(Path("/tmp/elsewhere.txt").unlink)
+        elsewhere = Path(f"/tmp/elsewhere-{os.getpid()}.txt")  # its own name: another run of the suite has its own
+        elsewhere.write_text("x")
+        self.addCleanup(elsewhere.unlink)
         never = [
             f"rg -e . -ge {key}",  # -g takes e: the key is the file
             f"rg -e . -re {ERUN}/.env",
@@ -1113,7 +1114,7 @@ class LeanerApproval(Case):
             f"head -5 {tt}/l*",  # a filter's glob: each match checked
             f"cat {ERUN}/server.ke?",
             f"rg -uu TOKEN {ERUN}",
-            "cat /tmp/elsewhere.txt",  # /tmp is no read of its own; /tmp/qa-sdet-* is
+            f"cat {elsewhere}",  # /tmp is no read of its own; /tmp/qa-sdet-* is
             f"mv -ftt {OUT}/scratch/g/p.yml",
         ]
         for cmd in never:
