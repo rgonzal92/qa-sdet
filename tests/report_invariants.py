@@ -139,9 +139,9 @@ def _check_questions(rep, found, drafts):
 # each caveat (results.CAVEATS) as REPORT.md says it: in Not checked, one line per id (`{}`), else a part it adds
 CAVEAT_SAID = {
     "prior": ("Not checked", "- {} passed on build"),
-    "uncovered ac": ("Not checked", "- {} has no case."),
-    "excluded ac": ("Not checked", "- {} not tested"),
-    "no evidence": ("Not checked", "- {} has no screenshot."),
+    "uncovered ac": ("Acceptance criteria", " **{}** "),
+    "excluded ac": ("Acceptance criteria", " **{}** "),
+    "no evidence": ("Not checked", "- No screenshot: "),  # one line, each id in it
     "unknown build": ("Not checked", "- The build under test is unknown"),
     "partly unknown build": ("", ""),  # the handoff's check before posting
     "severe signal": ("Not checked", "- Browser errors no bug explains:\n"),
@@ -157,9 +157,22 @@ def _check_caveats(rep, text, found, drafts):
         if r.kind not in results.CAVEATS:
             continue
         where, line = CAVEAT_SAID[r.kind]
+        if where == "Acceptance criteria":  # beside other tickets `PROJ-1 / AC-1`, said as AC-1 in PROJ-1's section
+            for x in r.ids:
+                key, _, ac = x.rpartition(" / ")
+                body = _body(found, where, key or None)
+                said_ac = line.format(md.cell(report_sections.disp_id(ac)))
+                issues += [f"{where} does not say {said_ac!r}"] if said_ac not in body else []
+            continue
         # an id as REPORT.md prints it, escaped (a case id of any shape reaches the evidence caveat)
         said = [line.format(md.paragraph(report_sections.disp_id(x))) for x in r.ids] if "{}" in line else [line]
         issues += [f"{where} does not say {x!r}" for x in said if where and x not in _body(found, where)]
+        if r.kind == "no evidence":
+            listed = next((ln for ln in _body(found, where).splitlines() if ln.startswith(line)), "")
+            ids = [md.paragraph(report_sections.disp_id(x)) for x in r.ids]
+            issues += [
+                f"{line}does not name {x}" for x in ids if not re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", listed)
+            ]
     for t in rep.tickets:
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""
         caveat = {r.kind: r for r in rep.fr.tickets[t["key"]].caveats}

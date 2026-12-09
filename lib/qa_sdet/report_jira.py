@@ -273,6 +273,9 @@ _CHECK_ACTION_RE = re.compile(
 )
 
 
+_ASSUMED_RE = re.compile(r"\bassum", re.I)
+
+
 def _sanitize_check(text: str) -> str:
     """Strip fixture names, incidental dates and duplicate verdict wrappers from one recorded check bullet."""
     s = " ".join(scrub.redact(text).split())
@@ -297,6 +300,8 @@ def _clean_check(raw: str, *, explicit: bool) -> str:
         return ""
     s = _sanitize_check(t)
     if len(s) < 3 or _OUTCOME_START_RE.match(s) or _PURE_OUTCOME_RE.fullmatch(s.rstrip(".")):
+        return ""
+    if _ASSUMED_RE.search(s):  # a working assumption is the team's, never the ticket's comment
         return ""
     if not explicit and not _CHECK_ACTION_RE.search(s):
         return ""
@@ -345,11 +350,8 @@ def _case_bullets(c: JsonObj) -> list[str]:
 
 
 def _case_head(c: JsonObj) -> str:
-    """`TC-2 <short title>`, appending `(on assumption Q1)` when judged against an open question's assumption."""
-    head = plan_file.text(c["id"]) + (f" {title}" if (title := plan_file.text(c.get("title"))) else "")
-    if qid := results.case_assumption(c):
-        return f"{head} (on assumption {qid})"
-    return head
+    """`TC-2 <short title>`: a comment names no assumption (the user's call: REPORT.md says it, Jira stays plain)."""
+    return plan_file.text(c["id"]) + (f" {title}" if (title := plan_file.text(c.get("title"))) else "")
 
 
 def _test_cases(i: TicketResult) -> str:
@@ -463,19 +465,17 @@ def _places(items: list[JsonObj]) -> str:
     return "; ".join(f"{page} ({', '.join(said)})" if said else page for page, said in pages.items())
 
 
-def _questions(i: TicketResult, title: str, assumed: str = "Tested as") -> str:
-    """`Q1 (High) <question> Until answered: <assumption>.`: open blocking and high questions for plan_comment."""
+def _questions(i: TicketResult, title: str) -> str:
+    """`Q1 (High) <question>`: open blocking and high questions for plan_comment, without the plan's assumption."""
     lines: list[str] = []
     for x in i.verdict.questions:
         if x.case is not None:
             lines.append(f"{x.id} {report_blocks.case_question(x.case)}")
         elif x.question is not None and not x.question["resolved"] and x.rank < 2:  # blocking and high only
             q = x.question
-            line = (
+            lines.append(
                 f"{x.id} ({report_blocks.QUESTION_RANK[x.rank]}) {sentence(plan_file.text(results.question_said(q)))}"
             )
-            line += f" {assumed}: {sentence(plan_file.text(said))}" if (said := q.get("assumption")) else ""
-            lines.append(line)
     return _part(title, lines)
 
 
@@ -506,6 +506,6 @@ def plan_comment(t: JsonObj, i: TicketResult) -> str:
         [
             _labelled("QA Status", "Not tested yet — test plan ready"),
             md.jira_text(" ".join(said)),
-            _questions(i, "Questions before testing", "Until answered"),
+            _questions(i, "Questions before testing"),
         ]
     )

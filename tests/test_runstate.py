@@ -225,7 +225,7 @@ class PlanFindAndRetest(Rendering):
             r,
         )
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
-        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed (build 1.42) |  |  |", report_md)
+        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed (build 1.42) | Saved. |  |  |", report_md)
         self.assertIn(
             "   - TC-1 passed on build 1.42 and was not re-run here: see Not checked in REPORT.md.\n",
             r,

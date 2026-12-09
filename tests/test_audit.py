@@ -725,7 +725,7 @@ class AuditBugs(Rendering):
         rep = (d / "REPORT.md").read_text()
         self.assertIn("- TC-2 has no evidence image: take it or say why.\n", r)
         self.assertIn("- TC-3 has no evidence image: take it or say why.\n", r)
-        self.assertIn("- TC-2 has no screenshot.\n- TC-3 has no screenshot.\n", rep)
+        self.assertIn("- No screenshot: TC-2 and TC-3.\n", rep)
         self.assertNotIn("TC-1 has no evidence image", r)
         self.assertNotIn("TC-4 has no evidence image", r)
 

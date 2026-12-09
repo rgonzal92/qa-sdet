@@ -775,25 +775,24 @@ def blocked_said(c):
     return " ".join(x for x in (head, note) if x) or "No reason recorded."
 
 
-def why_said(c, qid=""):
-    """Why a case did not pass, plain (REPORT.md's Why): a failure what was expected and seen, with its bugs; a blocked
-    case its reason (blocked_said); a case not run, that the run ended first; an unclear one, the question it waits on
-    (`qid`, the report's id for it) or its note. '' for a pass."""
-    st, note = c.get("status"), plan_file.text(c.get("actual")) or plan_file.text(c.get("notes"))
+def actual_said(c, qid=""):
+    """What a case saw, plain (REPORT.md's Actual): a pass or failure its `actual` (a failure with its bugs); a blocked
+    case its reason (blocked_said); a case not run, that the run ended first; an unclear one, its note and the question
+    it waits on (`qid`, the report's id for it)."""
+    st, note = (
+        c.get("status"),
+        _upper_first(sentence(plan_file.text(c.get("actual")) or plan_file.text(c.get("notes")))),
+    )
     if st == "FAIL":
         bugs = ", ".join(sorted(results.case_bugs(c)))
-        return " ".join(x for x in (_upper_first(sentence(note)), f"({bugs})" if bugs else "") if x)
+        return " ".join(x for x in (note, f"({bugs})" if bugs else "") if x)
     if st == "BLOCKED":
         return blocked_said(c)
     if st == "NOT_RUN":
-        return " ".join(x for x in ("The run ended before this test.", _upper_first(sentence(note))) if x)
+        return " ".join(x for x in ("The run ended before this test.", note) if x)
     if st == "QUESTION":
-        return (
-            f"Unclear what should happen: see {qid}."
-            if qid
-            else "Unclear what should happen" + (f": {sentence(note)}" if note else ".")
-        )
-    return ""
+        return " ".join(x for x in (note, f"See {qid}." if qid else "") if x)
+    return note
 
 
 def case_question(c):

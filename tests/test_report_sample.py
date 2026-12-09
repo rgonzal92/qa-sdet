@@ -77,11 +77,15 @@ class Sample(Rendering):
         tests = section(r1, "Tests")
         self.assertIn(f"\n{report_sections.LEGEND}\n", tests)
         self.assertIn(
-            "| TC-2 Reject 131 (AC-2) | ❌ Failed | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", tests
+            "| TC-2 Reject 131 (AC-2) | ❌ Failed | Error shown. | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |",
+            tests,
         )
-        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed |  |  |", tests)
-        self.assertLess(tests.index("| TC-2 "), tests.index("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n"))
-        self.assertIn("| TC-4 Ties (AC-1) | ❓ Unclear | Unclear what should happen: see Q1. |  |", r2)
+        self.assertIn("| TC-1 Save 130 (AC-1) | ✅ Passed | Saved. |  |  |", tests)
+        self.assertLess(
+            tests.index("| TC-2 "),
+            tests.index("\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n"),
+        )
+        self.assertIn("| TC-4 Ties (AC-1) | ❓ Unclear | Stable. | Order of ties unspecified. See Q1. |  |", r2)
         # a bug by its draft's number and severity; where, expected against what happened, its files
         bug = section(r1, "Bugs")
         self.assertTrue(bug.startswith("\n### BUG-1 Speed accepts 131 · HIGH\n\nOn /form, found by TC-2.\n"), bug)
@@ -91,10 +95,10 @@ class Sample(Rendering):
             bug,
         )
         self.assertIn("- **Q1 (Low)** Is 0 a valid speed? Raised on /form.\n", r1)
-        self.assertIn("- **Q1** What should TC-4 (Ties) expect? It came out inconclusive.\n", r2)
+        self.assertIn("- **Q1** What should TC-4 (Ties) expect?\n", r2)
         self.assertEqual(
             section(r1, "Not checked"),
-            "\n- Out of scope: mobile\n- Not tested: Keyboard only: out of time\n- TC-1 has no screenshot.\n",
+            "\n- Out of scope: mobile\n- Not tested: Keyboard only: out of time\n- No screenshot: TC-1.\n",
         )
         for gone in ("Confidence", "Recommended", "Summary", "Cause", "Test data"):
             self.assertNotIn(gone, r1 + r2)
@@ -268,7 +272,7 @@ class Sample(Rendering):
         c_lower = (d / "JIRA.md").read_text()
         self.assertIn("**Defects**\n\n- New finding: BUG-1 (HIGH) Speed accepts 131\n", c_lower)
         self.assertNotIn("PROJ-55", c_lower)
-        self.assertIn("| ❌ Failed | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", r)
+        self.assertIn("| ❌ Failed | Error shown. | 131 saved. (BUG-1) | [screenshot](evidence/TC-2.png) |", r)
 
     def test_a_case_names_its_draft_in_any_case(self):
         """`bug-1` in a case's `bug` names BUG-1 for every reader: the audit read it, results.case_bugs did not, so the
@@ -276,7 +280,7 @@ class Sample(Rendering):
         run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "bug-1"}]}
         d, r = self.folder("PROJ-1", [("form", run)])
         self.assertIn("On /form, found by TC-2.", r)
-        self.assertIn("| ❌ Failed | 131 saved. (BUG-1) |", r)  # was the text `bug-1`
+        self.assertIn("| ❌ Failed | Error shown. | 131 saved. (BUG-1) |", r)  # was the text `bug-1`
         self.assertIn("- Page /form · found by TC-2 (AC-2)", self.handoff(d))
 
     def test_a_bugs_hash_reads_alike_in_every_output(self):
@@ -486,7 +490,7 @@ class Sample(Rendering):
         self.assertEqual(r.split("\n\n")[1], "**Not tested yet** · test plan ready, 9 cases")
         for word in ("Passed", "Failed", "PASS", "Confidence", "Recommended", "Met", "Verified"):
             self.assertNotRegex(r, rf"\b{word}\b")
-        self.assertEqual(section(r, "What to do next").strip(), "1. Answer Q1 and Q2 (Questions, below).")
+        self.assertEqual(section(r, "What to do next").strip(), "1. Answer Q1 and Q2.")
         self.assertTrue(section(r, "Not checked").startswith("\n- Nothing has run yet.\n"))
         self.assertEqual(section(r, "Tests").count("\n**Expected:** "), 9)  # the plan to review: each test's steps
         self.assertEqual(report_invariants.written(d), [])
@@ -506,25 +510,25 @@ class Sample(Rendering):
 
     def test_an_unsure_case_is_never_passed_and_says_why(self):
         _, r = self.impact_run()
-        why = {row[0].split(" ")[0]: row[1:3] for row in report_invariants._rows(section(r, "Tests"), "Test")}
+        why = {row[0].split(" ")[0]: row[1:4:2] for row in report_invariants._rows(section(r, "Tests"), "Test")}
         self.assertEqual(why["TC-4"], ["❌ Failed", "Badge reads Pattern 3."])
         self.assertEqual(why["TC-5"], ["⛔ Blocked", "The schedule page did not load."])
         self.assertEqual(why["TC-6"], ["Not run", "The run ended before this test."])
-        self.assertEqual(why["TC-7"], ["❓ Unclear", "Unclear what should happen: see Q4."])
+        self.assertEqual(why["TC-7"], ["❓ Unclear", "South starts at Plan: is that its own earlier choice? See Q4."])
         self.assertEqual(
             section(r, "What to do next").strip(),
-            "1. Find out why TC-4 failed (no bug names it), then retest TC-4.\n2. Answer Q4 (Questions, below).\n"
+            "1. Find out why TC-4 failed, then retest it.\n2. Answer Q4.\n"
             "3. Resolve what blocked TC-5, then retest TC-5.\n4. Run TC-6.",
         )
 
     def test_each_criterion_expectation_and_question_is_said_once(self):
-        for _, r in (self.impact(), self.impact_run()):
+        for ran, (_, r) in enumerate((self.impact(), self.impact_run())):
             plain = r.replace("\\", "")
             for ac in self.IMPACT_PLAN["tickets"][0]["acs"]:
                 self.assertLessEqual(plain.count(ac["text"]), 1, ac["text"])
             for c in self.IMPACT_PLAN["cases"]:
-                said = plain.count(c["expected"])  # its steps' Expected, before and after a run, never again
-                self.assertEqual((plain.count(f"**Expected:** {c['expected']}"), said), (1, 1), c["id"])
+                said = plain.count(c["expected"])  # its steps' Expected before a run, its row's after one
+                self.assertEqual((plain.count(f"**Expected:** {c['expected']}"), said), (1 - ran, 1), c["id"])
             for q in self.IMPACT_PLAN["questions"]:
                 text = q if isinstance(q, str) else q["text"]
                 self.assertLessEqual(plain.count(results.question_said({"text": text})), 1, text)
@@ -560,7 +564,8 @@ class Sample(Rendering):
         )  # by page
         qs = comment.split("**Questions before testing**\n\n")[1]
         self.assertEqual([ln[:9] for ln in qs.splitlines()], ["- Q1 (Hig", "- Q2 (Hig"])  # blocking and high only
-        self.assertIn(" Until answered: Role comes from ?role=; admin is the default.\n", qs)
+        self.assertNotIn("assum", comment.lower())  # the user's call: no assumption in a Jira comment
+        self.assertNotIn("Role comes from ?role=", comment)  # Q2's assumption
         self.assertNotIn("Q3", comment)
         self.assertEqual((self.proj / "qa-out" / "impact-plan-0" / "JIRA.md").read_text(), comment)
         h = self.handoff(self.proj / "qa-out" / "impact-plan-0")
@@ -599,9 +604,7 @@ class Sample(Rendering):
         for r, drafts, _ in self.comments():
             plain = r.replace("\\", "")
             for text in drafts.values():
-                for qid, rank, said in re.findall(
-                    r"(?m)^- (Q\d+) (?:\((\w+)\) )?(.+?)(?: (?:Tested as|Until answered): .*)?$", text
-                ):
+                for qid, rank, said in re.findall(r"(?m)^- (Q\d+) (?:\((\w+)\) )?(.+?)$", text):
                     self.assertIn(rank, ("Blocking", "High", ""), text)
                     tag = r"(?:, [A-Z]+-\d+)?" if rank else r"(?: \([A-Z]+-\d+\))?"  # beside others, its ticket
                     head = rf"\*\*{qid}" + (rf" \({rank}{tag}\)" if rank else tag) + r"\*\* "

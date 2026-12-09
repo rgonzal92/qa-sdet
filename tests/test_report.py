@@ -67,7 +67,17 @@ class Report(Base):
         r = (d / "REPORT.md").read_text()
         self.assertTrue(r.startswith("# PROJ-1, PROJ-2\n\n**FAILED** · "), r)  # the worst ticket's
         self.assertEqual(
-            sections(r), ["What to do next", "Tests: PROJ-1", "Tests: PROJ-2", "Bugs", "Questions", "Not checked"]
+            sections(r),
+            [
+                "What to do next",
+                "Acceptance criteria: PROJ-1",
+                "Tests: PROJ-1",
+                "Acceptance criteria: PROJ-2",
+                "Tests: PROJ-2",
+                "Bugs",
+                "Questions",
+                "Not checked",
+            ],
         )
         self.assertIn("1. Fix BUG-1 (Speed accepts 131), then retest TC-2.\n", section(r, "What to do next"))
         one, two = r.split("## Tests: PROJ-1")[1].split("## Tests: PROJ-2")
@@ -75,14 +85,18 @@ class Report(Base):
             one.startswith("\n\n**FAILED** · 1 of 2 tests passed · Tested 2 of 2 ticket ACs\n\n"), one
         )  # each ticket's QA Status
         self.assertTrue(two.startswith("\n\n**BLOCKED** · 1 of 2 tests passed · Tested 1 of 1 ticket ACs\n\n"), two)
-        self.assertEqual(row(one, "TC-1"), ["TC-1 Save 130 (AC-1)", "✅ Passed", "", ""])
-        self.assertEqual(row(one, "TC-2"), ["TC-2 Reject 131 (AC-2)", "❌ Failed", "131 saved. (BUG-1)", ""])
-        self.assertEqual(row(two, "TC-4")[1:3], ["❓ Unclear", "Unclear what should happen: see Q2."])
+        self.assertEqual(row(one, "TC-1"), ["TC-1 Save 130 (AC-1)", "✅ Passed", "Saved.", "", ""])
+        self.assertEqual(
+            row(one, "TC-2"), ["TC-2 Reject 131 (AC-2)", "❌ Failed", "Error shown.", "131 saved. (BUG-1)", ""]
+        )  # what the test expected beside what it saw
+        self.assertEqual(row(two, "TC-4")[1:4:2], ["❓ Unclear", "Order of ties unspecified. See Q2."])
         asked = section(r, "Questions")  # beside other tickets, each names every ticket it counts for: untagged, all
         self.assertIn("- **Q1 (Low, PROJ-1, PROJ-2)** Is 0 a valid speed? Raised on /form.\n", asked)
         self.assertIn("- **Q2 (PROJ-2)** What should TC-4 (Ties) expect?", asked)
         table_end = one.index("| TC-2 ")
-        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n", one[table_end:])  # steps below the table
+        self.assertIn(
+            "\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n", one[table_end:]
+        )  # steps below the table
         bugs = section(r, "Bugs")
         self.assertIn("### BUG-1 Speed accepts 131 · HIGH · PROJ-1\n\nOn /form, found by TC-2.\n", bugs)
         self.assertIn("### BUG-2 Header misaligned · LOW · PROJ-2\n", bugs)
@@ -205,7 +219,16 @@ class Report(Base):
         self.assertEqual(r.count("\n**Expected:** "), 4)  # every case, with no result
         for absent in ("NOT EXECUTED", "Actual", "Confidence", "Recommended", "Build", "| Result |", "## Bugs"):
             self.assertNotIn(absent, r)
-        self.assertEqual(sections(r), ["Tests: PROJ-1", "Tests: PROJ-2", "Not checked"])  # the plan to review
+        self.assertEqual(
+            sections(r),
+            [
+                "Acceptance criteria: PROJ-1",
+                "Tests: PROJ-1",
+                "Acceptance criteria: PROJ-2",
+                "Tests: PROJ-2",
+                "Not checked",
+            ],
+        )  # the plan to review
         self.assertTrue(section(r, "Not checked").startswith("\n- Nothing has run yet.\n"))
         h = report.render_handoff(d)
         self.assertIn("- PROJ-1: ⏳ NOT STARTED — testing hasn't started yet\n", h)
@@ -307,8 +330,23 @@ class Report(Base):
         r = report.render_report(d)
         self.assertTrue(r.startswith("# PROJ-1, PROJ-2\n\n**Not tested yet** · test plan ready, 4 cases\n"), r)
         self.assertNotIn("| Test |", r)  # no results table before a run
-        self.assertEqual(sections(r), ["Tests: PROJ-1", "Tests: PROJ-2", "Not checked"])
-        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n", section(r, "Tests"))  # its steps to review
+        self.assertEqual(
+            section(r, "Acceptance criteria: PROJ-1"),
+            "\n- **AC-1** Saves 0-130. Tested by TC-1.\n- **AC-2** Rejects 131. Tested by TC-2.\n\n",
+        )  # before a run: no result, the tests that will check each
+        self.assertEqual(
+            sections(r),
+            [
+                "Acceptance criteria: PROJ-1",
+                "Tests: PROJ-1",
+                "Acceptance criteria: PROJ-2",
+                "Tests: PROJ-2",
+                "Not checked",
+            ],
+        )
+        self.assertIn(
+            "\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n", section(r, "Tests")
+        )  # its steps to review
         self.assertTrue(section(r, "Not checked").startswith("\n- Nothing has run yet.\n"))
         for absent in ("PASS", "What to do", "JIRA.md", "jira-comment", "Confidence", "NOT EXECUTED"):
             self.assertNotIn(absent, r)
@@ -347,11 +385,14 @@ class Report(Base):
             r,
         )
         self.assertEqual(section(r, "Questions"), "\n- **Q1 (Blocking)** Is 0 a valid speed?\n\n")
-        self.assertEqual(section(r, "What to do next"), "\n1. Answer Q1 (Questions, below).\n\n")
-        self.assertEqual(sections(r), ["What to do next", "Questions", "Not checked"])  # no tests yet
+        self.assertEqual(section(r, "What to do next"), "\n1. Answer Q1.\n\n")
+        self.assertEqual(
+            sections(r), ["What to do next", "Acceptance criteria", "Questions", "Not checked"]
+        )  # no tests
+        self.assertIn("- ⏭️ **AC-1** Saves 0-130. No test yet.\n", section(r, "Acceptance criteria"))
         self.assertEqual(  # what each test would check: the analysis's result
             section(r, "Not checked"),
-            "\n- Nothing has run yet.\n- AC-1 Saves 0-130: no test yet.\n- AC-2 Rejects 131: no test yet.\n",
+            "\n- Nothing has run yet.\n",
         )
         for absent in ("PASS", "## What to do\n", "JIRA.md", "jira-comment", "## Tests", "Confidence"):
             self.assertNotIn(absent, r)
@@ -521,10 +562,8 @@ class Report(Base):
             ],
         )
         text = report.render_report(d)
-        self.assertEqual(row(text, "TC-2"), ["TC-2 Reject 131 (2)", "✅ Passed", "", ""])
-        self.assertIn(
-            "- PROJ-1: 1 acceptance criterion with no id, so no case can cover it.\n", section(text, "Not checked")
-        )
+        self.assertEqual(row(text, "TC-2"), ["TC-2 Reject 131 (2)", "✅ Passed", "Error shown.", "", ""])
+        self.assertIn("Not tested: it has no id, so no test can cover it.\n", section(text, "Acceptance criteria"))
         self.assertIn(
             "Give PROJ-1's 1 acceptance criterion an id, so a test can cover it.", section(text, "What to do next")
         )
@@ -712,10 +751,15 @@ class Report(Base):
         }
         r = report.render_report(self.rundir("2026-11-23-PROJ-1", plan=plan))  # before a run: the steps to review
         cases = section(r, "Tests")
-        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n2. Type 130\n\n**Expected:** Saved.\n", cases)
-        self.assertIn("\n### TC-2 Reject 131 · AC-2\n", cases)  # no priority: none said
+        self.assertIn(
+            "\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n2. Type 130\n\n**Expected:** Saved.\n",
+            cases,
+        )
+        self.assertIn("\n<details><summary>TC-2 Reject 131 · AC-2</summary>\n", cases)  # no priority: none said
         ran = section(report.render_report(self.rundir("2026-11-23-ran", plan=plan, runs=[("form", RUN1)])), "Tests")
-        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n2. Type 130\n", ran)  # after a run too
+        self.assertIn(
+            "\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n2. Type 130\n", ran
+        )  # after a run too
 
     def test_the_steps_fold_renders_optional_prerequisites_and_rationale(self):
         plan = {
@@ -745,19 +789,19 @@ class Report(Base):
         r = report.render_report(self.rundir("2026-11-23-PROJ-1", plan=plan))
         cases = section(r, "Tests")
         self.assertIn(
-            "\n### TC-1 Save 130 · P1 · AC-1\n\n"
+            "\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n"
             "*Why:* Shared dropdown labels feed /reports filter\n\n"
             "*Preconditions:* Admin role\n\n"
             "1. Open form\n2. Type 130\n\n**Expected:** Saved.\n",
             cases,
         )
         self.assertIn(
-            "\n### TC-2 Reject 131 · P1 · AC-2\n\n"
+            "\n<details><summary>TC-2 Reject 131 · P1 · AC-2</summary>\n\n"
             "*Preconditions:* Role: editor; Zone qa-sdet-1 exists\n\n"
             "1. Type 131\n\n**Expected:** Error shown.\n",
             cases,
         )
-        self.assertIn("\n### TC-3 Plain check\n\n1. Open\n\n**Expected:** OK.\n", cases)
+        self.assertIn("\n<details><summary>TC-3 Plain check</summary>\n\n1. Open\n\n**Expected:** OK.\n", cases)
 
     def test_the_environment_comes_from_the_runs(self):
         plan = {"kind": "ticket", "env": {"url": "https://qa", "browser": "chrome"}}
@@ -865,7 +909,7 @@ class Layout(Rendering):
                 "Build 1.42 (Release-A-3.5.0, Release-B-3.5.0) · https://qa.example · Chrome · 2026-11-23",
             ],
         )
-        self.assertEqual(sections(r), ["Tests", "Questions"])  # nothing to do and nothing left unchecked
+        self.assertEqual(sections(r), ["Acceptance criteria", "Tests", "Questions"])  # nothing to do or unchecked
         self.assertNotIn(report_sections.LEGEND, r)  # no failed or blocked test to explain
         h = self.handoff(d)
         self.assertIn(
@@ -963,10 +1007,12 @@ class Layout(Rendering):
         self.assertIn("1. Answer: Q1 [BLOCKING] Is 0 a valid speed? _(from test plan)_\n", todo)
         self.assertIn("\n\nTC-2 failed (AC-2)\n\n", h)  # the failure: named once under the status line
         self.assertEqual(r.count("131 saved"), 1)  # what it saw: once, in its row
-        self.assertEqual(row(section(r, "Tests"), "TC-2"), ["TC-2 Reject 131 (AC-2)", "❌ Failed", "131 saved.", ""])
+        self.assertEqual(
+            row(section(r, "Tests"), "TC-2"), ["TC-2 Reject 131 (AC-2)", "❌ Failed", "Error shown.", "131 saved.", ""]
+        )
         self.assertEqual(
             section(r, "What to do next").strip(),
-            "1. Find out why TC-2 failed (no bug names it), then retest TC-2.\n2. Answer Q1 (Questions, below).",
+            "1. Find out why TC-2 failed, then retest it.\n2. Answer Q1.",
         )  # a failure no bug explains stays something to do
 
     def test_same_question_on_two_pages_is_one_line_and_resolved_ones_are_a_living_record(self):
@@ -1006,7 +1052,7 @@ class Layout(Rendering):
         d, r = self.render_run([("form", {**RUN1, "cases": other, "questions": []})], plan=plan)
         self.assertIn("Answer the question TC-1 raised: see Questions in REPORT.md.", self.handoff(d))
         self.assertIn(  # in the report too: a question of its own, the case's
-            "- **Q3** What should TC-1 (Save 130) expect? It came out inconclusive.\n", section(r, "Questions")
+            "- **Q3** What should TC-1 (Save 130) expect?\n", section(r, "Questions")
         )
 
     def test_the_results_are_one_table_each_case_once(self):
@@ -1032,10 +1078,10 @@ class Layout(Rendering):
         r = report.render_report(d)
         cases = section(r, "Tests")
         self.assertEqual(re.findall(r"(?m)^\| (TC-\d+) ", cases), ["TC-1", "TC-2", "TC-3", "TC-4", "TC-10"])
-        self.assertEqual(row(cases, "TC-2")[1:], ["❌ Failed", "131 saved.", "[screenshot](evidence/TC-2.png)"])
-        self.assertEqual(row(cases, "TC-3")[1:], ["⛔ Blocked", "No zone.", ""])  # no reason recorded: its note
-        self.assertEqual(row(cases, "TC-10")[1:], ["❌ Failed", "", ""])  # a failure that said nothing: no words
-        self.assertNotIn("### ", cases)  # no step blocks after a run
+        self.assertEqual(row(cases, "TC-2")[1:], ["❌ Failed", "", "131 saved.", "[screenshot](evidence/TC-2.png)"])
+        self.assertEqual(row(cases, "TC-3")[1:], ["⛔ Blocked", "", "No zone.", ""])  # no reason recorded: its note
+        self.assertEqual(row(cases, "TC-10")[1:], ["❌ Failed", "", "", ""])  # a failure that said nothing: no words
+        self.assertNotIn("<details>", cases)  # no step blocks after a run
         self.assertIn("\n**FAILED** · 2 of 5 tests passed · Tested 0 of 2 ticket ACs · no bugs\n", r)
 
     def test_case_images_link_for_pass_and_fail_multi_screenshot_and_evidence_error(self):
@@ -1047,7 +1093,7 @@ class Layout(Rendering):
         r = report.render_report(d)
         self.assertEqual(row(r, "TC-1")[-1], "")
         self.assertEqual(row(r, "TC-2")[-1], "")
-        self.assertIn("- TC-1 has no screenshot.\n- TC-2 has no screenshot.\n", section(r, "Not checked"))
+        self.assertIn("- No screenshot: TC-1 and TC-2.\n", section(r, "Not checked"))
         h = report.render_handoff(d)
         self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", h)
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
@@ -1088,7 +1134,7 @@ class Layout(Rendering):
             row(r, "TC-1")[-1],
             "[screenshot (open)](evidence/TC-1-open.png), [screenshot (saved)](evidence/TC-1-saved.png)",
         )
-        self.assertEqual(row(r, "TC-2")[2:], ["131 saved. (BUG-1)", "[screenshot](evidence/TC-2.png)"])
+        self.assertEqual(row(r, "TC-2")[3:], ["131 saved. (BUG-1)", "[screenshot](evidence/TC-2.png)"])
         self.assertIn(
             "Files: [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png), "
             "[additional screenshot (after)](evidence/BUG-1-after.png), [console image](evidence/BUG-1-console.png)\n",
@@ -1195,17 +1241,22 @@ class Layout(Rendering):
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
         self.assertNotIn("evidence/TC-1.png", r)
         self.assertNotIn("evidence/TC-2.png", r)
-        self.assertNotIn("No screenshot", r + h)
+        self.assertEqual([row(r, f"TC-{n}")[-1] for n in (1, 2)], ["", ""])  # no cell claims an image
 
-    def test_the_steps_show_before_and_after_a_run_and_never_fold(self):  # no fold: each case is its own block
+    def test_the_steps_show_before_and_after_a_run_each_test_folded(self):  # the user's ask: collapsible tests
         _, r = self.render_run(
             [("form", {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "FAIL"}]})]
         )
         tests = section(r, "Tests")
-        self.assertLess(tests.index("| TC-1 "), tests.index("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n"))
+        self.assertLess(
+            tests.index("| TC-1 "),
+            tests.index("\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n"),
+        )
         planned = report.render_report(self.rundir("2026-11-23-plan-PROJ-1", plan=PLAN1))
-        self.assertIn("\n### TC-1 Save 130 · P1 · AC-1\n\n1. Open form\n", planned)
-        self.assertNotIn("<details", r + planned)
+        self.assertIn("\n<details><summary>TC-1 Save 130 · P1 · AC-1</summary>\n\n1. Open form\n", planned)
+        self.assertEqual((r.count("<details>"), planned.count("<details>")), (2, 2))  # one fold per test, each closed
+        self.assertEqual((r.count("</details>"), planned.count("</details>")), (2, 2))
+        self.assertNotIn("**Expected:**", tests)  # after a run the table's Expected column says it
 
     def test_navigation_comes_first_and_a_case_with_no_steps_has_no_block(self):
         nav = ["Sign in at the app's home page", "In the left menu, click Zones"]
@@ -1219,7 +1270,7 @@ class Layout(Rendering):
                 report.render_report(self.rundir(f"2026-11-23-nav-{len(runs)}", plan=plan, runs=runs)), "Tests"
             )
             self.assertIn(want, tests)
-        self.assertNotIn("### TC-2", tests)  # after a run: no steps, no block
+        self.assertNotIn("<summary>TC-2", tests)  # after a run: no steps, no block
 
     def test_open_beats_resolved_and_blocking_comes_first(self):
         a = {
@@ -1953,7 +2004,7 @@ class Escaping(Rendering):
         self.assertTrue(all(re.match(r"#{2,3} [A-Za-z]", h) for h in headings[1:]), headings)
         self.assertIn("### t · unrated\n", r)  # no draft: the bug goes by its title
         self.assertIn("\nBuild 1 ## b · ", r)  # in a line, not a heading
-        self.assertEqual(row(section(r, "Tests"), "TC-1")[2:], ["(BUG-9)", "[screenshot](evidence/TC-1.png)"])
+        self.assertEqual(row(section(r, "Tests"), "TC-1")[3:], ["(BUG-9)", "[screenshot](evidence/TC-1.png)"])
         self.assertNotIn("](bugs/BUG-9", r)  # not a link: not exactly BUG-n
         self.assertNotIn("<img", r)
         self.assertEqual(spacing_problems(r), [])
@@ -2066,7 +2117,7 @@ class Escaping(Rendering):
     def test_summary_lines_are_html_escaped_once(self):  # `\|` showed as typed; a case title was escaped twice
         plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "title": "a|b <i>x</i> & c\\d"}, PLAN1["cases"][1]]}
         planned = report.render_report(self.rundir("2026-11-23-plan-PROJ-1", plan=plan))
-        self.assertIn("### TC-1 a\\|b &lt;i>x&lt;/i> & c\\\\d · P1", planned)  # its heading, before a run
+        self.assertIn("<summary>TC-1 a|b &lt;i&gt;x&lt;/i&gt; &amp; c\\d · P1 · AC-1</summary>", planned)  # HTML
         _, r = self.render_run([("form", {**RUN1, "target": "/f|g"})], plan=plan)
         self.assertEqual(row(r, "TC-1")[0], "TC-1 a\\|b &lt;i>x&lt;/i> & c\\\\d (AC-1)")  # escaped once, in a cell
         self.assertNotIn("<i>", r + planned)
@@ -2290,15 +2341,21 @@ class Traceability(Rendering):
         self.assertIn("\n**FAILED** · 3 of 6 tests passed · Tested 3 of 6 ticket ACs · no bugs\n", r)
         tests = section(r, "Tests")
         self.assertEqual([row(tests, f"TC-{n}")[0] for n in (3, 4)], ["TC-3 t3 (AC-3)", "TC-4 t4 (AC-3)"])
-        self.assertIn("- AC-4 has no case.\n", section(r, "Not checked"))
+        self.assertEqual(
+            section(r, "Acceptance criteria"),
+            "\n- ✅ **AC-1** rule 1. Passed: TC-1.\n- ❌ **AC-2** rule 2. Failed: TC-2.\n"
+            "- ⚠️ **AC-3** rule 3. Partly met: TC-3 passed; TC-4 blocked.\n"
+            "- ⏭️ **AC-4** rule 4. Not tested: no test covers it.\n- ❓ **AC-5** rule 5. Unclear: see Q3.\n"
+            "- ❓ **AC-6** rule 6. Unclear: see Q1.\n\n",
+        )  # each criterion once, with its text, its result in the Tests table's words and the tests behind it
         self.assertIn("Add a test for AC-4, then run it.", section(r, "What to do next"))
-        self.assertEqual(sections(r)[:2], ["What to do next", "Tests"])
-        self.assertNotIn("rule 1", r)  # an AC's text is the ticket's: REPORT.md names it by its id
+        self.assertEqual(sections(r)[:2], ["What to do next", "Acceptance criteria"])
+        self.assertEqual(r.count("rule 1"), 1)  # an AC's text is said once, in Acceptance criteria; elsewhere its id
 
     def test_a_pass_from_an_earlier_build_is_said_as_such(self):
         kept = {"id": "TC-1", "status": "PASS", "build": "1.40"}  # carry_prior kept it: a --retest ran TC-2 only
         _, r = self.render_run([("form", {**RUN1, "cases": [kept, RUN1["cases"][1]]})], plan=PLAN1_ANSWERED)
-        self.assertEqual(row(section(r, "Tests"), "TC-1")[1:3], ["✅ Passed (build 1.40)", ""])
+        self.assertEqual(row(section(r, "Tests"), "TC-1")[1:4:2], ["✅ Passed (build 1.40)", ""])
         self.assertIn("\n**PASSED** · 2 of 2 tests passed · Tested 2 of 2 ticket ACs · no bugs\n", r)
         self.assertIn("- TC-1 passed on build 1.40 and was not re-run on this build.\n", section(r, "Not checked"))
 
@@ -2359,9 +2416,12 @@ class ResultsColumns(Rendering):
         ]
         _, r = self.render_run([], plan={**PLAN1, "cases": cases})  # before a run: each test's expected result
         tests = section(r, "Tests")
-        self.assertIn("\n### TC-1 given · AC-1\n\n1. s\n\n**Expected:** x. (source: Design doc v3)\n", tests)
-        self.assertIn("\n### TC-2 an AC · AC-1, AC-2\n", tests)
-        self.assertIn("\n### TC-6 plain\n", tests)  # no AC and no place: none said
+        self.assertIn(
+            "\n<details><summary>TC-1 given · AC-1</summary>\n\n1. s\n\n**Expected:** x. (source: Design doc v3)\n",
+            tests,
+        )
+        self.assertIn("\n<details><summary>TC-2 an AC · AC-1, AC-2</summary>\n", tests)
+        self.assertIn("\n<details><summary>TC-6 plain</summary>\n", tests)  # no AC and no place: none said
 
     def test_the_five_statuses_and_their_aliases_read_alike_in_the_report_and_the_comment(self):
         cases = [{"id": f"TC-{n}", "ticket": "PROJ-1", "title": f"t{n}", "route": "/form"} for n in range(1, 8)]
@@ -2472,11 +2532,11 @@ class QuestionsSection(Rendering):
         _, r = self.render_run([("form", {**RUN1, "questions": []})], plan=plan)
         self.assertEqual(
             section(r, "Questions"),
-            "\n- **Q1 (Blocking)** Is 0 a valid speed?\n  *Why it matters:* TC-1.\n  *Until answered:* 0 is valid.\n"
+            "\n- **Q1 (Blocking)** Is 0 a valid speed?\n  *Assumed for now:* 0 is valid.\n"
             "- **Q2 (resolved)** Units?\n  *Answer:* km/h; TC-1 stands.\n\n",
         )  # no empty label: an unanswered question has no Answer line
         self.assertIn("\n**BLOCKED** · ", r)  # Q1 is open and blocking
-        self.assertIn("1. Answer Q1 (Questions, below).\n", section(r, "What to do next"))
+        self.assertIn("1. Answer Q1.\n", section(r, "What to do next"))
 
     def test_no_question_and_no_inconclusive_case_leaves_the_section_out(self):
         _, r = self.render_run([("form", {**RUN1, "questions": []})], plan={**PLAN1, "questions": []})
@@ -2569,7 +2629,7 @@ class Validation(Rendering):
         structure = {
             "linked twice": (r + "\n[screenshot](evidence/TC-2.png)\n", "evidence/TC-2.png is linked twice"),
             "row twice": (r.replace(tc2, f"{tc2}\n{tc2}"), "case TC-2 is listed twice in Tests"),
-            "columns": (r.replace(tc2, tc2 + " x |"), "a Tests row does not have its 4 columns"),
+            "columns": (r.replace(tc2, tc2 + " x |"), "a Tests row does not have its 5 columns"),
             "outcome": (r.replace("\n**FAILED** · ", "\n**PASSED** · "), "status line is not FAILED"),
             "order": (r.replace("## Tests", "## Not checked"), "not in the canonical order"),
             "unknown": (r.replace("## Tests", "## Overview"), "unknown section 'Overview'"),
@@ -2604,9 +2664,9 @@ class Validation(Rendering):
             "question id": (r.replace("**Q2 (resolved)**", "**Q3 (resolved)**"), None, "Questions lists"),
             "question rank": (r.replace("**Q1 (resolved)**", "**Q1 (Low)**"), None, "Questions lists"),
             "caveat line": (
-                r.replace("- TC-1 has no screenshot.\n", ""),
+                r.replace("- No screenshot: TC-1.\n", "- No screenshot: TC-2.\n"),
                 None,
-                "Not checked does not say '- TC-1 has no screenshot.'",
+                "- No screenshot: does not name TC-1",
             ),
         }
         for name, (text, drafts, said) in planted.items():
@@ -2813,7 +2873,7 @@ class EvidenceReaders(Rendering):
         plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "id": "home-search"}]}
         case = {"id": "home-search", "status": "PASS", "actual": "Saved"}
         d = self.rundir("2026-11-25-PROJ-1", plan=plan, runs=[("form", {**RUN1, "cases": [case]})])
-        self.assertIn("home-search has no screenshot", report.render_report(d))
+        self.assertIn("- No screenshot: home-search.\n", report.render_report(d))
         (d / "evidence/shot.png").write_bytes(png())
         run_folder.run_file(d, "form").write_text(
             json.dumps({**RUN1, "cases": [{**case, "evidence": ["evidence/shot.png"]}]})
@@ -3181,7 +3241,7 @@ class ExcludedAndOmittedAcs(Rendering):
         self.assertEqual(report_invariants.written(d), [])
         r = (d / "REPORT.md").read_text()
         self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 2 of 3 ticket ACs · no bugs\n", r)
-        self.assertIn("- AC-3 not tested: Forbidden by hard ban on shared tenants.\n", section(r, "Not checked"))
+        self.assertIn("Not tested: Forbidden by hard ban on shared tenants.\n", section(r, "Acceptance criteria"))
         self.assertNotIn("AC-3", section(r, "What to do next") or "")  # intentionally excluded: no TODO
         j = (d / "JIRA.md").read_text()
         self.assertTrue(j.startswith("**QA Status: BLOCKED** ⚠️\nTested 2 of 3 ticket ACs\n\n"), j)
@@ -3205,7 +3265,7 @@ class ExcludedAndOmittedAcs(Rendering):
         }
         d, r = self.render_run([("form", RUN1)], plan=plan)
         self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 1 of 2 ticket ACs · no bugs\n", r)
-        self.assertIn("- AC-2 not tested: server-side 500 rejection (needs --faults).\n", section(r, "Not checked"))
+        self.assertIn("Not tested: server-side 500 rejection (needs --faults).\n", section(r, "Acceptance criteria"))
         j = (d / "JIRA.md").read_text()
         self.assertTrue(j.startswith("**QA Status: BLOCKED** ⚠️\nTested 1 of 2 ticket ACs\n\n"), j)
         self.assertIn("- ⚠️ AC-2 Rejects 131 — not tested: server-side 500 rejection (needs --faults)\n", j)
@@ -3224,7 +3284,7 @@ class ExcludedAndOmittedAcs(Rendering):
         ]
         d1, r1 = self.render_run([("form", RUN1)], plan={**PLAN1_ANSWERED, "impact_map": imp_named})
         self.assertIn("\n**BLOCKED** · 2 of 2 tests passed · Tested 1 of 2 ticket ACs · no bugs\n", r1)
-        self.assertIn("- AC-2 not tested: AC-2 reports banner skipped for now.\n", section(r1, "Not checked"))
+        self.assertIn("Not tested: AC-2 reports banner skipped for now.\n", section(r1, "Acceptance criteria"))
         self.assertIn(
             "- ⚠️ AC-2 Rejects 131 — not tested: AC-2 reports banner skipped for now\n", (d1 / "JIRA.md").read_text()
         )
@@ -3291,8 +3351,10 @@ class ExcludedAndOmittedAcs(Rendering):
         self.assertIn("\n**BLOCKED** · 4 of 4 tests passed · Tested 4 of 9 ticket ACs · no bugs\n", r)
         self.assertIn("Add AC-5 to PROJ-900's test plan (omitted from the plan).", section(r, "What to do next"))
         self.assertIn("Add AC-9 to PROJ-900's test plan (omitted from the plan).", section(r, "What to do next"))
-        self.assertIn("- AC-5 not tested: moving test device into temporary group.\n", section(r, "Not checked"))
-        self.assertIn("- AC-6 not tested: omitted from test plan.\n", section(r, "Not checked"))
+        self.assertIn(
+            "**AC-5** Not tested: moving test device into temporary group.\n", section(r, "Acceptance criteria")
+        )
+        self.assertIn("**AC-6** Not tested: omitted from test plan.\n", section(r, "Acceptance criteria"))
         j = (d / "JIRA.md").read_text()
         self.assertTrue(j.startswith("**QA Status: BLOCKED** ⚠️\nTested 4 of 9 ticket ACs\n\n"), j)
         self.assertIn("- ⚠️ AC-5 — not tested: moving test device into temporary group\n", j)
@@ -3328,8 +3390,8 @@ class ExcludedAndOmittedAcs(Rendering):
         self.assertIn("⚠️ PASS WITH NOTES", h)
         self.assertIn("TC-1 passed on assumption Q1", h)
         j = (d / "JIRA.md").read_text()
-        self.assertIn("- ✅ TC-1 Save 130 (on assumption Q1)\n", j)
-        self.assertIn("- ✅ TC-2 Reject 131 (on assumption Q2)\n", j)
+        self.assertIn("- ✅ TC-1 Save 130\n- ✅ TC-2 Reject 131\n", j)  # the handoff says the assumption, Jira never
+        self.assertNotIn("assum", j.lower())
 
         # 2) PASS on [BLOCKING] question assumption -> QA Status stays BLOCKED
         plan_block = {
@@ -3353,7 +3415,9 @@ class ExcludedAndOmittedAcs(Rendering):
         d3, r3 = self.render_run([("form", run_fail)], plan=plan_high)
         self.assertIn("| ❌ Failed (on assumption Q1) |", r3)
         self.assertIn("\n**FAILED** · 1 of 2 tests passed", r3)
-        self.assertIn("- ❌ TC-1 Save 130 (on assumption Q1)\n", (d3 / "JIRA.md").read_text())
+        jira3 = (d3 / "JIRA.md").read_text()
+        self.assertIn("- ❌ TC-1 Save 130\n", jira3)
+        self.assertNotIn("assum", jira3.lower())  # the user's call: no assumption in a Jira comment, its checks too
 
         # 4) `qa-mem case --assumption Q1` persists `assumption` into the run file
         d4 = self.rundir("2026-12-08-PROJ-case-assump", plan=plan_high)

@@ -1216,13 +1216,30 @@ class Quality(Base):
             run_folder.consumers(d).write_text(json.dumps(walk))
         return texts(plan_lint.quality_warnings(plan, d))
 
+    def test_a_long_question_or_assumption_is_warned_and_a_short_one_is_not(self):
+        long_q = "Q2 [HIGH] How is an agency admin identified? " + "The page and server both trust a role " * 4 + "?"
+        plan = {
+            "kind": "plan",
+            "tickets": [{"key": "PROJ-1"}],
+            "cases": [],
+            "questions": [
+                long_q,
+                {"text": "Q3 [LOW] Is 0 a valid speed?", "assumption": "word " * 31},
+                {"text": "Q4 [HIGH] Who counts as an admin?", "assumption": "The admin role only."},
+                {"text": "Q5 [LOW] " + "word " * 40, "status": "resolved", "answer": "Yes."},
+            ],
+        }
+        said = [i.text for i in plan_lint.quality_warnings(plan, self.t)]
+        long = [s for s in said if "short question" in s]
+        self.assertEqual([s.split(" is ")[0] for s in long], ["Q2", "Q3's assumption"], said)
+
     def test_valid_plans_get_no_quality_warning(self):
         self.assertEqual(self.lint(BVA), [])
         self.assertEqual(self.lint({**PLAN1, "cases": [{**c, "navigation": ["Sign in"]} for c in PLAN1["cases"]]}), [])
         for f in sorted((ROOT / "tests/fixture-impact").glob("*-plan.json")):
             with self.subTest(f.name):
-                said = self.lint(json.loads(f.read_text()))  # recorded before `navigation` existed
-                self.assertEqual([w for w in said if " has no navigation: " not in w], [])
+                said = self.lint(json.loads(f.read_text()))  # recorded before `navigation` and the short-question rule
+                self.assertEqual([w for w in said if " has no navigation: " not in w and "short question" not in w], [])
 
     def test_each_planted_defect_is_named(self):
         plan = json.loads(json.dumps(BVA))

@@ -17,8 +17,11 @@ from .report_blocks import (
     DRIFT_UNSAID,
     NOT_TESTED_SAID,
     QUESTION_RANK,
+    RESULT_SAID,
     Folder,
     TicketResult,
+    actual_said,
+    bug_label,
     build_said,
     bullets,
     case_question,
@@ -35,7 +38,6 @@ from .report_blocks import (
     sentence,
     severity,
     standing,
-    why_said,
 )
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -92,11 +94,6 @@ class Report:
     releases: list[str]  # the release names of the one ticket's fix version (releaseTemplates)
     evidence: list[EvidenceItem]  # the evidence registry, in the order Test cases and Defects cite it
     impact: ImpactMap  # the impact map: each affected location's cases and status, and the plan's gaps
-
-
-def fmt_case_id(cid):
-    """A case id for REPORT.md's text, escaped: TC-1."""
-    return md.one_line(disp_id(cid))
 
 
 def ticket_link(key, cfg):
@@ -333,7 +330,7 @@ def _needed(rep: Report):
     open_qs = [x for x in rep.questions if x.question is not None and not x.question["resolved"]]
     if unrun(rep):
         asked = [x.id for x in open_qs if x.rank < 2]
-        out = [f"Answer {_and(asked)} (Questions, below)."] if asked else []
+        out = [f"Answer {_and(asked)}."] if asked else []
         out += [f"Add a test for {a}." for a in reason_ids(rep, "uncovered ac")]
         out += [f"Add a test for {place(x.entry)}." for x in rep.impact.uncovered]
         return out
@@ -356,9 +353,9 @@ def _needed(rep: Report):
     if unexplained := [
         disp_id(c["id"]) for c in rep.folder.cases if c["status"] == "FAIL" and disp_id(c["id"]) not in explained
     ]:
-        out.append(f"Find out why {_and(unexplained)} failed (no bug names it), then retest {_and(unexplained)}.")
+        out.append(f"Find out why {_and(unexplained)} failed, then retest {'it' if len(unexplained) == 1 else 'them'}.")
     blocking = [x.id for x in open_qs if x.rank == 0] + [x.id for x in rep.questions if x.case is not None]
-    out += [f"Answer {_and(blocking)} (Questions, below)."] if blocking else []
+    out += [f"Answer {_and(blocking)}."] if blocking else []
     by_reason: dict[str, list[str]] = {}
     for c in rep.folder.cases:
         if c["status"] == "BLOCKED":
@@ -431,10 +428,7 @@ def explored_section(rep: Report, t):
 
 # ---------- Tests (per ticket): after a run a table of every test, its result and why it did not pass, and its
 # screenshot, then each test's steps; before a run each test's steps and expected result
-LEGEND = (
-    "Failed = the app did something wrong. Blocked = the test could not finish, so that part of the feature is not "
-    "checked yet."
-)
+LEGEND = "Failed: the app did something wrong. Blocked: the test could not finish, so that part is not checked."
 RESULT_CELL = {
     "PASS": "✅ Passed",
     "FAIL": "❌ Failed",
@@ -442,7 +436,56 @@ RESULT_CELL = {
     "NOT_RUN": "Not run",
     "QUESTION": "❓ Unclear",
 }
-TESTS_HEAD = ("Test", "Result", "Why", "Screenshot")
+TESTS_HEAD = ("Test", "Result", "Expected", "Actual", "Screenshot")
+
+
+# ---------- Acceptance criteria: each of the ticket's criteria once, with its text, its result and the tests behind it
+AC_ICON = {"Met": "✅", "Not Met": "❌", "Partially Met": "⚠️", "Requires Clarification": "❓"}  # Tests' icons
+
+
+def _ac_result(rep: Report, r: results.AcResult) -> tuple[str, str]:
+    """(icon, what decided it) of one criterion, in the Tests table's words: before a run the tests that cover it."""
+    ids = lambda xs: _and([disp_id(x) for x in xs])
+    if r.excluded_reason:
+        return "⏭️", f"Not tested: {r.excluded_reason}"
+    if r.gap == "no id":
+        return "⏭️", "Not tested: it has no id, so no test can cover it"
+    if not r.cases:
+        return "⏭️", "No test yet" if rep.kind == "analysis" else "Not tested: no test covers it"
+    if unrun(rep):
+        return "", f"Tested by {ids(r.cases)}"
+    if r.status == "Met":
+        return "✅", f"Passed: {ids(r.cases)}"
+    if r.status == "Not Met":
+        bugs = [x for b in r.bugs if (x := bug_label(b))]
+        return "❌", "Failed: " + ids(r.failed + [b for b in bugs if b not in r.failed])
+    if r.status == "Partially Met":
+        stuck = {c for c, _ in r.stuck}
+        passed = [c for c in r.cases if c not in stuck and c not in r.prior and c not in r.failed]
+        why = [f"{ids(passed)} passed"] if passed else []
+        why += [f"{disp_id(c)} {RESULT_SAID.get(st, 'not run')}" for c, st in r.stuck]
+        why += [f"{ids(r.prior)} passed on an earlier build only"] if r.prior else []
+        why += [f"{x} found" for b in r.bugs if (x := bug_label(b))]
+        why += ["the ticket changed after the plan"] if r.drift else []
+        return "⚠️", "Partly met: " + "; ".join(why or [ids(r.cases)])
+    if r.status == "Requires Clarification":
+        return "❓", "Unclear: see " + ids(r.questions or r.asked)
+    said = [f"{disp_id(c)} {RESULT_SAID.get(st, 'not run')}" for c, st in r.stuck]
+    return ("⛔" if any(st == "BLOCKED" for _, st in r.stuck) else "⏭️"), "Not checked: " + ", ".join(said)
+
+
+def acs_section(rep: Report, t):
+    """A ticket's acceptance criteria, one line each: `✅ **AC-1** <its text> Passed: TC-1.`; before a run the tests
+    that cover each, and in an analysis `No test yet.`"""
+    if t is None:
+        return []
+    lines = []
+    for r in rep.info[t["key"]].verdict.acs:
+        icon, said = _ac_result(rep, r)
+        text = plan_file.text(r.ac.get("text"))
+        head = " ".join(x for x in (icon, f"**{md.cell(disp_id(r.id) or 'No id')}**", md.cell(sentence(text))) if x)
+        lines.append(f"- {head} {md.cell(sentence(said))}")
+    return [bullets(lines)] if lines else []
 
 
 def _ac_or_place(rep: Report, c):
@@ -470,10 +513,20 @@ def result_cell(c):
     return f"{word} (build {c.get('build') or core.UNKNOWN})" if c.get("prior") or c.get("kept") else word
 
 
-def _why(rep: Report, c):
-    """A test's Why: why it did not pass, plain (report_blocks.why_said), an unclear one sent to its question."""
+def _actual(rep: Report, c):
+    """A test's Actual: what it saw, plain (report_blocks.actual_said), an unclear one sent to its question."""
     qid = next((e.id for e in rep.questions if e.case is not None and e.case["id"] == c["id"]), "")
-    return why_said(c, qid)
+    said = actual_said(c, qid)
+    same = lambda s: re.sub(r"\W+", " ", s).strip().lower()
+    return "" if c["status"] == "PASS" and same(said) == same(_expected(c)) else said  # a pass that saw it: said once
+
+
+def _expected(c):
+    """A test's Expected: its expected result, and where it comes from when it is no AC."""
+    if not (expected := plan_file.text(c.get("expected"))):
+        return ""
+    source = " ".join(core.as_text(c.get("expected_source")).split())
+    return sentence(expected) + (f" (source: {source})" if source else "")
 
 
 def _screenshot(rep: Report, c):
@@ -495,11 +548,12 @@ def _has_steps(c):
 
 
 def _case_block(rep: Report, c):
-    """One test: `### TC-1 title · priority · AC`, *Why*, *Preconditions*, one numbered list of its navigation (how a
-    newcomer reaches the page) then its steps, and **Expected**."""
-    meta = [md.one_line(c["priority"]) if c.get("priority") else "", md.one_line(_ac_or_place(rep, c))]
-    head = " ".join(x for x in (fmt_case_id(c["id"]), md.heading(c.get("title") or "")) if x)
-    blocks = [f"### {' · '.join(x for x in (head, *meta) if x)}"]
+    """One test, folded: `TC-1 title · priority · AC` to open it, then *Why*, *Preconditions*, one numbered list of its
+    navigation (how a newcomer reaches the page) then its steps, and, before a run, **Expected** (after one the table's
+    Expected column says it)."""
+    meta = [core.as_text(c.get("priority")), _ac_or_place(rep, c)]
+    head = " ".join(x for x in (disp_id(c["id"]), core.as_text(c.get("title"))) if x)
+    blocks = []
     blocks += [f"*Why:* {md.cell(why)}"] if (why := plan_file.text(c.get("rationale"))) else []
     blocks += [f"*Preconditions:* {md.cell(pre)}"] if (pre := plan_file.text(c.get("prerequisites"))) else []
     steps = c.get("steps")
@@ -508,12 +562,10 @@ def _case_block(rep: Report, c):
         blocks.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(listed, 1)))
     if steps and not isinstance(steps, (list, dict)):
         blocks.append(md.paragraph(steps))
-    if expected := plan_file.text(c.get("expected")):
-        source = " ".join(core.as_text(c.get("expected_source")).split())
-        blocks.append(
-            f"**Expected:** {md.cell(sentence(expected))}" + (f" (source: {md.cell(source)})" if source else "")
-        )
-    return blocks
+    if unrun(rep) and (expected := _expected(c)):
+        blocks.append(f"**Expected:** {md.cell(expected)}")
+    summary = md.summary(" · ".join(x.strip() for x in (head, *meta) if x.strip()))
+    return ["\n\n".join([f"<details><summary>{summary}</summary>", *blocks, "</details>"])]
 
 
 def _cases_of(rep: Report, t):
@@ -559,7 +611,7 @@ def tests_section(rep: Report, t):
     if not cases:
         return blocks + shared
     blocks += [md.paragraph(LEGEND)] if any(c["status"] in ("FAIL", "BLOCKED") for c in cases) else []
-    rows = [(_test_name(rep, c), result_cell(c), _why(rep, c), _screenshot(rep, c)) for c in cases]
+    rows = [(_test_name(rep, c), result_cell(c), _expected(c), _actual(rep, c), _screenshot(rep, c)) for c in cases]
     steps = [x for c in cases if _has_steps(c) for x in _case_block(rep, c)]
     return blocks + [table(TESTS_HEAD, rows)] + steps + shared
 
@@ -636,7 +688,7 @@ def questions_section(rep: Report, t=None):
         owners = ", ".join(e.tickets) if rep.multi else ""  # beside other tickets, every one it counts for
         if q is None:
             tag = f" ({md.cell(owners)})" if owners else ""
-            items.append(f"- **{qid}{tag}** {md.cell(case_question(c))} It came out inconclusive.")
+            items.append(f"- **{qid}{tag}** {md.cell(case_question(c))}")
             continue
         rank = "resolved" if q["resolved"] else QUESTION_RANK[e.rank]
         rank += f", {md.cell(owners)}" if owners else ""
@@ -646,9 +698,12 @@ def questions_section(rep: Report, t=None):
         if q["resolved"]:
             answer = "; ".join(x for x in (q["answer"], q.get("resolution_impact")) if x)
             lines += [f"  *Answer:* {md.cell(sentence(answer))}"] if answer else []
-        else:
-            lines += [f"  *Why it matters:* {md.cell(sentence(x))}"] if (x := q.get("resolution_impact")) else []
-            lines += [f"  *Until answered:* {md.cell(sentence(x))}"] if (x := q.get("assumption")) else []
+        elif x := q.get(
+            "assumption"
+        ):  # what the tests rest on; why it matters only when nothing is assumed (two lines at most)
+            lines += [f"  *Assumed for now:* {md.cell(sentence(x))}"]
+        elif x := q.get("resolution_impact"):
+            lines += [f"  *Why it matters:* {md.cell(sentence(x))}"]
         items.append("\n".join(lines))
     return [bullets(items)] if items else []
 
@@ -667,21 +722,7 @@ def not_covered(rep: Report):
     out += [f"Out of scope: {x}" for cat, x in items if cat == "out_of_scope"]
     out += [f"Not done on purpose (safety): {x}" for cat, x in items if cat == "safety"]
     out += [f"{NOT_TESTED_SAID[cat]}: {x}" for cat, x in items if cat in NOT_TESTED_SAID]
-    out += [f"{a} has no case." for a in reason_ids(rep, "uncovered ac")]
-    for r in rep.reasons:
-        if r.kind == "excluded ac" and r.ids:
-            why = f": {sentence(r.detail)}" if r.detail else "."
-            out.append(f"{r.ids[0]} not tested{why}")
-    if rep.kind == "analysis":  # no tests by design: what each would check is the analysis's result
-        out += [
-            f"{tag(t)}{' '.join(x for x in (disp_id(results.ac_id(a)), plan_file.text(a.get('text'))) if x)}: no test yet."
-            for t in rep.tickets
-            for a in results.ticket_acs(t)
-        ]
-    for t in rep.tickets:
-        no_id = sum(r.gap == "no id" for r in rep.info[t["key"]].verdict.acs)
-        them = "it" if no_id == 1 else "them"
-        out += [f"{t['key']}: {criteria(no_id)} with no id, so no case can cover {them}."] if no_id else []
+    for t in rep.tickets:  # a criterion not tested is said once, in Acceptance criteria
         if drift := rep.info[t["key"]].verdict.drift:
             out.append(f"{t['key']}'s requirements changed after the plan: {drift.detail or DRIFT_UNSAID}.")
     kept = {c["id"]: c for c in rep.prior_all}
@@ -709,7 +750,7 @@ def not_covered(rep: Report):
         for c in results.unowned(rep.folder.cases, rep.folder.keys)
     ]
     if not unrun(rep):
-        out += [f"{cid} has no screenshot." for cid in reason_ids(rep, "no evidence")]
+        out += [f"No screenshot: {_and(ids)}." for ids in [reason_ids(rep, "no evidence")] if ids]
     if (items := rep.impact.locations) and not unrun(rep):
         checked = sum(x.status == "verified" for x in items)
         out.append(f"Checked {checked} of {plural(len(items), 'place')} the change touches.")
@@ -743,6 +784,7 @@ def not_covered_section(rep: Report, t=None):
 # exploration; `report` heads each with `## <title>`, and beside other tickets `## <title>: <KEY>`.
 SECTIONS = (
     ("What to do next", next_section, False),
+    ("Acceptance criteria", acs_section, True),
     ("Pages explored", explored_section, True),
     ("Tests", tests_section, True),
     ("Bugs", bugs_section, False),

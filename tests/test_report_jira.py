@@ -338,7 +338,7 @@ class JiraDraft(Rendering):
         low = "Q2 [LOW] Units?"
         d, _ = self.render_run([], plan={**PLAN1, "kind": "plan", "questions": [high, low]})
         self.assertIn(
-            "\n**Questions before testing**\n\n- Q1 (High) Is 0 a valid speed? Until answered: 0 is valid.\n",
+            "\n**Questions before testing**\n\n- Q1 (High) Is 0 a valid speed?\n",
             (d / "JIRA.md").read_text(),
         )
         # After a run, blocking question still blocks verdict and JIRA.md QA Status
@@ -389,7 +389,7 @@ class JiraDraft(Rendering):
         }
         d2 = self.rundir("2026-11-23-ODD", plan=plan_odd, runs=[("form", run_zero)])
         r2 = report.render_report(d2)
-        self.assertIn("| ❌ Failed | 0. |", r2)  # a 0 is shown
+        self.assertIn("| ❌ Failed | Saved. | 0. |", r2)  # a 0 is shown
         self.assertNotIn("True", r2)
         self.assertNotIn("['x']", r2)
         self.assertNotIn("other:", r2)
@@ -441,7 +441,7 @@ class JiraDraft(Rendering):
         }
         run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "INCOMPLETE", "cases": [kept]}
         d, r = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
-        self.assertIn("| ❌ Failed (build 1.42) | 131 saved. (BUG-1) |", r)
+        self.assertIn("| ❌ Failed (build 1.42) | Error shown. | 131 saved. (BUG-1) |", r)
         draft = (d / "JIRA.md").read_text()
         self.assertTrue(draft.startswith("**QA Status: FAIL** ❌\n"), draft)
         self.assertIn("\n- ✅ TC-1 Save 130\n- ❌ TC-2 Reject 131\n", draft)
@@ -450,7 +450,7 @@ class JiraDraft(Rendering):
         now = {**kept, "build": "1.43"}  # control: failed on the build run here
         d, r = self.render_run([("form", run_form), ("list", {**run_list, "cases": [now]})], plan=plan)
         self.assertNotIn("not re-run", r)
-        self.assertIn("| ❌ Failed | 131 saved. (BUG-1) |", r)
+        self.assertIn("| ❌ Failed | Error shown. | 131 saved. (BUG-1) |", r)
 
     def test_passes_kept_from_two_builds_each_name_their_own_in_report_md(self):
         old = {"ticket": "PROJ-1", "ac": "AC-1", "route": "/form"}

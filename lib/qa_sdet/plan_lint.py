@@ -1322,7 +1322,7 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[LintItem]:
     doesn't use what it checks: a gated plan's case with no steps, expected, priority, route or navigation; a case with no title; a case tied to no AC, impact entry or risk with no rationale; structured risks (a High one no
     case covers, risks and cases that disagree); an impact_map evidence label that is none; code names in a memory
     correction; a page named by its module route where the saved walk gives its shell route; the saved walk of another
-    ticket or of an older HEAD; two cases alike; a Defect fix with no defect_analysis or no original repro case."""
+    ticket or of an older HEAD; two cases alike; an open question or assumption over QUESTION_WORDS words; a Defect fix with no defect_analysis or no original repro case."""
     cases = [c for c in raw if isinstance(c, dict)] if isinstance(raw := plan.get("cases"), list) else []
     tickets = plan_file.tickets(plan)
     return (
@@ -1332,6 +1332,7 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[LintItem]:
         + _risk_warnings(plan, cases, tickets)
         + _trace_warnings(plan, run_dir, tickets)
         + _duplicates(cases)
+        + _of("", "quality", _long_questions(plan))
         + _of("", "quality", [
             f"{t['key']} is a {t.get('issue_type')}: add `defect_analysis` (root_cause, trigger_conditions, "
             "sibling_paths) and cases for its exact repro, its trigger variations and its sibling paths "
@@ -1352,6 +1353,26 @@ def quality_warnings(plan: JsonObj, run_dir: str | Path) -> list[LintItem]:
 
 
 _QID_RE = re.compile(r"\bQ(\d+)\b", re.I)
+QUESTION_WORDS = 30  # a question or its assumption longer than this reads as background: REPORT.md shows it whole
+
+
+def _long_questions(plan: JsonObj) -> list[str]:
+    """An open question, or its assumption, over QUESTION_WORDS words (found in real use: REPORT.md's questions read as
+    paragraphs of the trace behind them)."""
+    out = []
+    for q in results.question_items(plan, "plan"):
+        if q["resolved"]:
+            continue
+        qid = f"Q{n}" if (n := results.own_number(q["text"])) else "A question"
+        for part, text in (("", results.question_said(q)), ("'s assumption", plan_file.text(q.get("assumption")))):
+            if (words := len(text.split())) > QUESTION_WORDS:
+                out.append(
+                    f"{qid}{part} is {words} words: ask one short question a person answers in a few words, its "
+                    "background in the case or source_analysis (references/planning.md, A question)"
+                )
+    return out
+
+
 _EXAMPLE_PHRASE_RE = re.compile(
     r"(?:for\s+example|e\.g\.|such\s+as)\s+[^.;)\n]+|'Example:[^']*'|\"Example:[^\"]*\"",
     re.I,

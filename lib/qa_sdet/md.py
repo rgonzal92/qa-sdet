@@ -31,6 +31,12 @@ def one_line(v):
     return cell(" ".join(str(v if v is not None else "").split()))
 
 
+def summary(v):
+    """Text for a <summary> line, which Markdown leaves as HTML: one line, `&`, `<` and `>` as entities."""
+    s = " ".join(str(v if v is not None else "").split())
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def heading(v):
     """one_line() text that ends a heading: a trailing ` #` would be read as its closing sequence and dropped."""
     s = one_line(v)

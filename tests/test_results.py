@@ -217,7 +217,7 @@ class Verdict(unittest.TestCase):
             "TC-12", "NOT_RUN", actual="Not testable: faults are off", notes="The 0 seen comes from the 404"
         )
         self.assertEqual(results.verdict("T-1", [stuck], [])[1], "TC-12 not run")
-        said = report_blocks.why_said({**stuck, "title": "t"})  # its row's Why
+        said = report_blocks.actual_said({**stuck, "title": "t"})  # its row's Actual
         self.assertEqual(said, "The run ended before this test. Not testable: faults are off.")
         nine = [self.case(f"TC-{i}", "FAIL") for i in range(1, 10)]
         self.assertEqual(
@@ -1634,7 +1634,7 @@ class CarryPrior(Rendering):
             draft = (d / "JIRA.md").read_text()
             r = report.render_handoff(d)
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
-            self.assertIn("| TC-2 Reject 131 (AC-2) | ⛔ Blocked | No zone to edit. |", report_md)
+            self.assertIn("| TC-2 Reject 131 (AC-2) | ⛔ Blocked | Error shown. | No zone to edit. |", report_md)
             self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
