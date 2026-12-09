@@ -94,6 +94,10 @@ class BrowserBase(Base):
         self.pw("type", text)
 
 
+# a last check that cannot match: the case fails, so its capture images stay (a passing case keeps none, 2026-12-09)
+FAILS = {"check": 'locator("body")', "read": "visible", "expect": "false", "timeout": 0.2}
+
+
 class PlaywrightCli(BrowserBase):
     """What qa-sdet relies on playwright-cli to do. One of these failing after an upgrade names the code to revisit."""
 
@@ -537,7 +541,7 @@ class RunCases(ScriptBase):
         self.assertIn("does not match any elements", out)
         self.assertIn("Preferences", (self.run_dir / "scratch/TC-2-fail.yml").read_text())
         self.assertEqual(out.count("/console/preferences\n"), 2, out)  # each case's end URL
-        self.assertTrue((self.run_dir / "evidence/TC-1.png").stat().st_size)  # passing case auto-captured
+        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # a pass takes no image (2026-12-09)
         self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size)  # the screen as step 5 failed
         self.assertIn("image: ", out)
 
@@ -563,16 +567,16 @@ class RunCases(ScriptBase):
         lines = run_folder.browser_file(self.run_dir, slug, "auto-locators").read_text().splitlines()
         self.assertEqual({json.loads(x)["locator"] for x in lines}, {f'{frame}getByLabel("Time zone")'})
 
-    def test_mid_workflow_capture_and_auto_passing_screenshot(self):
-        """A passing case with an inline capture step saves TC-1-dropdown.png before the next step (and skips a
-        redundant TC-1.png); a passing case without capture steps auto-saves TC-2.png."""
+    def test_a_failing_case_keeps_its_capture_and_a_passing_one_takes_no_image(self):
+        """A failing case with an inline capture step keeps TC-1-dropdown.png, taken before the next step; a passing
+        case takes no image (2026-12-09: images only for what failed or was blocked)."""
         slug = self.dispatch("/evidence.html")
         self.open("/evidence.html")
         script = {
             "TC-1": [
                 ["click", 'locator("#menu-btn")'],
                 {"capture": "dropdown", "target": 'locator("#menu-pop")', "label": "Dropdown options visible"},
-                {"check": 'locator("#menu-pop")', "read": "visible", "expect": "true"},
+                FAILS,
             ],
             "TC-2": [{"check": 'locator("h1")', "read": "text", "expect": "Evidence"}],
         }
@@ -580,10 +584,9 @@ class RunCases(ScriptBase):
         self.assertNotIn("FAILED", out)
         self.assertNotIn("image_error:", out)
         self.assertTrue((self.run_dir / "evidence/TC-1-dropdown.png").stat().st_size > 0)
-        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())
-        self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size > 0)
+        self.assertFalse((self.run_dir / "evidence/TC-2.png").exists())  # a pass takes no image
         self.assertIn("evidence/TC-1-dropdown.png", out)
-        self.assertIn("evidence/TC-2.png", out)
+        self.assertNotIn("evidence/TC-2.png", out)
 
     def test_a_case_given_again_after_its_fail_shows_only_the_new_attempts_image(self):
         """#68 B1: --retest of a FAIL whose image is in evidence/, run again and passing with a capture step: the
@@ -610,14 +613,14 @@ class RunCases(ScriptBase):
         }
         out = self.run_script(slug, script)
         self.assertNotIn("FAILED", out)
-        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # a capture step's case takes no end image
+        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # a pass takes no image
+        self.assertFalse((self.run_dir / "evidence/TC-1-dropdown.png").exists())  # its capture is removed too
         code, _, err = cli("case", str(self.run_dir), "--slug", slug, "TC-1", "PASS", "--note", "the options show")
         self.assertEqual(code, 0, err)
         code, out, err = cli("report", str(self.run_dir))
         self.assertEqual(code, 0, err)
         report = (self.run_dir / "REPORT.md").read_text()
-        self.assertIn("evidence/TC-1-dropdown.png", report)
-        self.assertNotIn("evidence/TC-1.png", report)
+        self.assertNotIn("evidence/TC-1", report)  # neither the earlier failure's image nor one of the pass
 
     def test_without_pillow_the_browser_draws_the_case_images_box_in_the_batch(self):
         """No Pillow (a locked-down machine): the batch has the browser outline the mismatched element for its
@@ -868,7 +871,8 @@ class LateImages(ScriptBase):
     def test_a_capture_after_typing_into_a_debounced_filter_shows_the_filtered_list(self):
         """B3: the capture was taken at once, before the list was drawn again 300 ms after the last key."""
         out = self.run_late([["type", 'getByLabel("Search")', "Camera"],
-                             {"capture": "filtered", "target": 'locator("#list")', "label": "List filtered to cameras"}])  # fmt: skip
+                             {"capture": "filtered", "target": 'locator("#list")', "label": "List filtered to cameras"},
+                             FAILS])  # fmt: skip
         self.assertNotIn("image_error", out)
         got = self.colours("TC-1-filtered.png")
         self.assertTrue(self.BLUE in got, out)
@@ -877,7 +881,8 @@ class LateImages(ScriptBase):
     def test_a_capture_after_a_hover_shows_the_tooltip_it_brings(self):
         """B3: the capture was taken at once, before the tooltip came 100 ms after the pointer."""
         out = self.run_late([["hover", 'getByRole("button", { name: "Info" })'],
-                             {"capture": "tip", "target": 'locator("#tip")', "label": "Tooltip shown on hover"}])  # fmt: skip
+                             {"capture": "tip", "target": 'locator("#tip")', "label": "Tooltip shown on hover"},
+                             FAILS])  # fmt: skip
         self.assertNotIn("image_error", out)
         self.assertTrue(self.ORANGE in self.colours("TC-1-tip.png"), out)
 
@@ -1603,6 +1608,7 @@ class Evidence(Images, ScriptBase):
             "TC-1": [
                 ["click", 'getByRole("button", { name: "Open settings" })'],
                 {"capture": "panel", "target": 'getByRole("button", { name: "Apply" })', "label": "Settings panel shows Apply"},
+                FAILS,
             ]
         }  # fmt: skip
         out = self.run_script(slug, script)

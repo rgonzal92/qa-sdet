@@ -1154,11 +1154,17 @@ def asked_by(c: JsonObj, entries: Sequence[Question]) -> str:
     )
 
 
+# the block reasons (core.BLOCK_REASONS) that stop a case on the page, where its image shows what stopped it; the others
+# stop it before the browser (an approval, a precheck, a rule) or say nothing of where (other)
+IMAGED_BLOCKS = ("setup", "compatibility", "sign-in", "page", "bug", "person")
+
+
 def evidence_gaps(
     cases: Iterable[JsonObj], run_dir: str | Path | None, names: tuple[str, ...] | None = None
 ) -> list[str]:
-    """Ids of executed PASS/FAIL cases, whatever their id's shape, lacking both a non-empty screenshot and an
-    evidence_error note: the report's evidence caveat and the stop check's ask, in any mode (the one rule, I2).
+    """Ids of FAIL cases, and BLOCKED ones stopped on the page (IMAGED_BLOCKS), whatever their id's shape, lacking both a
+    non-empty screenshot and an evidence_error note: the report's evidence caveat and the stop check's ask, in any mode
+    (the one rule, I2). A pass takes no image (the user's call: images only for what failed, was blocked or is a bug).
     `names`: the evidence folder's listing (run_folder.evidence_names), else listed here once."""
     if run_dir is None:
         return []
@@ -1166,7 +1172,11 @@ def evidence_gaps(
     ran = [
         c
         for c in all_cases
-        if c.get("status") in ("PASS", "FAIL") and not core.as_text(c.get("evidence_error")).strip()
+        if (
+            c.get("status") == "FAIL"
+            or (c.get("status") == "BLOCKED" and core.block_reason(c.get("blocked_by")) in IMAGED_BLOCKS)
+        )
+        and not core.as_text(c.get("evidence_error")).strip()
     ]
     names = run_folder.evidence_names(run_dir) if ran and names is None else names
     owners = tuple(dict.fromkeys([*(str(c.get("id") or "").strip() for c in all_cases), *_plan_case_ids(run_dir)]))

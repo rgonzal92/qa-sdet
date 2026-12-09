@@ -1093,9 +1093,9 @@ class Layout(Rendering):
         r = report.render_report(d)
         self.assertEqual(row(r, "TC-1")[-1], "")
         self.assertEqual(row(r, "TC-2")[-1], "")
-        self.assertIn("- No screenshot: TC-1 and TC-2.\n", section(r, "Not checked"))
+        self.assertIn("- No screenshot: TC-2.\n", section(r, "Not checked"))  # a pass is asked for none
         h = report.render_handoff(d)
-        self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", h)
+        self.assertNotIn("TC-1 has no evidence image", h)
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
 
         # Multi-screenshot PASS case + single-screenshot FAIL case + secondary BUG screenshot + private .data/raw/
@@ -1237,7 +1237,7 @@ class Layout(Rendering):
         (d / "evidence" / "TC-1.png").write_bytes(b"")
         (d / "evidence" / "TC-2.png").write_bytes(b"")
         r, h = report.render_report(d), report.render_handoff(d)
-        self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", h)
+        self.assertNotIn("TC-1 has no evidence image", h)  # a pass is asked for none
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
         self.assertNotIn("evidence/TC-1.png", r)
         self.assertNotIn("evidence/TC-2.png", r)
@@ -2533,7 +2533,7 @@ class QuestionsSection(Rendering):
         self.assertEqual(
             section(r, "Questions"),
             "\n- **Q1 (Blocking)** Is 0 a valid speed?\n  *Assumed for now:* 0 is valid.\n"
-            "- **Q2 (resolved)** Units?\n  *Answer:* km/h; TC-1 stands.\n\n",
+            "- **Q2 (resolved)** Units?\n  *Answer:* km/h; TC-1 stands.\n",
         )  # no empty label: an unanswered question has no Answer line
         self.assertIn("\n**BLOCKED** · ", r)  # Q1 is open and blocking
         self.assertIn("1. Answer Q1.\n", section(r, "What to do next"))
@@ -2663,15 +2663,17 @@ class Validation(Rendering):
             ),
             "question id": (r.replace("**Q2 (resolved)**", "**Q3 (resolved)**"), None, "Questions lists"),
             "question rank": (r.replace("**Q1 (resolved)**", "**Q1 (Low)**"), None, "Questions lists"),
-            "caveat line": (
-                r.replace("- No screenshot: TC-1.\n", "- No screenshot: TC-2.\n"),
-                None,
-                "- No screenshot: does not name TC-1",
-            ),
         }
         for name, (text, drafts, said) in planted.items():
             with self.subTest(name):
                 self.assertTrue(any(said in x for x in check(text, drafts)), check(text, drafts))
+        with self.subTest("caveat line"):  # TC-2's failure with no image: the caveat names it
+            (d / "evidence/TC-2.png").unlink()
+            report.write_report(d)
+            r2 = (d / "REPORT.md").read_text()
+            self.assertIn("- No screenshot: TC-2.\n", r2)
+            said = report_invariants.issues(d, r2.replace("- No screenshot: TC-2.\n", "- No screenshot: TC-9.\n"), {})
+            self.assertTrue(any("- No screenshot: does not name TC-2" in x for x in said), said)
 
     def test_an_affected_location_printed_otherwise_than_the_impact_map_decided_is_named(self):  # #20
 
@@ -2869,9 +2871,12 @@ class EvidenceReaders(Rendering):
             self.assertIn(f"evidence/{x}", text + handoff)
 
     def test_a_case_id_of_another_shape_gets_the_caveat_unless_it_has_its_image(self):
-        """I2 kept what main counted: every executed PASS and FAIL lacking an image is a caveat, whatever its id."""
+        """I2: every FAIL lacking an image is a caveat, whatever its id; a PASS takes none (the user's call)."""
         plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "id": "home-search"}]}
-        case = {"id": "home-search", "status": "PASS", "actual": "Saved"}
+        case = {"id": "home-search", "status": "FAIL", "actual": "Not saved"}
+        passed = {"id": "home-search", "status": "PASS", "actual": "Saved"}
+        d0 = self.rundir("2026-11-25-PROJ-1-pass", plan=plan, runs=[("form", {**RUN1, "cases": [passed]})])
+        self.assertNotIn("No screenshot", report.render_report(d0))
         d = self.rundir("2026-11-25-PROJ-1", plan=plan, runs=[("form", {**RUN1, "cases": [case]})])
         self.assertIn("- No screenshot: home-search.\n", report.render_report(d))
         (d / "evidence/shot.png").write_bytes(png())

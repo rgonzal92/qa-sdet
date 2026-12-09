@@ -133,11 +133,11 @@ playwright-cli -s=qa --raw eval "(() => { const el = document.querySelector('[na
 **HTML-encoding canary** (a change): save `qa-sdet-canary <b>b</b> & &amp; "q"` in a text field, then run `qa-mem probe canary 'qa-sdet-canary'` where it shows. `injected` above 0: unescaped output; `&amp;amp;` or `&lt;b&gt;` shown: double-encoding. Never a `<script>` tag or an event handler.
 
 ## Evidence image (bug or case)
-Bug: after `recording-stop`. Case: while the checked state shows (before closing dialogs/menus).
+Only a bug, a FAIL, or a case BLOCKED on the page (`--blocked-by` setup, compatibility, sign-in, page, bug or person) gets an image; never a PASS. Bug: after `recording-stop`. Case: while the failing or blocking state shows (before closing dialogs/menus).
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
 - Targets: repeatable `--selector`/`--locator` (adds brief `FRAME:`)/`--ref`, or `--no-box`. Never `--hires`/`--full-page`.
-- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png` and `--keep-raw` keep a raw copy.
+- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n>: no zone to edit`); generic ones (`Test result`, `ok`) fail. `BUG-*.png` and `--keep-raw` keep a raw copy.
 - Denied or exit 1: fix the target, retry; only then `playwright-cli -s=qa screenshot --filename='<png>'` (pass `--unannotated` to `qa-mem case`). No image: `--evidence-error '<why>'`. `highlight` draws no label: say so in `actual`.
 - Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false or exit 1: say so on Console).

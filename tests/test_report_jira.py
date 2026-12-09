@@ -230,9 +230,7 @@ class JiraDraft(Rendering):
                     for cid in ("TC-1", "TC-2", "TC-3"):
                         self.assertIn(f"evidence/{cid}.png", rep)
                 else:
-                    self.assertIn("TC-2 has no evidence image", r)
-                    self.assertIn("TC-3 has no evidence image", r)
-                    self.assertNotIn("TC-1 has no evidence image", r)  # QUESTION does not trigger a gap
+                    self.assertNotIn("has no evidence image", r)  # a pass and a QUESTION take none (2026-12-09)
 
     def test_draft_lines_stay_single_and_true_is_no_text(self):
         plan = {

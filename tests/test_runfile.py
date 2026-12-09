@@ -757,24 +757,37 @@ class Finish(Closing):
             self.qa("case", f"TC-{n}", "PASS", "--note", said, "--evidence", str(png))
         self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "2 cases pass", **fields}))
 
-    def test_ticket_finish_soft_enforces_screenshot_or_evidence_error_without_flipping_pass(self):
-        for n, said in ((1, "Saved"), (2, "Error shown")):
-            self.qa("case", f"TC-{n}", "PASS", "--note", said)
-        self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "2 cases pass"}))
+    def test_ticket_finish_soft_enforces_screenshot_or_evidence_error_without_flipping_a_result(self):
+        """A case blocked on the page needs an image or why, as a FAIL does; a pass needs none (2026-12-09)."""
+        self.qa("case", "TC-1", "BLOCKED", "--note", "no zone to edit", "--blocked-by", "setup")
+        self.qa("case", "TC-2", "BLOCKED", "--note", "page did not load", "--blocked-by", "page")
+        self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "1 failed, 1 blocked"}))
         code, out = self.qa("finish", browser=Browser())
         self.assertEqual(code, 0, out)
         self.assertEqual(self.doc()["status"], "INCOMPLETE")
         self.assertIn("TC-1, TC-2", out)
         self.assertIn("--evidence-error", out)
-        # Status stays PASS (never flipped to FAIL)
-        self.assertEqual([c["status"] for c in self.doc()["cases"]], ["PASS", "PASS"])
+        self.assertEqual([c["status"] for c in self.doc()["cases"]], ["BLOCKED", "BLOCKED"])  # never flipped
         # Satisfy TC-1 with a screenshot and TC-2 with --evidence-error -> closes cleanly
         (self.d / "evidence/TC-1-saved.png").write_bytes(b"png")
-        self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(self.d / "evidence/TC-1-saved.png"))
-        self.qa("case", "TC-2", "PASS", "--note", "Error shown", "--evidence-error", "toast dismissed before capture")
+        self.qa(
+            "case", "TC-1", "BLOCKED", "--note", "no zone to edit", "--blocked-by", "setup",
+            "--evidence", str(self.d / "evidence/TC-1-saved.png"),
+        )  # fmt: skip
+        self.qa(
+            "case", "TC-2", "BLOCKED", "--note", "page did not load", "--blocked-by", "page",
+            "--evidence-error", "the tab crashed before capture",
+        )  # fmt: skip
         code, out = self.qa("finish", "--close", browser=Browser())
         self.assertEqual((code, self.doc()["status"]), (0, "COMPLETED"), out)
-        self.assertEqual([c["status"] for c in self.doc()["cases"]], ["PASS", "PASS"])
+        self.assertEqual([c["status"] for c in self.doc()["cases"]], ["BLOCKED", "BLOCKED"])
+
+    def test_a_pass_and_a_case_blocked_before_the_browser_need_no_image(self):
+        self.qa("case", "TC-1", "PASS", "--note", "Saved")
+        self.qa("case", "TC-2", "BLOCKED", "--note", "no approval", "--blocked-by", "approval")
+        self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "1 pass, 1 blocked"}))
+        code, out = self.qa("finish", "--close", browser=Browser())
+        self.assertEqual((code, self.doc()["status"]), (0, "COMPLETED"), out)
 
     def test_nothing_to_judge_closes_the_run_in_one_call_and_keeps_the_browser(self):
         self.ready()

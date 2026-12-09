@@ -98,7 +98,7 @@ class Sample(Rendering):
         self.assertIn("- **Q1** What should TC-4 (Ties) expect?\n", r2)
         self.assertEqual(
             section(r1, "Not checked"),
-            "\n- Out of scope: mobile\n- Not tested: Keyboard only: out of time\n- No screenshot: TC-1.\n",
+            "\n- Out of scope: mobile\n- Not tested: Keyboard only: out of time\n",  # TC-1 passed: no image asked
         )
         for gone in ("Confidence", "Recommended", "Summary", "Cause", "Test data"):
             self.assertNotIn(gone, r1 + r2)

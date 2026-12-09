@@ -31,12 +31,16 @@ class Owed(Closing):
     WROTE = "1. [POST] https://qa.example.com/api/zones => [201] Created\n"
 
     def owing(self):
-        """A run closed with four debts: TC-2 never recorded, TC-1's PASS with no screenshot, a draft it never listed
+        """A run closed with four debts: TC-2 never recorded, TC-1's FAIL with no screenshot, a draft it never listed
         and a call that can change data its `changes` never names."""
         self.dispatch(extra=self.NOTHING)
         self.logs(requests=self.WROTE)
         (self.d / "bugs/BUG-1.md").write_text("# Speed saves 131\n")
-        self.run_file(cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}], stop_reason="saturated", summary="s")
+        self.run_file(
+            cases=[{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"}],
+            stop_reason="saturated",
+            summary="s",
+        )
 
     def callers(self):
         """finish, the stop hook and teardown, in the order a run meets them; teardown ends the run (marker, prune)."""
@@ -138,29 +142,32 @@ class StaleCaseImage(Closing):
         (self.d / "evidence/TC-1.png").write_bytes(b"png")  # the earlier attempt's FAIL screenshot
         results.set_aside_evidence(self.d, ["TC-1"])  # the dispatch that gives TC-1 again
         self.logs()
-        self.run_file(summary="s", stop_reason="saturated", cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
+        self.run_file(summary="s", stop_reason="saturated", cases=[{"id": "TC-1", "status": "FAIL", **self.FAILED}])
+
+    FAILED = {"actual": "131 saved", "bug": "BUG-1"}  # a failure needs its image; a pass takes none (2026-12-09)
 
     def test_the_stop_check_asks_for_this_attempts_screenshot(self):
         todo = self.owed().todo
         self.assertTrue(any("capture a meaningful screenshot" in t for t in todo), todo)
 
-    def test_the_report_counts_the_pass_as_without_evidence(self):
+    def test_the_report_counts_the_failure_as_without_evidence(self):
         from qa_sdet import results
 
-        case = {"id": "TC-1", "status": "PASS", "actual": "Saved"}
+        case = {"id": "TC-1", "status": "FAIL", **self.FAILED}
         self.assertEqual(results.evidence_gaps([case], self.d), ["TC-1"])
 
 
 class ExploreCaseImage(Closing):
     """#72 E5: an explore run's given cases (qa-explore step 3): the stop check never asked them for a screenshot (mode
     ticket only), yet the report's 'no evidence' caveat lowered its Confidence for the same case. One rule (I2) for
-    both, whatever the case's id: an executed PASS or FAIL needs an image or an evidence error."""
+    both, whatever the case's id: a FAIL (and a case blocked on the page) needs an image or an evidence error; a PASS
+    none (2026-12-09)."""
 
     def check(self, cid, **case):
         self.dispatch(mode="explore")
         self.given(cid)
         self.logs()
-        case = {"id": cid, "status": "PASS", "actual": "Saved", **case}
+        case = {"id": cid, "status": "FAIL", "actual": "131 saved", "bug": "BUG-1", **case}
         self.run_file(summary="s", stop_reason="saturated", cases=[case])
         asked = any("capture a meaningful screenshot" in t for t in self.owed().todo)
         return asked, bool(results.evidence_gaps([case], self.d))
@@ -169,7 +176,7 @@ class ExploreCaseImage(Closing):
         self.assertEqual(self.check("TC-1"), (True, True))
 
     def test_a_case_id_of_another_shape_is_asked_too(self):
-        """I2 must not narrow what main asked: the stop check asked every PASS and FAIL, whatever its id."""
+        """I2 must not narrow what main asked: the stop check asks every FAIL, whatever its id."""
         for cid in ("smoke", "home-search"):
             with self.subTest(cid=cid):
                 self.assertEqual(self.check(cid), (True, True))
@@ -274,12 +281,14 @@ class StopCheck(Closing):
         self.assertEqual((code, self.doc()["status"]), (0, "COMPLETED"), out)
         self.assertEqual(self.owed().todo, [])
 
-    def test_ticket_mode_soft_enforces_evidence_on_pass_and_fail(self):
-        # Missing evidence on PASS & FAIL bounces with actionable instruction
+    def test_ticket_mode_soft_enforces_evidence_on_fail_and_blocked(self):
+        # Missing evidence on a FAIL and a case blocked on the page bounces with actionable instruction; a PASS, a
+        # case blocked before the browser and a QUESTION take none (2026-12-09)
         cases = [
-            {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+            {"id": "TC-1", "status": "BLOCKED", "notes": "page did not load", "blocked_by": "page"},
             {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
-            {"id": "TC-3", "status": "BLOCKED", "notes": "no data"},
+            {"id": "TC-3", "status": "BLOCKED", "notes": "no data", "blocked_by": "approval"},
+            {"id": "TC-5", "status": "PASS", "actual": "Saved"},
             {"id": "TC-4", "status": "QUESTION", "notes": "see Q1"},
         ]
         todo = self.stop(mode="ticket", cases=cases)
@@ -702,7 +711,8 @@ class AuditBugs(Rendering):
         self.assertIn("evidence/BUG-1-calls.json can't be scrubbed", warnings)
 
     def test_executed_cases_without_evidence_or_error_are_evidence_gaps(self):
-        """PASS and FAIL cases need a non-empty screenshot or an evidence_error note."""
+        """FAIL cases (and ones blocked on the page) need a non-empty screenshot or an evidence_error note; a PASS
+        none."""
         plan = {
             **PLAN1_ANSWERED,
             "cases": [
@@ -712,10 +722,10 @@ class AuditBugs(Rendering):
             ],
         }
         cases = [
-            {"id": "TC-1", "status": "PASS", "actual": "Saved"},  # TC-1.png present -> no gap
+            {"id": "TC-1", "status": "FAIL", "actual": "Not saved"},  # TC-1.png present -> no gap
             {"id": "TC-2", "status": "FAIL", "actual": "131 saved"},  # 0-byte png -> gap
-            {"id": "TC-3", "status": "PASS", "actual": "Shown"},  # no png, no error -> gap
-            {"id": "TC-4", "status": "PASS", "actual": "Shown", "evidence_error": "canvas blank"},  # error -> no gap
+            {"id": "TC-3", "status": "BLOCKED", "notes": "No zone", "blocked_by": "setup"},  # no png, no error -> gap
+            {"id": "TC-4", "status": "FAIL", "actual": "Shown", "evidence_error": "canvas blank"},  # error -> no gap
         ]
         d = self.rundir("2026-11-25-gap", plan=plan, runs=[("form", {**RUN1, "cases": cases})])
         (d / "evidence/TC-1.png").write_bytes(b"png")

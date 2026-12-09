@@ -28,12 +28,12 @@ playwright-cli -s=qa response-body <#> | jq '.data'
 - **A live action's start and end:** note the state the target shows before the action. When it ends in another state than the case expects, record what was set and what it showed as a `precondition` fact (run-json.md, `facts`): the next plan reads it as what the action needs.
 
 ## Evidence image (bug or case)
-Bug: after `recording-stop`. Case: while the checked state shows (before closing dialogs/menus).
+Only a bug, a FAIL, or a case BLOCKED on the page (`--blocked-by` setup, compatibility, sign-in, page, bug or person) gets an image; never a PASS. Bug: after `recording-stop`. Case: while the failing or blocking state shows (before closing dialogs/menus).
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
 - Targets: repeatable `--selector`/`--locator` (adds brief `FRAME:`)/`--ref`, or `--no-box`. Never `--hires`/`--full-page`.
-- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png` and `--keep-raw` keep a raw copy.
+- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n>: no zone to edit`); generic ones (`Test result`, `ok`) fail. `BUG-*.png` and `--keep-raw` keep a raw copy.
 - Denied or exit 1: fix the target, retry; only then `playwright-cli -s=qa screenshot --filename='<png>'` (pass `--unannotated` to `qa-mem case`). No image: `--evidence-error '<why>'`. `highlight` draws no label: say so in `actual`.
 - Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false or exit 1: say so on Console).
 
@@ -48,12 +48,12 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - Step: `playwright-cli` args (no file option); check (`read` text/value/visible/count, `expect`, `timeout` ≤ 8 s); capture `{"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}` saves `TC-<n>-<slug>.png` (its own slug, ≤ 60 chars) before a dialog closes. ≤ 10 cases × 25 steps.
 - `["type", "<locator>", "<text>"]` clicks, clears, types keys (`--append`, `--submit`); `fill` refused. Also `drag`, `mousewheel`, `keydown`, `keyup`, `go-forward`.
 - Quoting: locator `'`→`\"`, text `'`→`'\''`, `$` stays.
-- Judge by printed values; record joined by `;`. A failed step saves `scratch/TC-<n>-fail.yml`; a failed case, or one without `capture`, saves `TC-<n>.png` (`image_error:` fails nothing).
+- Judge by printed values; record joined by `;`. A failed step saves `scratch/TC-<n>-fail.yml`; a failed case saves `TC-<n>.png` (`image_error:` fails nothing); a passing case keeps no image, its `capture` images removed.
 - Each case reloads `target`: its steps open any dialog.
 - `MAY CHANGE:`: one case a call, by locator, never ref.
 
 ## Case, record, finish
-Given-case ids only. PASS/FAIL: its `evidence/TC-<n>*.png` count by name (FAIL `--bug BUG-<m>`: `--evidence` its `BUG-<m>.png`), or `--evidence-error '<why>'`. Add repeatable `--check '<what was checked>'` (2–4 concise bullets of actual execution; never on NOT_RUN). BLOCKED: `--blocked-by` (step 5).
+Given-case ids only. FAIL, and BLOCKED on the page (`--blocked-by` setup, compatibility, sign-in, page, bug or person): its `evidence/TC-<n>*.png` count by name (FAIL `--bug BUG-<m>`: `--evidence` its `BUG-<m>.png`), or `--evidence-error '<why>'`. PASS, QUESTION and other BLOCKED: no image. Add repeatable `--check '<what was checked>'` (2–4 concise bullets of actual execution; never on NOT_RUN). BLOCKED: `--blocked-by` (step 5).
 
 ## In playwright-cli-tips.md, when you need it
 Grep it for `^## `; Read one section by offset and limit: "Bug video", "Network evidence", "Server-boundary probes", "Look for broken output", "Human-like interaction and exceptions", "Type key by key", "Keyboard-only accessibility", "Browser conditions".
