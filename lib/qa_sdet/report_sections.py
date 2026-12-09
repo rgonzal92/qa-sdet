@@ -446,7 +446,7 @@ AC_ICON = {"Met": "✅", "Not Met": "❌", "Partially Met": "⚠️", "Requires 
 def _ac_result(rep: Report, r: results.AcResult) -> tuple[str, str]:
     """(icon, what decided it) of one criterion, in the Tests table's words: before a run the tests that cover it."""
     ids = lambda xs: _and([disp_id(x) for x in xs])
-    if r.excluded_reason:
+    if r.excluded_reason and r.status != "Not Met":  # a test of it ran and failed: Not Met wins (#185)
         return "⏭️", f"Not tested: {r.excluded_reason}"
     if r.gap == "no id":
         return "⏭️", "Not tested: it has no id, so no test can cover it"
@@ -458,7 +458,8 @@ def _ac_result(rep: Report, r: results.AcResult) -> tuple[str, str]:
         return "✅", f"Passed: {ids(r.cases)}"
     if r.status == "Not Met":
         bugs = [x for b in r.bugs if (x := bug_label(b))]
-        return "❌", "Failed: " + ids(r.failed + [b for b in bugs if b not in r.failed])
+        excluded = f" (excluded: {r.excluded_reason.rstrip('.')})" if r.excluded_reason else ""
+        return "❌", "Failed: " + ids(r.failed + [b for b in bugs if b not in r.failed]) + excluded
     if r.status == "Partially Met":
         stuck = {c for c, _ in r.stuck}
         passed = [c for c in r.cases if c not in stuck and c not in r.prior and c not in r.failed]

@@ -77,12 +77,12 @@ def _check_cases(text, found):
 
 # an AC status (results.AC_STATUSES) -> expected symbol in JIRA.md's Acceptance Criteria
 def _ac_symbol(r):
+    if r.status == "Not Met":  # a test of it ran and failed, excluded or not (#185)
+        return "❌"
     if r.excluded_reason:
         return "⚠️"
     if r.status == "Met":
         return "✅"
-    if r.status == "Not Met":
-        return "❌"
     if r.status == "Not Verified" and (r.gap or all(st == "NOT_RUN" for _, st in r.stuck)):
         return "⏭️"
     return "⚠️"

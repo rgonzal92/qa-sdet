@@ -169,14 +169,14 @@ def _releases(raw: object, ticket_key: str) -> str:
 
 # ---------- 3. Acceptance Criteria
 def _ac_symbol(r: results.AcResult) -> str:
-    """An AC status's symbol: excluded/omitted/partially-excluded ⚠️; met ✅; not met ❌; never reached ⏭️ (no case,
-    or its cases not run); else ⚠️."""
+    """An AC status's symbol: not met ❌, excluded or not (a test of it ran and failed, #185); excluded/omitted/
+    partially-excluded ⚠️; met ✅; never reached ⏭️ (no case, or its cases not run); else ⚠️."""
+    if r.status == "Not Met":
+        return "❌"
     if r.excluded_reason:
         return "⚠️"
     if r.status == "Met":
         return "✅"
-    if r.status == "Not Met":
-        return "❌"
     if r.status == "Not Verified" and (r.gap or all(st == "NOT_RUN" for _, st in r.stuck)):
         return "⏭️"
     return "⚠️"
@@ -184,10 +184,12 @@ def _ac_symbol(r: results.AcResult) -> str:
 
 def _ac_head(r: results.AcResult) -> str:
     """`AC-1 <plain-language summary>`: preserves AC ID and requirement summary without duplicate verdict text;
-    appends `— not tested: <reason>` for excluded, omitted or partially-excluded ACs."""
+    appends `— not tested: <reason>` for excluded, omitted or partially-excluded ACs, `— excluded: <reason>` for one a
+    test of which ran and failed (Not Met)."""
     base = " ".join(x for x in (plan_file.text(r.id), plan_file.text(r.ac.get("text")).rstrip(".")) if x) or "(no text)"
     if r.excluded_reason:
-        return f"{base} — not tested: {plan_file.text(r.excluded_reason).rstrip('.')}"
+        said = "excluded" if r.status == "Not Met" else "not tested"
+        return f"{base} — {said}: {plan_file.text(r.excluded_reason).rstrip('.')}"
     return base
 
 

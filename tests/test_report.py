@@ -3565,6 +3565,21 @@ class ExcludedAndOmittedAcs(Rendering):
 class ReportReadsAsDecided(Rendering):
     """What REPORT.md and JIRA.md say of a test, a criterion and a question is what results decided of it."""
 
+    def test_a_failed_test_of_an_excluded_criterion_fails_it(self):
+        """#185: an excluded AC whose test ran and failed is Not Met in REPORT.md and JIRA.md, its exclusion beside it;
+        a passing test of an excluded AC still reads Not tested (ExcludedAndOmittedAcs)."""
+        excluded = {"reason": "Backend only", "decided_by": "user", "ref": "user confirmation"}
+        acs = [{"id": "AC-1", "text": "Saves 0-130"}, {"id": "AC-2", "text": "Rejects 131", "excluded": excluded}]
+        plan = {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "acs": acs}]}
+        d, r = self.render_run([("form", RUN1_FAIL)], plan=plan)
+        self.assertIn("\n**FAILED** · ", r)
+        self.assertIn(
+            "- ❌ **AC-2** Rejects 131. Failed: TC-2 (excluded: Backend only).\n", section(r, "Acceptance criteria")
+        )
+        j = (d / "JIRA.md").read_text()
+        self.assertTrue(j.startswith("**QA Status: FAIL** ❌"), j)
+        self.assertIn("- ❌ AC-2 Rejects 131 — excluded: Backend only\n", j)
+
     def test_an_entity_on_the_page_reads_as_typed(self):
         """#200: a double-encoding bug's `&amp;` stays visible in REPORT.md and its handoff, escaped once."""
         run = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "Shows &amp; <b>"}]}
