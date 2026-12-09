@@ -48,6 +48,8 @@ BlockReason = Literal[
 BugRefKind = Literal["draft", "hash", "jira", "none"]  # what a bug reference names (core.BugRef)
 # what of a plan a plan-lint result is about (plan_file.LintItem), spelled once: plan_file.LINT_SOURCES
 LintSource = Literal["ac", "ac fidelity", "impact", "approval", "rule", "live check", "question", "quality"]
+# a run folder's Bug as it stands with Jira (GLOSSARY, Jira standing), spelled once: bug_standing.STANDINGS
+JiraStanding = Literal["filed here", "in Jira", "duplicate", "regression", "likely duplicate", "to file", "to check"]
 WalkState = Literal[
     "saved", "missing", "unreadable"
 ]  # a saved walk's state (saved_walk.SavedWalk, impact_map.ImpactMap.walk)

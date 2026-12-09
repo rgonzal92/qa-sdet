@@ -382,23 +382,12 @@ def _known_summaries(plan: JsonObj) -> dict[str, str]:
 
 
 def _bug_jira_and_known(folder: Folder, b: JsonObj) -> tuple[str, bool]:
-    """(existing Jira key or '', whether `b` is a known issue rather than a new finding)."""
-    _, mem_jira = report_blocks.jira_of(b, folder.states)
-    bid = plan_file.text(b.get("id"))
-    assess = report_blocks.bug_assessment(folder, bid, b) if bid else None
-    dup_key = ""
-    if assess and assess.verdict in ("confirmed_duplicate", "regression") and assess.match:
-        cand = assess.match.strip().upper()
-        if workspace.KEY_RE.fullmatch(cand):
-            dup_key = cand
-    raw_jira = plan_file.text(b.get("jira_key")).upper()
-    explicit_jira = raw_jira if workspace.KEY_RE.fullmatch(raw_jira) else ""
-    jira_key = mem_jira or dup_key or explicit_jira
-    was_filed_here = bool(mem_jira and report_blocks.filed_here(b, folder.states, folder.run_dir))
-    is_known = bool(
-        (mem_jira and not was_filed_here) or dup_key or explicit_jira or (not bid and core.given_hash(b.get("hash")))
-    )
-    return jira_key, is_known
+    """(its Jira key or '', whether `b` is a known issue rather than a new finding): its Jira standing (bug_standing)
+    worded. Filed here: a new finding with its key; in Jira, a duplicate or a regression: a known issue with its key;
+    any other standing: no key, and a known issue only when it was seen before (a re-sighting by hash)."""
+    bug = report_blocks.standing(b, folder)
+    linked = bug.standing in ("filed here", "in Jira", "duplicate", "regression")
+    return bug.jira_key if linked else "", bug.standing in ("in Jira", "duplicate", "regression") or bug.seen_before
 
 
 def _defects(folder: Folder, t: JsonObj, i: TicketResult) -> str:

@@ -17,6 +17,7 @@ from . import (
     audit,
     bug_draft,
     bug_memory,
+    bug_standing,
     core,
     jira,
     jira_dups,
@@ -133,7 +134,8 @@ def _run_files(run: Path, bid: str, entry: JsonObj) -> list[Path]:
 def _staged_run_files(project: Path, req: StageRequest) -> tuple[list[Path], str]:
     """bug-stage's --run with --bug: (that bug's evidence files (_run_files), the memory bug it files: --bug-hash,
     checked against the run's, else the run's); ([], --bug-hash) without them. Refused when the run's duplicate check
-    recorded it as a confirmed duplicate, unless `allow_duplicate`."""
+    recorded it as a confirmed duplicate and that verdict counts (bug_standing.check_of: none on a BUG-n two bugs
+    share), unless `allow_duplicate`."""
     given = req.bug_hash.strip().lower()
     if given and core.given_hash(given) != given:
         raise core.BadInput(f"bug-stage: --bug-hash is not a bug hash (4 to 12 hex digits): {req.bug_hash!r}")
@@ -148,7 +150,7 @@ def _staged_run_files(project: Path, req: StageRequest) -> tuple[list[Path], str
     own = results.stored_hash(entry) if entry else ""
     if given and own and not (own.startswith(given) or given.startswith(own)):
         raise core.BadInput(f"bug-stage: --bug-hash {given} is not {bid}'s ({own}) in {run.name}")
-    dup = jira_dups.load_dups(run).get(bid)
+    dup = bug_standing.check_of(bid, merged.bugs, jira_dups.load_dups(run))
     said = dup.assessment if dup else None
     if said and said.verdict == "confirmed_duplicate" and not req.allow_duplicate:
         raise core.BadInput(
@@ -184,7 +186,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str],
         (b for b in merged.bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
     )
     failed = results.bug_cases({**entry, "id": bid}, merged.cases)
-    dups = jira_dups.load_dups(run).get(bid)
+    dups = bug_standing.check_of(bid, merged.bugs, jira_dups.load_dups(run))  # no verdict for a shared BUG-n
     warnings = [
         p
         for _, p in bug_draft.lint(text)

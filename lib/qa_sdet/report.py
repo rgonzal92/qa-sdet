@@ -136,7 +136,7 @@ def _todo(rep: Report, open_qs):
     todo += [
         todo
         for b in sorted(rep.folder.bugs, key=lambda b: results.first_word(b.get("classification")) != "confirmed")
-        if (todo := report_blocks.bug_todo(b, rep.folder, report_blocks.filing_doubt(b, rep.folder)))
+        if (todo := report_blocks.bug_todo(b, rep.folder))
     ]  # a draft filed from this folder and seen by no other run needs nothing more
     todo += [f"Answer: {report_blocks.question_text(q)}" for q in open_qs]
     # a call is no proof of a change (a POST may only read): after the bugs and the questions
@@ -500,7 +500,7 @@ class Judged:
     check, read in one order."""
 
     d: results.FolderRead  # results.load_run's read of the folder
-    states: dict[str, Any]  # each bug's state in memory (bug_memory.states); {} without a DB
+    states: dict[str, bug_memory.BugState]  # each bug's state in memory, by hash (bug_memory.states); {} without a DB
     tri: dict[str, signals.Triage]  # per run file name, its signal triage (signals.triage_signals)
     triaged: list[tuple[Any, Any]]  # per run file, (target, its unexplained signals) (signals.run_signals)
     changed: list[tuple[Any, Any]]  # per run file, (target, the changes it made in the app) (signals.run_changes)

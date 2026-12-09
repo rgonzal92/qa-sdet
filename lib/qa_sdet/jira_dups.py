@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from . import bug_draft, bug_memory, core, jira, md, plan_file, results, run_folder, scrub, workspace
+from . import bug_draft, core, jira, md, plan_file, results, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -502,6 +502,11 @@ class DupSearchResult:
             items=items,
             assessment=carried(self, core.replace(addition, items=all_items)),
         )
+
+    def unfinished(self) -> bool:
+        """Whether this check may have missed a duplicate (UNFINISHED, or a search cut short): Jira is checked by hand
+        before the bug is filed (bug_standing.Bug.unfinished)."""
+        return self.status in UNFINISHED or self.truncated
 
     def usable_for(self, project: str) -> bool:
         """Whether bug-context may show this entry instead of searching `project`: a v2 search that completed (or
@@ -1265,7 +1270,7 @@ def record_assessment(
     # a verdict judges a search's candidates (found by audit: one recorded with no search read as a complete one)
     if existing is None:
         raise core.BadInput(f"dup-check: {bid} has no duplicate search to judge: run `qa-mem dup-check` on it first")
-    if v == "related_distinct" and (existing.status in UNFINISHED or existing.truncated):
+    if v == "related_distinct" and existing.unfinished():
         why = "it was cut short" if existing.truncated else f"it is {existing.status}"
         raise core.BadInput(
             f"dup-check: --assess related_distinct needs a finished search of {bid}, and {why}: search again, or "
@@ -1313,28 +1318,6 @@ def format_summary(label: str, entry: DupSearchResult, *, handoff_hint: bool = T
 
 
 # ---------- the dup-check commands and bug-context's search ----------
-def _linked_bug_hashes():
-    """Hashes of bugs already linked to a Jira key in memory (read-only; never creates the DB)."""
-    try:
-        con = core.connect_ro()
-    except (OSError, core.sqlite3.Error):
-        return set()
-    if con is None:
-        return set()
-    try:
-        return bug_memory.linked_hashes(con)
-    except core.sqlite3.Error:
-        return set()
-    finally:
-        con.close()
-
-
-def _is_linked_in_memory(bug, linked_hashes):
-    if not linked_hashes:
-        return False
-    return core.match_hash_unique(results.stored_hash(bug), linked_hashes) is not None
-
-
 def run_projects(tickets, cfg, explicit="", what="dup-check"):
     """The Jira projects a duplicate search covers: the one `explicit` names (--jira-project), else the plan tickets'
     projects, else config jiraProject; `what`, the command, for errors."""
@@ -1388,30 +1371,21 @@ def save_dups(run_dir, found):
     return entries
 
 
-def _draft_signals_map(run, d, *, skip_linked=True):
-    """Collect `{BUG-n: DefectSignals}` for unfiled CONFIRMED drafts in `run` (`d`, its load_run): each merged bug,
-    with the merged cases that name it."""
-    linked = _linked_bug_hashes() if skip_linked else set()
-    merged = results.folder_results(run, d, judged=False)
+def _draft_signals(run, d):
+    """`{BUG-n: DefectSignals}` of the drafts dup-check searches Jira for (bug_standing.unfiled: each CONFIRMED draft
+    not filed here and not in Jira) in `run` (`d`, its load_run), each with the merged cases that name it."""
+    from . import bug_standing  # below this module in the map: it imports this one
+
     signals_map = {}
-    for b in merged.bugs:
-        bid = str(b.get("id") or "")
-        draft = bug_draft.file(run, bid)
-        if (
-            results.first_word(b.get("classification")) != "confirmed"
-            or b.get("id_collision")  # two bugs under one id: one draft, no verdict can be told whose
-            or not re.fullmatch(r"BUG-\d+", bid)
-            or not draft.is_file()
-            or _is_linked_in_memory(b, linked)
-        ):
+    for bug in bug_standing.unfiled(bug_standing.read(run, d, load_dups(run))):
+        if bug.draft is None:  # an unfiled Bug has its draft: said for the type checker
             continue
-        failed = results.bug_cases(b, merged.cases)
-        text = bug_draft.load(draft)
-        signals_map[bid] = extract_signals(
+        text = bug_draft.load(bug.draft)
+        signals_map[bug.entry["id"]] = extract_signals(
             text,
             draft=bug_draft.parse(text),
-            entry=b,
-            failed_cases=failed,
+            entry=bug.entry,
+            failed_cases=bug.cases,
         )
     return signals_map
 
@@ -1424,7 +1398,7 @@ def dup_check_all(run_dir, *, as_json=False):
     cfg, d = core.config(), results.load_run(run)
     tickets = [plan_file.key(t) for t in plan_file.tickets(d.plan)]
     projects = run_projects(tickets, cfg)
-    signals_map = _draft_signals_map(run, d, skip_linked=True)
+    signals_map = _draft_signals(run, d)
     if not signals_map:
         if as_json:
             return json.dumps({"version": 2, "bugs": {}}, indent=1), False

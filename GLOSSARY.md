@@ -332,6 +332,10 @@ What a bug's `hash` or a case's `bug` names: a draft's BUG-n (any case), a known
 Where a remembered bug stands: OPEN (found), FILED (in Jira), FIXED, INVALID (the user said it is not a bug) or REGRESSED (seen again after its fix).
 _Avoid_: status
 
+**Jira standing**:
+Where a run folder's bug stands with Jira, and so what the user does with it: filed here (filed from this folder's draft: nothing to add), in Jira (memory links it to a Jira key, or its `hash` is one: comment there), duplicate, regression or likely duplicate (as its duplicate check's verdict says), to file (a CONFIRMED draft) or to check (not CONFIRMED, or no draft). An unfinished duplicate check or a doubt in the bug audit rides beside it: check first. Decided once per bug (`bug_standing`); the handoff, the report and the Jira comment each word it, and dup-check searches Jira for a CONFIRMED draft only while it is neither filed here nor in Jira. Not a **Bug status**, which is memory's.
+_Avoid_: Jira status, filing status
+
 **Regression**:
 A fixed bug seen again on a newer build.
 

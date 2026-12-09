@@ -1,8 +1,10 @@
 """The pieces REPORT.md, the Jira comment and the operator handoff share, and the handoff's own, each a string the
 report joins with a blank line: the Folder and TicketResult records, ids, places and AC notes as a reader sees them, the
-bug labels and Jira state, the words both outputs say (plain: each escapes them once, where it writes them), and for the handoff (`qa-mem report --handoff`, teardown) its status lines, a bug's entry
-with its filing commands, the checks before a Jira comment is posted and the history table. Each words what results
-decided and judges nothing. REPORT.md's own sections are report_sections', the Jira comment report_jira's."""
+bug labels and a bug's Jira standing as the folder read it (bug_standing decides it, each output words it), the words
+both outputs say (plain: each escapes them once, where it writes them), and for the handoff (`qa-mem report --handoff`,
+teardown) its status lines, a bug's What to do line and entry with its filing commands, the checks before a Jira comment
+is posted and the history table. Each words what results and bug_standing decided and judges nothing. REPORT.md's own
+sections are report_sections', the Jira comment report_jira's."""
 
 from __future__ import annotations
 
@@ -15,8 +17,8 @@ from urllib.parse import quote
 
 from . import (
     approvals,
-    audit,
     bug_draft,
+    bug_standing,
     core,
     evidence,
     jira_dups,
@@ -32,6 +34,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
+    from .bug_memory import BugState
     from .contracts import JsonObj, LocationStatus
     from .impact_map import Location
     from .safety_rules import RuleKinds
@@ -99,9 +102,9 @@ class Folder:
     cases: list[JsonObj]  # the merged cases, without the passes kept from an earlier build
     bugs: list[JsonObj]  # the bugs of its run files
     cfg: JsonObj  # the qa-sdet config
-    states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it, at filing)
+    states: dict[str, BugState]  # each bug's state in memory, by hash (bug_memory.states); {} without a DB
     dups: dict[str, jira_dups.DupSearchResult]  # the saved Jira duplicate checks, by bug id (jira_dups.load_dups)
-    audit: dict[str, Any]  # the audit of each bug's draft and spec
+    audit: dict[str, Any]  # the audit of each bug's draft and spec (audit.audit_bugs)
     evidence: tuple[str, ...] | None = None  # the names in evidence/, listed once (run_folder.evidence_names)
 
 
@@ -324,34 +327,13 @@ def unapproved_todo(target, c):
     )
 
 
-def jira_of(b, states):
-    """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, the Jira key its
-    `hash` names: a bug already in Jira, which ingest stores none of), else (None, None)."""
-    ref = core.bug_ref(b.get("hash"))
-    linked = [full for full, (_, k, *_) in states.items() if k and workspace.KEY_RE.fullmatch(k)]
-    if (full := core.match_hash_unique(results.stored_hash(b), linked)) is not None:
-        return states[full][0], states[full][1]
-    return (None, ref.value) if ref.kind == "jira" else (None, None)
-
-
-def filed_here(b, states, run_dir=None):
-    """Whether the Jira key memory links this bug to was filed from this sighting: its draft's run had seen it when the
-    key was stored, and no run has seen it since (the report rendered again after `qa-mem bug-status <hash> FILED
-    <KEY>`; a run that saw it before, another page or the fixed bug's, is no later one). A key stored before memory kept
-    who had seen it: no run but the one that found it ever saw it. Filed before and seen again by another run, it gets a
-    comment on that key. Filed before its run was ingested (no run had seen it): when this run's draft is the one memory
-    keeps (`run_dir`) and no other run has seen it since."""
-    own = str(b.get("run_id") or "")
-    full = core.match_hash_unique(results.stored_hash(b), [f for f, v in states.items() if v[1] and len(v) > 2])
-    v = states[full] if full is not None else None
-    if not own or v is None:
-        return False
-    at_filing = v[3] if len(v) > 3 else None
-    if at_filing is None:
-        return not v[2] - {own}
-    if not at_filing and run_dir is not None and len(v) > 4 and b.get("id"):
-        return v[4] == str(bug_draft.file(run_dir, b["id"])) and not v[2] - {own}
-    return bool(b.get("id")) and own in at_filing and not v[2] - at_filing
+def standing(b: JsonObj, folder: Folder) -> bug_standing.Bug:
+    """Bug `b` of the folder with its Jira standing (bug_standing.of), read from what the folder read: memory's bug
+    states, the saved duplicate checks and the audit; its cases among the folder's."""
+    src = bug_standing.Sources(
+        run_dir=folder.run_dir, states=folder.states, dups=folder.dups, audit=folder.audit, evidence=folder.evidence
+    )
+    return bug_standing.of(b, folder.cases, src)
 
 
 def bug_label(b):
@@ -374,36 +356,6 @@ def rating(b):
     """A bug's severity, then its classification when it is not CONFIRMED: `HIGH`, `HIGH, SUSPECTED`."""
     cls = results.first_word(b.get("classification"))
     return severity(b) + ("" if cls in ("confirmed", "") else f", {' '.join(str(b['classification']).split()).upper()}")
-
-
-def filing_doubt(b, folder: Folder):
-    """Why a bug's draft is checked before it is filed: the audit doubts what it rests on (its oracle, a change its run
-    was not approved to make: audit.DOUBTS); '' otherwise. Found live: such a draft had its warning under Bugs while
-    What to do said to file it."""
-    bid = b.get("id") or ""
-    return next((p for _, p in folder.audit.get(bid, []) if p.startswith(audit.DOUBTS)), "")
-
-
-def _dup_entry(folder: Folder, bid: str) -> jira_dups.DupSearchResult | None:
-    """The saved duplicate check of bug `bid`, or None when absent."""
-    return folder.dups.get(bid) if bid else None
-
-
-def bug_assessment(folder: Folder, bid: str, b: JsonObj | None = None) -> jira_dups.DupAssessment | None:
-    """The duplicate verdict recorded for bug `bid` (dup-check --assess), if any; none for a BUG-n two bugs share
-    (`id_collision` on `b`): which one it judged can't be told, so neither's filing is held back."""
-    entry = None if b and b.get("id_collision") else _dup_entry(folder, bid)
-    return entry.assessment if entry else None
-
-
-_assessment = bug_assessment
-
-
-def _unfinished(folder: Folder, bid: str) -> bool:
-    """Whether bug `bid`'s duplicate check may have missed a duplicate (failed, skipped, partial or cut short): Jira is
-    checked by hand before filing (found by audit: the handoff still said "File it")."""
-    entry = _dup_entry(folder, bid)
-    return entry is not None and (entry.status in jira_dups.UNFINISHED or entry.truncated)
 
 
 def _dup_lines(entry: jira_dups.DupSearchResult | None) -> list[str]:
@@ -432,34 +384,27 @@ def _dup_lines(entry: jira_dups.DupSearchResult | None) -> list[str]:
     return lines + [f"- {hit.handoff()}" for hit in entry.items]
 
 
-def bug_todo(b, folder: Folder, doubt=""):
-    """The What to do line of one bug: comment on the Jira key memory links it to, honor any recorded duplicate
-    assessment, file a CONFIRMED draft (doubt: check it first, and why), or check it; "" for a draft filed from this
-    sighting (filed_here)."""
-    run_dir, states = folder.run_dir, folder.states
-    cls = results.first_word(b.get("classification"))
-    what = f"{bug_name(b, run_dir)} ({md.one_line(rating(b))})"
-    status, known = jira_of(b, states)
-    if known and filed_here(b, states, run_dir):
+def bug_todo(b, folder: Folder):
+    """The What to do line of one bug, its Jira standing (bug_standing) worded: "" for a draft filed here; comment on
+    the Jira key it is in; a duplicate, a regression or a likely duplicate, as its check's verdict says; file a
+    CONFIRMED draft (an unfinished check or an audit doubt: check first, and why); else check it."""
+    bug = standing(b, folder)
+    what = f"{bug_name(b, folder.run_dir)} ({md.one_line(rating(b))})"
+    key, doubt = md.one_line(bug.jira_key), md.one_line(bug.doubt)
+    if bug.standing == "filed here":
         return ""
-    if known:
-        return f"Comment on {known} (already in Jira{f', {md.one_line(status)}' if status else ''}): {what}"
-    bid = str(b.get("id") or "")
-    draft = bug_draft.file(run_dir, bid)
-    if cls == "confirmed" and bid and draft.is_file():
-        assess = _assessment(folder, bid, b)
-        if assess:
-            verdict, match = assess.verdict, md.one_line(assess.match)
-            if verdict == "confirmed_duplicate" and match:
-                return f"Duplicate of {match} (comment if new evidence applies): {what}"
-            if verdict == "regression" and match:
-                return f"Regression of {match} (reopen/comment or file linked): {what}"
-            if verdict == "likely_duplicate" and match:
-                extra = f"; {md.one_line(doubt)}" if doubt else ""
-                return f"Check before filing: {what}: likely duplicate of {match}{extra}"
-        if _unfinished(folder, bid):
-            return f"Check Jira before filing: {what}" + (f": {md.one_line(doubt)}" if doubt else "")
-        return f"Check before filing: {what}: {md.one_line(doubt)}" if doubt else "File the bug: " + what
+    if bug.standing == "in Jira":
+        return f"Comment on {key} (already in Jira{f', {md.one_line(bug.jira_status)}' if bug.jira_status else ''}): {what}"
+    if bug.standing == "duplicate":
+        return f"Duplicate of {key} (comment if new evidence applies): {what}"
+    if bug.standing == "regression":
+        return f"Regression of {key} (reopen/comment or file linked): {what}"
+    if bug.standing == "likely duplicate":
+        return f"Check before filing: {what}: likely duplicate of {key}" + (f"; {doubt}" if doubt else "")
+    if bug.standing == "to file" and bug.unfinished:
+        return f"Check Jira before filing: {what}" + (f": {doubt}" if doubt else "")
+    if bug.standing == "to file":
+        return f"Check before filing: {what}: {doubt}" if doubt else "File the bug: " + what
     return "Check the bug: " + what
 
 
@@ -489,62 +434,55 @@ def _create_commands(b, owners, draft: Path, cfg: JsonObj, link_extra: str = "")
     return cmds
 
 
-def _filing(b, owners, folder: Folder, doubt):
+def _filing(bug: bug_standing.Bug, owners, folder: Folder):
     """([the list item of a CONFIRMED draft], [its commands]), the commands for the block under the bug's list (a
-    fenced block inside a list item makes the list render loose): honors memory Jira links and recorded duplicate
-    assessments (`confirmed_duplicate` suppresses create; `regression` offers reopen/comment or linked create;
-    `likely_duplicate` warns without suppressing); then the files to attach. ([], []) otherwise."""
-    bid = str(b.get("id") or "")
-    if not bid or results.first_word(b.get("classification")) != "confirmed":
+    fenced block inside a list item makes the list render loose), its Jira standing (bug_standing) worded: filed here,
+    nothing to run; in Jira or a duplicate, a comment on that issue (no `workitem create`); a regression, that or a new
+    bug linked to it; a likely duplicate, its filing commands behind a warning; to file, its filing commands after what
+    to check first; then the files to attach. ([], []) for a bug with no CONFIRMED draft."""
+    if bug.draft is None:
         return [], []
-    run_abs = Path(folder.run_dir).resolve()
-    draft = bug_draft.file(run_abs, bid)
-    if not draft.is_file():
-        return [], []
-    status, known = jira_of(b, folder.states)
-    if known and filed_here(b, folder.states, run_abs):  # this draft is the issue: nothing to add to it
-        return [f"- filed in Jira as {known} ({md.one_line(status)})"], []
-    if known:  # filed before: the news goes on that issue, not on a duplicate
-        said = f"{known} ({md.one_line(status)})" if status else known  # no status: the key its hash names
+    b, draft, key, run_abs = bug.entry, bug.draft, bug.jira_key, Path(folder.run_dir).resolve()
+    reason, doubt = md.one_line(bug.reason), md.one_line(bug.doubt)
+    why = f" ({reason})" if reason else ""
+    if bug.standing == "filed here":  # this draft is the issue: nothing to add to it
+        return [f"- filed in Jira as {key} ({md.one_line(bug.jira_status)})"], []
+    if bug.standing == "in Jira":  # filed before: the news goes on that issue, not on a duplicate
+        said = f"{key} ({md.one_line(bug.jira_status)})" if bug.jira_status else key  # no status: its hash's key
         say = f"already in Jira as {said}: add this draft there as a comment with the block below."
-        cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
+        cmds = [f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(draft))}"]
+    elif bug.standing == "duplicate":
+        say = f"confirmed duplicate of {key}{why}: do not file a new bug; add this draft as a comment if new evidence applies."
+        cmds = [f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(draft))}"]
+    elif bug.standing == "regression":
+        say = (
+            f"regression of previously resolved {key}{why}: reopen/comment on {key} or file a linked regression ticket."
+        )
+        cmds = [
+            "# Option A — comment on the previously resolved ticket (reopen in Jira if needed):",
+            f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(draft))}",
+            "# Option B — file a new regression bug linked to the resolved ticket:",
+            *_create_commands(b, owners, draft, folder.cfg, link_extra=key),
+        ]
+    elif bug.standing == "likely duplicate":
+        extra = f"; {doubt}" if doubt else ""
+        say = (
+            f"Check before filing: likely duplicate of {key}{why}{extra}: "
+            "verify before running the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
+        )
+        cmds = _create_commands(b, owners, draft, folder.cfg)
     else:
-        assess = _assessment(folder, bid, b)
-        verdict = assess.verdict if assess else ""
-        match = assess.match.strip().upper() if assess else ""
-        reason = md.one_line(assess.reason) if assess else ""
-        why = f" ({reason})" if reason else ""
-        if verdict == "confirmed_duplicate" and match:
-            say = f"confirmed duplicate of {match}{why}: do not file a new bug; add this draft as a comment if new evidence applies."
-            cmds = [f"acli jira workitem comment create --key {match} --body-file {shlex.quote(str(draft))}"]
-        elif verdict == "regression" and match:
-            say = f"regression of previously resolved {match}{why}: reopen/comment on {match} or file a linked regression ticket."
-            cmds = [
-                "# Option A — comment on the previously resolved ticket (reopen in Jira if needed):",
-                f"acli jira workitem comment create --key {match} --body-file {shlex.quote(str(draft))}",
-                "# Option B — file a new regression bug linked to the resolved ticket:",
-                *_create_commands(b, owners, draft, folder.cfg, link_extra=match),
-            ]
-        elif verdict == "likely_duplicate" and match:
-            extra = f"; {md.one_line(doubt)}" if doubt else ""
-            say = (
-                f"Check before filing: likely duplicate of {match}{why}{extra}: "
-                "verify before running the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
-            )
-            cmds = _create_commands(b, owners, draft, folder.cfg)
-        else:
-            first = "Check Jira before filing (its duplicate check did not finish)" if _unfinished(folder, bid) else ""
-            first = "; ".join(x for x in (first, f"check it first ({md.one_line(doubt)})" if doubt else "") if x)
-            say = (
-                (f"{first[0].upper()}{first[1:]}, then file it" if first else "File it")
-                + ": run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
-            )
-            cmds = _create_commands(b, owners, draft, folder.cfg)
-    files = bug_draft.evidence(run_abs, b, folder.evidence)  # an empty file is nothing to attach
-    if files:
-        attach = " ".join(shlex.quote(str(run_abs / rel)) for rel, _ in files)
+        first = "Check Jira before filing (its duplicate check did not finish)" if bug.unfinished else ""
+        first = "; ".join(x for x in (first, f"check it first ({doubt})" if doubt else "") if x)
+        say = (
+            (f"{first[0].upper()}{first[1:]}, then file it" if first else "File it")
+            + ": run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
+        )
+        cmds = _create_commands(b, owners, draft, folder.cfg)
+    if bug.files:  # an empty file is nothing to attach
+        attach = " ".join(shlex.quote(str(run_abs / rel)) for rel, _ in bug.files)
         cmds.append(f"# attach (look at images and videos first): {attach}")
-    for rel, kind in files:
+    for rel, kind in bug.files:
         mb = -(-(run_abs / rel).stat().st_size // 2**20) if kind == "video" else 0  # rounded up
         if mb > VIDEO_ATTACH_MB:
             cmds.append(
@@ -561,7 +499,8 @@ def bug_entry(b, owners, here, level, folder: Folder):
     head = (
         f"{'#' * level} {bug_name(b, run_dir, plain=True)} ({md.one_line(severity(b) + (', ' + cls if cls else ''))})"
     )
-    found = results.bug_cases(b, folder.cases)  # the case that failed on it, and its AC
+    bug = standing(b, folder)
+    found = bug.cases  # the case that failed on it, and its AC
     where = [
         f"Page {md.one_line(b['route'])}" if b.get("route") else "",
         "found by "
@@ -571,7 +510,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"ticket {md.one_line(', '.join(owners))}" if owners and set(owners) - set(here) else "",
         "no ticket's verdict counts it" if here and not owners else "",
     ]
-    ev = bug_draft.evidence(run_dir, b, folder.evidence)
+    ev = bug.files
     of = lambda kind: next((rel for rel, k in ev if k == kind), "")
     named = run_folder.evidence_rel(Path(core.as_text(b.get("evidence"))).name)
     img = of("image") or (named if named in (rel for rel, _ in ev) else "")  # its own image, else the one it names
@@ -592,9 +531,9 @@ def bug_entry(b, owners, here, level, folder: Folder):
         md.cell(_repro_badge(bid, b, folder.audit, run_dir)),
     ]
     lines = [f"- {x}" for x in (" · ".join(x for x in where if x), " · ".join(x for x in files if x)) if x]
-    if jira_of(b, folder.states)[1] is None:
-        lines += _dup_lines(_dup_entry(folder, bid))
-    item, cmds = _filing(b, owners, folder, filing_doubt(b, folder))
+    if bug.standing not in ("filed here", "in Jira"):  # a duplicate search is for a bug Jira has not got
+        lines += _dup_lines(bug.check)
+    item, cmds = _filing(bug, owners, folder)
     lines += item
     return [head, *([bullets(lines)] if lines else []), *([_sh(cmds)] if cmds else [])]
 

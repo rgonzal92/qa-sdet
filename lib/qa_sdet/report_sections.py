@@ -27,7 +27,6 @@ from .report_blocks import (
     disp_id,
     env_parts,
     is_plain_screenshot,
-    jira_of,
     location_said,
     numbered,
     place,
@@ -35,6 +34,7 @@ from .report_blocks import (
     ran_as,
     sentence,
     severity,
+    standing,
     why_said,
 )
 
@@ -542,14 +542,17 @@ def _found_by(rep: Report, b):
 
 
 def _where(rep: Report, b):
-    """Where a bug was seen, the tests that found it and what Jira knows of it."""
-    found = _found_by(rep, b)
-    status, known = jira_of(b, rep.folder.states)
+    """Where a bug was seen, the tests that found it, a re-sighting's `seen before` and its Jira standing
+    (bug_standing) worded: a bug filed here or in Jira is `in Jira as` its key; any other standing is not said here."""
+    found, bug = _found_by(rep, b), standing(b, rep.folder)
+    key, status = bug.jira_key, bug.jira_status
     return [
         f"On {b['route']}" if b.get("route") else "",
         "found by " + _and([disp_id(c["id"]) for c in found]) if found else "",
-        "seen before" if not b.get("id") and core.given_hash(b.get("hash")) else "",
-        (f"in Jira as {known} ({status})" if status else f"in Jira as {known}") if known else "",
+        "seen before" if bug.seen_before else "",
+        (f"in Jira as {key} ({status})" if status else f"in Jira as {key}")
+        if bug.standing in ("filed here", "in Jira")
+        else "",
     ]
 
 

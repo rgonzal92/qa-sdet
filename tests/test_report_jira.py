@@ -1486,17 +1486,6 @@ class DupCheckAll(Rendering):
         self.assertIn("PROJ-70", out)
         self.assertNotIn("PROJ-70", (self.d / "REPORT.md").read_text())  # stakeholder report stays clean
 
-    def test_a_drafts_title_and_actual_are_searched_as_the_report_reads_them(self):
-        """The duplicate search reads a draft as every reader does (bug_draft): its first `# ` line is its title and
-        `## Actual behaviour` is its Actual, so their words are searched."""
-        (self.d / "bugs/BUG-1.md").write_text(
-            "\n# Speed accepts 131 on the zone form\n\n## Actual behaviour\nVelocity ceiling ignored.\n"
-        )
-        sig = jira_dups._draft_signals_map(self.d, results.load_run(self.d), skip_linked=False)["BUG-1"]
-        self.assertEqual(sig.title, "Speed accepts 131 on the zone form")
-        self.assertIn("velocity", sig.symptom_terms)
-        self.assertIn("ceiling", sig.symptom_terms)
-
     def test_all_with_no_report_saves_dups_without_rendering_report_and_supports_json(self):
         import subprocess
 

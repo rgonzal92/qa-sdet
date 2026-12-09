@@ -116,8 +116,8 @@ def oracle_issues(draft: bug_draft.Draft, plan, classification: str = ""):
     return out
 
 
-# how a problem begins that doubts what a bug rests on (its oracle, its run), not the form of its draft: REPORT.md
-# then says "Check before filing" (report_blocks.filing_doubt)
+# how a problem begins that doubts what a bug rests on (its oracle, its run), not the form of its draft: the handoff
+# then says "Check before filing" (the doubt that rides beside a Bug's Jira standing, bug_standing.Bug.doubt)
 DOUBTS = ("draft oracle", "draft case", "found on a page whose run")
 
 

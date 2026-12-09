@@ -190,14 +190,19 @@ def refile(con, h):
     con.execute("UPDATE bugs SET status='FILED' WHERE hash=? AND status IN ('FIXED', 'REGRESSED')", (h,))
 
 
-def linked_hashes(con):
-    """The hashes of the bugs memory has linked to a Jira key."""
-    return {str(r[0]) for r in con.execute("SELECT hash FROM bugs WHERE jira_key IS NOT NULL AND jira_key != ''")}
+@core.record
+class BugState:
+    """A bug as memory keeps it, as states reads it: what bug_standing decides a Bug's Jira standing from."""
+
+    status: str  # its Bug status: OPEN, FILED, FIXED, INVALID or REGRESSED
+    jira_key: str  # the Jira key memory links it to, as stored ('' for none): bug_standing counts a Jira key only
+    seen: frozenset[str]  # the run ids that sighted it
+    filed_runs: frozenset[str] | None  # the run ids that had when its Jira key was stored; None when memory stored none
+    draft_path: str  # its draft's path, as bug_draft.resolve stored it ('' for none)
 
 
-def states(con):
-    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None,
-    its draft's path)}."""
+def states(con: sqlite3.Connection) -> dict[str, BugState]:
+    """{hash: BugState} of every bug memory keeps."""
     seen: dict[str, set[str]] = {}
     for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
         seen.setdefault(h, set()).add(rid)
@@ -205,7 +210,16 @@ def states(con):
     q = "SELECT hash, status, jira_key, filed_runs, draft_path FROM bugs"
     if "filed_runs" not in {r[1] for r in con.execute("PRAGMA table_info(bugs)")}:
         q = "SELECT hash, status, jira_key, NULL, draft_path FROM bugs"
-    return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3]), r[4]) for r in con.execute(q)}
+    return {
+        r[0]: BugState(
+            status=str(r[1] or ""),
+            jira_key=str(r[2] or ""),
+            seen=frozenset(seen.get(r[0], ())),
+            filed_runs=_filed_runs(r[3]),
+            draft_path=str(r[4] or ""),
+        )
+        for r in con.execute(q)
+    }
 
 
 def _filed_runs(text):
@@ -232,7 +246,7 @@ def set_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: str 
         ) + "; give one hash"
     h = hits[0]
     with con:
-        if jira_key is not None:  # who had seen it when it was filed: a run after that saw it again (report.filed_here)
+        if jira_key is not None:  # who had seen it when it was filed: a run after that saw it again (bug_standing)
             seen = json.dumps(sorted({r[0] for r in con.execute("SELECT run_id FROM sightings WHERE hash=?", (h,))}))
             con.execute(
                 "UPDATE bugs SET status=?, filed_runs=CASE WHEN jira_key IS ? AND filed_runs IS NOT NULL "
