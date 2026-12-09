@@ -101,7 +101,7 @@ Not found: open the toolbar's overflow menu (`More`, `…`) before calling it mi
 Such a grid reuses row elements as you scroll, out of order: an order wrong only in the markup is no bug. Before judging a sort, read rows by their place on screen (the second line does it by hand):
 ```
 qa-mem probe rows '<css of a row>'
-playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('<css of a row>')].map(r => [r.getBoundingClientRect().top, r.textContent.trim().slice(0, 60)]).sort((a, b) => a[0] - b[0]).map(x => x[1]))"
+playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('<css of a row>')].filter(r => r.getClientRects().length).map(r => [r.getBoundingClientRect().top, r.textContent.trim().slice(0, 60)]).sort((a, b) => a[0] - b[0]).map(x => x[1]))"
 ```
 Its total is the range it prints (`41-60 of 65`): a row is missing only after a search or a scroll to it. Find a cell by its column attribute (`[col-id="speed"]`), never its place or `nth`.
 

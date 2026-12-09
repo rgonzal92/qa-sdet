@@ -501,9 +501,10 @@ CANARY_JS = (
     "![...e.children].some(c => c.textContent.includes(m))).slice(0, 5).map(e => ({tag: e.tagName, "
     "text: e.textContent.slice(0, 80), injected: e.querySelectorAll('b').length})))(__TEXT__)"
 )
-# a grid that draws only the rows in view moves its row elements: the order the user sees is their place on screen
+# a grid that draws only the rows in view moves its row elements: the order the user sees is their place on screen; a
+# row a filter hid (no box) is none the user sees
 ROWS_JS = (
-    "(css => [...document.querySelectorAll(css)].map(r => [r.getBoundingClientRect().top, "
+    "(css => [...document.querySelectorAll(css)].filter(r => r.getClientRects().length).map(r => [r.getBoundingClientRect().top, "
     "r.textContent.trim().slice(0, 60)]).sort((a, b) => a[0] - b[0]).map(x => x[1]).slice(0, 60))(__CSS__)"
 )
 

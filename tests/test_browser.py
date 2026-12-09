@@ -1271,6 +1271,15 @@ class PageProbe(BrowserBase):
         self.js("document.body.insertAdjacentHTML('beforeend', '<p>qa-sdet-canary <b>b</b></p>')")
         self.assertEqual(self.probe("canary", "qa-sdet-canary")["found"][0]["injected"], 1)
 
+    def test_rows_leave_out_the_rows_a_filter_hid(self):  # issue #234: a hidden row's top is 0, so it came first
+        self.open("/grid.html")
+        self.js(
+            "document.body.insertAdjacentHTML('beforeend', '<table style=\"margin-top:400px\"><tr class=frow><td>Bravo"
+            '</td></tr><tr class=frow style="display:none"><td>Zulu (filtered out)</td></tr><tr class=frow><td>'
+            "Charlie</td></tr></table>')"
+        )
+        self.assertEqual(self.probe("rows", ".frow")["rows"], ["Bravo", "Charlie"])
+
     def test_dark_reads_text_on_the_browsers_own_canvas(self):  # issue #243
         """A page that supports dark mode with `color-scheme: light dark` and no background of its own: the browser
         paints a dark canvas and light text, which is readable, and the page does not ignore dark mode."""
@@ -1756,6 +1765,7 @@ class Recipes(BrowserBase):
             f"document.body.insertAdjacentHTML('beforeend', `<div style='position:relative'>${{{rows}.join('')}}</div>`)"
         )
         self.assertEqual(self.js("[...document.querySelectorAll('.vrow')].map(r => r.textContent).join('')"), "CAB")
+        self.js("document.body.insertAdjacentHTML('beforeend', '<p class=vrow style=\"display:none\">Z</p>')")  # #234
         shown = self.recipe("A grid that draws only the rows in view", 1, **{"css of a row": ".vrow"})  # by hand
         self.assertEqual(json.loads(session.unwrap_raw(shown)), ["A", "B", "C"])
         code, out, err = cli("probe", "rows", ".vrow")  # the recipe's first line
