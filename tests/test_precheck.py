@@ -629,6 +629,29 @@ class GateClock(PrecheckEvidenceFixtures):
                 self.assertIn("a 5-min run from now", said(window, 14)[0])
         self.assertEqual(said("TBD", 23), [])  # a placeholder is the approval refusal's: never read as a window
 
+    def test_a_window_with_a_zone_the_gate_cannot_read_is_refused(self):
+        """#174: `EST` was ignored, so the window was read in the agency zone: at 14:05 Chicago (the window closed at
+        13:10 there) it ran, and inside it it was refused. Now it reads as no window; `UTC+1` reads as an offset."""
+        self.config(
+            app="demo", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], timezone="America/Chicago"
+        )
+        run = self._make_run("PROJ-925-zone", _ticket_plan([{}]))
+        said = lambda window, h, m: [
+            i.text
+            for i in precheck.time_refusals(
+                _ticket_plan([{}], items=[{**REBOOT, "parameters": {"window": window}}]),
+                run,
+                ["TC-1"],
+                now=datetime(2026, 12, 10, h, m, tzinfo=UTC),
+            )
+        ]
+        for h, m in ((20, 5), (19, 5)):  # 14:05 and 13:05 Chicago
+            (got,) = said("2026-12-10 14:00-14:10 EST", h, m)
+            self.assertIn("can't be read", got)
+            self.assertIn("IANA zone", got)
+        self.assertEqual(said("2026-12-10 14:00-14:10 UTC+1", 13, 5), [])
+        self.assertIn("has ended", said("2026-12-10 14:00-14:10 UTC+1", 14, 5)[0])
+
     def test_an_operational_action_is_on_the_clock_under_time_rules(self):
         """The live-effect words missed `Reboot device ...` and `Push firmware to receiver ...`: with no window
         parameter they ran by day under a night-only rule. Under time rules every approved operational item but a

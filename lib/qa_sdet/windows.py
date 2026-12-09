@@ -7,7 +7,7 @@ function that needs the clock is given it, and nothing here reads a file. Import
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 from . import core, safety_rules, workspace
 
@@ -24,6 +24,7 @@ DEFAULT_WINDOW_MINUTES = SINGLE_ACTION_WINDOW_MINUTES
 MIN_WINDOW_MINUTES = 5  # floor below which even a prepared live run will likely run out before teardown
 WINDOW_STEP_MINUTES = 5  # round proposed window starts to clean 5-minute marks
 WINDOW_LEAD_MIN = 2  # minimum lead minutes from now before a proposed window starts
+_HORIZON_DAYS = 8  # the days from now the solver tries
 
 _IANA_TZ_RE = re.compile(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)*")
 _DIRECT_LIVE_EFFECT_RE = re.compile(
@@ -76,26 +77,44 @@ _WINDOW_PARAM_RE = re.compile(
     r"\b(?:window|time[_ -]?window|approved[_ -]?window|time[_ -]?slot|slot|time[_ -]?interval|schedule[_ -]?window)\b",
     re.I,
 )
+# a zone written as an offset: `Z`, `UTC`, `GMT`, `UTC+1`, `GMT-05:00`, `+01:00` (found by the audit, #174: `UTC+1`
+# was read as UTC); `_OFFSET_PARTS_RE` reads one
+_OFFSET = r"(?:Z|UTC|GMT)(?:\s*[+-]\d{1,2}(?::?\d{2})?)?(?![\w:])|[+-]\d{2}:?\d{2}(?![\w:])"
+_OFFSET_PARTS_RE = re.compile(r"(?:Z|UTC|GMT)?\s*(?:([+-])(\d{1,2})(?::?(\d{2}))?)?", re.I)
+_UTC_WORD = r"\s+(?:UTC|GMT)(?:\s*[+-]\d{1,2}(?::?\d{2})?)?(?![\w:])"
 _ISO_TS_RE = re.compile(
     r"(\d{4}-\d{2}-\d{2})(?:T(\d{1,2}:\d{2}(?::\d{2})?)(Z|[+-]\d{2}:?\d{2})?"
-    r"| (\d{1,2}:\d{2}:\d{2})(Z|\s+UTC|[+-]\d{2}:?\d{2})?"
-    r"| (\d{1,2}:\d{2})(Z|\s+UTC|\+\d{2}:?\d{2})?)",
+    rf"| (\d{{1,2}}:\d{{2}}:\d{{2}})(Z|{_UTC_WORD}|[+-]\d{{2}}:?\d{{2}})?"
+    rf"| (\d{{1,2}}:\d{{2}})(Z|{_UTC_WORD}|\+\d{{2}}:?\d{{2}})?)",
     re.I,
 )
 _ISO_SEP_RE = re.compile(r"^(?:to|through|until|and|[-–—/]|[.]{2})$", re.I)
-_TRAILING_OFFSET_RE = re.compile(r"^\s*(Z|UTC|[+-]\d{2}:?\d{2})(?![:\d])", re.I)
+# what may follow a window's clock range: an offset, a label zone in brackets after it (`-06:00 (America/Chicago)`,
+# the solver's own), or an IANA zone with its area (`America/Chicago`)
+_IANA_AREA = r"[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)+"
+_ZONE_AFTER_RE = re.compile(
+    rf"\s*(?:(?P<off>{_OFFSET})(?:\s*\(\s*{_IANA_AREA}\s*\))?|\(\s*(?P<bzone>{_IANA_AREA})\s*\)|(?P<zone>{_IANA_AREA}))",
+    re.I,
+)
+_WORD_AFTER_RE = re.compile(r"\s*\(?\s*(?:[A-Za-z]|[+-]\d)")  # a word, a bracketed one, or an offset it can't read
 _DATE_CLOCK_RANGE_RE = re.compile(
-    r"(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2})\s*(?:to|[-–—]|through)\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?",
+    r"(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2})\s*(?:to|[-–—]|through)\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}:\d{2})"
+    rf"\s*({_OFFSET})?",
     re.I,
 )
 _CLOCK_RANGE_RE = re.compile(
-    r"\b(\d{1,2}:\d{2})\s*(?:to|[-–—]|through)\s*(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?\b",
+    rf"\b(\d{{1,2}}:\d{{2}})\s*(?:to|[-–—]|through)\s*(\d{{1,2}}:\d{{2}})\s*({_OFFSET})?\b",
     re.I,
 )
+# a busy time's recurrence (`runs daily at 14:00`): read as busy every day (_extract_busy)
+_RECURS = r"(?:daily|nightly|every\s+(?:day|night|weekday)|each\s+(?:day|night)|on\s+weekdays)"
 _SINGLE_DUE_RE = re.compile(
-    r"\b(?:due|scheduled|fires?|runs?|starts?|executes?|triggers?)\s+(?:at\s+)?(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?\b",
+    rf"\b(?:due|scheduled|fires?|runs?|starts?|executes?|triggers?)\s+(?:{_RECURS}\s+)?(?:at\s+)?(\d{{1,2}}:\d{{2}})"
+    rf"\s*({_OFFSET})?\b",
     re.I,
 )
+_SINGLE_CLOCK_RE = re.compile(rf"(?:\b(\d{{4}}-\d{{2}}-\d{{2}})[T ])?\b(\d{{1,2}}:\d{{2}})\s*({_OFFSET})?", re.I)
+_TWELVE_HOUR_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b\.?", re.I)
 # a day parse_window can't anchor: a relative word, a weekday or a date in another form than YYYY-MM-DD (found by the
 # audit: `tomorrow 14:00-14:10` and `12/10/2026 02:00-02:10` read as today's clock range); read only with no ISO date
 _OTHER_DAY_RE = re.compile(
@@ -189,29 +208,31 @@ def load_zone(name: str) -> ZoneInfo | None:
         return None
 
 
-def _trailing_zone(tail: str, default_tz: tzinfo) -> tzinfo:
-    if (m := re.match(r"^\s*\(?([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)+)\)?", tail)) and (zi := load_zone(m.group(1))):
+def _zone_after(tail: str, default_tz: tzinfo, strict: bool) -> tzinfo | None:
+    """The zone the text right after a clock range names (`tail`): an offset (_OFFSET), an IANA zone with its area, or
+    none (`default_tz`). `strict`, an approved window's: a word there that is neither (`EST`, `Eastern`, `(Chicago
+    time)`) makes it unreadable, None (found by the audit, #174: such a word was dropped and the window read in the
+    agency's zone); else, a busy time's, that word is no zone and the default stands."""
+    zi: tzinfo | None = None
+    if m := _ZONE_AFTER_RE.match(tail):
+        zi = _offset_tz(m.group("off")) if m.group("off") else load_zone(m.group("bzone") or m.group("zone"))
+    if zi is not None:
         return zi
-    return default_tz
+    return None if strict and _WORD_AFTER_RE.match(tail) else default_tz
 
 
-def _trailing_tz(tail: str, default_tz: tzinfo) -> tzinfo:
-    if m := _TRAILING_OFFSET_RE.match(tail):
-        return _tz_from_token(m.group(1), default_tz)
-    return _trailing_zone(tail, default_tz)
-
-
-def _tz_from_token(tok: str | None, default_tz):
-    if not tok:
-        return default_tz
-    u = tok.strip().upper()
-    if u in ("Z", "UTC"):
+def _offset_tz(tok: str | None) -> tzinfo | None:
+    """The zone an offset token names (`Z`, `UTC`, `GMT+1`, `UTC-05:00`, `+0100`), or None: no token, or an offset
+    past ±14:59."""
+    m = _OFFSET_PARTS_RE.fullmatch(workspace.flat(tok)) if tok else None
+    if not m:
+        return None
+    if not m.group(1):
         return UTC
-    raw = u if ":" in u else f"{u[:3]}:{u[3:]}"
-    try:
-        return datetime.fromisoformat(f"2000-01-01T00:00{raw}").tzinfo or default_tz
-    except ValueError:
-        return default_tz
+    hours, minutes = int(m.group(2)), int(m.group(3) or 0)
+    if hours > 14 or minutes > 59:
+        return None
+    return timezone((-1 if m.group(1) == "-" else 1) * timedelta(hours=hours, minutes=minutes))
 
 
 def is_immediate_run(text: str) -> bool:
@@ -229,28 +250,33 @@ def parse_window(text: str, ref_now: datetime) -> tuple[datetime, datetime] | No
     s = workspace.flat(text)
     if _AM_PM_RE.search(s) or (not _ISO_DATE_RE.search(s) and _OTHER_DAY_RE.search(s)):
         return None
-    return _read_window(s, ref_now, dated=True)
+    return _read_window(s, ref_now, strict=True)
 
 
-def _read_window(text: str, ref_now: datetime, *, dated: bool = False) -> tuple[datetime, datetime] | None:
-    """parse_window's reading of `text`, which a busy time the precheck saw keeps whole (_extract_busy: a range read
-    as today's keeps the solver clear of it). `dated`: a date with no clock range beside it reads as none."""
+def _read_window(text: str, ref_now: datetime, *, strict: bool = False) -> tuple[datetime, datetime] | None:
+    """parse_window's reading of `text`, and a busy time's the precheck saw (_extract_busy), read leniently: a word
+    after its clock range is no zone, and its day aside, a range is read as today's (the solver repeats an undated one
+    on every day). `strict`, an approved window's: a date with no clock range beside it, or a word after the range that
+    names no zone it can read, makes it none."""
     s = workspace.flat(text)
     if not s:
         return None
     base_tz = ref_now.tzinfo or UTC
+    zone = lambda tok, tail: _offset_tz(tok) if tok else _zone_after(tail, base_tz, strict)
     isos = list(_ISO_TS_RE.finditer(s))
     if len(isos) >= 2 and _ISO_SEP_RE.fullmatch(s[isos[0].end() : isos[1].start()].strip()):
         m1, m2 = isos[0], isos[1]
         tz1 = m1.group(3) or m1.group(5) or m1.group(7)
         tz2 = m2.group(3) or m2.group(5) or m2.group(7)
-        fallback_tz = _tz_from_token(tz2 or tz1, _trailing_tz(s[m2.end() :], base_tz))
+        if (fallback_tz := zone(tz2 or tz1, s[m2.end() :])) is None:
+            return None
         pts: list[datetime] = []
         for iso_m in (m1, m2):
             d_s = iso_m.group(1)
             t_s = iso_m.group(2) or iso_m.group(4) or iso_m.group(6)
             tz_tok = iso_m.group(3) or iso_m.group(5) or iso_m.group(7)
-            tz = _tz_from_token(tz_tok, fallback_tz)
+            if (tz := _offset_tz(tz_tok) if tz_tok else fallback_tz) is None:
+                return None
             parts = [int(p) for p in t_s.split(":")]
             try:
                 y, mo, da = map(int, d_s.split("-"))
@@ -266,7 +292,8 @@ def _read_window(text: str, ref_now: datetime, *, dated: bool = False) -> tuple[
         d1, t1, d2, t2, tz_tok = m.groups()
         hm1, hm2 = safety_rules.clock_hm(t1), safety_rules.clock_hm(t2)
         if hm1 and hm2:
-            tz = _tz_from_token(tz_tok, base_tz) if tz_tok else _trailing_zone(s[m.end() :], base_tz)
+            if (tz := zone(tz_tok, s[m.end() :])) is None:
+                return None
             try:
                 y1, mo1, da1 = map(int, d1.split("-"))
                 y2, mo2, da2 = map(int, (d2 or d1).split("-"))
@@ -279,13 +306,14 @@ def _read_window(text: str, ref_now: datetime, *, dated: bool = False) -> tuple[
                 return start.astimezone(UTC), end.astimezone(UTC)
             except ValueError:
                 return None
-    if dated and _ISO_DATE_RE.search(s):
+    if strict and _ISO_DATE_RE.search(s):
         return None
     if m := _CLOCK_RANGE_RE.search(s):
         t1, t2, tz_tok = m.groups()
         hm1, hm2 = safety_rules.clock_hm(t1), safety_rules.clock_hm(t2)
         if hm1 and hm2:
-            tz = _tz_from_token(tz_tok, base_tz) if tz_tok else _trailing_zone(s[m.end() :], base_tz)
+            if (tz := zone(tz_tok, s[m.end() :])) is None:
+                return None
             local_now = ref_now.astimezone(tz)
             start = local_now.replace(hour=hm1[0], minute=hm1[1], second=0, microsecond=0)
             end = local_now.replace(hour=hm2[0], minute=hm2[1], second=0, microsecond=0)
@@ -329,54 +357,89 @@ def _round_up_step(dt: datetime, step: int = WINDOW_STEP_MINUTES) -> datetime:
     return base_u.astimezone(tz)
 
 
+def _to_24h(text: str) -> str:
+    """`text` with each 12-hour clock written as a 24-hour one (`2:00 PM` -> `14:00`): a busy time's (found by the
+    audit, #175: `2:00 PM-2:30 PM` was read as 02:00)."""
+
+    def hm(m: re.Match[str]) -> str:
+        hour, minute = int(m.group(1)), int(m.group(2) or 0)
+        if not 1 <= hour <= 12 or minute > 59:
+            return m.group(0)
+        return f"{hour % 12 + (12 if m.group(3).lower() == 'p' else 0):02d}:{minute:02d}"
+
+    return _TWELVE_HOUR_RE.sub(hm, text)
+
+
 def _parse_single_clock(
     text: str, ref_now: datetime, dur_min: int = DEFAULT_WINDOW_MINUTES
 ) -> tuple[datetime, datetime] | None:
-    m = re.search(r"\b(\d{1,2}:\d{2})\s*(Z|UTC|[+-]\d{2}:?\d{2})?\b", text, re.I)
-    if not m:
+    """A busy time named by one clock (`due at 14:00`, `2026-12-10 14:00`): `dur_min` from it, on its date when it
+    names one, else today."""
+    m = _SINGLE_CLOCK_RE.search(text)
+    hm = safety_rules.clock_hm(m.group(2)) if m else None
+    if not m or not hm:
         return None
-    hm = safety_rules.clock_hm(m.group(1))
-    if not hm:
-        return None
-    tz = _tz_from_token(m.group(2), ref_now.tzinfo or UTC)
-    local_now = ref_now.astimezone(tz)
-    start = local_now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0).astimezone(UTC)
+    tz = _offset_tz(m.group(3)) or ref_now.tzinfo or UTC
+    if m.group(1):
+        try:
+            y, mo, da = map(int, m.group(1).split("-"))
+            start = datetime(y, mo, da, hm[0], hm[1], tzinfo=tz).astimezone(UTC)
+        except ValueError:
+            return None
+    else:
+        start = ref_now.astimezone(tz).replace(hour=hm[0], minute=hm[1], second=0, microsecond=0).astimezone(UTC)
     return start, start + timedelta(minutes=dur_min)
 
 
-def _extract_busy(seen: Sequence[Seen], ref_now: datetime) -> tuple[str, list[tuple[datetime, datetime]]]:
-    """Return `(always_reason, busy_utc_intervals)` from structured `busy` and fallback `observed`."""
-    intervals: list[tuple[datetime, datetime]] = []
+@core.record
+class _Busy:
+    """The busy times the prechecks saw, as the solver keeps clear of them (_extract_busy)."""
+
+    always: str  # why no window is possible (an always-due task), '' for none
+    intervals: list[tuple[datetime, datetime]]  # each busy time in UTC, an undated one on every day the solver tries
+    unread: list[str]  # each recorded `--busy` entry no time could be read from
+
+
+def _within(m: re.Match[str], spans: list[tuple[int, int]]) -> bool:
+    return any(a <= m.start() and m.end() <= b for a, b in spans)
+
+
+def _extract_busy(seen: Sequence[Seen], ref_now: datetime) -> _Busy:
+    """The busy times of the structured `busy` entries and the `observed` text, a 12-hour clock read as one. A busy time
+    with no date (`14:00-14:20`, `tomorrow 14:00-14:20`, `14:00-14:20 daily`, `runs daily at 14:00`) is busy at that
+    time on every day the solver considers (found by the audit, #175: read as today's alone, the solver proposed
+    tomorrow's window on top of it)."""
+    found: list[tuple[tuple[datetime, datetime], bool]] = []  # each with whether its text names its date
+    unread: list[str] = []
     for res in seen:
-        for entry in res.busy:
+        for raw in res.busy:
+            entry = _to_24h(raw)
             if _ALWAYS_BUSY_RE.search(entry):
-                return (res.observed or entry), []
-            if win := _read_window(entry, ref_now):
-                intervals.append(win)
-            elif single := _parse_single_clock(entry, ref_now):
-                intervals.append(single)
-        obs = res.observed
+                return _Busy(res.observed or raw, [], [])
+            if win := _read_window(entry, ref_now) or _parse_single_clock(entry, ref_now):
+                found.append((win, bool(_ISO_DATE_RE.search(entry))))
+            else:
+                unread.append(raw)
+        obs = _to_24h(res.observed)
         if obs and _ALWAYS_BUSY_RE.search(obs):
-            return obs, []
-        if obs:
-            spans: list[tuple[int, int]] = []
-            for m in _DATE_CLOCK_RANGE_RE.finditer(obs):
-                if win := _read_window(m.group(0), ref_now):
-                    intervals.append(win)
+            return _Busy(res.observed, [], [])
+        spans: list[tuple[int, int]] = []  # the text a busy time was read from: a shorter match inside it is none
+        for pattern, dated in ((_DATE_CLOCK_RANGE_RE, True), (_CLOCK_RANGE_RE, False)):
+            for m in pattern.finditer(obs):
+                if not _within(m, spans) and (win := _read_window(m.group(0), ref_now)):
+                    found.append((win, dated))
                     spans.append(m.span())
-            for m in _CLOCK_RANGE_RE.finditer(obs):
-                if any(a <= m.start() and m.end() <= b for a, b in spans):
-                    continue
-                if win := _read_window(m.group(0), ref_now):
-                    intervals.append(win)
-                    spans.append(m.span())
-            for m in _SINGLE_DUE_RE.finditer(obs):
-                if any(a <= m.start() and m.end() <= b for a, b in spans):
-                    continue
-                if single := _parse_single_clock(m.group(0), ref_now):
-                    intervals.append(single)
-    intervals.sort()
-    return "", intervals
+        for m in _SINGLE_DUE_RE.finditer(obs):
+            if not _within(m, spans) and (single := _parse_single_clock(m.group(0), ref_now)):
+                found.append((single, False))
+    local = ref_now.tzinfo or UTC
+    every_day = lambda t, n: (t.astimezone(local) + timedelta(days=n)).astimezone(UTC)  # the same clock, day n
+    intervals = [
+        (every_day(s, n), every_day(e, n)) if n else (s, e)
+        for (s, e), dated in found
+        for n in ((0,) if dated else range(-1, _HORIZON_DAYS + 1))
+    ]
+    return _Busy("", sorted(intervals), unread)
 
 
 def _tz_label(dt: datetime) -> str:
@@ -467,16 +530,20 @@ def compute_window(
         ref_now = ref_now.astimezone(zi)
     local_tz = ref_now.tzinfo or UTC
     local_now = ref_now.astimezone(local_tz)
-    always_reason, busy = _extract_busy(seen, ref_now)
-    if always_reason:
-        return None, f"no window possible: {always_reason}"
+    seen_busy = _extract_busy(seen, ref_now)
+    if seen_busy.always:
+        return None, f"no window possible: {seen_busy.always}"
+    busy = seen_busy.intervals
+    unread = "".join(
+        f"; could not read the busy time '{core.short(u, 80)}': check it is clear" for u in seen_busy.unread
+    )
 
     wr = safety_rules.parse(rules).window
     dur_min = rule_minutes(wr, duration_min or DEFAULT_WINDOW_MINUTES)
     dur = timedelta(minutes=dur_min)
 
     cand = _round_up_step((local_now.astimezone(UTC) + timedelta(minutes=WINDOW_LEAD_MIN)).astimezone(local_tz))
-    horizon_utc = local_now.astimezone(UTC) + timedelta(days=8)
+    horizon_utc = local_now.astimezone(UTC) + timedelta(days=_HORIZON_DAYS)
     for _ in range(512):
         cand_utc = cand.astimezone(UTC)
         if cand_utc >= horizon_utc:
@@ -557,5 +624,5 @@ def compute_window(
             why += f" (respects qa-rules.md: {'; '.join(notes)})"
         if dur_min < MIN_WINDOW_MINUTES:
             why += f"; warning: {dur_min} min is under the {MIN_WINDOW_MINUTES}-min realistic explorer runtime and will likely run out"
-        return _fmt_window(cand, end_local), why
-    return None, "no window possible: busy or blackout intervals cover every allowed slot"
+        return _fmt_window(cand, end_local), why + unread
+    return None, "no window possible: busy or blackout intervals cover every allowed slot" + unread

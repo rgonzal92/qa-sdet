@@ -674,14 +674,15 @@ def _clock_said(
     item: approvals.ApprovalItem, cases: list[JsonObj], wr: safety_rules.WindowRules, ref_now: datetime
 ) -> str:
     """Why a timed item (_timed) can't run now, or '': its approved window not open yet, ended, against the time rules
-    or one this check can't read (a day it can't anchor: windows.parse_window); with no window but a run from now
-    (resolution_plans' own `immediate ...` texts, windows.is_immediate_run, among them), that run for the task's
-    minutes (`cases`, the dispatch's cases it covers) against the time rules."""
+    or one this check can't read (a day it can't anchor, a zone it can't read: windows.parse_window); with no window
+    but a run from now (resolution_plans' own `immediate ...` texts, windows.is_immediate_run, among them), that run
+    for the task's minutes (`cases`, the dispatch's cases it covers) against the time rules."""
     raws = [v for k, v in item.parameters.items() if windows.is_window_param(k) and not approvals.is_placeholder(v)]
     if unread := [v for v in raws if not windows.parse_window(v, ref_now) and not windows.is_immediate_run(v)]:
         return (
-            f"its approved window ({unread[0]}) can't be read as a date and a clock range: write it as "
-            "`YYYY-MM-DD HH:MM-HH:MM <zone>`"
+            f"its approved window ({unread[0]}) can't be read as a date, a clock range and its zone: write it as "
+            "`YYYY-MM-DD HH:MM-HH:MM <zone>`, the zone an IANA zone (America/Chicago) or an offset (UTC, UTC+1, "
+            "-06:00), never an abbreviation (EST)"
         )
     spans = [(w, v) for v in raws if (w := windows.parse_window(v, ref_now))]
     for (start, end), raw in spans:

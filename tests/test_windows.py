@@ -261,6 +261,71 @@ class Solver(unittest.TestCase):
         seen = [windows.Seen(busy=("tomorrow 10:00-10:30",), observed="busy")]
         self.assertEqual(windows.compute_window(seen, now=ref)[0], "2026-12-09 10:30-10:35 UTC")
 
+    def test_a_window_s_zone_is_read_or_the_window_is_none(self):
+        """#174: a zone abbreviation (`EST`) was ignored and read in the agency zone, `UTC+1` read as UTC: the gate ran
+        a timed action outside its window. A word after the clock range that is neither an IANA zone nor an offset
+        makes the window unreadable; `UTC+N` and `GMT+N` are offsets."""
+        from zoneinfo import ZoneInfo
+
+        ref = datetime(2026, 12, 9, 12, 0, tzinfo=ZoneInfo("America/Chicago"))
+        utc = lambda h, m, d=10: datetime(2026, 12, d, h, m, tzinfo=UTC)
+        for text in (
+            "2026-12-10 14:00-14:10 EST",
+            "2026-12-10 14:00-14:10 CST",
+            "2026-12-10 14:00-14:10 ET",
+            "2026-12-10 14:00-14:10 Eastern",
+            "2026-12-10 14:00-14:10 (Chicago time)",
+            "2026-12-10 14:00-14:10 Not/A_Zone",
+            "2026-12-10 14:00 to 2026-12-10 14:10 EST",
+        ):
+            self.assertIsNone(windows.parse_window(text, ref), text)
+        for text, want in (
+            ("2026-12-10 14:00-14:10 UTC+1", (utc(13, 0), utc(13, 10))),
+            ("2026-12-10 14:00-14:10 GMT+1", (utc(13, 0), utc(13, 10))),
+            ("2026-12-10 14:00-14:10 UTC+01:00", (utc(13, 0), utc(13, 10))),
+            ("2026-12-10 14:00-14:10 UTC-5", (utc(19, 0), utc(19, 10))),
+            ("2026-12-10 14:00-14:10 UTC +05:30", (utc(8, 30), utc(8, 40))),
+            ("2026-12-10 14:00-14:10 GMT", (utc(14, 0), utc(14, 10))),
+            ("2026-12-10 14:00-14:10 America/New_York", (utc(19, 0), utc(19, 10))),
+            ("2026-12-10 14:00-14:10 (America/New_York)", (utc(19, 0), utc(19, 10))),
+            ("2026-12-10 14:00-14:10", (utc(20, 0), utc(20, 10))),  # no zone: the agency's
+            ("2026-12-10 14:00-14:10; approved by the user", (utc(20, 0), utc(20, 10))),
+            ("2026-12-10 14:00 to 2026-12-10 14:10 UTC+1", (utc(13, 0), utc(13, 10))),
+            ("14:00-14:10 UTC+1", (utc(13, 0, 9), utc(13, 10, 9))),
+        ):
+            self.assertEqual(windows.parse_window(text, ref), want, text)
+        # the solver's own texts still read back
+        win, _ = windows.compute_window([], now=ref, tz="Europe/London")
+        self.assertEqual(win, "2026-12-09 18:05-18:10 UTC (Europe/London)")
+        self.assertEqual(windows.parse_window(win, ref), (utc(18, 5, 9), utc(18, 10, 9)))
+
+    def test_busy_times_in_any_form_keep_the_solver_clear(self):
+        """#175: a busy time written with a 12-hour clock, as a dated single time, with a relative word or as recurring
+        was read as another time, and the solver proposed a window on top of it. An undated busy time is busy on every
+        day the solver considers; one it can't read is said in its reason."""
+        from zoneinfo import ZoneInfo
+
+        chi = ZoneInfo("America/Chicago")
+        at = lambda h, m: datetime(2026, 12, 9, h, m, tzinfo=chi)
+        seen = lambda *busy, observed="busy": [windows.Seen(busy=busy, observed=observed)]
+        win, why = windows.compute_window(seen("2:00 PM-2:30 PM"), now=at(13, 58))
+        self.assertEqual(win, "2026-12-09 14:30-14:35 -06:00 (America/Chicago)", why)
+        rules = "- Live commands only between 14:00 and 14:30"
+        for busy, observed, want in (
+            (("2026-12-10 14:00",), "busy", "14:05-14:10"),
+            (("tomorrow 14:00-14:20",), "busy", "14:20-14:25"),
+            (("14:00-14:20 daily",), "busy", "14:20-14:25"),
+            ((), "a scheduled task runs daily at 14:00", "14:05-14:10"),
+            (("2:00 pm-2:20 pm",), "busy", "14:20-14:25"),
+            (("2026-12-10 14:00-14:20",), "busy", "14:20-14:25"),
+        ):
+            with self.subTest(busy=busy, observed=observed):
+                win, why = windows.compute_window(seen(*busy, observed=observed), rules, now=at(15, 0))
+                self.assertEqual(win, f"2026-12-10 {want} -06:00 (America/Chicago)", why)
+        win, why = windows.compute_window(seen("sometime after lunch"), now=at(9, 0))
+        self.assertEqual(win, "2026-12-09 09:05-09:10 -06:00 (America/Chicago)")
+        self.assertIn("could not read the busy time 'sometime after lunch'", why)
+
     def test_a_window_s_length_is_the_time_that_passes(self):
         """#179: a window's length was measured on the wall clock, so across a daylight-saving change the gate refused
         the solver's own window, and a 120-minute window passed `at most 60 minutes`."""
