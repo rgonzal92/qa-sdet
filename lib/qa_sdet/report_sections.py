@@ -84,6 +84,7 @@ class Report:
     run_abs: Path  # the folder's absolute path, for the commands the handoff prints
     warnings: list[str]  # what could not be read or made sense of in the folder
     unread: list[str]  # the run files that could not be read
+    lost: str  # the ticket of the folder whose plan.json can't be read (results' `lost`): Blocked, no verdict
     prior_all: list[JsonObj]  # passes from an earlier build not re-run here, each with its `build` and `prior`
     questions: list[results.Question]  # every question entry, as results decided their ids, ranks and tickets
     reasons: list[results.Reason]  # what leaves the folder's result unsure, its caveats among them (results decided)
@@ -232,12 +233,12 @@ def explore_outcome(rep: Report):
 
 def folder_outcome(rep: Report):
     """The folder's QA Status or Outcome: its one ticket's QA Status, the worst of several tickets', an exploration's
-    Outcome; while nothing has run, `Not planned yet` (an analysis) or `Not tested yet`."""
+    Outcome, Blocked for a ticket folder whose plan.json can't be read; while nothing has run, `Not planned yet` (an analysis) or `Not tested yet`."""
     if unrun(rep):
         return NOT_PLANNED_YET if rep.kind == "analysis" else NOT_TESTED_YET
     if rep.tickets:
         return min((rep.info[t["key"]].verdict.qa_status for t in rep.tickets), key=QA_STATUSES.index)
-    return explore_outcome(rep)
+    return "Blocked" if rep.lost else explore_outcome(rep)  # as the inbox and the index say it (results.ticket_state)
 
 
 def reason_ids(rep: Report, kind):
@@ -337,6 +338,9 @@ def _needed(rep: Report):
         out += [f"Add a test for {place(x.entry)}." for x in rep.impact.uncovered]
         return out
     out = []
+    if rep.lost:
+        plan = run_folder.plan(rep.folder.run_dir).relative_to(rep.folder.run_dir)
+        out.append(f"Restore or fix {plan}: it could not be read, so {rep.lost} has no verdict.")
     keys = {t["key"] for t in rep.tickets}
     for b, owners in zip(rep.folder.bugs, rep.owners, strict=True):
         if keys and not keys & set(owners):  # a bug no ticket of the folder owns asks nothing of its sign-off

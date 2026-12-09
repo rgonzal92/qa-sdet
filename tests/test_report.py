@@ -600,6 +600,30 @@ class Report(Base):
         self.assertIn("PROJ-1 ⛔ BLOCKED", row_of())
         self.assertNotIn("COMPLETED", row_of())
 
+    def test_a_ticket_folder_whose_plan_cant_be_read_is_blocked_in_report_md_too(self):
+        """No verdict can be made for its ticket: REPORT.md says Blocked whatever its cases did, as the inbox and the
+        index do, and says what to restore."""
+        for name, first, was in (("PROJ-1", "PASS", "Passed"), ("PROJ-2-incident-list", "FAIL", "Failed")):
+            run = {**RUN_FORM, "cases": [{"id": "TC-1", "status": first}, {"id": "TC-2", "status": "PASS"}]}
+            d = self.rundir(name, plan=PLAN, runs=[("form", run)])
+            run_folder.plan(d).write_text('{"kind": "ticket", "tickets": [')
+            report.write_report(d)
+            r = (d / "REPORT.md").read_text()
+            key = name[:6]
+            self.assertIn("**Blocked** · ", r, name)
+            self.assertNotIn(f"**{was}**", r, name)
+            self.assertIn(
+                f"1. Restore or fix .data/plan.json: it could not be read, so {key} has no verdict.",
+                section(r, "What to do next"),
+            )
+            self.assertIn(f"{key} ⛔ BLOCKED", (self.proj / "qa-out/README.md").read_text())
+
+    def test_an_exploration_whose_plan_cant_be_read_keeps_its_runs_outcome(self):
+        d = self.rundir("2026-11-23-form", plan=PLAN, runs=[("form", RUN_FORM)])
+        run_folder.plan(d).write_text("[]")
+        report.write_report(d)
+        self.assertNotIn("**Blocked**", (d / "REPORT.md").read_text())
+
     def test_a_ticket_folder_named_by_its_title_is_its_tickets_in_the_index(self):
         """qa-out/<KEY>-<slug>/ is read as the ticket's folder, like qa-out/<KEY>/: a plan that can't be read is that
         ticket's BLOCKED, and its row links the folder by its name."""

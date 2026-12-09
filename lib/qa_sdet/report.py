@@ -551,6 +551,7 @@ def _gather(run_dir: Path, cfg: JsonObj, got: Judged, releases: object = None) -
         run_abs=run_dir.resolve(),
         warnings=warnings,
         unread=list(d.unread),
+        lost=fr.lost,
         prior_all=fr.prior,
         questions=fr.questions,
         reasons=fr.reasons,
