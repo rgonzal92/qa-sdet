@@ -229,6 +229,33 @@ class Proposals(Base):
         self.assertIn("Out of scope: AC-1:", rendered)
         self.assertIn("Schedules, Device group: left out:", rendered)
 
+    def test_a_plan_that_needs_no_free_time_still_keeps_to_the_time_rules(self):
+        """Found by the audit: with a night-only rule and every night busy, the recommended plan paused the task and ran
+        "immediately", by day, and the dispatch gate refused it. Under time rules it takes the earliest time they
+        allow, as a window the gate checks; with none, it still runs at once."""
+        apr = {"id": "APR-1", "kind": "operational", "summary": "Send a reboot command to Device-101",
+               "target": "Device-101", "cases": ["TC-1"], "parameters": {"window": ""}, "status": "pending"}  # fmt: skip
+        plan = _ticket_plan(
+            [{"live_checks": [{"route": "/devices", "check": "Device-101 schedules", "expect": "0 tasks due"}]}],
+            items=[apr],
+            reviewed=False,
+        )
+        run = self._make_run("PROJ-912-night", plan)
+        now = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
+        nights = [f"2026-12-{d:02d} 21:55 to 2026-12-{d + 1:02d} 05:05 UTC" for d in range(8, 19)]
+        self._fail(run, "Nightly sync runs on Device-101 every night", busy=nights)
+        _pin_checked_at(run, "2026-12-09T13:55:00Z")
+        night = "- Live device commands only between 22:00 and 05:00."
+        b = _json(resolution_plans.propose(plan, run, now=now, rules=night, tz="UTC"))[0]
+        self.assertFalse(b["window_possible"])
+        p1 = b["plans"][0]
+        self.assertEqual(p1["window"], "2026-12-09 22:00-22:05 UTC")
+        self.assertEqual(p1["approval_patch"]["parameters"]["window"], "2026-12-09 22:00-22:05 UTC")
+        self.assertIn("Pause the blocking task", p1["summary"])
+        b = _json(resolution_plans.propose(plan, run, now=now, rules="", tz="UTC"))[0]
+        self.assertEqual(b["plans"][0]["window"], "2026-12-09 14:05-14:10 UTC")  # no rule: the day is free
+        # (with no time rule a paused task still runs at once: the always-due test's "none possible" window)
+
     def test_skip_plan_records_blocked_without_explorer_run(self):
         plan = _ticket_plan(
             [

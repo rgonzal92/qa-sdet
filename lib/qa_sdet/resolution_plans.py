@@ -545,11 +545,20 @@ def _alternate_in_window(d: _Draft, win: str) -> ResolutionPlan:
     )
 
 
+def _now_or_allowed(d: _Draft, said: str) -> str:
+    """A plan's window that needs no free time (a paused task, a task-free record): `said`, run at once, or, under
+    qa-rules.md's time rules, the earliest window they allow, busy times left out: a real window the dispatch gate
+    checks (found by the audit: "execute immediately" was recommended at a time the rules forbid, then refused)."""
+    if not safety_rules.parse(d.rules).window.lines:
+        return said
+    return windows.compute_window([], d.rules, now=d.now, duration_min=d.minutes)[0] or said
+
+
 def _pause_in_window(d: _Draft, win: str) -> ResolutionPlan:
     cases = ", ".join(d.cases)
     pause_base = f"Record blocking task enabled flag, cadence, and {d.target} state before test"
     pause_clean = f"Re-enable blocking task (enabled: false -> true), restore {d.target} to baseline, reload to verify"
-    pause_win = f"immediate {d.minutes}-min run while blocking task paused"
+    pause_win = _now_or_allowed(d, f"immediate {d.minutes}-min run while blocking task paused")
     extra = {
         "blocking_task_change": "enabled: true -> false during test, restore false -> true",
         **(_window_extra(d, pause_win) or {}),
@@ -589,7 +598,9 @@ def _no_window_plans(d: _Draft, why: str) -> list[ResolutionPlan]:
     pause_clean = (
         f"Re-enable blocking schedule/task (enabled: false -> true), restore {d.target} to baseline, and verify reload"
     )
-    pause_win = f"none possible; execute immediately for {d.minutes} min while blocking task is paused"
+    pause_win = _now_or_allowed(
+        d, f"none possible; execute immediately for {d.minutes} min while blocking task is paused"
+    )
     extra = {
         "blocking_task_change": "enabled: true -> false before test, restore false -> true after test",
         **(_window_extra(d, pause_win) or {}),
@@ -602,7 +613,7 @@ def _no_window_plans(d: _Draft, why: str) -> list[ResolutionPlan]:
         label="Temporarily disable blocking task with restore (Recommended)",
         recommended=True,
         summary=(
-            f"Pause always-due task on {d.target} (enabled: true -> false), run {', '.join(d.cases)}, restore immediately"
+            f"Pause the blocking task on {d.target} (enabled: true -> false), run {', '.join(d.cases)}, restore immediately"
         ),
         changes=f"Blocking task on {d.target}: enabled true -> false; {d.action_summary}; restore enabled false -> true",
         target=d.target,
@@ -638,7 +649,7 @@ def _task_free_alternate(d: _Draft) -> ResolutionPlan:
     alt = d.candidates[0]
     alt_base = f"Record current state of {alt} before acting"
     alt_clean = f"Restore {alt} to recorded baseline after {', '.join(d.cases)} completes"
-    alt_win = f"immediate {d.minutes}-min run on task-free candidate {alt}"
+    alt_win = _now_or_allowed(d, f"immediate {d.minutes}-min run on task-free candidate {alt}")
     alt_params = _fill_parameters(
         d.base_params,
         window=alt_win,
